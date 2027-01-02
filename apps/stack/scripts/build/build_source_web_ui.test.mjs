@@ -33,6 +33,27 @@ import { resolveSourceTreeRevision, writeSourceRevisionArchive } from './source_
 import { mountCapturedWorkspaceDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 
+test('source web preparation loads tools from a checkout path containing URL characters', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'web-preparation-url-' });
+  const repoDir = fixture.path('checkout#web%41');
+  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  await prepareFiniteSourceWebFixture({
+    sourceRepo, repoDir, includeBundledPluginSources: false,
+  });
+  const outputDir = fixture.path('prepared');
+  const inventoryPath = join(outputDir, 'inputs', 'inventory.js');
+  const result = await runNodeCapture(sourceBuildNodeArgs({
+    repoDir: sourceRepo,
+    scriptPath: fileURLToPath(new URL('./build_source_web_ui.mjs', import.meta.url)),
+    args: [JSON.stringify({ repoDir, outputDir, inventoryPath, deferSourceAssetsPublication: true })],
+  }));
+  assert.equal(result.code, 0, result.stderr);
+  const artifact = readFiniteSourceWebArtifacts(inventoryPath)
+    .find(row => row.pluginId === 'happier.source-web-fixture');
+  assert.ok(artifact, 'preparation emits the bundled plugin UI');
+  for (const file of artifact.files) await access(file.asset);
+});
+
 for (const mode of ['still-broken', 'unnamed']) {
   test(`web producer capture retry: ${mode}`, async t => {
     const fixture = await createTempFixture(t, { prefix: 'web-capture-retry-' });

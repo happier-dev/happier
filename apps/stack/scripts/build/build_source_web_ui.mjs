@@ -743,9 +743,9 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
   // abort every plugin before that boundary on one malformed declaration.
   const preparationPath = join(toolsDir, 'prepare.mjs');
   const source = [
-    ...(preparePlugins ? [`import { prepareSourcePluginUiArtifacts } from ${JSON.stringify(join(uiProjectDir, 'scripts/prepareSourcePluginUiArtifacts.mjs'))};`] : []),
-    `import { prepareSourceUiAssets, resolveSourceUiAssetsRecordPath } from ${JSON.stringify(join(uiProjectDir, 'scripts/prepareSourceUiAssets.mjs'))};`,
-    `import { readWorkspacePackages, resolveWorkspaceSource } from ${JSON.stringify(join(repoDir, 'packages/cli-common/sourceRuntimeEntries.mjs'))};`,
+    ...(preparePlugins ? [`import { prepareSourcePluginUiArtifacts } from ${JSON.stringify(pathToFileURL(join(uiProjectDir, 'scripts/prepareSourcePluginUiArtifacts.mjs')).href)};`] : []),
+    `import { prepareSourceUiAssets, resolveSourceUiAssetsRecordPath } from ${JSON.stringify(pathToFileURL(join(uiProjectDir, 'scripts/prepareSourceUiAssets.mjs')).href)};`,
+    `import { readWorkspacePackages, resolveWorkspaceSource } from ${JSON.stringify(pathToFileURL(join(repoDir, 'packages/cli-common/sourceRuntimeEntries.mjs')).href)};`,
     `import { pathToFileURL } from 'node:url';`,
     `import { copyFile, mkdir } from 'node:fs/promises';`,
     `import { dirname } from 'node:path';`,
