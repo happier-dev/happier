@@ -318,8 +318,8 @@ export type WorkflowsActionInputById = {
         occurrenceKey?: string | undefined;
         originSessionId?: string | undefined;
         sourceArtifactId?: string | undefined;
-        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         starterOrigin?: 'builtin:improve-through-experiments' | undefined;
+        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
         includeTriggerDispositions?: true | undefined;

@@ -164,9 +164,9 @@ export type ManagedMachinesActionInputById = {
                 roleOverrides?: ActionDtoShape_b29c7c8468aa24e8;
                 onComplete?: ActionDtoShape_fc5e4ff373addd1e;
                 brokerRental?: ActionDtoShape_aabd5fcc8b143439;
-                newSessionPlacement?: ActionDtoShape_855112de026d3f3c;
                 keepPassedTestFilms?: true | undefined;
                 observationComparison?: 'bypass' | 'compare' | undefined;
+                newSessionPlacement?: ActionDtoShape_855112de026d3f3c;
             };
             directory?: string | undefined;
             projectFiles?: ActionDtoShape_be7b63221af23148;

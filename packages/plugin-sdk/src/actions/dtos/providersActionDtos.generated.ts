@@ -83,8 +83,8 @@ export type ProvidersActionInputById = {
         connectionId: string;
         savedSecretId: null | string;
         template: ActionDtoShape_606eac3cdd2b56d4;
-        enable: boolean;
         manualModels?: undefined | ActionDtoShape_171788ee781709df[];
+        enable: boolean;
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
