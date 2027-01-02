@@ -8806,6 +8806,7 @@ export const zhHans: TranslationStructure = {
     presetCloudAccountMissing: "此预设未连接云账户，因此无法创建电脑。请在预设中连接一个账户，或联系管理该预设的人。",
     presetSetupNeedsCreatingComputer: "此预设包含设置步骤，应用无法自行运行这些步骤。请从你的电脑中选择一台来创建新电脑。",
     ownMachineKeysOutdated: "这台机器没有你账户当前的加密密钥。请重新配对这台机器以继续。",
+    homeNeedsNewerApp: "请更新 Happier 后再执行此操作。此 Home 需要更新版本的应用，因此没有执行任何操作。",
     accountKeyProofRequired: "Happier 无法确认此请求来自你的设备，因此没有执行任何操作。请更新你使用的应用或 CLI，然后重试。",
     pqAccountForeignMachine: "这台机器属于其他人，无法读取此账户的加密数据。请在你自己的机器上启动。",
     machineKeyPending: "访问正在等待这台机器的加密密钥。所有者在线时，其 Happier 可以发送密钥。",

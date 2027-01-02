@@ -9391,6 +9391,7 @@ const enErrors = {
   presetCloudAccountMissing: "This preset has no cloud account connected, so it can’t create a computer. Connect one in the preset, or ask whoever manages it.",
   presetSetupNeedsCreatingComputer: "This preset has setup steps, and the app can’t run them by itself. Choose one of your computers to create it with.",
   ownMachineKeysOutdated: "This Machine doesn’t have your Account’s current encryption key. To continue, pair this Machine again.",
+  homeNeedsNewerApp: "Update Happier to do this. This Home needs a newer version of the app, so nothing ran.",
   accountKeyProofRequired: "Happier couldn’t confirm that this request came from one of your devices, so nothing ran. Update the App or CLI you used, then try again.",
   pqAccountForeignMachine: "This Machine belongs to another person and can’t read this Account’s encrypted data. Start on one of your own Machines.",
   machineKeyPending: "Access is waiting for this Machine’s encryption key. The owner’s Happier can deliver it when they’re online.",

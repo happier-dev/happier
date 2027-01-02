@@ -620,7 +620,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'client_update_required') {
         const cause = readActionFailureCauseV1(record.failureCause);
         return cause.phase === 'home.authorization.mint' && cause.errorCode === 'client-upgrade-required'
-            ? t('welcome.homeIncompatibleReason')
+            ? t('errors.homeNeedsNewerApp')
             : t('errors.accountKeyProofRequired');
     }
     if (code === 'prompt_doc_wrong_kind') return t('runs.runDetails.documentWrongKind');

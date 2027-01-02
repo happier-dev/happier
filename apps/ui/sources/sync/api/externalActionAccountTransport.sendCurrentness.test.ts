@@ -486,7 +486,7 @@ describe('session.message.send settled encryption currentness and own installati
                         ? { ok: false, effectAttempted: false, failureCause: { errorCode: 'client-upgrade-required', httpStatus: 426 } }
                         : { ok: false, errorCode: 'admission_unavailable' });
                     if (scenario === 'upgrade') {
-                        expect(resolveActionExecutionErrorMessage(res, 'fallback')).toBe(t('welcome.homeIncompatibleReason'));
+                        expect(resolveActionExecutionErrorMessage(res, 'fallback')).toBe(t('errors.homeNeedsNewerApp'));
                     }
                     expect(homes.requests.slice(before).map(r => r.path)).toEqual([MINT_PATH]);
                     return;

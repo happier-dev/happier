@@ -7946,6 +7946,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         presetCloudAccountMissing: "此預設組合未連接雲端帳戶，因此無法建立電腦。請在預設組合中連接一個帳戶，或聯絡管理該預設組合的人。",
         presetSetupNeedsCreatingComputer: "此預設組合包含設定步驟，應用程式無法自行執行這些步驟。請從你的電腦中選擇一台來建立新電腦。",
         ownMachineKeysOutdated: "這台機器沒有你帳戶目前的加密金鑰。請重新配對這台機器以繼續。",
+        homeNeedsNewerApp: "請更新 Happier 後再執行這項操作。這個 Home 需要較新版本的應用程式，因此沒有執行任何操作。",
         accountKeyProofRequired: "Happier 無法確認這項要求來自你的裝置，因此沒有執行任何操作。請更新你使用的應用程式或 CLI，然後再試一次。",
         pqAccountForeignMachine: "這台機器屬於其他人，無法讀取此帳戶的加密資料。請在你自己的機器上啟動。",
         machineKeyPending: "存取正在等待這台機器的加密金鑰。擁有者上線時，其 Happier 可以傳送金鑰。",
