@@ -289,7 +289,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
   configurePluginData = false) {
   const signatures: string[] = [];
   const refused: string[] = [];
-  const home = await createDeploymentSocketHome({ ...(encrypted ? {
+  const openedHome = await createDeploymentSocketHome({ ...(encrypted ? {
     encryptionMode: 'e2ee' as const, credentialVariant: 'legacy' as const, enrollPqAccount: true,
     prepareMachineContent: async (key: Uint8Array, metadata: unknown) =>
       createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }).encodeStored(metadata),
@@ -343,6 +343,9 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
       });
     }
   } });
+  const { daemonToken } = openedHome;
+  if (!daemonToken) throw new Error('Missing computer sign-in');
+  const home = Object.assign(openedHome, { daemonToken });
   const cleanups: (() => unknown | Promise<unknown>)[] = [() => home.close()];
   onTestFinished(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); });
   vi.stubEnv('HAPPIER_SERVER_URL', home.baseUrl);
@@ -3938,14 +3941,14 @@ it.each(['shared', 'own'] as const)('starts and retries a saved Plan Task in the
     serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features });
   const { createCliActionExecutorHarness } = await import('@/session/actions/createCliActionExecutorHarness');
   const { mintExternalActionExecutionAuthorization } = await import('@/api/externalActionExecutionAuthorization');
-  const { signExternalActionApprovalInputV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { signExternalActionApprovalInputV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
   const invoke = createCommittedContributedActionInvoker({
     acquireRuntimeRegistryLease: () => runtime.controller.acquireRuntimeRegistry(),
     daemonHoldsApprovalWaiter: true,
     requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
   });
   const root = createCliActionExecutorHarness({
-    token: person.token, credentials: person, admittedAccountEncryptionMode: 'plain', ctx: null, sessionId: 'cli-global',
+    token: person.token, credentials: person, admittedAccountEncryptionMode: 'plain', mode: 'plain', ctx: null, sessionId: 'cli-global',
     externalActionMachineRequestPrivateKey: home.keys.secretKey, externalActionMachineInstallationId: home.installationId,
     serverId, serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId,
     resolveServerFeaturesSnapshot: () => features,
