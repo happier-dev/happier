@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,33 +14,12 @@ import { precompressUiWebAssets } from '../../apps/stack/scripts/build/precompre
 process.env.LC_ALL = 'C';
 process.env.LANG = 'C';
 
+const publicDir = fileURLToPath(new URL('../../apps/ui/public', import.meta.url));
+
+/** The App's own start page and manifest, so a change there is checked against what the release accepts. */
 async function writeInstallablePwaFixture(distDir) {
   await mkdir(join(distDir, 'icons'), { recursive: true });
-  await writeFile(
-    join(distDir, 'index.html'),
-    [
-      '<!doctype html><html><head>',
-      '<link rel="manifest" href="/manifest.webmanifest">',
-      '<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">',
-      '</head></html>\n',
-    ].join(''),
-    'utf8',
-  );
-  await writeFile(
-    join(distDir, 'manifest.webmanifest'),
-    `${JSON.stringify({
-      name: 'Happier',
-      short_name: 'Happier',
-      start_url: '/',
-      scope: '/',
-      display: 'standalone',
-      icons: [
-        { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      ],
-    })}\n`,
-    'utf8',
-  );
+  await Promise.all(['index.html', 'manifest.webmanifest'].map(name => copyFile(join(publicDir, name), join(distDir, name))));
   await Promise.all([
     writeFile(join(distDir, 'icons', 'icon-192.png'), '192'),
     writeFile(join(distDir, 'icons', 'icon-512.png'), '512'),
@@ -154,6 +133,24 @@ test('createUiWebReleaseArtifacts rejects a PWA manifest with a missing icon ass
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('createUiWebReleaseArtifacts rejects a PWA manifest that opens another page or another address', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-ui-web-bundle-pwa-start-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const distDir = join(root, 'dist');
+  await writeInstallablePwaFixture(distDir);
+  const manifestPath = join(distDir, 'manifest.webmanifest');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  for (const [change, refusal] of [
+    [{ start_url: './settings' }, /root start_url and scope/],
+    [{ scope: './settings/' }, /root start_url and scope/],
+    [{ start_url: undefined }, /root start_url and scope/],
+    [{ start_url: 'https://example.com/' }, /own address/],
+  ]) {
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, ...change }));
+    await assert.rejects(() => createUiWebReleaseArtifacts({ version: '1.2.3', distDir, outDir: join(root, 'out') }), refusal);
   }
 });
 

@@ -32,6 +32,9 @@ async function copyDirContents(sourceDir, destDir) {
   }));
 }
 
+// The release is exported for the root of its address. Only the addresses below it matter here.
+const EXPORT_ROOT = new URL('https://happier.invalid/');
+
 async function assertUiWebDistValid(distDir) {
   const info = await stat(distDir).catch(() => null);
   if (!info?.isDirectory()) {
@@ -41,9 +44,9 @@ async function assertUiWebDistValid(distDir) {
   const indexPath = join(distDir, 'index.html');
   await ensureFileExists(indexPath);
   const indexHtml = await readFile(indexPath, 'utf8');
-  const manifestHref = readLocalLinkHref(indexHtml, 'manifest');
-  const appleTouchIconHref = readLocalLinkHref(indexHtml, 'apple-touch-icon');
-  const manifestPath = resolveRootAssetPath(distDir, manifestHref, 'manifest');
+  const manifestUrl = resolveLocalUrl(readLinkAddress(indexHtml, 'manifest'), EXPORT_ROOT, 'manifest');
+  const appleTouchIconUrl = resolveLocalUrl(readLinkAddress(indexHtml, 'apple-touch-icon'), EXPORT_ROOT, 'apple touch icon');
+  const manifestPath = resolveAssetPath(distDir, manifestUrl, 'manifest');
   const manifest = await readJsonFile(manifestPath, 'PWA manifest');
 
   if (typeof manifest.name !== 'string' || !manifest.name.trim()) {
@@ -52,7 +55,9 @@ async function assertUiWebDistValid(distDir) {
   if (typeof manifest.short_name !== 'string' || !manifest.short_name.trim()) {
     throw new Error('[release] ui web PWA manifest requires a short_name');
   }
-  if (manifest.start_url !== '/' || manifest.scope !== '/') {
+  if ([manifest.start_url, manifest.scope].some((address) => (
+    typeof address !== 'string' || resolveLocalUrl(address, manifestUrl, 'PWA manifest address').href !== EXPORT_ROOT.href
+  ))) {
     throw new Error('[release] ui web PWA manifest must own the root start_url and scope');
   }
   if (manifest.display !== 'standalone') {
@@ -73,27 +78,36 @@ async function assertUiWebDistValid(distDir) {
     if (!icon || typeof icon.src !== 'string') {
       throw new Error(`[release] ui web PWA manifest requires a ${sizes} ${purpose} PNG icon`);
     }
-    await ensureFileExists(resolveRootAssetPath(distDir, icon.src, `${sizes} ${purpose} icon`));
+    await ensureFileExists(resolveAssetPath(distDir, resolveLocalUrl(icon.src, manifestUrl, `${sizes} ${purpose} icon`), `${sizes} ${purpose} icon`));
   }
 
-  await ensureFileExists(resolveRootAssetPath(distDir, appleTouchIconHref, 'apple touch icon'));
+  await ensureFileExists(resolveAssetPath(distDir, appleTouchIconUrl, 'apple touch icon'));
 }
 
-function readLocalLinkHref(indexHtml, rel) {
+/** A link names its file by `href`, or by `data-launch-asset`, which the start page's own script puts below the App's address. */
+function readLinkAddress(indexHtml, rel) {
   const escapedRel = rel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const link = indexHtml.match(new RegExp(`<link\\s+[^>]*rel=["']${escapedRel}["'][^>]*>`, 'i'))?.[0];
-  const href = link?.match(/\bhref=["']([^"']+)["']/i)?.[1];
-  if (!href) {
+  const address = link?.match(/\s(?:href|data-launch-asset)=["']([^"']+)["']/i)?.[1];
+  if (!address) {
     throw new Error(`[release] ui web index.html requires a ${rel} link`);
   }
-  return href;
+  return address;
 }
 
-function resolveRootAssetPath(distDir, href, label) {
-  if (!/^\/[a-zA-Z0-9._/-]+$/.test(href) || href.includes('/../')) {
-    throw new Error(`[release] ui web ${label} must use a root-local asset path`);
+function resolveLocalUrl(address, base, label) {
+  const url = URL.canParse(address, base) ? new URL(address, base) : null;
+  if (url?.origin !== EXPORT_ROOT.origin) {
+    throw new Error(`[release] ui web ${label} must stay on the App's own address`);
   }
-  return join(distDir, href.slice(1));
+  return url;
+}
+
+function resolveAssetPath(distDir, url, label) {
+  if (!/^\/[a-zA-Z0-9._/-]+$/.test(url.pathname)) {
+    throw new Error(`[release] ui web ${label} must use a local asset path`);
+  }
+  return join(distDir, url.pathname.slice(1));
 }
 
 async function readJsonFile(path, label) {
