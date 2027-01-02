@@ -1,13 +1,14 @@
 import { Platform } from 'react-native';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { resolveHomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 
-import { readHomeEnrollmentTransportFailure } from '@/auth/enrollment/homeEnrollmentTransport';
+import { acquireHomeAuthenticationTransport, readHomeEnrollmentTransportFailure } from '@/auth/enrollment/homeEnrollmentTransport';
 import { createAuthenticationFailure, isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
-import { prepareCertificateBrowserProof, resolveHomeCertificateSignInSources } from '@/auth/flows/homeCertificateSignIn';
+import { confirmCertificateGateway, prepareCertificateBrowserProof, resolveHomeCertificateSignInSources } from '@/auth/flows/homeCertificateSignIn';
 import { resolveMtlsBrowserStartUrl } from '@/auth/flows/resolveMtlsBrowserStartUrl';
 import { normalizeAccountDirectoryEndpoint, TokenStorage, type PendingAccountDirectoryAuth } from '@/auth/storage/tokenStorage';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
@@ -31,6 +32,7 @@ import {
     type VerifiedAccountServiceAuthority,
 } from './accountDirectoryAuthClient';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
+import { withAccountServiceContactTransport } from './accountServiceContactTransport';
 
 const directoryCertificatePurpose = 'account_directory' as const;
 const provider = 'mtls';
@@ -50,8 +52,10 @@ type CertificateResult =
     | Awaited<ReturnType<typeof completeAccountServiceCredential>>
     | Readonly<{ kind: 'browser'; url: string; pending: PendingAccountDirectoryAuth }>;
 
-function methodOff() {
-    return new HappyError('Certificate sign-in is unavailable', false, { kind: 'auth', code: 'method-off' });
+function methodOff(gatewayUrl?: string) {
+    return new HappyError('Certificate sign-in is unavailable', false, {
+        kind: 'auth', code: 'method-off', ...(gatewayUrl ? { details: { gatewayUrl } } : {}),
+    });
 }
 
 function readCertificateFailure(status: number, body: unknown): HappyError {
@@ -101,21 +105,61 @@ export async function beginAccountDirectoryCertificateSignIn(input: Readonly<{
     const serverIdentityId = input.service.serverIdentityId;
     if (!endpoint || !endpoint.startsWith('https://') || !serverIdentityId) throw methodOff();
 
+    const { snapshot, canonicalServerUrl } = input.service;
+    const descriptor = snapshot.features.homeConnectionDescriptor;
+    let applicationUrl = endpoint;
+    if (descriptor) {
+        if (descriptor.homeServerIdentityId !== serverIdentityId) throw readCertificateFailure(403, { error: 'identity-changed' });
+    }
+    if (descriptor?.endpoints.some(endpoint => endpoint.kind === 'https' && endpoint.url.startsWith('https://'))) {
+        const target = resolveHomeCertificateTarget({ applicationUrl: endpoint, applicationUrlWasKept: true, descriptor });
+        if (target.status === 'unavailable') throw methodOff();
+        applicationUrl = target.applicationUrl;
+    }
+    const certificateUrl = applicationUrl === endpoint ? undefined : applicationUrl;
+    if (certificateUrl !== undefined) {
+        if (input.automatic) throw methodOff(certificateUrl);
+        if (!await confirmCertificateGateway(certificateUrl, input.signal) || input.signal?.aborted) {
+            return { kind: 'cancelled', accountCredentialCommitted: false };
+        }
+        if (await resolveAccountServiceContactEndpoint(certificateUrl) !== certificateUrl) throw methodOff();
+    }
+
     const desktop = desktopHostKind() === 'tauri';
     const native = desktop || Platform.OS !== 'web';
     const webOrigin = !native ? globalThis.location?.origin : undefined;
     if (!native && !webOrigin) throw methodOff();
-    const binding = native ? await readHomeClientCertificateBinding(endpoint, 'accountService') : null;
-    const sources = resolveHomeCertificateSignInSources(binding, native && isManagedHomeClientCertificateLocked(endpoint, 'accountService'));
-    const browser = native ? !sources.device : webOrigin !== new URL(endpoint).origin;
+    const binding = native ? await readHomeClientCertificateBinding(applicationUrl, 'accountService') : null;
+    const sources = resolveHomeCertificateSignInSources(binding, native && isManagedHomeClientCertificateLocked(applicationUrl, 'accountService'));
+    const browser = native ? !sources.device : webOrigin !== new URL(applicationUrl).origin;
     if (browser && !sources.browser) throw new HomeClientCertificateTransportError(
         binding?.status === 'failed' ? binding.code : 'client_certificate_unavailable',
     );
     if (input.automatic && (browser || input.provisioningMode)) return { kind: 'cancelled', accountCredentialCommitted: false };
 
+    if (browser && certificateUrl !== undefined) {
+        const identity = await verifyHomeEndpointIdentity({
+            canonicalServerUrl, runtimeOrigin: certificateUrl, serverIdentityId, redirect: 'error', force: true, signal: input.signal,
+        });
+        if (identity.kind !== 'verified') {
+            if (identity.kind === 'identity_mismatch'
+                || (identity.observation.status === 'error' && identity.observation.reason === 'identity_conflict')) {
+                throw readCertificateFailure(403, { error: 'identity-changed' });
+            }
+            // The browser can reach a certificate-only gateway that the App cannot read.
+            // The existing browser-start guard checks that gateway's identity before sign-in.
+            if (identity.observation.status !== 'error'
+                || (identity.observation.reason !== 'network'
+                    && !(identity.observation.reason === 'response_status' && identity.observation.httpStatus === 400))) {
+                throw readCertificateFailure(403, { error: 'identity-unavailable' });
+            }
+        }
+    }
+
     const { callbackUrl, proof, proofHash, desktopAttemptId } = await prepareCertificateBrowserProof(webOrigin, desktop);
     const pending: PendingAccountDirectoryAuth = {
-        endpoint, serverIdentityId, canonicalServerUrl: input.service.canonicalServerUrl,
+        endpoint, serverIdentityId, canonicalServerUrl,
+        ...(certificateUrl !== undefined ? { certificateUrl } : {}),
         provider, purpose: directoryCertificatePurpose, credentialTarget: directoryCertificatePurpose,
         mode: 'keyless', proof, ...(browser ? { state: proofHash } : {}),
         ...(desktopAttemptId ? { desktopAttemptId } : {}),
@@ -143,7 +187,8 @@ export async function beginAccountDirectoryCertificateSignIn(input: Readonly<{
             const query = new URLSearchParams({
                 returnTo: callbackUrl.href, proofHash, purpose: directoryCertificatePurpose,
             });
-            const url = resolveMtlsBrowserStartUrl(`/v1/auth/mtls/start?${query}`, endpoint);
+            if (pending.certificateUrl) query.set('expectedHomeServerIdentityId', serverIdentityId);
+            const url = resolveMtlsBrowserStartUrl(`/v1/auth/mtls/start?${query}`, pending.certificateUrl ?? pending.endpoint);
             if (!url) throw methodOff();
             browserStarted = true;
             return { kind: 'browser', url, pending };
@@ -175,7 +220,7 @@ export async function completeAccountDirectoryCertificateReturn(
     }
     try {
         if (typeof params.error === 'string') {
-            throw readCertificateFailure(403, { error: params.error });
+            throw readCertificateFailure(403, { error: params.error === 'different-home' ? 'identity-changed' : params.error });
         }
         if (typeof params.code !== 'string' || !params.code.trim()) {
             throw readCertificateFailure(401, { error: 'invalid-code' });
@@ -217,10 +262,14 @@ async function withApprovedAccountServiceClaim<T>(
     run: (request: CertificateRequest, transport: AccountDirectoryAuthTransport) => Promise<T>,
     waitForRetry?: () => Promise<void>,
 ): Promise<T> {
-    const { endpoint, serverIdentityId, canonicalServerUrl } = pending;
+    const { endpoint, certificateUrl, serverIdentityId, canonicalServerUrl } = pending;
+    const applicationUrl = certificateUrl ?? endpoint;
     while (true) {
         signal?.throwIfAborted();
-        const acquired = await acquireAccountServiceAuthTransport({ endpoint, serverIdentityId, canonicalServerUrl, signal }).catch((error: unknown) => {
+        const acquired = await (certificateUrl
+            ? acquireHomeAuthenticationTransport({ runtimeOrigin: certificateUrl, certificateScope: 'accountService', signal })
+            : acquireAccountServiceAuthTransport({ endpoint, serverIdentityId, canonicalServerUrl, signal })
+        ).catch((error: unknown) => {
             if (isHomeIdentityMismatch(error)) throw readCertificateFailure(403, { error: 'identity-changed' });
             const failure = readHomeEnrollmentTransportFailure(error);
             if (failure === 'iroh_transport_unavailable' || failure === 'relays_missing' || readHomeTransportFailure(error)) return null;
@@ -229,15 +278,15 @@ async function withApprovedAccountServiceClaim<T>(
         if (acquired) {
             const { transport, close } = acquired;
             try {
-                const runtimeOrigin = transport.runtimeOrigin ?? endpoint;
+                const runtimeOrigin = transport.runtimeOrigin ?? applicationUrl;
                 const identity = await verifyHomeEndpointIdentity({
-                    canonicalServerUrl: endpoint, runtimeOrigin, serverIdentityId,
+                    canonicalServerUrl: applicationUrl, runtimeOrigin, serverIdentityId,
                     homeCarrier: transport.homeCarrier, certificateEndpoint: transport.certificateEndpoint,
                     redirect: 'error', force: true, signal,
                 });
                 if (identity.kind === 'verified') {
                     const request = createServerFetchAtEndpoint({
-                        endpointUrl: endpoint, serverId: serverIdentityId, ...transport, runtimeOrigin, credentials: null, signal,
+                        endpointUrl: applicationUrl, serverId: serverIdentityId, ...transport, runtimeOrigin, credentials: null, signal,
                     });
                     return await run(
                         (path, init, consume) => request(path, { ...init, redirect: 'error' }, { retry: 'none', recoveryRead: false }, consume),
@@ -267,7 +316,9 @@ async function withApprovedAccountServiceClaim<T>(
         await waitForRetry();
         signal?.throwIfAborted();
         const current = await TokenStorage.getPendingAccountDirectoryAuth(pending);
-        if (current?.proof !== pending.proof) throw readCertificateFailure(401, { error: 'invalid-code' });
+        if (current?.proof !== pending.proof || current?.certificateUrl !== certificateUrl) {
+            throw readCertificateFailure(401, { error: 'invalid-code' });
+        }
     }
 }
 
@@ -279,8 +330,10 @@ async function redeemCertificate(
     signal?: AbortSignal,
     waitForRetry?: () => Promise<void>,
 ) {
-    const { endpoint, serverIdentityId, canonicalServerUrl, proof } = pending;
+    const { endpoint, certificateUrl, serverIdentityId, canonicalServerUrl, proof } = pending;
     if (!proof || await resolveAccountServiceContactEndpoint(endpoint) !== endpoint || !endpoint.startsWith('https://')) throw methodOff();
+    if (certificateUrl && await resolveAccountServiceContactEndpoint(certificateUrl) !== certificateUrl) throw methodOff();
+    const applicationUrl = certificateUrl ?? endpoint;
     const hostedPlainProvision = provisioningMode === 'plain' && isHappierCloudServerUrl(canonicalServerUrl);
     if (hostedPlainProvision && !await requestHostedTermsAcceptance(signal)) {
         return { kind: 'cancelled', accountCredentialCommitted: false } as const;
@@ -288,15 +341,30 @@ async function redeemCertificate(
     let recoverySecret: Uint8Array | undefined;
     const current = async () => {
         const pendingNow = await TokenStorage.getPendingAccountDirectoryAuth(pending);
-        return !signal?.aborted && pendingNow?.proof === proof;
+        return !signal?.aborted && pendingNow?.proof === proof && pendingNow.certificateUrl === certificateUrl;
     };
     try {
         const run = async (request: CertificateRequest, transport: AccountDirectoryAuthTransport) => {
+            if (certificateUrl && !await current()) throw readCertificateFailure(401, { error: 'invalid-code' });
             const complete = async (token: unknown) => {
                 if (typeof token !== 'string' || !token.trim()) throw new Error('Invalid Account Service credential');
-                return completeAccountServiceCredential(pending, token, {
-                    transport, provisionedKey: recoverySecret, isCurrent: current, signal,
+                const commit = (serviceTransport: AccountDirectoryAuthTransport) => completeAccountServiceCredential(pending, token, {
+                    transport: serviceTransport, provisionedKey: recoverySecret, isCurrent: current, signal,
                 });
+                return certificateUrl && recoverySecret
+                    ? withAccountServiceContactTransport(endpoint, { runtimeOrigin: endpoint, signal }, async serviceTransport => {
+                        const identity = await verifyHomeEndpointIdentity({
+                            canonicalServerUrl, ...serviceTransport, runtimeOrigin: endpoint, serverIdentityId,
+                            redirect: 'error', force: true, signal,
+                        });
+                        if (identity.kind !== 'verified') {
+                            throw readCertificateFailure(403, {
+                                error: identity.kind === 'identity_mismatch' ? 'identity-changed' : 'identity-unavailable',
+                            });
+                        }
+                        return commit(serviceTransport);
+                    })
+                    : commit(transport);
             };
             const post = <T>(path: string, body: object, consume: (response: Response) => Promise<T>, requestSignal?: AbortSignal) =>
                 request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -333,7 +401,7 @@ async function redeemCertificate(
                 claim: { code: enrollment.pending, proof },
                 home: { canonicalServerUrl, audience: { origin, serverIdentityId } },
                 target: { kind: 'account_service', serverIdentityId },
-                endpoint: { endpointUrl: endpoint, addressAnchorUrl: endpoint, serverId: serverIdentityId,
+                endpoint: { endpointUrl: applicationUrl, addressAnchorUrl: applicationUrl, serverId: serverIdentityId,
                     canonicalServerUrl, serverIdentityId, ...transport, runtimeOrigin: transport.runtimeOrigin ?? undefined,
                     confirmAlternateAddress: false },
                 current,
@@ -354,7 +422,7 @@ async function redeemCertificate(
         return browserCode
             ? await withApprovedAccountServiceClaim(pending, signal, run, waitForRetry)
             : await withApprovedHomeCertificateDispatch({
-                target: { status: 'ready', applicationUrl: endpoint },
+                target: { status: 'ready', applicationUrl },
                 canonicalAuthUrl: canonicalServerUrl,
                 expectedHome: { serverIdentityId, verification: { kind: 'enrollment' } },
                 certificateScope: 'accountService', credentials: null, signal,

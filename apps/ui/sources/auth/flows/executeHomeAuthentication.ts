@@ -67,7 +67,7 @@ import {
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
-import { confirmCertificateAccountCreation, prepareCertificateBrowserProof, readCertificateAccountCreationChallenge, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
+import { confirmCertificateGateway, confirmCertificateAccountCreation, prepareCertificateBrowserProof, readCertificateAccountCreationChallenge, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
 import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
@@ -782,11 +782,7 @@ async function runExecutableHomeAuthentication(
         }
         const chooserShowsExactAddress = options.chooseAnotherCertificate && toServerUrlDisplay(applicationUrl) === applicationUrl;
         if (needsGatewayConfirmation && !chooserShowsExactAddress) {
-            const approved = await Modal.confirm(
-                t('homesJourneys.certificate.gatewayQuestion'),
-                t('homesJourneys.certificate.gatewayQuestionBody', { address: applicationUrl }),
-                { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal: options.signal },
-            );
+            const approved = await confirmCertificateGateway(applicationUrl, options.signal);
             if (!approved || options.signal?.aborted) return;
             if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
         }

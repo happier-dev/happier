@@ -27,6 +27,14 @@ export function readCertificateAccountCreationChallenge(status: number, payload:
     return { teamInvitation: 'teamInvitation' in payload && payload.teamInvitation === true };
 }
 
+export function confirmCertificateGateway(applicationUrl: string, signal?: AbortSignal): Promise<boolean> {
+    return Modal.confirm(
+        t('homesJourneys.certificate.gatewayQuestion'),
+        t('homesJourneys.certificate.gatewayQuestionBody', { address: applicationUrl }),
+        { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
+    );
+}
+
 export function confirmCertificateTeamInvitation(mode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<boolean> {
     const join = t('teams.join.createCertificateAccountAndJoin');
     return Modal.confirm(

@@ -31,6 +31,7 @@ import {
     isOtherIdentifiedHomeAtLoopbackUrl,
     listServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
+import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { retireIrohHomeTransportDiagnostics } from '@/sync/runtime/irohHomeTransportDiagnostics';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from '@/sync/domains/server/homeMutationLock';
@@ -1157,6 +1158,7 @@ export type PendingAccountDirectoryAuth = Readonly<{
     serverIdentityId: string;
     /** Canonical callback spelling retained for the plan/API boundary. */
     credentialTarget: 'account_directory';
+    certificateUrl?: string;
     entryIntent: AccountContinuationIntent;
     canonicalServerUrl: string;
     provider: string;
@@ -1189,6 +1191,7 @@ export type PendingAccountDirectoryAuthInput = Readonly<{
     endpoint: string;
     serverIdentityId: string;
     credentialTarget: 'account_directory';
+    certificateUrl?: string;
     entryIntent: AccountContinuationIntent;
     canonicalServerUrl: string;
     provider: string;
@@ -1213,6 +1216,7 @@ type NormalizedPendingAccountDirectoryAuth = Readonly<{
     endpoint: string;
     serverIdentityId: string;
     credentialTarget: 'account_directory';
+    certificateUrl?: string;
     entryIntent: AccountContinuationIntent;
     canonicalServerUrl: string;
     provider: string;
@@ -1631,6 +1635,7 @@ function isPendingAccountDirectoryAuthFieldsValid(
 const PendingAccountDirectoryAuthSchema = z.strictObject({
     endpoint: z.string(), serverIdentityId: z.string(), canonicalServerUrl: z.string(),
     credentialTarget: z.literal('account_directory'), purpose: z.literal('account_directory'),
+    certificateUrl: z.optional(z.string()),
     entryIntent: AccountContinuationIntentSchema, provider: z.string(), pending: z.optional(z.string()),
     presentation: z.optional(AuthEntryProviderPresentationV1Schema),
     desktopAttemptId: z.optional(z.string().check(z.minLength(1))),
@@ -1658,10 +1663,17 @@ function normalizePendingAccountDirectoryAuth(
     ) return null;
     const canonicalServerUrl = normalizeAccountDirectoryEndpoint(String(raw.canonicalServerUrl ?? ''));
     if (!canonicalServerUrl) return null;
+    const certificateUrl = value.certificateUrl;
+    if (certificateUrl !== undefined && (
+        value.provider !== 'mtls' || !certificateUrl.startsWith('https://')
+        || !HomeApplicationOriginV1Schema.safeParse(certificateUrl).success
+        || normalizeAccountDirectoryEndpoint(certificateUrl) !== certificateUrl || certificateUrl === endpoint
+    )) return null;
     return {
         endpoint,
         serverIdentityId: identity,
         credentialTarget: 'account_directory',
+        ...(certificateUrl !== undefined ? { certificateUrl } : {}),
         entryIntent: parseAccountContinuationIntent(value.entryIntent)!,
         canonicalServerUrl,
         provider: value.provider.trim(),
@@ -1705,6 +1717,7 @@ function pendingAccountDirectoryAuthMatchesExact(
         && current.purpose === expected.purpose
         && current.pending === expected.pending
         && current.desktopAttemptId === expected.desktopAttemptId
+        && current.certificateUrl === expected.certificateUrl
         && current.createdAt === expected.createdAt
         && current.expiresAt === expected.expiresAt
         && current.mode === expected.mode

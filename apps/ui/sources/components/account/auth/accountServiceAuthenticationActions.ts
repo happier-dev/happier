@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { chooseCertificateAccountCreation } from '@/auth/flows/homeCertificateSignIn';
+import { readHomeCertificateRecoveryGateway } from '@/auth/flows/authenticationFailure';
 import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { resolveEmailPasswordProvisionModes } from '@/auth/capabilities/authMethodCapabilities';
 import { beginAccountDirectoryCertificateSignIn, type ChooseCertificateAccountCreation } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
@@ -111,6 +112,12 @@ export async function launchAccountServiceOAuthAuthentication(input: Readonly<{
 }
 
 export function describeAccountServiceCertificateError(error: unknown): AccountServiceFailurePresentation {
+    const gateway = error instanceof HappyError ? readHomeCertificateRecoveryGateway(error.details) : undefined;
+    if (gateway) return {
+        title: t('welcome.signInWithCertificate'),
+        body: t('homesJourneys.certificate.gatewayElsewhere', { address: gateway }),
+        anotherWay: true,
+    };
     const transport = readHomeClientCertificateFailure(error);
     const transportCopy = transport ? describeHomeCertificateFailure(transport.code) : null;
     if (transportCopy) return transportCopy;
@@ -158,7 +165,9 @@ async function chooseAfterMissingAccount(actions: readonly AccountDirectoryAuthe
 
 /** A browser return starts without the service's ways in, so it asks the service for them first. */
 export const chooseReturningCertificateAccountCreation: ChooseCertificateAccountCreation = async (pending, signal) => {
-    const { transport, close } = await acquireAccountServiceAuthTransport({ ...pending, signal });
+    const { transport, close } = await acquireAccountServiceAuthTransport(
+        { ...pending, signal }, pending.certificateUrl ? { runtimeOrigin: pending.endpoint } : undefined,
+    );
     let discovery;
     try {
         discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
@@ -231,7 +240,8 @@ export async function launchAccountServiceCertificateAuthentication(input: Reado
         }) };
     } catch (error) {
         if (pending) await cancelAccountServiceOAuth(pending);
-        return input.signal?.aborted || input.automatic
+        const gateway = error instanceof HappyError ? readHomeCertificateRecoveryGateway(error.details) : undefined;
+        return input.signal?.aborted || (input.automatic && !gateway)
             ? { kind: 'cancelled' } : { kind: 'failed', presentation: describeAccountServiceCertificateError(error) };
     }
 }
