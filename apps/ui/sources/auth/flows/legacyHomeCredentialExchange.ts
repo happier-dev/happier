@@ -30,8 +30,8 @@ const attempts = new Map<string, Promise<boolean>>();
  * proven with the Account key this device already stores (key-challenge v2, existing
  * Account only). Any failure keeps the stored 0.2 credential: it still serves ordinary
  * Home routes, so nobody is signed out. Resolves true once the replacement is stored.
- * Runs only for a credential the connection owner currently admits on that Home, so a
- * bearer the Home revoked (or never verified) is never traded for a new one.
+ * Runs only for a credential the connection owner currently admits on that Home. A refused
+ * one is renewed by `renewRefusedHomeSignIn`, where the Home decides.
  */
 export function exchangeLegacyHomeCredentialOnce(
   target: LegacyHomeCredentialExchangeTarget,

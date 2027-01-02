@@ -15,7 +15,7 @@ installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('refresh_stored_credentials');
 
 const { TokenStorage } = await import('./tokenStorage');
-const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('./refreshStoredCredentials');
+const { refreshStoredCredentialsForServer, renewRefusedHomeSignIn, tokenExpiresSoon } = await import('./refreshStoredCredentials');
 await import('@/auth/flows/getToken');
 
 const token = (expirySeconds: number, nonce: string) =>
@@ -93,8 +93,9 @@ describe('refreshStoredCredentialsForServer', () => {
         { name: 'renews a signed bearer after a 401', oldAgeDays: -1, force: true },
         { name: 'renews a password sign-in by key after 45 days when it never got a refresh credential', oldAgeDays: 45, force: false, password: true },
         { name: 'leaves a released bearer for admitted exchange during eager renewal', oldAgeDays: null, force: false },
-        { name: 'leaves a released bearer for admitted exchange during forced renewal', oldAgeDays: null, force: true },
-    ])('$name', async ({ oldAgeDays, force, password }) => {
+        { name: 'renews a refused released bearer by key', oldAgeDays: null, force: true },
+        { name: 'keeps a refused released bearer when the Home also refuses the key renewal', oldAgeDays: null, force: true, refused: true },
+    ])('$name', async ({ oldAgeDays, force, password, refused }) => {
         const serverUrl = 'https://refresh-keyed-app.test';
         const serverId = 'srv_refresh_keyed_app';
         const secret = new Uint8Array(32).fill(11);
@@ -112,6 +113,7 @@ describe('refreshStoredCredentialsForServer', () => {
         runtimeFetchMock.mockImplementation(async (input: string) => {
             const path = new URL(String(input)).pathname;
             paths.push(path);
+            if (refused && path === '/v1/auth') return new Response(JSON.stringify({ error: 'Invalid token' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
             const body = path === '/v1/features'
                 ? createRootLayoutFeaturesResponse({ capabilities: { auth: { methods: [], keyChallenge: { v2: true },
                     signup: { methods: [] }, login: { methods: [], requiredProviders: [] },
@@ -124,10 +126,11 @@ describe('refreshStoredCredentialsForServer', () => {
                     : { success: true, token: nextToken };
             return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
         });
-        const renewed = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, force });
-        const expected = oldAgeDays === null ? old : { ...old, token: nextToken };
-        expect(renewed).toEqual(expected);
+        const waitsForExchange = oldAgeDays === null && !force;
+        const expected = waitsForExchange || refused ? old : { ...old, token: nextToken };
+        if (refused) expect(await renewRefusedHomeSignIn({ serverUrl, serverId, token: old.token })).toEqual({ kind: 'refused' });
+        else expect(await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, force })).toEqual(expected);
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(expected);
-        expect(paths).toEqual(oldAgeDays === null ? [] : ['/v1/features', '/v1/auth/challenge', '/v1/auth']);
+        expect(paths).toEqual(waitsForExchange ? [] : ['/v1/features', '/v1/auth/challenge', '/v1/auth']);
     });
 });

@@ -72,8 +72,10 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     if (isSignInHeldForNewKey(stored)) return stored;
     const refreshCredential = stored.refreshCredential;
     if ('secret' in stored && !refreshCredential && !(input.bootstrap && isPasswordHomeAccountToken(stored.token))) {
-        // Released bearers go through the focused Home's admitted exchange.
-        if (input.bootstrap || isLegacyHomeAccountToken(stored.token)) return stored;
+        // An admitted released bearer goes through the focused Home's exchange. After a refusal the Home
+        // decides here whether the Account key may renew it.
+        const released = isLegacyHomeAccountToken(stored.token);
+        if (input.bootstrap || released && !input.force) return stored;
         if (!input.force && !tokenExpiresSoon(stored.token)) return stored;
         const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
         const serverIdentityId = input.serverIdentityId ?? getServerProfileById(input.serverId)?.serverIdentityId;
@@ -91,7 +93,8 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             signal: input.signal,
             requireExistingAccount: true,
         });
-        const persisted = await TokenStorage.commitHomeKeyChallengeRenewal(input.serverUrl, { serverId: input.serverId }, stored, renewed.token);
+        const persisted = await TokenStorage.commitHomeKeyChallengeRenewal(input.serverUrl,
+            { serverId: input.serverId, ...(released ? { preserveHistoricalEncryption: true } : {}) }, stored, renewed.token);
         return persisted ? { ...stored, token: renewed.token }
             : await readRefreshVault(input);
     }

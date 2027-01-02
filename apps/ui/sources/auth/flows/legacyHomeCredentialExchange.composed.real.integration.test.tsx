@@ -1164,7 +1164,10 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       });
       const response = await request('/v1/account/encryption', { method: 'GET' }, { retry: 'none' });
       expect(response.status).toBe(401);
-      expect(authPaths()).toEqual([]);
+      // The App proves the Account key; the Home refuses it for a revoked bearer, and nothing is renewed.
+      expect(requests.filter((row) => row.path === '/v1/auth' || row.path === '/v1/auth/challenge').map((row) => [row.path, row.status])).toEqual([
+        ['/v1/auth/challenge', 200], ['/v1/auth', 401], ['/v1/auth/challenge', 200], ['/v1/auth', 401],
+      ]);
       const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
       expect(stored === null || stored.token === released.credentials.token).toBe(true);
     },
