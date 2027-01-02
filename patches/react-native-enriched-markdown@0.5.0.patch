@@ -6191,7 +6191,15 @@ index 3a297c5..349f935 100644
  
  export type NodeType =
    | 'Document'
-@@ -62,6 +64,10 @@ export interface ASTNode {
+@@ -52,6 +54,7 @@ export interface NodeAttributes {
+   headRowCount?: string;
+   bodyRowCount?: string;
+   align?: 'left' | 'center' | 'right' | 'default';
++  start?: string;
+ }
+ 
+ export interface ASTNode {
+@@ -62,6 +65,10 @@ export interface ASTNode {
    attributes?: NodeAttributes;
    /** Child nodes; absent on leaf nodes (Text, LineBreak, ThematicBreak). */
    children?: ASTNode[];
@@ -6202,7 +6210,7 @@ index 3a297c5..349f935 100644
  }
  
  export interface RendererCallbacks {
-@@ -71,7 +77,9 @@ export interface RendererCallbacks {
+@@ -71,7 +78,9 @@ export interface RendererCallbacks {
  }
  
  export interface RenderCapabilities {
@@ -6212,7 +6220,7 @@ index 3a297c5..349f935 100644
  }
  
  export interface RendererProps {
-@@ -79,6 +87,9 @@ export interface RendererProps {
+@@ -79,6 +88,9 @@ export interface RendererProps {
    style: MarkdownStyleInternal;
    styles: Styles;
    parentType?: NodeType;
