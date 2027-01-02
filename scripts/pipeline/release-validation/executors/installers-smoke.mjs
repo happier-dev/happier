@@ -6,6 +6,7 @@ import { delimiter, join, resolve, win32 as pathWin32 } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { resolveWindowsCommandOnPath } from '@happier-dev/cli-common/process';
+import { resolveCliInvokerNameForPublicRing } from '@happier-dev/release-runtime/releaseRings';
 
 import {
   resolvePublishedInstallerAsset,
@@ -23,14 +24,10 @@ function assertNativePlatform(platform) {
 
 /**
  * @param {'linux' | 'darwin' | 'win32'} platform
- * @param {string} installer
+ * @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel
  */
-function resolveCliSmokeBinaryName(platform, installer) {
-  const baseName = installer.includes('install-dev')
-    ? 'hdev'
-    : installer.includes('install-preview')
-      ? 'hprev'
-      : 'happier';
+function resolveCliSmokeBinaryName(platform, channel) {
+  const baseName = resolveCliInvokerNameForPublicRing(channel);
   return platform === 'win32' ? `${baseName}.exe` : baseName;
 }
 
@@ -42,7 +39,7 @@ export function resolveInstallersSmokePlan({ platform, source, releaseChannel })
     throw new Error('installers-smoke requires --source published-channel|published-tag|local-build');
   }
   const normalizedReleaseChannel = normalizePublicReleaseChannel(releaseChannel ?? '');
-  const localBuildChannel = source.kind === 'local-build'
+  const channel = source.kind === 'local-build'
     ? normalizedReleaseChannel
     : source.kind === 'published-channel'
       ? normalizePublicReleaseChannel(source.ref)
@@ -54,16 +51,16 @@ export function resolveInstallersSmokePlan({ platform, source, releaseChannel })
       ? resolvePublishedInstallerAsset({ platform, channel: source.ref })
       : source.kind === 'published-tag'
         ? resolvePublishedInstallerAssetForTag({ platform, tag: source.ref })
-        : source.kind === 'local-build' && localBuildChannel
-          ? { tag: null, installer: resolvePublishedInstallerAsset({ platform, channel: localBuildChannel }).installer }
+        : source.kind === 'local-build' && channel
+          ? { tag: null, installer: resolvePublishedInstallerAsset({ platform, channel: channel }).installer }
           : null;
-  if (!resolved) {
+  if (!resolved || !channel) {
     if (source.kind === 'local-build') {
       throw new Error('installers-smoke local-build requires --release-channel stable|preview|dev');
     }
     throw new Error('installers-smoke currently supports only published-channel, published-tag, or local-build sources');
   }
-  if (source.kind === 'local-build' && localBuildChannel !== 'publicdev') {
+  if (source.kind === 'local-build' && channel !== 'publicdev') {
     throw new Error('installers-smoke exact local candidate requires --release-channel dev');
   }
   const { tag, installer } = resolved;
@@ -71,13 +68,14 @@ export function resolveInstallersSmokePlan({ platform, source, releaseChannel })
     platform,
     tag,
     installer,
-    binaryName: resolveCliSmokeBinaryName(platform, installer),
-    releaseChannel: /** @type {'stable' | 'preview' | 'publicdev'} */ (localBuildChannel),
+    binaryName: resolveCliSmokeBinaryName(platform, channel),
+    releaseChannel: channel,
     ...(source.kind === 'local-build'
       ? { candidateManifestPath: source.ref }
       : {}),
     installerEnv: {
       HAPPIER_WITH_DAEMON: '0',
+      ...(tag?.startsWith('cli-v') ? { HAPPIER_INSTALL_VERSION: tag.slice('cli-v'.length) } : {}),
     },
   };
 }
@@ -240,7 +238,7 @@ export function resolveInstallersSmokeStepEnv({ baseEnv, platform, step }) {
  * @param {{
  *   candidateEnv: NodeJS.ProcessEnv;
  *   predecessorPlan: {
- *     releaseChannel: 'stable' | 'preview' | 'publicdev';
+ *     releaseChannel: import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId;
  *     installerEnv: NodeJS.ProcessEnv;
  *   };
  * }} params
@@ -405,15 +403,7 @@ export async function runInstallersSmokeValidation({
       token,
     });
     if (!tagExists) {
-      const skipped = {
-        ok: true,
-        skipped: true,
-        reason: `release tag not found: ${taggedPlan.tag}`,
-        tag: taggedPlan.tag,
-        installer: taggedPlan.installer,
-      };
-      console.log(JSON.stringify(skipped, null, 2));
-      return skipped;
+      throw new Error(`release tag not found: ${taggedPlan.tag}`);
     }
   }
 
@@ -452,6 +442,7 @@ export async function runInstallersSmokeValidation({
     HAPPIER_INSTALL_DIR: installDir,
     HAPPIER_BIN_DIR: requestedBinDir,
     HAPPIER_CHANNEL: plan.releaseChannel === 'publicdev' ? 'dev' : plan.releaseChannel,
+    HAPPIER_INSTALL_VERSION: '',
     ...plan.installerEnv,
   };
   if (localBuildAssets) {
@@ -677,12 +668,18 @@ export async function runInstallersSmokeValidation({
       }
       if (step === 'version') {
         console.log(`[installers-smoke] step start: ${step} (timeout=${stepTimeoutMs}ms)`);
-        execFileSync(binaryPath, ['--version'], {
+        const version = execFileSync(binaryPath, ['--version'], {
           cwd: repoRoot,
           env,
-          stdio: 'inherit',
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'inherit'],
           timeout: stepTimeoutMs,
-        });
+        }).trim();
+        console.log(version);
+        const expected = plan.installerEnv.HAPPIER_INSTALL_VERSION;
+        if (expected && version !== expected) {
+          throw new Error(`installers-smoke installed version mismatch: expected ${expected}, got ${version}`);
+        }
         console.log(`[installers-smoke] step done: ${step}`);
         continue;
       }

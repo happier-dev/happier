@@ -101,7 +101,8 @@ async function writeAlphaStatus(facts, sourceSha, env) {
   const status = projectReleaseStatus('standard', {
     RELEASE_RUN: env.GITHUB_RUN_ID, RELEASE_RUN_URL: `https://github.com/${repository}/actions/runs/${env.GITHUB_RUN_ID}`,
     RELEASE_RUN_NAME: 'NIGHTLY — Alpha Releases', RELEASE_CHANNEL: channel, SOURCE_SHA: sourceSha,
-    VERIFICATION_PROFILE: 'integrated', REQUEST_DOCKER: 'true', REQUEST_NPM: 'true',
+    VERIFICATION_PROFILE: 'integrated', INCLUDE_VALIDATION_SUITES: env.INCLUDE_VALIDATION_SUITES,
+    REQUEST_DOCKER: 'true', REQUEST_NPM: 'true',
     ...Object.fromEntries(products.map((product) => [`REQUEST_${outputKey(product).toUpperCase()}`, 'true'])),
     ...facts,
   });

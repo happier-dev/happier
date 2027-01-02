@@ -69,6 +69,7 @@ test('public release contract distinguishes automatic release profiles from deep
     'session-continuity',
     'cli-update',
     'docker-release-assets',
+    'installers-smoke',
   ]);
   assert.equal(stable?.checksProfile, 'full');
   assert.equal(deep?.normalRelease, false);

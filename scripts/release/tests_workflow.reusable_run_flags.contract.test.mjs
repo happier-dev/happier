@@ -230,6 +230,19 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
 
   for (const job of ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows']) {
     const env = parsed?.jobs?.[job]?.env ?? {};
+    for (const [inputs, github, source, ref] of [
+      [{}, { event_name: 'push', ref_name: 'main' }, 'published-channel', 'stable'],
+      [{}, { event_name: 'pull_request', base_ref: 'main' }, 'published-channel', 'stable'],
+      [{}, { event_name: 'pull_request', base_ref: 'dev' }, 'published-channel', 'preview'],
+      [{}, { event_name: 'schedule' }, 'published-channel', 'preview'],
+      [{ select_jobs_explicitly: true, installers_channel: 'dev', installers_source: 'published-channel' },
+        {}, 'published-channel', 'dev'],
+      [{ select_jobs_explicitly: true, installers_channel: 'alpha', installers_source: 'published-tag', installers_ref: 'cli-v0.3.0-alpha.41' },
+        {}, 'published-tag', 'cli-v0.3.0-alpha.41'],
+    ]) {
+      assert.equal(evaluate(env.INSTALLERS_SOURCE, inputs, {}, github), source, job);
+      assert.equal(evaluate(env.INSTALLERS_REF, inputs, {}, github), ref, job);
+    }
     for (const key of ['INSTALLERS_CHANNEL', 'INSTALLERS_SOURCE', 'INSTALLERS_REF', 'INSTALLERS_RELEASE_CHANNEL']) {
       assert.match(String(env[key] ?? ''), /inputs\.select_jobs_explicitly/u);
       assert.doesNotMatch(String(env[key] ?? ''), /github\.event_name == 'workflow_call'/u);

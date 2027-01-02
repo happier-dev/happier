@@ -25,9 +25,8 @@ test('tests workflow can smoke-test preview installers when requested', async ()
     'tests.yml should default installer smoke to preview outside the main production lane',
   );
   assert.match(raw, /installers_source:[\s\S]*?default:\s*published-channel/u);
-  assert.match(raw, /INSTALLERS_SOURCE:[^\n]*inputs\.installers_source[^\n]*'local-build'/u);
-  assert.match(raw, /INSTALLERS_REF:[^\n]*inputs\.installers_ref/u);
-  assert.match(raw, /INSTALLERS_REF:[^\n]*\|\| '\.'/u, 'tests.yml should use the repo local-build ref outside published installer lanes');
+  assert.match(raw, /INSTALLERS_SOURCE:[^\n]*inputs\.installers_source[^\n]*'published-channel'/u);
+  assert.match(raw, /INSTALLERS_REF:[^\n]*inputs\.installers_ref[^\n]*\|\| 'preview'/u, 'tests.yml should default to the published preview ref outside production');
   assert.doesNotMatch(raw, /cli-preview/, 'tests.yml should not own rolling release tag names directly');
   assert.doesNotMatch(raw, /install-preview\.(sh|ps1)/, 'tests.yml should not own installer filename selection directly');
 });

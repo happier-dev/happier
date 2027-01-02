@@ -3113,8 +3113,8 @@ jobs:
     timeout-minutes: 20
     env:
       INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel') || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable') || '.' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || 'published-channel' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
       INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
     steps:
       - name: Checkout
@@ -3135,6 +3135,7 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: none
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
@@ -3162,8 +3163,8 @@ jobs:
     timeout-minutes: 25
     env:
       INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel') || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable') || '.' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || 'published-channel' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
       INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
     steps:
       - name: Checkout
@@ -3184,6 +3185,7 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: none
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
@@ -3211,8 +3213,8 @@ jobs:
     timeout-minutes: 45
     env:
       INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel') || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable') || '.' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || 'published-channel' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
       INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
     steps:
       - name: Checkout
@@ -3240,6 +3242,7 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: none
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile

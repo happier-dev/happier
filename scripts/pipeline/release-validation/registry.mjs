@@ -116,6 +116,7 @@ const INTEGRATED_AUTOMATIC_RELEASE_VALIDATION_SUITE_IDS = Object.freeze([
 
 const STABLE_AUTOMATIC_RELEASE_VALIDATION_SUITE_IDS = Object.freeze([
   ...INTEGRATED_AUTOMATIC_RELEASE_VALIDATION_SUITE_IDS,
+  'installers-smoke',
 ]);
 
 /** @type {readonly ReleaseValidationProfileDefinition[]} */
@@ -208,14 +209,16 @@ export function resolveReleaseValidationSuiteTimeoutMinutes(suite) {
  *   hasPublishedRelayPredecessor: boolean;
  *   risks: { cliUpgrade: boolean; sessionContinuity: boolean; relayUpgrade: boolean };
  * }} context
+ * @param {readonly string[]} [includeSuiteIds]
  */
-export function resolveAutomaticReleaseValidationExecution(profileId, context) {
+export function resolveAutomaticReleaseValidationExecution(profileId, context, includeSuiteIds = []) {
   const profile = resolveReleaseValidationProfile(profileId);
   if (!profile?.normalRelease) {
     throw new Error(`Automatic execution requires a normal release profile: ${profileId}`);
   }
   const applicable = {
     'artifact-verify': context.hasCliCandidate,
+    'installers-smoke': context.hasCliCandidate,
     'binary-smoke': context.hasCliCandidate || context.hasServerCandidate,
     'session-continuity': context.hasServerCandidate && context.risks.sessionContinuity,
     'cli-update': context.hasCliCandidate && context.risks.cliUpgrade,
@@ -225,7 +228,13 @@ export function resolveAutomaticReleaseValidationExecution(profileId, context) {
   };
   const selectedSuiteIds = [];
   const skippedSuiteIds = [];
-  for (const suiteId of profile.automaticSuiteIds) {
+  const included = new Set(includeSuiteIds);
+  for (const suiteId of new Set([...profile.automaticSuiteIds, ...included])) {
+    // Explicit refinements can force other suites. Installer smoke needs an exact CLI candidate.
+    if (included.has(suiteId) && suiteId !== 'installers-smoke') {
+      selectedSuiteIds.push(suiteId);
+      continue;
+    }
     if (!Object.hasOwn(applicable, suiteId)) {
       throw new Error(`Automatic suite ${suiteId} has no applicability owner`);
     }

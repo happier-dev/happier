@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   resolveInstallersSmokeBinaryPath,
@@ -11,6 +14,7 @@ import {
   resolveInstallersSmokeStepEnv,
   resolveInstallersSmokeUpdateLifecycleSteps,
   resolveInstallersSmokeUpdatePlan,
+  runInstallersSmokeValidation,
 } from '../pipeline/release-validation/executors/installers-smoke.mjs';
 
 test('installers-smoke resolves published channel installer plans by platform', () => {
@@ -97,6 +101,7 @@ test('installers-smoke resolves published rolling and versioned tags to the matc
       releaseChannel: 'publicdev',
       installerEnv: {
         HAPPIER_WITH_DAEMON: '0',
+        HAPPIER_INSTALL_VERSION: '0.2.4-dev.47.1',
       },
     },
   );
@@ -502,3 +507,59 @@ test('installers-smoke fails clearly when no supported PowerShell host is availa
     /requires PowerShell.*pwsh.*powershell\.exe/i,
   );
 });
+
+function useOfficialGitHubRepo(t) {
+  const originalRepo = process.env.GITHUB_REPOSITORY;
+  process.env.GITHUB_REPOSITORY = 'happier-dev/happier';
+  t.after(() => {
+    if (originalRepo === undefined) delete process.env.GITHUB_REPOSITORY;
+    else process.env.GITHUB_REPOSITORY = originalRepo;
+  });
+}
+
+test('installers-smoke fails when GitHub has no published release for the tag', async (t) => {
+  useOfficialGitHubRepo(t);
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
+  await assert.rejects(runInstallersSmokeValidation({
+    repoRoot: process.cwd(), platform: process.platform,
+    source: { kind: 'published-tag', ref: 'cli-v0.0.0' },
+  }), /release tag not found: cli-v0.0.0/);
+});
+
+for (const [channel, tag, replacement, installerName, binaryName] of [
+  ['alpha', 'cli-v0.3.0-alpha.41', '0.3.0-alpha.410', 'install-alpha.sh', 'halpha'],
+  ['stable', 'cli-v0.2.30', '0.2.300', 'install.sh', 'happier'],
+]) {
+  test(`installers-smoke checks the installed version of the exact ${channel} tag`, { skip: process.platform === 'win32' }, async (t) => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'installer-smoke-contract-'));
+    t.after(() => rm(repoRoot, { recursive: true, force: true }));
+    useOfficialGitHubRepo(t);
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      assert.equal(new URL(url).pathname, `/repos/happier-dev/happier/releases/tags/${tag}`);
+      return Response.json({ draft: false });
+    });
+    const website = join(repoRoot, 'apps', 'website', 'public');
+    await mkdir(website, { recursive: true });
+    const writeInstaller = (version) => writeFile(join(website, installerName), [
+      'set -eu',
+      `test "$HAPPIER_CHANNEL" = ${channel}`,
+      `binary="$HAPPIER_BIN_DIR/${binaryName}"`,
+      'if [ "${1:-}" = --uninstall ]; then rm "$binary"; exit; fi',
+      'mkdir -p "$HAPPIER_BIN_DIR"',
+      `printf '#!/bin/sh\necho "%s"\n' "${version}" > "$binary"`,
+      'chmod +x "$binary"',
+      '',
+    ].join('\n'));
+    const input = {
+      repoRoot, platform: process.platform,
+      source: { kind: 'published-tag', ref: tag },
+    };
+    const exactVersion = tag.slice('cli-v'.length);
+    await writeInstaller(replacement);
+    await assert.rejects(runInstallersSmokeValidation(input), {
+      message: `installers-smoke installed version mismatch: expected ${exactVersion}, got ${replacement}`,
+    });
+    await writeInstaller('${HAPPIER_INSTALL_VERSION:-' + replacement + '}');
+    assert.equal((await runInstallersSmokeValidation(input)).ok, true);
+  });
+}

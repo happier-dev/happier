@@ -19,9 +19,9 @@ test('manual tests dispatch exposes all supported installer smoke channels', asy
   assert.match(raw, /-\s*dev/, 'tests-dispatch.yml should allow dev installer smoke');
 });
 
-test('manual installer diagnostics exercise the checked-out source instead of an older published installer', async () => {
+test('manual installer diagnostics select the requested published channel', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'tests-dispatch.yml'), 'utf8');
 
-  assert.match(raw, /installers_source:\s*local-build/, 'manual installer smoke should validate the checked-out installer source');
-  assert.match(raw, /installers_ref:\s*\./, 'manual installer smoke should validate the current checkout');
+  assert.match(raw, /installers_source:\s*published-channel/);
+  assert.match(raw, /installers_ref:\s*\$\{\{ inputs\.installers_channel \}\}/);
 });

@@ -193,6 +193,7 @@ test('release-validate resolves an installers-smoke published-tag dry-run reques
         releaseChannel: 'publicdev',
         installerEnv: {
           HAPPIER_WITH_DAEMON: '0',
+          HAPPIER_INSTALL_VERSION: '0.2.4-dev.47.1',
         },
       },
     },

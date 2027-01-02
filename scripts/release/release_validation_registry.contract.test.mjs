@@ -70,7 +70,7 @@ test('release-validation registry is the single owner of candidate-aware automat
     }),
     {
       selectedSuiteIds: ['binary-smoke', 'session-continuity', 'docker-release-assets'],
-      skippedSuiteIds: ['artifact-verify', 'cli-update'],
+      skippedSuiteIds: ['artifact-verify', 'cli-update', 'installers-smoke'],
     },
   );
 
@@ -138,6 +138,7 @@ test('release-validation registry owns the integrated, stable, hotfix, and deep 
   assert.equal(integrated?.checksProfile, 'fast');
   assert.deepEqual(stable?.automaticSuiteIds, [
     ...INTEGRATED_AUTOMATIC_RELEASE_VALIDATION_SUITES,
+    'installers-smoke',
   ]);
   assert.equal(stable?.checksProfile, 'full');
   assert.equal(hotfix?.normalRelease, true);

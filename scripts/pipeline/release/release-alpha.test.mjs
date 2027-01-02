@@ -341,6 +341,13 @@ test('the alpha workflow saves the starting record before any candidate can be p
   const source = await workflow('release-source-validation');
   const resolve = jobs.resolve_resume.steps.find(step => step.id === 'resolve');
   const resolveSource = source.jobs.source_plan.steps.find(step => step.id === 'source_resume');
+  const recordStart = jobs.resolve_resume.steps.find(step => step.run?.includes('release-alpha.mjs prepare'));
+  const finalize = jobs.finalize.steps.find(step => step.run?.includes('release-alpha.mjs finalize'));
+  const suites = jobs.verify_candidates.with.include_validation_suites;
+  assert.equal(suites, 'installers-smoke');
+  assert.equal(resolve.with.include_validation_suites, suites);
+  assert.equal(recordStart.env.INCLUDE_VALIDATION_SUITES, suites);
+  assert.equal(finalize.env.INCLUDE_VALIDATION_SUITES, suites);
   const start = jobs.resolve_resume.steps.at(-1);
   const end = jobs.finalize.steps.at(-1);
   assert.equal(start.with.name, end.with.name);

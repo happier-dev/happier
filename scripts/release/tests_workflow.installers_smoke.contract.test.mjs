@@ -20,6 +20,11 @@ test('tests workflow gates installer smoke on existing release tags (bootstrap-f
   });
 
   for (const block of installerJobs) {
+    assert.match(
+      block,
+      /- name: Install dependencies\n        env:\n(?: {10}[^\n]*\n)*? {10}HAPPIER_INSTALL_SCOPE: none\n/,
+      'installer smoke prepares the validator workspaces explicitly after installation',
+    );
     const workspaceBuildIndex = block.indexOf('node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs');
     const validationIndex = block.indexOf('node scripts/pipeline/run.mjs release-validate');
     assert.ok(workspaceBuildIndex >= 0, 'installer smoke jobs should prepare the shared workspace packages imported by validation');

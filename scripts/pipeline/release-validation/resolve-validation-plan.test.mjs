@@ -77,7 +77,9 @@ test('validation plan rejects unknown and intrinsically fast suite waivers', () 
     risks: { cliUpgrade: false, sessionContinuity: false, relayUpgrade: false },
   };
   assert.throws(() => resolveReleaseValidationPlan({ ...common, waiveSuiteIds: ['unknown'] }), /Unknown release validation suite/);
-  assert.throws(() => resolveReleaseValidationPlan({ ...common, waiveSuiteIds: ['artifact-verify'] }), /cannot be waived/);
+  for (const suiteId of ['artifact-verify', 'installers-smoke']) {
+    assert.throws(() => resolveReleaseValidationPlan({ ...common, waiveSuiteIds: [suiteId] }), /cannot be waived/);
+  }
 });
 
 test('matching admitted source Binary Smoke replaces only the general source-built suite', () => {
@@ -120,4 +122,22 @@ test('admitted immutable proof reuses only the exact product version and leaves 
     candidateResults: { cli: 'false', server: 'true' }, suiteResults: {}, reusedProducts: resolved,
   });
   assert.deepEqual(products, { cli: true, server: false });
+});
+
+test('stable and hotfix require installers for a CLI candidate while alpha can include the suite', () => {
+  for (const policy of [
+    { profileId: 'stable' },
+    { profileId: 'hotfix' },
+    { profileId: 'integrated', includeSuiteIds: ['installers-smoke'] },
+  ]) {
+    const plan = { ...policy, hasPublishedRelayPredecessor: false, sourceBinarySmokeValidated: true,
+      risks: { cliUpgrade: false, sessionContinuity: false, relayUpgrade: false } };
+    assert.equal(resolveReleaseValidationPlan({ ...plan, hasCliCandidate: true, hasServerCandidate: false }).run_installers_smoke, 'true');
+    assert.equal(resolveReleaseValidationPlan({ ...plan, hasCliCandidate: false, hasServerCandidate: true }).run_installers_smoke, 'false');
+    const candidateResults = { cli: 'true', server: 'true' };
+    for (const suiteResults of [{}, { run_installers_smoke: false }, { run_installers_smoke: true }]) {
+      assert.deepEqual(validation.resolveReleaseValidationProductResults({ plan, candidateResults, suiteResults }),
+        { cli: suiteResults.run_installers_smoke === true, server: true });
+    }
+  }
 });

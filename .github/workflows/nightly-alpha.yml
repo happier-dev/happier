@@ -132,6 +132,7 @@ jobs:
           expected_channel: alpha
           expected_rehearsal: ${{ inputs.rehearsal }}
           verification_profile: integrated
+          include_validation_suites: &alpha_validation_suites installers-smoke
       - name: Admit exact alpha source or report current rolling tags
         id: prepare
         env:
@@ -146,6 +147,7 @@ jobs:
           PUBLIC_SDK_RELEASE_APPROVAL: ${{ inputs.public_sdk_release_approval }}
           RESUME_VERSIONS: *alpha_resume_versions
           RESUME_COMPLETION: *alpha_resume_completion
+          INCLUDE_VALIDATION_SUITES: *alpha_validation_suites
         run: node scripts/pipeline/release/release-alpha.mjs prepare
       # A cancelled run never reaches its final status. This one lets it be resumed without publishing twice.
       - name: Save the starting release status
@@ -263,6 +265,7 @@ jobs:
     with:
       channel: alpha
       validation_profile: integrated
+      include_validation_suites: *alpha_validation_suites
       verify_channel_ref: false
       resume_verified_versions_json: ${{ needs.resolve_resume.outputs.verified_versions }}
       graph_verified_versions_json: ${{ needs.candidates.outputs.graph_verified_versions }}
@@ -319,6 +322,7 @@ jobs:
           ALPHA_RELEASE_EVIDENCE: *alpha_evidence
           ALPHA_RESUME_COMPLETION: ${{ needs.resolve_resume.outputs.resume_completion }}
           ALPHA_VERIFICATION_RISKS: ${{ needs.resolve_resume.outputs.verification_risks }}
+          INCLUDE_VALIDATION_SUITES: *alpha_validation_suites
           ALPHA_VERIFIED_PRODUCTS: >-
             {
               "cli": ${{ toJSON(needs.verify_candidates.outputs.cli_verified) }},

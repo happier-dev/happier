@@ -39,7 +39,7 @@ const SUITE_OUTPUT_KEYS = Object.freeze({
   'session-continuity': 'run_session_continuity',
   'docker-release-assets': 'run_release_assets_docker',
 });
-const NON_WAIVABLE_SUITES = new Set(['artifact-verify', 'binary-smoke']);
+const NON_WAIVABLE_SUITES = new Set(['artifact-verify', 'binary-smoke', 'installers-smoke']);
 
 function validateSuiteIds(values, label) {
   const ids = [...new Set(values ?? [])];
@@ -115,15 +115,14 @@ export function resolveReleaseValidationSuiteGate(input) {
  */
 export function resolveReleaseValidationPlan(input) {
   if (!input.profileId) throw new Error('A normal release validation profile is required');
+  const { includeSuiteIds, waiveSuiteIds: waived } = validateReleaseValidationRefinements(input);
   const execution = resolveAutomaticReleaseValidationExecution(input.profileId, {
     hasCliCandidate: input.hasCliCandidate,
     hasServerCandidate: input.hasServerCandidate,
     hasPublishedRelayPredecessor: input.hasPublishedRelayPredecessor,
     risks: input.risks,
-  });
+  }, includeSuiteIds);
   const automatic = new Set(execution.selectedSuiteIds);
-  const { includeSuiteIds: included, waiveSuiteIds: waived } = validateReleaseValidationRefinements(input);
-  for (const suiteId of included) automatic.add(suiteId);
   for (const suiteId of waived) automatic.delete(suiteId);
   // Only the canonical source admission supplies this result; artifact verification remains distinct.
   if (input.sourceBinarySmokeValidated === true) automatic.delete('binary-smoke');
