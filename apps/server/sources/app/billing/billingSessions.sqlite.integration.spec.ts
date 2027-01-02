@@ -557,12 +557,104 @@ describe("authenticated billing sessions", () => {
     });
 
     it.each([
+        { scenario: "Apple first", playFirst: false, secondTerm: "paid" },
+        { scenario: "Play first", playFirst: true, secondTerm: "paid" },
+        { scenario: "refunded Play term", playFirst: false, secondTerm: "refunded" },
+        { scenario: "expired Play term", playFirst: true, secondTerm: "expired" },
+    ] as const)("counts owned Store terms for a capped plan ($scenario)", async ({ playFirst, secondTerm }) => {
+        const appleProduct = "dev.happier.app.plus.monthly";
+        const playProduct = "happier_plus:monthly";
+        const baseline = readPlansConfig(env);
+        if (!baseline.ok || !baseline.config) throw new Error("Missing test plans configuration");
+        const [plus] = baseline.config.plans;
+        harness.resetEnv({
+            ...env, REVENUECAT_SECRET_KEY: "fixture", HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...baseline.config, supporter: null, plans: [{
+                ...plus, maxActiveSubscribers: 1,
+                prices: plus.prices.map(price => ({ ...price, storeProductIds: { appStore: appleProduct, playStore: playProduct } })),
+            }] }),
+        });
+        const member = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const buyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const memberHeaders = { "x-test-user-id": member.id };
+        const subject = { subjectKind: "account", subjectId: member.id };
+        const now = Date.now();
+        const dayMs = 86_400_000;
+        const appleEnd = new Date(now + dayMs);
+        const playEnd = new Date(now + 2 * dayMs);
+        const purchaseDate = new Date(now - 3 * dayMs).toISOString();
+        const apple = [appleProduct, {
+            purchase_date: purchaseDate, expires_date: appleEnd.toISOString(), unsubscribe_detected_at: purchaseDate,
+            store: "app_store", is_sandbox: false, ownership_type: "PURCHASED",
+        }] as const;
+        const play = [playProduct, {
+            purchase_date: purchaseDate, expires_date: secondTerm === "expired" ? new Date(now - dayMs).toISOString() : playEnd.toISOString(),
+            ...(secondTerm === "refunded" && { refunded_at: new Date(now - dayMs).toISOString() }),
+            store: "play_store", is_sandbox: false, ownership_type: "PURCHASED",
+        }] as const;
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.hostname === "api.revenuecat.com" && url.pathname.endsWith(`/${member.id}`)) {
+                return Response.json({ subscriber: {
+                    entitlements: { plus: { product_identifier: appleProduct } },
+                    subscriptions: Object.fromEntries(playFirst ? [play, apple] : [apple, play]),
+                    non_subscriptions: {},
+                } });
+            }
+            if (url.pathname === "/v1/subscriptions/" || url.pathname === "/v1/orders/") {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            if (url.pathname === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: checkoutUrl });
+            return new Response("{}", { status: 404 });
+        });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now);
+        try {
+            await withAuthenticatedTestApp(app => {
+                billingRoutes(app, { fetchImpl });
+                registerAccountPlanRoute(app);
+            }, async app => {
+                const restored = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: memberHeaders });
+                expect(restored.statusCode, restored.body).toBe(200);
+                const readMemberPlan = async () => {
+                    const response = await app.inject({ url: "/v1/account/plan", headers: memberHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().plan;
+                };
+                expect(await readMemberPlan()).toMatchObject({ id: "plus", source: "app_store", endsAt: appleEnd.getTime() });
+                expect.soft(await db.planSubscriberOccupancy.findMany({ where: subject, select: { planId: true, endsAt: true } }))
+                    .toEqual([{ planId: "plus", endsAt: secondTerm === "paid" ? playEnd : appleEnd }]);
+
+                const checkout = () => app.inject({
+                    method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": buyer.id },
+                    payload: { product: "plan:plus:month" },
+                });
+                vi.setSystemTime(new Date(appleEnd.getTime() + 60_000));
+                expect(await readMemberPlan()).toBeNull();
+                const between = await checkout();
+                expect.soft(between.statusCode, between.body).toBe(secondTerm === "paid" ? 409 : 200);
+                if (secondTerm === "paid") expect.soft(between.json()).toEqual({ error: "plan_capacity_reached" });
+
+                vi.setSystemTime(playEnd);
+                const ended = await checkout();
+                expect(ended.statusCode, ended.body).toBe(200);
+            });
+        } finally {
+            vi.useRealTimers();
+            await db.planSubscriberOccupancy.deleteMany({ where: subject });
+        }
+    });
+
+    it.each([
         { scenario: "Home Set plan now without a Store term", useHome: true, storeEndOrder: null, effectiveAt: "now" },
         { scenario: "Plans change at renewal", useHome: false, storeEndOrder: null, effectiveAt: "renewal" },
         { scenario: "Home Set plan now with a longer Store term", useHome: true, storeEndOrder: "later", effectiveAt: "now" },
         { scenario: "Home Set plan now with a shorter Store term", useHome: true, storeEndOrder: "earlier", effectiveAt: "now" },
+        { scenario: "Home Set plan now during Store grace", useHome: true, storeEndOrder: "during grace", effectiveAt: "now" },
+        { scenario: "Home Set plan now with family-shared Store access and successful readback", useHome: true, storeEndOrder: "family", effectiveAt: "now" },
+        { scenario: "Home Set plan now with sandbox Store access", useHome: true, storeEndOrder: "sandbox", effectiveAt: "now" },
         { scenario: "Home Set plan at renewal", useHome: true, storeEndOrder: null, effectiveAt: "renewal" },
-    ] as const)("reconciles subscriber rows when Polar orders are unavailable ($scenario)", async ({ useHome, storeEndOrder, effectiveAt }) => {
+    ] as const)("reconciles subscriber rows after a Polar plan change ($scenario)", async ({ useHome, storeEndOrder, effectiveAt }) => {
         const upperPlanId = "extended";
         const hasStoreTerm = storeEndOrder !== null;
         const entryProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
@@ -596,9 +688,15 @@ describe("authenticated billing sessions", () => {
         const now = Date.now();
         const periodStart = new Date(now - 3 * dayMs).toISOString();
         const periodEnd = new Date(now + dayMs);
-        const storeEnd = new Date(now + (storeEndOrder === "earlier" ? 0.5 : 2) * dayMs);
-        const storeGraceEnd = storeEndOrder === "earlier" ? new Date(now + 0.75 * dayMs) : null;
-        const storedStoreEnd = storeGraceEnd ?? storeEnd;
+        const inStoreGrace = storeEndOrder === "during grace";
+        const isFamilyShared = storeEndOrder === "family";
+        const isSandbox = storeEndOrder === "sandbox";
+        const nonpayingStoreTerm = isFamilyShared || isSandbox;
+        const countsStoreTerm = hasStoreTerm && !inStoreGrace && !nonpayingStoreTerm;
+        const shorterStoreTerm = storeEndOrder === "earlier" || inStoreGrace;
+        const storeEnd = new Date(now + (shorterStoreTerm ? 0.5 : 2) * dayMs);
+        const storeGraceEnd = inStoreGrace ? new Date(now + 0.75 * dayMs) : null;
+        const changeTime = inStoreGrace ? new Date(now + 0.625 * dayMs) : new Date(now);
         const subscriptionId = "sub-live-plus";
         let currentProductId = productId;
         let pendingProductId: string | null = null;
@@ -620,7 +718,8 @@ describe("authenticated billing sessions", () => {
                         purchase_date: new Date(now - 4 * dayMs).toISOString(),
                         expires_date: storeEnd.toISOString(), unsubscribe_detected_at: periodStart,
                         ...(storeGraceEnd && { grace_period_expires_date: storeGraceEnd.toISOString() }),
-                        store: "app_store", is_sandbox: false,
+                        store: "app_store", is_sandbox: isSandbox,
+                        ownership_type: isFamilyShared ? "FAMILY_SHARED" : "PURCHASED",
                     } },
                     non_subscriptions: {},
                 } });
@@ -646,6 +745,8 @@ describe("authenticated billing sessions", () => {
             return new Response("{}", { status: 404 });
         });
         vi.stubGlobal("fetch", fetchImpl);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(changeTime);
         try {
             await withAuthenticatedTestApp(app => {
                 billingRoutes(app, { fetchImpl });
@@ -657,12 +758,23 @@ describe("authenticated billing sessions", () => {
                     const result = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: memberHeaders });
                     expect(result.statusCode, result.body).toBe(200);
                 };
+                const readOffers = async (full: boolean) => {
+                    const publicOffers = await app.inject({ url: "/v1/plans?availability=true", headers: buyerHeaders });
+                    expect(publicOffers.statusCode, publicOffers.body).toBe(200);
+                    expect.soft(publicOffers.json().plans).toContainEqual(expect.objectContaining({ id: upperPlanId, full }));
+                    const accountOffers = await app.inject({ url: "/v1/account/plan", headers: buyerHeaders });
+                    expect(accountOffers.statusCode, accountOffers.body).toBe(200);
+                    expect.soft(accountOffers.json().offers.plans).toContainEqual(expect.objectContaining({ id: upperPlanId, full }));
+                };
                 await refresh();
+                if (nonpayingStoreTerm) await readOffers(true);
                 const before = await subscriberRows();
                 expect(before.occupancy).toEqual([{ planId: upperPlanId, endsAt: storeEndOrder === "later" ? storeEnd : periodEnd }]);
                 expect(before.periods).toMatchObject([{ planId: upperPlanId, endedMonth: null }]);
 
-                failOrderRead = true;
+                failOrderRead = !isFamilyShared;
+                const storeReads = () => fetchImpl.mock.calls.filter(([input]) => new URL(String(input)).hostname === "api.revenuecat.com").length;
+                expect(storeReads()).toBe(hasStoreTerm ? 1 : 0);
                 const reviewedSource = { subscriptionId, planId: upperPlanId, interval: "month", endsAt: periodEnd.getTime(), renews: true };
                 if (owner) {
                     const result = await app.inject({
@@ -672,7 +784,7 @@ describe("authenticated billing sessions", () => {
                     });
                     expect(result.statusCode, result.body).toBe(200);
                     expect(HomeBillingPlanSetResultV1Schema.parse(result.json())).toEqual({
-                        kind: "polar", subscriptionId, providerRecoveryNeeded: true,
+                        kind: "polar", subscriptionId, providerRecoveryNeeded: !isFamilyShared,
                     });
                 } else {
                     const result = await app.inject({
@@ -682,7 +794,12 @@ describe("authenticated billing sessions", () => {
                     expect(result.statusCode, result.body).toBe(200);
                     expect(BillingPlanChangeResultV1Schema.parse(result.json())).toEqual({ status: "changed" });
                 }
-                expect(orderReadFailed).toBe(true);
+                expect(orderReadFailed).toBe(!isFamilyShared);
+                expect(storeReads()).toBe(hasStoreTerm ? 2 : 0);
+                const expectedOccupancy = [
+                    { planId: "entry", endsAt: periodEnd },
+                    ...(countsStoreTerm ? [{ planId: upperPlanId, endsAt: storeEnd }] : []),
+                ];
                 const after = await subscriberRows();
                 if (effectiveAt === "renewal") {
                     expect(currentProductId).toBe(productId);
@@ -691,11 +808,9 @@ describe("authenticated billing sessions", () => {
                 } else {
                     expect(currentProductId).toBe(entryProductId);
                     expect(pendingProductId).toBeNull();
-                    expect.soft(after.occupancy).toEqual([
-                        { planId: "entry", endsAt: periodEnd }, ...(hasStoreTerm ? [{ planId: upperPlanId, endsAt: storedStoreEnd }] : []),
-                    ]);
+                    expect.soft(after.occupancy).toEqual(expectedOccupancy);
                     if (hasStoreTerm) {
-                        expect.soft(after.periods).toEqual(before.periods);
+                        if (!isFamilyShared) expect.soft(after.periods).toEqual(before.periods);
                     } else {
                         expect.soft(after.periods).toMatchObject([
                             { planId: "entry", startedByChange: true, endedMonth: null },
@@ -706,41 +821,43 @@ describe("authenticated billing sessions", () => {
                 expect(await db.account.findUniqueOrThrow({ where: { id: member.id } }))
                     .toMatchObject({ plan: hasStoreTerm || effectiveAt === "renewal" ? upperPlanId : "entry" });
 
+                const readStoreAccess = async () => {
+                    const response = await app.inject({ url: "/v1/account/plan", headers: memberHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json().plan).toMatchObject({
+                        id: upperPlanId, source: "app_store", endsAt: (storeGraceEnd ?? storeEnd).getTime(),
+                    });
+                    expect(await db.account.findUniqueOrThrow({ where: { id: member.id } }))
+                        .toMatchObject({ planSource: isSandbox ? "app_store_sandbox" : "app_store", planVoiceBillingBlocked: inStoreGrace });
+                };
+                if (inStoreGrace || nonpayingStoreTerm) await readStoreAccess();
+
                 if (hasStoreTerm) {
-                    const readOffers = async (full: boolean) => {
-                        const publicOffers = await app.inject({ url: "/v1/plans?availability=true" });
-                        expect(publicOffers.statusCode, publicOffers.body).toBe(200);
-                        expect.soft(publicOffers.json().plans).toContainEqual(expect.objectContaining({ id: upperPlanId, full }));
-                        const accountOffers = await app.inject({ url: "/v1/account/plan", headers: buyerHeaders });
-                        expect(accountOffers.statusCode, accountOffers.body).toBe(200);
-                        expect.soft(accountOffers.json().offers.plans).toContainEqual(expect.objectContaining({ id: upperPlanId, full }));
-                    };
                     const checkout = () => app.inject({
                         method: "POST", url: "/v1/billing/checkout", headers: buyerHeaders,
                         payload: { product: `plan:${upperPlanId}:month` },
                     });
-                    vi.useFakeTimers({ toFake: ["Date"] });
-                    try {
-                        vi.setSystemTime(new Date(storedStoreEnd.getTime() - 60_000));
+                    if (countsStoreTerm) {
+                        vi.setSystemTime(new Date(storeEnd.getTime() - 60_000));
                         await readOffers(true);
                         const full = await checkout();
                         expect.soft(full.statusCode, full.body).toBe(409);
                         expect.soft(full.json()).toEqual({ error: "plan_capacity_reached" });
-
-                        vi.setSystemTime(new Date(storedStoreEnd.getTime() + 60_000));
-                        await readOffers(false);
-                        const available = await checkout();
-                        expect.soft(available.statusCode, available.body).toBe(200);
-                    } finally {
-                        vi.useRealTimers();
+                        vi.setSystemTime(new Date(storeEnd.getTime() + 60_000));
                     }
+                    await readOffers(false);
+                    const available = await checkout();
+                    expect.soft(available.statusCode, available.body).toBe(200);
+                    vi.setSystemTime(changeTime);
                 }
                 failOrderRead = false;
-                await refresh();
+                if (!isFamilyShared) await refresh();
                 const recovered = await subscriberRows();
                 if (hasStoreTerm) {
-                    expect(recovered.occupancy).toEqual([{ planId: "entry", endsAt: periodEnd }, { planId: upperPlanId, endsAt: storeEnd }]);
-                    expect(recovered.periods).toEqual(before.periods);
+                    expect(recovered.occupancy).toEqual(expectedOccupancy);
+                    if (!nonpayingStoreTerm) expect(recovered.periods).toEqual(before.periods);
+                    if (inStoreGrace || nonpayingStoreTerm) await readStoreAccess();
+                    if (inStoreGrace || isSandbox) await readOffers(false);
                 } else {
                     expect.soft(recovered).toEqual(after);
                 }
@@ -753,6 +870,7 @@ describe("authenticated billing sessions", () => {
                 }
             });
         } finally {
+            vi.useRealTimers();
             vi.unstubAllGlobals();
             await db.planSubscriberOccupancy.deleteMany({ where: subject });
         }

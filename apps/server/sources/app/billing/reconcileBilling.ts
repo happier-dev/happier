@@ -38,7 +38,7 @@ import {
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
 import { isReversedPolarReferralOrder } from "./polarOrderCorrections";
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isProductionStorePlan, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import {
     isNewAccountSubscriberIntake, isOccupyingPolarSubscription, writeConfirmedAccountSubscriberPlanChangeInTx, type SubscriberTerm,
 } from "./subscriberIntake";
@@ -381,7 +381,9 @@ export async function writeConfirmedPolarAccountPlanChange(
             const extendsTerm = previousEnd !== null && endsAt > previousEnd;
             if (changesPlan || extendsTerm) {
                 const remainingEnds = changesPlan
-                    ? remaining.filter(candidate => candidate.planId === previousTerm.planId).map(candidate => candidate.endsAt)
+                    ? remaining.filter(candidate => candidate.planId === previousTerm.planId
+                        && (candidate.source === "polar" || (isProductionStorePlan(candidate) && !candidate.voiceBillingBlocked)))
+                        .map(candidate => candidate.endsAt)
                     : [];
                 const remainingEnd = latestDate(remainingEnds);
                 const formerOffer = !changesPlan ? undefined

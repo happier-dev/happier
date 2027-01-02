@@ -204,10 +204,12 @@ export function deriveRevenueCatFacts(
     const liveOwnedStores = new Set<string>();
     for (const [productId, subscription] of Object.entries(subscriber?.subscriptions ?? {})) {
         const { store } = subscription;
-        if (!isOwnedProductionStoreSubscription(subscription)
-            || !plans.some(plan => isMonthlyRevenueCatPlanProduct(plan, store, productId))
-            || !isLiveStoreSubscription(subscription, readStoreCoverageEnd(subscription), now)) continue;
+        if (!isOwnedProductionStoreSubscription(subscription)) continue;
+        const plan = plans.find(plan => isMonthlyRevenueCatPlanProduct(plan, store, productId));
+        if (!plan || !isLiveStoreSubscription(subscription, readStoreCoverageEnd(subscription), now)) continue;
         liveOwnedStores.add(store);
+        const paidEnd = subscription.expires_date ? new Date(subscription.expires_date) : null;
+        if (paidEnd === null || paidEnd > now) subscriberTerms.push({ planId: plan.id, endsAt: paidEnd });
     }
     let cancelling = false;
     let cancelAt: Date | null = null;
@@ -293,7 +295,6 @@ export function deriveRevenueCatFacts(
             cancelling = true;
             if (endsAt && (!cancelAt || endsAt < cancelAt)) cancelAt = endsAt;
         }
-        if (ownPurchase && live && (expiry === null || expiry > now)) subscriberTerms.push({ planId: kind, endsAt: expiry });
         const receiptIdentity = {
             store: subscription?.store === "play_store" ? "PLAY_STORE" : "APP_STORE",
             productId: entitlement.product_identifier,
