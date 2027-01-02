@@ -150,7 +150,6 @@ export function DesignSystemComments(props: Props) {
   const mutateReaction = props.presentation.expressionHost.mutateDiscussionReaction;
   const changeReaction = accountId && opened?.source.resolved === false && mutateReaction
     ? async (discussionId: string, messageId: string, change: DesignReactionChange) => {
-        setError(undefined);
         try {
           const result = await mutateReaction({ discussionId, messageId, change }, { signal });
           if (signal.aborted) return;
@@ -161,7 +160,9 @@ export function DesignSystemComments(props: Props) {
           } : current);
         } catch (error) {
           const text = await failureText(error, say('plugins.design.ui.theReactionCouldNotBe', 'The reaction could not be changed.'), presentFailure, signal);
-          if (!signal.aborted) setError(text);
+          if (!signal.aborted) {
+            await props.presentation.hostApi.notify(text, { severity: 'error', signal }).catch(() => undefined);
+          }
         }
       }
     : undefined;

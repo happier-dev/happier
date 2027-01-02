@@ -582,10 +582,11 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
         tokenModes: [], provenance: [], assets: [], specimens: [],
     };
     const facts = new Set<string>();
+    const notify = vi.fn<PluginUiHostApi['notify']>(async () => {});
     const emoji = { kind: 'unicode', emoji: '👍' } as const;
     const reactions = () => [...facts].map(actorId => ({ actorId, equalityToken: 'A'.repeat(43), reaction: emoji }));
     async function mount(person: ReturnType<typeof studioFixture>, accountId: string) {
-        const mutateDiscussionReaction: NonNullable<PluginUiHostApi['mutateDiscussionReaction']> = async request => {
+        const mutateDiscussionReaction = vi.fn<NonNullable<PluginUiHostApi['mutateDiscussionReaction']>>(async request => {
             expect(request).toMatchObject({ discussionId: thread.discussion.id, messageId: thread.firstMessage.id });
             if (request.change.operation === 'add') {
                 expect(request.change.reaction).toEqual(emoji);
@@ -594,13 +595,13 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
                 facts.delete(accountId);
             }
             return { ok: true, reactions: reactions() };
-        };
+        });
         await act(() => mountDesignPageFixture({
             ...person.context, subPath: 'system/system',
             surface: { ...person.context.surface, accountScope: { serverId: 'home', accountId } },
             hostApi: {
-                version: () => ({ methods: ['mutateDiscussionReaction'] }),
-                mutateDiscussionReaction,
+                version: () => ({ methods: ['mutateDiscussionReaction', 'notify'] }),
+                mutateDiscussionReaction, notify,
                 async executeAction(id: string, input: Parameters<typeof home.executeNative>[1]) {
                     if (id === 'artifact.get') return { artifact: { ...person.artifact, artifactId: 'system', storageMode: 'plain',
                         header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
@@ -612,6 +613,7 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
             },
         }));
         await act(async () => person.root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]')!.click());
+        return mutateDiscussionReaction;
     }
     const openThread = async ({ root }: typeof owner) => {
         const row = [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Can we soften the accent?'));
@@ -636,11 +638,24 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
     await act(async () => owner.lifetime.abort());
     owner.root.remove();
     const reader = studioFixture(1440);
-    await mount(reader, 'reader');
+    const mutateReaderReaction = await mount(reader, 'reader');
     const readerSheet = await openThread(reader);
     await press(readerSheet, 'Add reaction 👍, 1');
     expect(readerSheet.querySelector('button[aria-label="Remove reaction 👍, 2"]')).not.toBeNull();
+
+    mutateReaderReaction.mockResolvedValueOnce({ ok: false, errorCode: 'reaction_content_mode_mismatch' });
+    await press(readerSheet, 'Remove reaction 👍, 2');
+
+    const refusal = 'The reaction could not be changed.';
+    expect(notify.mock.calls.map(([message]) => message)).toEqual([refusal]);
+    expect(readerSheet.querySelector('button[aria-label="Remove reaction 👍, 2"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(readerSheet.textContent).not.toContain(refusal);
+    expect(readerSheet.querySelector('[role="alert"]')).toBeNull();
+
     await press(readerSheet, 'Back');
+    expect(readerSheet.textContent).toContain('Can we soften the accent?');
+    expect(readerSheet.textContent).not.toContain(refusal);
+    expect(readerSheet.querySelector('[role="alert"]')).toBeNull();
     await openThread(reader);
     await press(readerSheet, 'Remove reaction 👍, 2');
     expect(readerSheet.querySelector('button[aria-label="Add reaction 👍, 1"]')).not.toBeNull();
