@@ -66,7 +66,8 @@ export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): 
 
 /** Holds transient marks on the actual presented picture. Coordinates come from the viewer and provider codec. */
 export function createVoicePictureMarks<Picture extends HeldPicture = HeldPicture>(selectionSignal: AbortSignal) {
-    type Current = PictureMarks & { picture: Picture; drawing: { person: ImageMarksDocumentV1 } };
+    type Current = PictureMarks & { picture: Picture; drawing: { person: ImageMarksDocumentV1; lastCover?: symbol } };
+    let shareCover = Symbol();
     let current: Current | null = null;
     /** What the person asked for or drew on, after a live picture took its place. */
     let earlierChosen: Current | null = null;
@@ -104,8 +105,14 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
         readChosen,
         reviewChosen() {
             const held = readChosen();
-            // The review follows the drawing even if the viewer returns to the live page.
-            return held && { held, isCurrent: () => sameConcealment(held.person, held.drawing.person) };
+            if (!held) return null;
+            const coverAtReview = shareCover;
+            return {
+                held,
+                // Undo can restore this drawing. A cover on a different picture withdraws its review.
+                isCurrent: () => (coverAtReview === shareCover || held.drawing.lastCover === shareCover)
+                    && sameConcealment(held.person, held.drawing.person),
+            };
         },
         readEarlierAnnotation(captureRef: string) {
             const held = earlierChosen;
@@ -140,8 +147,10 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
                 const document = { ...current[author], marks };
                 if (author === 'person') {
                     current.drawing.person = document;
-                    // The person covers the same share, so an earlier picture of it no longer shows what they agreed to.
-                    if (earlierChosen && hasBlur(document)) earlierChosen.drawing.person = document;
+                    if (hasBlur(document) && !sameConcealment(current.person, document)) {
+                        shareCover = Symbol();
+                        current.drawing.lastCover = shareCover;
+                    }
                 }
                 publish({ ...current, [author]: document });
             }

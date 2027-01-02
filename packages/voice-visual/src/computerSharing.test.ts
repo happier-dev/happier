@@ -107,3 +107,16 @@ it('keeps both authors on one picture and retires late edits even when the next 
     expect(marks.read()).toBeNull();
     expect(marks.update(next, 'person', [makeMark('late-stroke')])).toBe(false);
 });
+
+it('keeps picture reviews independent across shares', () => {
+    const first = createVoicePictureMarks(new AbortController().signal);
+    const second = createVoicePictureMarks(new AbortController().signal);
+    const picture = { id: 'held', image: { width: 40, height: 30, scale: 1 }, chosen: true } as const;
+    first.present(picture);
+    second.present(picture);
+    const review = first.reviewChosen()!;
+    expect(second.update(picture, 'person', [
+        { id: 'cover', kind: 'blur', rect: { x: 1, y: 1, width: 8, height: 8 }, size: 's' },
+    ])).toBe(true);
+    expect(review.isCurrent()).toBe(true);
+});
