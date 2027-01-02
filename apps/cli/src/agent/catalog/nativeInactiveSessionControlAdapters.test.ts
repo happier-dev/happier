@@ -1,8 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { answerLatestTurnInputsRead } from '@/testkit/backends/latestTurnInputs';
 import axios from 'axios';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { applySessionWorkStateSourcePublication } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkStateMerge';
 import { activateInactiveUsageLimitResume } from '@/daemon/sessions/activateInactiveUsageLimitResume';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
@@ -218,8 +222,10 @@ function claudeResumeGoalHarness() {
   const stageWorkStateMutation = vi.fn<NonNullable<Parameters<typeof routeSessionGoalControl>[0]['stageWorkStateMutation']>>(
     async mutation => { stored = writeSessionWorkStateV1ToMetadata(stored,
       mutation.op.kind === 'set' ? SessionWorkStateV1Schema.parse(mutation.op.value) : null); });
-  const route = (operation: 'get' | 'set' | 'clear', wake = false) => routeSessionGoalControl({
-    ...commonRouteParams(sessionId), metadata: stored, operation, credentials: { token: 'token', encryption: null },
+  const credentials = ({ token: 'token', encryption: null }) satisfies NonNullable<Parameters<typeof routeSessionGoalControl>[0]['credentials']>;
+  const route = (operation: 'get' | 'set' | 'clear', wake = false, session?: RawSessionRecord) => routeSessionGoalControl({
+    ...commonRouteParams(sessionId), metadata: stored, operation, credentials,
+    ...(session ? { rawSession: session } : {}),
     ...(operation === 'set' ? { request: { objective: 'Native B' } } : {}),
     signal: controller.signal, resumeInactiveWithInitialGoal: wake, executionAuthority: 'account_automation',
     resolveAdapter: async () => adapter, machineResumeTransport: resume, stageWorkStateMutation,
@@ -231,6 +237,7 @@ function claudeResumeGoalHarness() {
     },
   });
   return { route, resume, controller, stageWorkStateMutation, live,
+    sessionId, credentials, metadata: () => stored,
     objective: () => nativeObjective,
     refuseNative: () => { rejectNative = true; },
     holdNative: (hold: () => Promise<void>) => { beforeNativeEntry = hold; } };
@@ -342,9 +349,63 @@ describe('native inactive Agent session controls', () => {
     expect(SessionWorkStateGetResponseV1Schema.parse(await harness.route('get')).workState?.items[0]?.title).toBe('Native B');
   });
 
-  it.each(['set', 'clear'] as const)('truthfully refuses real inactive Claude %s without Resume or display publication', async operation => {
+  it('saves an inactive Claude objective for its next start without resuming or applying it natively', async () => {
     const harness = claudeResumeGoalHarness();
-    await expect(harness.route(operation)).resolves.toMatchObject({ ok: false, status: 'unsupported' });
+    const { sessionWorkStateV1: providerSnapshot, ...metadata } = harness.metadata();
+    const snapshot = SessionWorkStateV1Schema.parse(providerSnapshot);
+    const retained = applySessionWorkStateSourcePublication(metadata, {
+      sourceKey: 'claude.goal', sourceFamily: 'claude.goal', itemKinds: ['goal'],
+      agentId: 'claude', observedAtMs: snapshot.updatedAt,
+      items: snapshot.items, primaryItemId: snapshot.primaryItemId ?? null,
+    });
+    const initial = buildSessionMetadataEnvelopeFields({
+      credentials: harness.credentials,
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      metadata: retained, agentState: null,
+    });
+    const session = createSessionRecordFixture({ id: harness.sessionId,
+      encryptionMode: 'plain', metadataLayoutVersion: 1,
+      metadata: initial.sharedMetadata.ciphertext, ownerMetadata: initial.ownerMetadata,
+    });
+    const sessionPath = `/v2/sessions/${session.id}`;
+    const pending = expect.objectContaining({ title: 'Native B', status: 'pending', goalApplication: { status: 'pending' } });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      }
+      if (path === sessionPath) return { status: 200, data: { session } };
+      throw new Error(`Unexpected Session GET: ${path}`);
+    });
+    onTestFinished(() => { get.mockRestore(); });
+    const patch = vi.spyOn(axios, 'patch').mockImplementation(async (input, body) => {
+      expect(new URL(String(input)).pathname).toBe(sessionPath);
+      const submitted = SessionMetadataTuplePatchV1Schema.parse(body);
+      if (submitted.mode !== 'owner' || submitted.ownerMetadata.t !== 'plain') {
+        throw new Error('Expected the plain owner metadata tuple');
+      }
+      expect(submitted.ownerMetadata.v.work?.sessionWorkStateV1?.items).toEqual(expect.arrayContaining([pending]));
+      return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: submitted.sharedMetadata.expectedVersion + 1 },
+        agentState: { version: submitted.agentState.expectedVersion + 1 },
+      } };
+    });
+    onTestFinished(() => { patch.mockRestore(); });
+    const receipt = await harness.route('set', false, session);
+    expect(receipt).toMatchObject({ ok: true, status: 'pending', nativeGoalOwner: true });
+    expect(SessionWorkStateGetResponseV1Schema.parse(receipt).workState?.items).toEqual(expect.arrayContaining([pending]));
+    expect(patch).toHaveBeenCalledOnce();
+    expect(harness.objective()).toBe('Native A');
+    expect(harness.stageWorkStateMutation).not.toHaveBeenCalled();
+    expect(harness.resume).not.toHaveBeenCalled();
+  });
+
+  it('truthfully refuses real inactive Claude clear without Resume or display publication', async () => {
+    const harness = claudeResumeGoalHarness();
+    await expect(harness.route('clear')).resolves.toMatchObject({
+      ok: false, status: 'unsupported', errorCode: 'inactive_agent_control_unsupported',
+    });
     expect(harness.objective()).toBe('Native A');
     expect(harness.stageWorkStateMutation).not.toHaveBeenCalled();
     expect(harness.resume).not.toHaveBeenCalled();
