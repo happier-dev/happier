@@ -1600,12 +1600,13 @@ describe('VoiceProviderSection', () => {
             await Promise.resolve();
         });
 
-        expect(screen.getTextContent()).toContain(tLoose('voice.readiness.runtime_missing'));
+        expect(screen.getTextContent()).toContain(t('common.disabled'));
+        expect(screen.getTextContent()).not.toContain(tLoose('voice.readiness.runtime_missing'));
         const announcers = tree.root.findAllByProps({
             statusTestID: 'settings.voice.provider.readiness-status',
         });
         expect(announcers).toHaveLength(1);
-        expect(announcers[0]?.props.announcement).toContain(tLoose('voice.readiness.runtime_missing'));
+        expect(announcers[0]?.props.announcement).toContain(t('common.disabled'));
 
         // A settled check is not repeated while the setup it checked is unchanged.
         await act(async () => {

@@ -1,4 +1,5 @@
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { ComputerRecordingSessionV1Schema } from '@happier-dev/protocol/computer/recording';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceHeldItemV1 } from '@happier-dev/protocol/actions/specs/session/messages';
@@ -11,7 +12,7 @@ import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry'
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
 import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import { randomUUID } from '@/platform/randomUUID';
-import { isFinishedComputerCapture, openComputerRecording, readComputerRecordings } from '@/sync/domains/computer/computerRecording';
+import { isFinishedComputerCapture, openComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
@@ -71,14 +72,13 @@ async function readHeldRecording(share: VoiceVisualComputerBinding, recordingId:
     const execute = createFrontDoorActionExecute();
     // Its Machine keeps the clips of this share. The review stays with the recording it opened.
     const readReviewedRecording = async () => {
-        const listed = await execute(recordingIds.list, { machineId, sourceId: share.sourceId }, {
+        const status = await execute(recordingIds.status, { machineId, sourceId: share.sourceId, recordingId }, {
             surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
             externalActionTarget: { kind: 'machine', machineId }, signal,
         });
-        if (!listed.ok) return listed;
-        const recording = readComputerRecordings(listed.result).find(candidate =>
-            candidate.recordingId === recordingId && isFinishedComputerCapture(candidate));
-        return recording ? { ok: true as const, recording } : unavailable;
+        if (!status.ok) return status;
+        const { data: recording } = ComputerRecordingSessionV1Schema.safeParse(status.result);
+        return recording && isFinishedComputerCapture(recording) ? { ok: true as const, recording } : unavailable;
     };
     const reviewed = await readReviewedRecording();
     if (!reviewed.ok) return reviewed;

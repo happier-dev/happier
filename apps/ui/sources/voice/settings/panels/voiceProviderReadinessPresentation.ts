@@ -102,6 +102,7 @@ export function resolveVoiceProviderReadinessPresentation(
     // Device speech still being asked about has not been checked yet; any other unknown is a check that could not complete.
     short: isVoiceReadinessCouldNotCheck(readiness) ? translate('voice.readiness.short.cantCheck')
       : readiness.code === 'device_stt_availability_unknown' ? translate('settingsVoice.pages.pipeline.notChecked')
+      : readiness.code === 'runtime_feature_disabled' ? summary
       : translate(`voice.readiness.short.${readiness.selectedAgent?.needsSignIn ? 'needsSetup' : resolveVoiceReadinessShort(readiness.code)}`),
   };
 }

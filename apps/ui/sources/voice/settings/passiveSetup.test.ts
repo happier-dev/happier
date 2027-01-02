@@ -197,7 +197,7 @@ describe('projectVoiceProviderPassiveSetupFacts', () => {
       passiveRealtimeSetupResult: { v: 1, status: 'feature_disabled' },
     })).toEqual({
       executionMachine: 'ready',
-      runtime: 'missing',
+      runtime: 'feature_disabled',
       credential: 'ready',
     });
 

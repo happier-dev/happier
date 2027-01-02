@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { CODEX_REALTIME_RETRY_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import { hasTranslation, tLoose } from '@/text/i18n';
 import { createSessionInputFailureError, getSessionInputFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
@@ -94,6 +95,18 @@ describe('voiceMachineErrorCopy', () => {
             .toBe('settingsVoice.local.machineErrors.voice_in_use');
         expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'voice_agent_realtime_busy'))
             .toBe('settingsVoice.local.machineErrors.voice_in_use');
+    });
+
+    it('gives a retry blocked by the previous Codex call its own reason', () => {
+        const failure = classifyVoiceMachineError(Object.assign(
+            new Error(CODEX_REALTIME_RETRY_UNAVAILABLE), { code: CODEX_REALTIME_RETRY_UNAVAILABLE },
+        ));
+        expect(failure).toMatchObject({
+            kind: 'service_temporarily_unavailable',
+            reason: CODEX_REALTIME_RETRY_UNAVAILABLE,
+        });
+        expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason))
+            .toBe('settingsVoice.local.machineErrors.previous_session_stop_failed');
     });
 
     it('gives the previous-session Stop failure its own sentence and keeps other reasons on the kind copy', () => {

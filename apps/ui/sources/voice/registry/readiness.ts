@@ -18,6 +18,7 @@ import {
 } from './providerRegistry';
 
 export type VoiceReadinessFact = 'ready' | 'missing' | 'installing' | 'incompatible' | 'unknown';
+export type VoiceRuntimeReadinessFact = VoiceSelectedAgentRuntimeReadiness | 'feature_disabled';
 export type VoiceModelReadinessFact = VoiceReadinessFact | 'language_unavailable';
 export type VoiceServerFeatureReadinessFact = VoiceReadinessFact | 'policy_disabled';
 /** `machine_required`: only a Machine can use this key, and none is reachable. */
@@ -38,7 +39,7 @@ export type VoiceRoleReadinessFacts = Readonly<{
   credential?: VoiceCredentialReadinessFact;
   /** Canonical endpoint-policy fact, including exact-origin + selected-machine-bound consent. */
   endpoint?: VoiceReadinessFact;
-  runtime?: VoiceSelectedAgentRuntimeReadiness;
+  runtime?: VoiceRuntimeReadinessFact;
   model?: VoiceModelReadinessFact;
 }>;
 
@@ -105,13 +106,14 @@ function result(
   status: VoiceRoleReadiness['status'],
   code: string,
   recoveryAction: VoiceRoleReadiness['recoveryAction'],
+  reasonKey = `voice.readiness.${code}`,
 ): VoiceRoleReadiness {
   return Object.freeze({
     role,
     providerId,
     status,
     code,
-    reasonKey: `voice.readiness.${code}`,
+    reasonKey,
     recoveryAction,
   });
 }
@@ -138,11 +140,14 @@ export function projectVoiceReadinessRequirement(
   role: VoiceReadinessRole,
   providerId: string,
   requirement: VoiceReadinessRequirement,
-  fact: VoiceModelReadinessFact | VoiceCredentialReadinessFact | VoiceServerFeatureReadinessFact | VoiceSelectedAgentRuntimeReadiness | undefined,
+  fact: VoiceModelReadinessFact | VoiceCredentialReadinessFact | VoiceServerFeatureReadinessFact | VoiceRuntimeReadinessFact | undefined,
 ): VoiceRoleReadiness | null {
   if (fact === 'ready') return null;
   if (requirement === 'server_feature' && fact === 'policy_disabled') {
     return result(role, providerId, 'needs_setup', 'feature_policy_disabled', 'open_features');
+  }
+  if (requirement === 'runtime' && fact === 'feature_disabled') {
+    return result(role, providerId, 'unavailable', 'runtime_feature_disabled', 'none', 'common.disabled');
   }
   if (requirement === 'credential' && fact === 'approval_required') {
     return result(role, providerId, 'needs_setup', 'credential_approval_required', 'review_credential_access');

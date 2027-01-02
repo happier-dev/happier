@@ -236,6 +236,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     } });
     const recorder = makeRecorder(SOURCE_MACHINE);
     const machineStops: string[] = [];
+    const recordingReads: { actionId: string; input: unknown }[] = [];
     let stopFailure: 'request' | 'reply' | 'forbidden' | undefined;
     let transferId = '';
     const homeId = resolvePortableServerIdentityForRoutingId(serverId)!;
@@ -259,6 +260,9 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return { protocolVersion: 1, result };
         }
         const recordingAction = actionId as ComputerRecordingActionIdV1;
+        if (recordingAction === recordingIds.list || recordingAction === recordingIds.status) {
+            recordingReads.push({ actionId, input });
+        }
         if (recordingAction === recordingIds.stop) {
             if (stopFailure === 'forbidden') {
                 stopFailure = undefined;
@@ -501,7 +505,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const personSpeaks = async () => { turn = ledger.beginPersonTurn(); await admitVoiceVisualTurn(ledger, turn, scope); };
     await personSpeaks();
     const startsRecording = (input: Record<string, unknown> = {}) => call('action_execute', { actionId: recordingIds.start, input });
-    const presses = (actionId: typeof recordingIds.stop | typeof recordingIds.list, recordingId?: string) => recorder.dispatch(actionId,
+    const presses = (actionId: typeof recordingIds.stop | typeof recordingIds.discard | typeof recordingIds.list, recordingId?: string) => recorder.dispatch(actionId,
         { machineId: SOURCE_MACHINE, sourceId: source.sourceId, ...(recordingId ? { recordingId } : {}) } as Parameters<typeof recorder.dispatch>[1],
         source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user', signal: undefined, actionRequestId: undefined }, accountId);
     /** Voice works with this Session from now on, as its own "use this Session" leaves the call. */
@@ -511,7 +515,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
         inReply, worksWith, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
-        machineStops,
+        machineStops, recordingReads,
         failNextStop(failure: 'request' | 'reply' | 'forbidden') { stopFailure = failure; },
         async openOtherMachineViewer() {
             const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
@@ -630,6 +634,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return stopped.promise.finally(unsubscribe);
         },
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
+        discard: (recordingId: string) => presses(recordingIds.discard, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
         scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, announced, waiting,
@@ -1522,6 +1527,20 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(held.told[1]?.text).toContain('A different turn is finished.');
     });
 
+    it('refuses to send a recording discarded after the approval card opens', async () => {
+        const recordingId = await held.record();
+        const card = await asks({ kind: 'recording', recordingId });
+        await held.discard(recordingId);
+        await card.approve();
+        await held.ending();
+        expect(upload).not.toHaveBeenCalled();
+        expect(held.received).toEqual([]);
+        expect(held.recordingReads).toEqual(Array.from({ length: 2 }, () => ({
+            actionId: recordingIds.status,
+            input: { machineId: SOURCE_MACHINE, sourceId: held.share.sourceId, recordingId },
+        })));
+    });
+
     it('names the recording and destination in the approval even when ordinary Voice sends are allowed', async () => {
         // Messages by voice are allowed here. A misheard name must still not carry the screen to someone else's Session.
         await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
@@ -1535,6 +1554,10 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(held.spoken).toEqual([]);
         await approve();
         const { text } = await held.ending();
+        expect(held.recordingReads).toEqual(Array.from({ length: 2 }, () => ({
+            actionId: recordingIds.status,
+            input: { machineId: SOURCE_MACHINE, sourceId: held.share.sourceId, recordingId },
+        })));
         expect(text).toContain('It is the Save button.');
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });

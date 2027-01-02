@@ -20,7 +20,7 @@ import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/acti
 import { createComputerControlClient, getComputerSessionProjection, publishComputerStreamInputFailure } from '@/sync/domains/computer/computerControlClient';
 import { projectComputerCopresence } from '@/sync/domains/computer/presence';
 import type { MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import type { ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
+import { createComputerWatchStream, type ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 import {
   ComputerScreenViewer,
@@ -287,6 +287,39 @@ function pictureStage(screen: Awaited<ReturnType<typeof renderScreen>>) {
 }
 
 describe('ComputerScreenViewer', () => {
+  it.each([2, 20])('updates %i watch pictures without redrawing the controls', async frameCount => {
+    const watchStream = createComputerWatchStream({
+      scope: { serverId: 'home', machineId: 'machine', source: { kind: 'machine-person', personId: 'requester' } },
+      machineId: 'machine', serverId: 'home', sourceId: 'source', machineName: 'Machine',
+    });
+    const readAgentName = vi.fn(() => 'Agent');
+    const agent = { agentId: null, get name() { return readAgentName(); } };
+    const publishFrame = async (decodedFrames: number) => {
+      const uri = `data:image/jpeg;base64,${Buffer.from([decodedFrames, 2, 3]).toString('base64')}`;
+      await act(async () => watchStream.publish({
+        machineName: 'Machine', input: null,
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: uri, decodedFrames, droppedFrames: 0, bufferedBytes: 0 },
+      }));
+      return uri;
+    };
+    await publishFrame(0);
+    const screen = await renderScreen(<ComputerScreenViewer {...props({ watchStream, agent })} />);
+    try {
+      expect(readAgentName).toHaveBeenCalled();
+      readAgentName.mockClear();
+      for (let frame = 1; frame <= frameCount; frame += 1) {
+        const uri = await publishFrame(frame);
+        expect(screen.findHostByTestId('v-player-frame')?.props.source).toEqual({ uri });
+      }
+      expect(readAgentName).toHaveBeenCalledTimes(0);
+      await act(async () => watchStream.publish(null));
+      expect(readAgentName).toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('uses the pixels at the displayed arrow, including the arrowhead, to retire guidance', async () => {
     const { createVoicePictureMarks } = await import('../../../../../packages/voice-visual/src/computerSharing');
     const { createComputerDesktopGuidanceSource } = await import('../../../../../packages/voice-visual/src/desktopGuidancePresentation');

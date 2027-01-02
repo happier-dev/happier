@@ -1,4 +1,4 @@
-import { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
+import { CODEX_REALTIME_RETRY_UNAVAILABLE, CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -100,6 +100,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     daemon_streaming_stt_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
     daemon_voice_inference_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
     voice_previous_session_stop_failed: 'settingsVoice.local.machineErrors.previous_session_stop_failed',
+    [CODEX_REALTIME_RETRY_UNAVAILABLE]: 'settingsVoice.local.machineErrors.previous_session_stop_failed',
     too_many_sessions: 'settingsVoice.local.machineErrors.voice_in_use',
     voice_agent_realtime_busy: 'settingsVoice.local.machineErrors.voice_in_use',
     rate_limited: 'settingsAccount.nativePassword.rateLimited',

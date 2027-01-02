@@ -347,21 +347,24 @@ function ViewerStreamInput(props: Readonly<{
  * same takeover, except while a stop is unconfirmed: then nobody can use the window from Happier.
  */
 export function ComputerScreenViewer(props: ComputerScreenViewerProps): React.ReactElement {
-    if (props.watchStream) return <WatchingComputerViewer {...props} watchStream={props.watchStream} />;
     const body = <ComputerScreenViewerBody {...props} />;
+    if (props.watchStream) {
+        return <WatchingComputerViewer watchStream={props.watchStream} streamInput={props.streamInput}>{body}</WatchingComputerViewer>;
+    }
     return props.streamInput
         ? <ComputerScreenStreamOwner input={props.streamInput}>{body}</ComputerScreenStreamOwner>
         : <ComputerScreenStreamScope runtime={props.stream}>{body}</ComputerScreenStreamScope>;
 }
 
-function WatchingComputerViewer({ watchStream, streamInput, ...props }: ComputerScreenViewerProps & Readonly<{
+function WatchingComputerViewer({ watchStream, streamInput, children }: React.PropsWithChildren<Readonly<{
     watchStream: ComputerWatchStream;
-}>) {
+    streamInput?: ComputerScreenViewerProps['streamInput'];
+}>>) {
     const stream = React.useSyncExternalStore(watchStream.subscribe, watchStream.read, watchStream.read);
     const input = React.useMemo(() => stream?.input && streamInput?.enabled !== false && streamInput?.inputEnabled !== false
         ? { ...stream.input, clipboardShortcut: streamInput?.clipboardShortcut } : null,
     [stream?.input, streamInput?.clipboardShortcut, streamInput?.enabled, streamInput?.inputEnabled]);
-    return <ComputerScreenStreamScope runtime={stream && { ...stream, input }}><ComputerScreenViewerBody {...props} /></ComputerScreenStreamScope>;
+    return <ComputerScreenStreamScope runtime={stream && { ...stream, input }}>{children}</ComputerScreenStreamScope>;
 }
 
 function ComputerStreamPicture(props: Pick<React.ComponentProps<typeof LiveStreamPlayer>, 'testID' | 'onImageSize'>): React.ReactElement | null {

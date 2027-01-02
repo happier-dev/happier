@@ -8,7 +8,7 @@ import { ConnectedServiceBindingsV1Schema, readBuiltInLegacyConnectedAccountServ
 import type { CapabilityId } from '@happier-dev/protocol/capabilities';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 
-import type { VoiceReadinessFact } from '@/voice/registry/readiness';
+import type { VoiceReadinessFact, VoiceRuntimeReadinessFact } from '@/voice/registry/readiness';
 import type { ExternalVoiceProviderSettingsDescriptor } from '@/voice/settings/externalProviderSettings';
 import { projectVoiceExecutionMachineReadiness, type VoiceExecutionMachineSelection } from './executionMachine';
 
@@ -29,7 +29,7 @@ export type VoiceProviderAgentRealtimePassiveSetup = Readonly<{
 
 export type VoiceProviderPassiveSetupFacts = Readonly<{
   executionMachine?: VoiceReadinessFact;
-  runtime?: VoiceReadinessFact;
+  runtime?: VoiceRuntimeReadinessFact;
   credential?: VoiceReadinessFact;
 }>;
 
@@ -94,7 +94,7 @@ export function projectVoiceProviderPassiveSetupFacts(
   if (passiveRealtimeSetup?.status === 'feature_disabled') {
     return Object.freeze({
       executionMachine: 'ready',
-      runtime: 'missing',
+      runtime: passiveRealtimeSetup.status,
       credential: 'ready',
     });
   }
