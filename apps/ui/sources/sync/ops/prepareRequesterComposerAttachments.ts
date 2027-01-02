@@ -84,7 +84,7 @@ export async function prepareRequesterComposerAttachments(input: Readonly<{
     return readRequesterComposerAttachments({ attachments, scope, signal });
 }
 
-/** Read the sender's Tasks when the caller has already established the foreign placement. */
+/** Read the sender's Tasks when the caller has already established where the Session runs. */
 export async function readRequesterComposerAttachments({ attachments, scope, signal }: Readonly<{
     attachments: readonly ComposerAttachmentDraftV1[];
     scope: ServerAccountScope;

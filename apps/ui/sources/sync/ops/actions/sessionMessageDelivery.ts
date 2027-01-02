@@ -22,7 +22,6 @@ import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTransc
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import type { PrepareComposerAttachmentsForDispatch } from '@/sync/ops/pendingMessageComposerAdmission';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -358,8 +357,6 @@ export function createSessionMessageDelivery(params: Readonly<{
       const stoppedMachineAtHome = checksStoppedMachineVisibility && (requiresTargetInputSchema || startsWithoutSignIn)
         ? await readActionMachineAtHome(account, machineId, signal) : undefined;
       const hiddenByHome = stoppedMachineAtHome?.notFound === true;
-      const isScopedGuestMachine = (placement: Parameters<typeof isMachineStartedByWaitingInput>[0]) =>
-        isMachineStartedByWaitingInput(placement) && readForeignMachineRole(placement, account.accountId) !== undefined;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
@@ -438,7 +435,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
       };
       const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,
-        options?: Readonly<{ retainForRetry?: true; inputAdmission?: typeof homeAdmission; dispatchGuestAttachments?: true }>) => {
+        options?: Readonly<{ retainForRetry?: true; inputAdmission?: typeof homeAdmission; dispatchScopedAttachments?: true }>) => {
         if (resumeWhenAvailable) {
           const refusal = await renewBeforeHomeStart();
           if (refusal) return refusal;
@@ -457,7 +454,7 @@ export function createSessionMessageDelivery(params: Readonly<{
             inputAdmission: options?.inputAdmission ?? homeAdmission },
           resumeWhenAvailable ?? defaultResumeWhenAvailable, { retainForRetry: options?.retainForRetry,
             reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined,
-            ...(options?.dispatchGuestAttachments ? {
+            ...(options?.dispatchScopedAttachments ? {
               prepareComposerAttachmentsForDispatch: async attachments => {
                 const { readRequesterComposerAttachments } = await import('../prepareRequesterComposerAttachments');
                 const prepared = await readRequesterComposerAttachments({
@@ -471,7 +468,7 @@ export function createSessionMessageDelivery(params: Readonly<{
                 return prepared;
               },
             } : {}) })).catch((error: unknown) => {
-              const refusal = options?.dispatchGuestAttachments && parseActionExecuteFailure(error instanceof HappyError ? error.cause : error);
+              const refusal = options?.dispatchScopedAttachments && parseActionExecuteFailure(error instanceof HappyError ? error.cause : error);
               if (refusal) return refusal;
               throw error;
             });
@@ -558,18 +555,22 @@ export function createSessionMessageDelivery(params: Readonly<{
       }
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
-      const guestAttachmentsCanWait = hasAuthoredComposerAttachments && !pendingTriageReferences && !isRecipient && !participantRecipient
+      const scopedAttachmentsCanWait = hasAuthoredComposerAttachments && !isRecipient && !participantRecipient
         && !requiresReplyCustody && args.requestedAction?.kind !== 'reset_start'
         && (args.callerSurface === undefined || args.callerSurface === 'ui')
         && structuredInput?.sessionAttachments === undefined && structuredInput?.reviewComments === undefined
         && composerAttachments?.every(attachment => attachment.content === undefined && attachment.forgeEvidence === undefined
           && !readSessionInputForgeEvidenceAttachmentV1(attachment.value))
         && canWaitAtHomeOnScopedMachineWith(homeAdmission, true);
+      // Foreign Task-only sends keep their existing Pending preparation.
+      const canDispatchScopedAttachments = (placement: Parameters<typeof isMachineStartedByWaitingInput>[0]) =>
+        isMachineStartedByWaitingInput(placement)
+        && (!pendingTriageReferences || placement?.access?.custodian.accountId === account.accountId);
       const resumeAfterRenewal = homeResume !== 'queue_only';
-      const waitWithGuestAttachments = () => waitAtHome(
-        renewal ? resumeAfterRenewal : asksForStart ? true : undefined, undefined, { dispatchGuestAttachments: true });
-      if (guestAttachmentsCanWait && isScopedGuestMachine(stoppedMachineAtHome ? stoppedMachineAtHome.machine : machine)) {
-        return await waitWithGuestAttachments();
+      const waitWithScopedAttachments = () => waitAtHome(
+        renewal ? resumeAfterRenewal : asksForStart ? true : undefined, undefined, { dispatchScopedAttachments: true });
+      if (scopedAttachmentsCanWait && canDispatchScopedAttachments(stoppedMachineAtHome ? stoppedMachineAtHome.machine : machine)) {
+        return await waitWithScopedAttachments();
       }
       if (renewal && canWaitAtHome) {
         // The renewed grant can end the running process. Home can keep the input across that transition.
@@ -623,11 +624,11 @@ export function createSessionMessageDelivery(params: Readonly<{
         files?: Awaited<ReturnType<typeof uploadFiles>>) => {
         if (args.requestedAction?.kind === 'reset_start' || refusal.effectAttempted !== false
           || !isSessionWithoutRequesterSignInCauseV1(refusal.failureCause)) return null;
-        if (guestAttachmentsCanWait) {
+        if (scopedAttachmentsCanWait) {
           const placement = stoppedMachineAtHome ?? await readActionMachineAtHome(account, machineId, signal).catch(() => null);
           // Keep the Send's typed refusal when the extra Machine read fails.
-          if (!placement) return null;
-          if (isScopedGuestMachine(placement.machine)) return waitWithGuestAttachments();
+          if (!placement && !pendingTriageReferences) return null;
+          if (placement && canDispatchScopedAttachments(placement.machine)) return waitWithScopedAttachments();
         }
         if (!canWaitAtHomeOnScopedMachine) return null;
         if (isApprovalResult) return queueApprovalResult();
