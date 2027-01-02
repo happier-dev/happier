@@ -1176,7 +1176,8 @@ export function createPluginUiPrivatePresentationHost(
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return input.fallback ?? null;
                 return <React.Suspense fallback={input.fallback ?? null}>
-                    <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} taskResult={input.taskResult} />
+                    <LazyRunReportCard serverId={lifetime.scope.serverId} accountLifetime={lifetime}
+                        run={input.run} fallback={input.fallback} taskResult={input.taskResult} />
                 </React.Suspense>;
             },
             renderSessionQuestion(input: Parameters<NonNullable<PluginUiPresentationHost['renderSessionQuestion']>>[0]) {

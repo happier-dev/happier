@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
-import { WorkflowRunsForSubject } from '@happier-dev/plugin-ui/components';
+import { WorkerUpdateCard, WorkflowRunsForSubject } from '@happier-dev/plugin-ui/components';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -14,8 +15,11 @@ import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, 
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
+import { Text } from '@/components/ui/text/Text';
 import { HappierUiEnvironmentProvider } from '../../../../../../packages/plugin-ui/src/environment/context';
 import { projectHappierUiEnvironment } from '../../../../../../packages/plugin-ui/src/environment/projectEnvironment';
 import { PluginUiPresentationHostProviderInternal } from '../../../../../../packages/plugin-ui/src/presentationHost/context';
@@ -23,6 +27,12 @@ import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresenta
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ router: { push } }).module;
+});
 
 await initializeRealAppRuntimeForTests();
 afterEach(standardCleanup);
@@ -114,6 +124,57 @@ it('mounts the selected entry’s Runs through the host and retires a settled Wa
                 operation: 'list', subjectIndex: projectTriageEntryAutomationSubjectV1(serverIdentityId, subject),
                 request: expect.objectContaining({ runIds: [run.id] }),
             } });
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        account.dispose();
+        await home.dispose();
+    }
+});
+
+it.each([undefined, 'run'] as const)('opens the managed Workflow Run named by the Task result in its Home (%s)', async (taskResult) => {
+    const accountId = 'returned-task-viewer';
+    const home = await serveActionHomes({
+        homes: [{ key: 'task', serverUrl: 'https://returned-task-run.test', accountId }],
+        route: request => createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, {
+            method: request.method, headers: request.headers,
+        }) ?? undefined,
+    });
+    const account = await captureLazyActionAccountContext(home.homes.task!.id);
+    const lifetime = account.accountLifetime;
+    const run = createWorkflowRunSummaryFixture({
+        id: 'returned-task-workflow', ownerAccountId: 'original-workflow-starter',
+        origin: { kind: 'direct' }, state: 'succeeded',
+    });
+    const definition = createWorkflowDefinitionFixture();
+    try {
+        publishOpenedWorkflowRunDetail(WorkflowRunGetResultV1Schema.parse({
+            run, definition, authoredDefinition: definition, callerAccess: { canEdit: false }, checkpoint: null,
+            acceptedContext: {
+                startedBy: 'user', source: { kind: 'catalog', ref: 'builtin:fix-an-incident', version: 1 },
+                inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+                materializedLeaves: [], frozenChildren: {}, origin: { kind: 'direct' },
+                workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            },
+        }), lifetime.scope);
+        const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
+            accountLifetime: lifetime, target: { kind: 'app' }, isCurrent: lifetime.isCurrent,
+        } });
+        const screen = await renderScreen(
+            <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture())}>
+                <PluginUiPresentationHostProviderInternal host={host}>
+                    <WorkerUpdateCard run={{ sessionId: 'worker-session', runId: run.id }} taskResult={taskResult} fallback={<Text>Task report</Text>} />
+                </PluginUiPresentationHostProviderInternal>
+            </HappierUiEnvironmentProvider>,
+        );
+        try {
+            await act(async () => { await vi.dynamicImportSettled(); });
+            if (taskResult === undefined) expect(screen.getTextContent()).toContain('Task report');
+            else expect(screen.getTextContent()).not.toContain('Task report');
+            expect(screen.findByTestId('task-result-open-workflow-run')).not.toBeNull();
+            await act(async () => { screen.pressByTestId('task-result-open-workflow-run'); });
+            expect(push).toHaveBeenLastCalledWith(createWorkflowRunRoute(run.id, lifetime.scope.serverId));
         } finally {
             await screen.unmount();
         }

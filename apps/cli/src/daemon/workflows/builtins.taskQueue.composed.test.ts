@@ -13,6 +13,8 @@ import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '@happier-dev/
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { getWorkflowStarterExamplesV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { workflowInvocationKey } from './coordinator';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
@@ -88,6 +90,87 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     await expect(accepted(starter.definition, { base: 'main', reviewEngine: engine, postResult: true }, false, false,
       { contributedActions: taskResultActionDefinitions() })).resolves.toMatchObject({ inputs: { postResult: true } });
   });
+
+  it('returns the labelled Task when a push moves the PR head before settlement', () => withTempDir('happier-queue-pr-', async repository => {
+    runGit(repository, ['init', '--initial-branch=main']);
+    runGit(repository, ['config', 'user.name', 'Workflow Test']);
+    runGit(repository, ['config', 'user.email', 'workflow-test@example.invalid']);
+    runGit(repository, ['commit', '--allow-empty', '-m', 'Project base']);
+    const originalCommittedRevision = runGit(repository, ['rev-parse', 'HEAD']);
+    runGit(repository, ['checkout', '-b', 'feature']);
+    await writeFile(join(repository, 'queue.txt'), 'Queue fix\n');
+    runGit(repository, ['add', 'queue.txt']);
+    runGit(repository, ['commit', '-m', 'Queue fix']);
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'work-a-labelled-queue');
+    if (!starter?.eventSeed) throw new Error('Expected the labelled queue starter and its event');
+    const scope = { serverId: 'home', accountId: 'account' };
+    const taskId = 'ready-to-work';
+    const taskKey = `todo.${taskId}`;
+    const rows = new Map<string, AccountJsonKvRow>([[taskKey, {
+      key: taskKey, value: createTodoItemV1({ id: taskId, title: 'Fix the queue' }, 1), version: 1,
+    }]]);
+    const read = (key: string) => rows.get(key) ?? { key, value: null, version: -1 };
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => read(key),
+      list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async mutations => {
+        const errors = mutations.map(row => read(row.key)).filter((row, i) => row.version !== mutations[i]!.version);
+        if (errors.length > 0) return { success: false, errors };
+        const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) rows.set(row.key, row);
+        return { success: true, results };
+      },
+    };
+    const url = 'https://example.test/pr/1';
+    const headSha = runGit(repository, ['rev-parse', 'HEAD']);
+    const laterHead = 'c'.repeat(40);
+    let liveHead = headSha;
+    const runId = 'labelled-task-run';
+    const h = harness({
+      workSessionId: 'queue-worker',
+      projectDirectory: repository,
+      openedPullRequestHead: headSha,
+      originalCommittedRevision,
+      realReviewComparison: true,
+      checks: ['Findings'],
+      onInvocationCommitted: invocation => {
+        if (invocation.blockId === 'open-pr' && invocation.lifecycle === 'completed') liveHead = laterHead;
+      },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'tasks.internal.transition': ['agent'], 'scm.remote.push': ['agent'], 'scm.pullRequest.openOrReuse': ['agent'],
+      } }),
+      workspaceScm: {
+        realizeWorktree: async () => ({ directory: repository, checkoutRootPath: repository, branchName: 'feature' }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+      internalTaskAction: async ({ actionId, input, claimant, context }) => executeInternalTaskAction({
+        actionId, input, claimant, admittedTaskStart: context?.admittedTaskStart, scope, port, requireCurrent() {}, createId: () => 'unused',
+        linkedEvidence: {
+          readPullRequest: async () => ({ url, state: 'open', headBranch: 'feature', headSha: liveHead }),
+          readDeployment: async () => null,
+          compareCommit: async () => undefined,
+        },
+      }),
+      session: id => id === 'fix' ? { ready: true, branch: 'feature', title: 'Fix the queue', body: 'Details' } : 'Findings',
+    });
+    const snapshot = await accepted(starter.definition, { base: 'main', reviewEngine: engine }, false, false, {
+      contributedActions: taskResultActionDefinitions(),
+      authenticatedStarterV1: { requestRef: 'labelled-task-request', requester: scope },
+      workspaceTarget: { project: { ...defaultWorkspace, directory: repository, checkoutRootPath: repository }, originalCommittedRevision },
+      admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }),
+        eventOccurrence: { event: starter.eventSeed.eventRef, payload: { task: { taskId, ownerAccountId: scope.accountId } } } },
+    });
+    const outcome = await runWithScmAccountScope(scope.accountId, () => runWithRealGitScmRuntime(() => h.runAccepted(snapshot, false, runId)));
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(liveHead).toBe(laterHead);
+    const finish = h.store.list().find(invocation => invocation.blockId === 'finish-task')?.result;
+    expect(finish, JSON.stringify(finish)).toMatchObject({ status: 'applied' });
+    const returned = read(taskKey).value;
+    expect(returned).toMatchObject({
+      state: 'ready_for_review', runLink: { runId }, handoff: { prRef: { url, headSha } },
+    });
+    expect(returned).not.toHaveProperty('attemptBinding');
+  }));
 
   it.each(['returned', 'ordinary blocker', 'missing ref', 'never returned', 'canceled predecessor', 'merged predecessor', 'reopened after merge', 'replay from Session start', 'foreign replay from Session start',
     'chosen branch', 'chosen default', 'returned without a branch, default chosen', 'returned without a branch, branch chosen',

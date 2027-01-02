@@ -2,7 +2,7 @@ import type { ReactElement, ReactNode } from 'react';
 
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 
-/** One Execution Run: the Session that hosts it and the Run in that Session (a Task's `runLink`). */
+/** The Session and Run named by a Task's `runLink`. */
 export type WorkerUpdateCardRunV1 = Readonly<{
   sessionId: string;
   runId: string;
@@ -12,8 +12,8 @@ export type WorkerUpdateCardProps = Readonly<{
   /** The Run whose retained report the card shows, in the mounting surface's Account. */
   run: WorkerUpdateCardRunV1;
   testID?: string;
-  /** A Task's files fallback shows just the workspace files from the Run. */
-  taskResult?: 'files';
+  /** Show the Task's workspace files, or a link to its readable Workflow Run. */
+  taskResult?: 'files' | 'run';
   /**
    * Shown while the host has no report for this Run (not finished, not read on this device, or a host without
    * Happier's report card, such as an isolated web frame). Keep your own short account of the work here.

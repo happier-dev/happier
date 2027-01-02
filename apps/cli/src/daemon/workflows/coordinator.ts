@@ -1032,6 +1032,17 @@ async function readInvocationResultPath(
       return selectWorkflowResultPath(result, path, missingPathCode);
     }
   }
+  if (onSelectedProducer && record.result === undefined && record.containerResult
+    && (record.blockKind === 'if' || record.blockKind === 'group') && typeof path[0] === 'string') {
+    // A final result that selects a member uses that member's producer address.
+    const [memberId, ...memberPath] = path;
+    for (const index of await store.listCurrentMembers(record.key, true)) {
+      const member = await store.readByLogicalInvocation(index.id);
+      if (member?.blockId === memberId && member.lifecycle === 'completed') {
+        return await readInvocationResultPath(member, memberPath, store, frame, sessionContext, missingPathCode, undefined, onSelectedProducer);
+      }
+    }
+  }
   return selectWorkflowResultPath(
     await readInvocationResult(record, store, frame, sessionContext, undefined, onSelectedProducer), path, missingPathCode,
   );

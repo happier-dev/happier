@@ -31,6 +31,7 @@ function setup(options: Readonly<{
     origin?: unknown;
     originError?: string;
     resolvedReviewId?: string;
+    reviewedHead?: string;
     resolveError?: string;
     resolveUnavailable?: boolean;
     detailUnavailable?: boolean;
@@ -63,9 +64,13 @@ function setup(options: Readonly<{
         }
         if (localId === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
             if (options.detailUnavailable) return { ok: true, result: { kind: 'unavailable' } };
+            const requestedHead = (input as { input?: { returnedReviewHead?: string } }).input?.returnedReviewHead;
+            const headMatches = requestedHead === undefined || requestedHead === options.reviewedHead;
             return { ok: true, result: {
                 kind: 'read', instance: fixture.configuredInstance, linkedSessions: [],
-                admittedReview: options.resolvedReviewId === undefined ? undefined : { reviewId: options.resolvedReviewId, roundOrdinal: 1 },
+                ...(headMatches && options.resolvedReviewId !== undefined
+                    ? { admittedReview: { reviewId: options.resolvedReviewId, roundOrdinal: 1 } }
+                    : {}),
             } };
         }
         throw new Error(`unexpected action ${JSON.stringify({ actionId, input, localId })}`);
@@ -108,6 +113,20 @@ it('uses the returned pull request relation before the origin when both match', 
         TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1.localId,
         TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1,
     ]);
+});
+
+it('finds the Review for the saved Task head and excludes a newer Review of the same pull request', async () => {
+    const returnedHead = 'a'.repeat(40);
+    const value = todo({ handoff: {
+        prRef: { url: 'https://github.com/acme/repo/pull/17', headSha: returnedHead },
+        kind: 'leave_in_review', taskId: task.taskId, attempt: { sessionId: 'worker-session' },
+    } });
+    const { readTaskForReview } = await import('./readTaskForReview');
+    const read = () => readTaskForReview({ lifetime, task, reviewId, signal: new AbortController().signal });
+    setup({ todo: value, resolvedReviewId: reviewId, reviewedHead: returnedHead });
+    await expect(read()).resolves.toEqual({ todo: value, relation: 'returnedPullRequest' });
+    setup({ todo: value, resolvedReviewId: reviewId, reviewedHead: 'b'.repeat(40) });
+    await expect(read()).resolves.toEqual({ errorCode: 'task_subject_not_found' });
 });
 
 it('returns task_subject_not_found when an unstarted Task has no relation', async () => {

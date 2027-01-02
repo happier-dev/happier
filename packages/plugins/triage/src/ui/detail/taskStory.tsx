@@ -328,13 +328,13 @@ function TaskEarlierResult(props: Readonly<{
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const opener = useLinkedSessionOpen();
-  const { by, report, branch, pullRequestUrl, results } = props.earlier;
+  const { by, report, branch, pullRequestUrl, results, runLink } = props.earlier;
   return (
     <Step testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:earlier`}
       title={text('plugins.triage.tasks.earlier.title', 'Earlier result')}
       {...(branch === undefined ? {} : { trailing: <Text variant="micro" tone="secondary" value={branch} numberOfLines={1} /> })}>
       <Stack gap="small">
-        <TriageReturnedContent results={results} entryRef={props.entryRef}>
+        <TriageReturnedContent results={results} entryRef={props.entryRef} runLink={runLink}>
           {report?.trim() ? <TriageReturnedReport report={report.trim()} />
             : <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />}
         </TriageReturnedContent>

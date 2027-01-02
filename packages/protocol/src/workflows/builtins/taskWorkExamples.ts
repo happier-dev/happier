@@ -19,6 +19,7 @@ import {
 } from '../workflowEffectActionIdsV1.js';
 import type { WorkflowCondition, WorkflowReferenceScope, WorkflowValueReference } from '../workflowReferenceV1.js';
 import type { WorkflowActionLeafV1, WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '../workflowWorkspaceV1.js';
 import { agent, input, literal, result } from './definitionParts.js';
 
 export const LABELLED_TASK_EVENT_SEED_V1: PluginUiOpenAutomationEventRequestV1 = {
@@ -55,10 +56,11 @@ function actionValueToken(index: number, label: string) {
 }
 
 function claimResult(issue?: TaskIssueLink, leaveInReview = issue !== undefined): WorkflowActionLeafV1['input'][string] {
-  const pr = actionValueToken(0, 'Pull request URL');
-  const finish = `{"kind":"result","finish":{"kind":"${leaveInReview ? 'leave_in_review' : 'mark_completed_on_merge'}","prRef":{"url":${pr.token}}`;
+  const pr = actionValueToken(0, 'Returned pull request');
+  const returnedPr = result('work', ['open-pr', 'pullRequestRef'], settlementScope);
+  const finish = `{"kind":"result","finish":{"kind":"${leaveInReview ? 'leave_in_review' : 'mark_completed_on_merge'}","prRef":${pr.token}`;
   if (issue === undefined) {
-    return { kind: 'text', document: { text: `${finish}}}`, references: [pr] }, input: [scopedPr(settlementScope)] };
+    return { kind: 'text', document: { text: `${finish}}}`, references: [pr] }, input: [returnedPr] };
   }
   const sentryRef = actionValueToken(1, 'Sentry issue reference');
   const environment = actionValueToken(2, 'Deployment Environment ID');
@@ -66,7 +68,7 @@ function claimResult(issue?: TaskIssueLink, leaveInReview = issue !== undefined)
   return { kind: 'text', document: {
     text: `${finish},"sentryIssueRef":${sentryRef.token},"deployTo":{"environmentId":${environment.token},"projectSourceId":${source.token}}}}`,
     references: [pr, sentryRef, environment, source],
-  }, input: [scopedPr(settlementScope), issue.issueRef, input('environment', ['environmentId']),
+  }, input: [returnedPr, issue.issueRef, input('environment', ['environmentId']),
     deploymentProjectSource(settlementScope)] };
 }
 
@@ -229,7 +231,7 @@ const openPr: WorkflowActionLeafV1 = {
     { kind: 'compare', operator: 'eq', left: published, right: literal(true) }] },
   execution: { conversation: { kind: 'from_step', producer: workSession }, workspace: { kind: 'from_step', producer: fixedWorkspace } },
   input: { cwd: fixedDirectory, base: input('base'), head: result('fix', ['branch']),
-    title: result('fix', ['title']), body: result('fix', ['body']) },
+    title: result('fix', ['title']), body: result('fix', ['body']), returnReport: literal(true) },
 };
 
 const openedPrRepository = result('open-pr', ['pullRequest', 'provider', 'nameWithOwner']);
@@ -312,7 +314,7 @@ export const WORK_A_LABELLED_QUEUE_EXAMPLE_V1: WorkflowDefinitionV1 = {
     { ...publish, onlyWhen: { kind: 'all', conditions: [publishableFeatureBranch, reviewCompleted] } },
     openPr,
   ]),
-  finalOutput: scopedPr(),
+  finalOutput: result('work', ['open-pr', WORKFLOW_FINAL_REPORT_RESULT_V1]),
 };
 
 const taskOrigin: WorkflowActionLeafV1 = {
@@ -371,7 +373,7 @@ export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
       input: { serverId: input('environment', ['serverId']), environmentId: input('environment', ['environmentId']) } },
     ...incidentTaskWork.blocks,
   ],
-  finalOutput: scopedPr(),
+  finalOutput: result('work', ['open-pr', WORKFLOW_FINAL_REPORT_RESULT_V1]),
 };
 
 const selectedJob = { taskId: input('taskId'), ownerAccountId: input('ownerAccountId') };

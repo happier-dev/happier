@@ -510,7 +510,7 @@ describe('built-in workflow catalog', () => {
         cwd: { kind: 'workspace', producer: { blockId: 'fix' }, field: 'directory' },
       },
     });
-    expect(example.definition.finalOutput).toMatchObject({ producer: { blockId: 'work' }, path: ['open-pr', 'pullRequest', 'url'] });
+    expect(example.definition.finalOutput).toMatchObject({ producer: { blockId: 'work' }, path: ['open-pr', 'returnedReport'] });
   });
 
   it('uses the selected Environment and its Project Source for the incident handoff', () => {
@@ -648,23 +648,24 @@ describe('built-in workflow catalog', () => {
       const sentryIssueRef = { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
         collisionScope: 'sentry-organization', entryId: issueId };
       const incident = key === 'fix-an-incident';
-      const pr = resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 2 });
+      const pr = resultReference('work', ['open-pr', 'pullRequestRef'], { kind: 'outer', levels: 2 });
+      const prRef = { url, headSha: 'a'.repeat(40) };
       const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
       expect(finish.input.claim.input).toEqual(incident ? [pr,
         resultReference('read-task-origin', ['originError', 'entryRef']),
         { kind: 'input', name: 'environment', path: ['environmentId'] },
         resultReference('read-environment', ['environment', 'projectSourceId'], { kind: 'outer', levels: 2 })] : [pr]);
       const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
-        index => [url, sentryIssueRef, deployTo.environmentId, deployTo.projectSourceId][index]);
+        index => [prRef, sentryIssueRef, deployTo.environmentId, deployTo.projectSourceId][index]);
       expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {
-        kind: incident ? 'leave_in_review' : 'mark_completed_on_merge', prRef: { url }, ...(incident ? { sentryIssueRef, deployTo } : {}),
+        kind: incident ? 'leave_in_review' : 'mark_completed_on_merge', prRef, ...(incident ? { sentryIssueRef, deployTo } : {}),
       } } });
       if (incident) {
         const withoutIssue = leaves.find(block => block.id === 'finish-task-without-issue');
         if (withoutIssue?.kind !== 'action' || withoutIssue.input.claim?.kind !== 'text') throw new Error('missing_unlinked_handoff');
         expect(withoutIssue.onlyWhen).toEqual({ kind: 'not', condition: finish.onlyWhen });
         expect(renderWorkflowActionTextV1(withoutIssue.input.claim.document,
-          readWorkflowActionFieldTextEncodingV1(schema, 'claim'), () => url)).toEqual({
+          readWorkflowActionFieldTextEncodingV1(schema, 'claim'), () => ({ url }))).toEqual({
           ok: true, value: { kind: 'result', finish: { kind: 'leave_in_review', prRef: { url } } },
         });
       }

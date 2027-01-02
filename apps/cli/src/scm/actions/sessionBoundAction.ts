@@ -18,6 +18,8 @@ import { ScmBackendDescribeResponseSchema, ScmRemoteRequestSchema, ScmCommitCrea
 import { ManagedWorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ScmCapabilities, ScmCapturedDiffFileRequest } from '@happier-dev/protocol/scm';
 import { ScmPullRequestOpenOrReuseResponseSchema, type ScmPullRequestOpenOrReuseResponse } from '@happier-dev/protocol/scm/pullRequests';
+import { ScmCommitOidSchema } from '@happier-dev/protocol/scm';
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type { ResolvedSessionPullRequestBindingInputV1 } from '@/session/actions/createCliActionDeps';
 import { createTargetedActionRpcRequestV1, ManagedWorkspaceScmRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -117,18 +119,31 @@ export function createSessionBoundScmAction(
         ...(context.signal ? { signal: context.signal } : {}),
       }),
     } : {};
-    const attachSuccessfulPullRequest = async (response: unknown) => {
+    const inputRecord = readRecord(input);
+    const settleOpenedPullRequest = async (response: unknown) => {
+      if (actionId !== SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1) return response;
       const sessionId = normalizeStringValue(context.defaultSessionId);
-      if (actionId !== SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 || !sessionId) return response;
+      const returnReport = inputRecord.returnReport === true;
+      if (!sessionId && !returnReport) return response;
       const parsed = ScmPullRequestOpenOrReuseResponseSchema.safeParse(response);
       if (!parsed.success || !parsed.data.success || !parsed.data.pullRequest) return response;
       const pr = parsed.data.pullRequest;
-      if (pr.provider.kind !== 'github' || !pr.provider.nameWithOwner || !pr.number) return response;
+      const head = ScmCommitOidSchema.safeParse(pr.headSha);
+      const pullRequestRef = { url: pr.url, ...(head.success ? { headSha: head.data } : {}) };
+      const report = returnReport ? {
+        pullRequestRef,
+        [WORKFLOW_FINAL_REPORT_RESULT_V1]: {
+          summary: pr.title,
+          deliverables: [{ kind: 'pull_request' as const, ...pullRequestRef }],
+        },
+      } : {};
+      const resultWithReport = returnReport ? { ...parsed.data, ...report } : response;
+      if (!sessionId || pr.provider.kind !== 'github' || !pr.provider.nameWithOwner || !pr.number) return resultWithReport;
       try {
         const result = await invokeSessionPullRequestBinding({ kind: 'attach', sessionId,
           pullRequest: { repository: pr.provider.nameWithOwner, number: pr.number } }, context);
         if (result.kind !== 'attached') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'channels_operation_mismatch') });
-        return response;
+        return resultWithReport;
       } catch (error) {
         const code = readActionErrorCodeV1(error) ?? 'target_unavailable';
         const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
@@ -145,6 +160,7 @@ export function createSessionBoundScmAction(
         const nativeOutcome = parsed.data.outcome;
         return {
           ...parsed.data,
+          ...report,
           outcome: {
             v: 1,
             kind: 'effect_applied_with_warning',
@@ -158,7 +174,6 @@ export function createSessionBoundScmAction(
         } satisfies ScmPullRequestOpenOrReuseResponse;
       }
     };
-    const inputRecord = readRecord(input);
     const reviewNoteCredentials = params.credentials;
     const emitFileReviewNote: Parameters<typeof executeScmActionOperation>[0]['emitFileReviewNote'] = reviewNoteCredentials
       ? async ({ sessionId, ...note }) => {
@@ -470,7 +485,7 @@ export function createSessionBoundScmAction(
           ...(context.signal ? { signal: context.signal } : {}), ...options }),
       });
       try {
-        return await attachSuccessfulPullRequest(await (params.serverHttpBaseUrl
+        return await settleOpenedPullRequest(await (params.serverHttpBaseUrl
           ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, invoke) : invoke()));
       } catch (error) {
         if (actionId !== 'scm.change.discard') throw error;
@@ -627,7 +642,7 @@ export function createSessionBoundScmAction(
       return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
     }
 
-    return await attachSuccessfulPullRequest(await executeScmActionOperation({
+    return await settleOpenedPullRequest(await executeScmActionOperation({
       emitFileReviewNote,
       actionId,
       input: sessionBoundInput,

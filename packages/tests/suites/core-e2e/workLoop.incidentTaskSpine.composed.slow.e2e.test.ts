@@ -120,7 +120,7 @@ it('resolves the incident and labelled queue starters and persists the incident 
   } } });
   expect(incident).toMatchObject({ status: 'ready', example: { definition: {
     inputs: expect.arrayContaining([expect.objectContaining({ name: 'taskId', required: true })]),
-    finalOutput: { producer: { blockId: 'work' }, path: ['open-pr', 'pullRequest', 'url'] },
+    finalOutput: { producer: { blockId: 'work' }, path: ['open-pr', 'returnedReport'] },
   } } });
   if (incident.status !== 'ready') throw new Error('Incident starter did not resolve');
   // Save the exact built-in through signed Action ingress. Reference and Action

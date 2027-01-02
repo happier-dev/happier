@@ -14,7 +14,13 @@ import { applyTodoSessionLinkV1, bindTodoClaimV1, TodoItemV1StoredSchema, TodoSe
 import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTaskReadInputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
-import { buildTriageTaskHandoverFactsV1 } from './handover.js';
+import { buildTriageTaskHandoverFactsV1, readTriageReturnedTaskReviewOnPress } from './handover.js';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema } from '../actions/entryDetailProtocol.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
+import { createTriageReadEntryDetailActionHandler } from '../actions/readEntryDetail.js';
+import { createContext, ENTRY_REF, INSTANCE_A, SOURCE, seedTwoConnections } from '../actions/readEntryDetail.test-support.js';
+import { setAdmittedReview } from '../corpus/marks/setPinned.js';
+import { testkitLocator } from '../corpus/testkit/observations.test-support.js';
 import { fixture, graphFixture } from './taskGraph.test-support.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { runTriageScanPass } from '../projection/scanPass.js';
@@ -881,18 +887,59 @@ describe('registered internal Happier task source', () => {
       return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
     });
   });
-  it('reads the receipt time beside the unchanged result for a later attempt, including a shared reader', async () => {
+  it('reads the URL-only handover’s PR head and receipt time beside the unchanged result for a later attempt', async () => {
     const previousWorker = { sessionId: 'previous-worker', runId: 'previous-run' };
+    const pullRequestUrl = 'https://github.com/acme/reviews/pull/42';
+    const pullRequestHeadSha = 'a'.repeat(40);
     const nextWorker = { sessionId: 'next-worker', runId: 'next-run' };
     const rows = new Map<string, { value: unknown; version: number }>([
       ['todo.old', { value: { ...predecessor, id: 'old', state: 'started', attemptBinding: previousWorker }, version: 4 }],
     ]);
     const owner = await fixture(undefined, rows);
     const shared = await graphFixture({ childOnly: true, access: 'view' });
+    const { collections } = await seedTwoConnections();
+    const admittedReview = { reviewId: 'earlier-review', roundOrdinal: 1 };
+    await setAdmittedReview({ collections, entryRef: ENTRY_REF, admittedReview,
+      displayAtMark: { title: 'The fix', scopeLabel: 'The repository' }, nowMs: 2_000 });
+    const detailAction = createTriageReadEntryDetailActionHandler();
+    let reviewedHead = pullRequestHeadSha;
+    const ui = await createPluginUiTestkit({
+      identity: { instanceId: 'returned-task', mountNonce: 'returned-task-mount' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: {},
+      surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+      adapter: { async mount() {
+        return { async snapshot() { return { revision: 1, nodes: [] }; },
+          async update() {}, async invoke() {}, async dispose() {} };
+      } },
+      handlers: { async executeAction({ action, input }) {
+        switch (testkitTriageActionId(action)) {
+          case TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1:
+            expect(input).toMatchObject({ resource: { kind: 'pullRequest', url: pullRequestUrl } });
+            return { kind: 'resolved', entryRef: ENTRY_REF, sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE_A },
+              locator: testkitLocator({ webUrl: pullRequestUrl }) };
+          case TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1:
+            return await detailAction(TriageReadEntryDetailInputV1Schema.parse(input), createContext({
+              collections, readReview: async () => ({ reviewContent: { rounds: [{ ordinal: 1, reviewedHead }] } }),
+            }));
+          case 'reviews.comments.list':
+            expect(input).toMatchObject(admittedReview);
+            return { cursor: null, items: [] };
+          default:
+            throw new Error('Unexpected handover Action');
+        }
+      } },
+    });
     try {
       const row = rows.get('todo.old')!;
       const write = await executeInternalTaskAction({ actionId: 'tasks.internal.transition', scope, claimant: previousWorker,
-        input: { taskId: 'old', expectedVersion: row.version, state: 'ready_for_review', claim: { kind: 'result', report: 'Earlier report' } },
+        input: { taskId: 'old', expectedVersion: row.version, state: 'ready_for_review',
+          claim: { kind: 'result', report: 'Earlier report', finish: { prRef: { url: pullRequestUrl } } } },
+        linkedEvidence: {
+          readPullRequest: async () => ({ url: pullRequestUrl, headSha: pullRequestHeadSha, headBranch: 'feature', state: 'open' }),
+          compareCommit: async () => undefined,
+          readDeployment: async () => null,
+        },
         port: {
           read: async key => rows.get(key) ?? { value: null, version: -1 },
           list: async () => [],
@@ -910,7 +957,8 @@ describe('registered internal Happier task source', () => {
       rows.set('todo.old', next);
       shared.rows.set('todo.old', next);
 
-      const oldResult = { by: previousWorker, version: 5, runLink: previousWorker, report: 'Earlier report' };
+      const oldResult = { by: previousWorker, version: 5, runLink: previousWorker, report: 'Earlier report', branch: 'feature',
+        pullRequestUrl, pullRequestHeadSha };
       const readDetails = [
         await owner.detail(),
         TriageGetResultV1Schema.parse(await shared.kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef: internalTaskLocalRefV1('old', scope.accountId) })),
@@ -918,13 +966,19 @@ describe('registered internal Happier task source', () => {
       for (const detail of readDetails) {
         if (detail.kind !== 'present') throw new Error('Expected the admitted Task detail');
         expect(detail.detailData).toHaveProperty('earlierResult', oldResult);
-        expect(readInternalTaskDetailDataV1(detail.detailData)).toMatchObject({
+        const data = readInternalTaskDetailDataV1(detail.detailData);
+        expect(data).toMatchObject({
           earlierResult: oldResult, returnedAtMs, claim: { attemptBinding: nextWorker, claimedAt: returnedAtMs + 1 },
         });
-        expect(readInternalTaskDetailDataV1({ earlierResult: oldResult })?.earlierResult).toEqual(oldResult);
+        const signal = new AbortController().signal;
+        const readHandover = () => readTriageReturnedTaskReviewOnPress(ui.context.hostApi, data?.earlierResult, signal);
+        reviewedHead = pullRequestHeadSha;
+        await expect(readHandover()).resolves.toEqual({ round: admittedReview, items: [] });
+        reviewedHead = 'b'.repeat(40);
+        await expect(readHandover()).resolves.toBeUndefined();
       }
     } finally {
-      await Promise.all([owner.kit.dispose(), shared.kit.dispose()]);
+      await Promise.all([owner.kit.dispose(), shared.kit.dispose(), ui.dispose()]);
     }
   });
   it('keeps the Responsible person in Mine while showing an earlier return beside the live worker', async () => {

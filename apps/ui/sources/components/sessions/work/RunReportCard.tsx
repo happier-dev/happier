@@ -1,15 +1,21 @@
 import * as React from 'react';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { useWorkflowRunDetailRead } from '@/components/workflows/run/useOpenedWorkflowRunDetail';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useStorage } from '@/sync/domains/state/storage';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
+import { createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { sync } from '@/sync/sync';
+import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useCanOpenWorkerSession, WorkerDeliverables, WorkerUpdateCard } from './WorkerUpdateCard';
 
@@ -30,18 +36,26 @@ const NOT_LOADED: RunReportSelection = Object.freeze({
 /**
  * The retained report of one Execution Run, as its host Session's transcript holds it (the `worker-update`
  * the Run posted on settling), drawn by the one `WorkerUpdateCard`. The transcript's own latest-report
- * projection names the row; nothing else is read. A Session this device has not read starts its ordinary
- * first transcript read; a report outside the read window, or a Session in another Home, shows `fallback`.
+ * projection names the row. A Session this device has not read starts its ordinary first transcript read.
+ * A Task with a managed Workflow Run can open that Run from the fallback.
  */
-export function RunReportCard(
-  props: Readonly<{
-    serverId: string;
-    run: Readonly<{ sessionId: string; runId: string }>;
-    fallback?: React.ReactNode;
-    testID?: string;
-    taskResult?: 'files';
-  }>,
-): React.ReactElement {
+type RunReportCardProps = Readonly<{
+  serverId: string;
+  run: Readonly<{ sessionId: string; runId: string }>;
+  fallback?: React.ReactNode;
+  testID?: string;
+  taskResult?: 'files' | 'run';
+  accountLifetime?: ServerAccountScopeLifetime;
+}>;
+
+export function RunReportCard(props: RunReportCardProps): React.ReactElement {
+  if (props.taskResult === 'run') return <>
+    {props.accountLifetime ? <TaskWorkflowRunLink runId={props.run.runId} lifetime={props.accountLifetime} /> : props.fallback}
+  </>;
+  return <ExecutionRunReportCard {...props} />;
+}
+
+function ExecutionRunReportCard(props: RunReportCardProps): React.ReactElement {
   const activeServerId = useActiveServerSnapshot(true).serverId;
   const sameHome =
     Boolean(activeServerId) &&
@@ -94,7 +108,12 @@ export function RunReportCard(
       tag: 'RunReportCard.hydrateSession',
     });
   }, [activeServerId, loaded, sameHome, sessionId, props.serverId]);
-  if (!report) return <>{props.fallback ?? null}</>;
+  if (!report) return <>
+    {props.fallback ?? null}
+    {props.accountLifetime && props.taskResult !== 'files'
+      ? <TaskWorkflowRunLink runId={runId} lifetime={props.accountLifetime} />
+      : null}
+  </>;
   return (
     <AppSessionTranscriptSourceProvider
       sessionId={sessionId}
@@ -104,6 +123,20 @@ export function RunReportCard(
         ? <TaskReturnedFiles update={report.update} serverId={props.serverId} sessionId={sessionId} />
         : <WorkerUpdateCard update={report.update} serverId={props.serverId} at={report.at} />}
     </AppSessionTranscriptSourceProvider>
+  );
+}
+
+function TaskWorkflowRunLink({ runId, lifetime }: Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime }>) {
+  const router = useRouter();
+  const { detail } = useWorkflowRunDetailRead(runId, lifetime);
+  if (!detail || !lifetime.isCurrent()) return null;
+
+  const target = resolveWorkflowRunOccurrenceTarget(runId, detail.run, lifetime.scope.accountId) ?? runId;
+  return (
+    <TextLinkButton testID="task-result-open-workflow-run" label={t('workflows.run.open')} size="meta"
+      onPress={() => {
+        if (lifetime.isCurrent()) router.push(createWorkflowRunRoute(target, lifetime.scope.serverId));
+      }} />
   );
 }
 

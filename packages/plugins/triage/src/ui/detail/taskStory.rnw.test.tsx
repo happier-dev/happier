@@ -692,6 +692,24 @@ it('shows the earlier worker’s returned result alongside the current worker af
   expect(await reopened.getByRole('button', { name: 'Open pull request' })).toBeTruthy();
 });
 
+it.each(['started', 'completed'] as const)('opens the retained Run from the %s Task', async (state) => {
+  const runLink = { sessionId: 'first-worker', runId: 'returning-workflow-run' };
+  const earlierResult = { by: runLink, runLink, version: 3, report: 'Found the failing migration',
+    pullRequestUrl: 'https://example.test/work/pull/42' };
+  function RunHost(props: React.PropsWithChildren) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host,
+      renderWorkerUpdateCard: ({ run, fallback }) => <>{fallback}<Text value={`Open Run ${run.runId}`} /></>,
+    }}>{props.children}</PluginUiPresentationHostProviderInternal>;
+  }
+  const fixture = await mountNode(<RunHost><TaskPage task={placement(true)} entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null}
+    review={{ state, earlierResult, ...(state === 'completed'
+      ? { runLink, acceptance: { returnVersion: 3, by: { kind: 'person', accountId: 'me' } } }
+      : { runLink: { sessionId: 'second-worker', runId: 'replacement-workflow-run' } }) }} /></RunHost>, `task-retained-run-${state}`);
+  expect(await fixture.getByText('Open Run returning-workflow-run')).toBeTruthy();
+  expect(await fixture.queryByText('Open Run replacement-workflow-run')).toBeUndefined();
+});
+
 it('shows a returned report once and above the notes, while it awaits review and after completion', async () => {
   const report = 'The migration is ready.';
   const earlierResult = { by: { sessionId: 'worker' }, version: 3, report };

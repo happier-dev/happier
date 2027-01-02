@@ -1476,11 +1476,10 @@ Tasks without an assignee have an empty assignee list and display `Nobody`.
 
 In 0.3 development, the accepted claimant can send a `claim.kind: 'result'`
 with `finish.kind: 'leave_in_review'` or `'mark_completed_on_merge'` and a
-`prRef.url`. Both leave the Task in `ready_for_review` after the claimant's
-Session verifies the open PR through SCM. The Task retains the exact attempt
-and PR in its existing Account-mode content. The second option accepts an
-exact Task revision with `claim.kind: 'merge'` and `state: 'completed'`
-once SCM confirms that PR merged and reports its published commit.
+`prRef.url`. The Task keeps the returning attempt and the named PR head,
+or the head its Session reads from SCM during settlement for a URL-only return.
+With `mark_completed_on_merge`, SCM must confirm that the merged PR contains
+that head and provide the merge commit before the Task can complete.
 
 An incident handoff retains the qualified `sentryIssueRef` from the Task's
 origin and a `deployTo` with the expected Environment and Project source.

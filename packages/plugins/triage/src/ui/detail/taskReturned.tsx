@@ -113,7 +113,11 @@ export function TriageReturnedContent({ results, entryRef, runLink, children }: 
     [shared?.ownerAccountId, shared?.taskId]);
   const files = children != null || runLink === undefined ? null : <WorkerUpdateCard run={runLink} taskResult="files" />;
   // The words say what it is, the picture below them shows it (labs 11-5 and 13-8).
-  return <>{children}{results?.length ? <ReturnedArtifactPreview results={results} {...(task === undefined ? {} : { task })} fallback={files} /> : files}</>;
+  return <>
+    {children}
+    {results?.length ? <ReturnedArtifactPreview results={results} {...(task === undefined ? {} : { task })} fallback={files} /> : files}
+    {runLink === undefined ? null : <WorkerUpdateCard run={runLink} taskResult="run" />}
+  </>;
 }
 
 export type MergedTaskLeftOpen = Readonly<{ address: TriageEntryRefV1; title: string; failure: ReturnedTaskMergeFailure }>;
@@ -286,8 +290,10 @@ export function TriageTaskReturned(props: Readonly<{
           actions={acceptedWords ?? <>{props.reviewAction}{pullRequestStep}</>}>{result}{standing}</TaskCameBackCard>
       </Stack>
     );
-    // The link leads to the result; without one, this is the only place to read it.
-    const shown = !hasEditions && accepted && changesUrl !== undefined ? null : result;
+    // The accepted pull request supplies the changes. Keep the Run link for the retained report.
+    const shown = !hasEditions && accepted && changesUrl !== undefined
+      ? runLink === undefined ? null : <WorkerUpdateCard run={runLink} taskResult="run" />
+      : result;
     return shown === null && acceptedWords === null && standing === null && pullRequestStep === null && notSent === null && props.reviewAction == null ? null : (
       <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
         {notSent}

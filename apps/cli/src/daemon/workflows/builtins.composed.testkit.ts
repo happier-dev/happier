@@ -241,6 +241,7 @@ type Fixtures = {
   reviewCreateFailure?: ActionExecuteFailure;
   onReviewCreated?: () => void;
   workDepthLimit?: number;
+  openedPullRequestHead?: string;
   attachPullRequest?: Parameters<typeof createSessionBoundScmAction>[1]['invokeSessionPullRequestBinding'];
   reviewCounts?: { total: number; needsDecision: number } | (() => { total: number; needsDecision: number });
   reviewRequests?: readonly ReviewRequestedReviewerV1[];
@@ -675,6 +676,7 @@ export function harness(fixtures: Fixtures = {}) {
         number: 1, title: 'PR', url: 'https://example.test/pr/1', state: 'open',
         provider: { id: 'fixture', kind: 'github', displayName: 'Fixture', baseUrl: 'https://example.test', nameWithOwner: 'acme/repo' },
         baseBranch: 'main', headBranch: 'feature',
+        ...(fixtures.openedPullRequestHead ? { headSha: fixtures.openedPullRequestHead } : {}),
       } };
     },
     isMachineActionServerScopeCurrent: async () => true,

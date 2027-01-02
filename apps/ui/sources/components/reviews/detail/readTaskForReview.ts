@@ -43,8 +43,9 @@ export async function readTaskForReview({ lifetime, task, reviewId, signal }: Re
     let relationFailure: string | null = null;
     const rememberFailure = (errorCode: string) => { relationFailure ??= errorCode; };
     if (todo.handoff) {
+        const { url, headSha } = todo.handoff.prRef;
         const resource = await invoke(TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1.localId, {
-            v: 1, resource: { kind: 'pullRequest', url: todo.handoff.prRef.url },
+            v: 1, resource: { kind: 'pullRequest', url },
         });
         if (!resource.ok) rememberFailure(resource.errorCode);
         else {
@@ -54,6 +55,7 @@ export async function readTaskForReview({ lifetime, task, reviewId, signal }: Re
             else {
                 const detail = await invoke(TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, {
                     v: 1, entryRef: resolved.data.entryRef, sourceInstanceId: resolved.data.sourceInstance.sourceInstanceId,
+                    ...(headSha === undefined ? {} : { returnedReviewHead: headSha }),
                 });
                 if (!detail.ok) rememberFailure(detail.errorCode);
                 else {

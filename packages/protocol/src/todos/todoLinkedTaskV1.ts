@@ -3,9 +3,10 @@ import type { ScmPullRequestSummary } from '../scm/pullRequests.js';
 import { transitionTodoItemV1, resolveTodoStateV1, projectTodoLastReturnV1, readAcceptableTodoReturnV1, type TodoClaimAttemptBindingV1,
   type TodoAcceptanceActorV1, type TodoCompletionActorV1, type TodoClaimMutationV1, type TodoItemV1, type TodoStateV1 } from './todoSessionLinkV1.js';
 
+type LinkedPullRequest = Pick<ScmPullRequestSummary, 'url' | 'state' | 'headBranch' | 'headSha' | 'mergeCommitSha' | 'containsReturnedHead'>;
+
 export type TodoLinkedEvidenceReaderV1 = Readonly<{
-  readPullRequest(input: Readonly<{ sessionId: string; prRef: { url: string }; returnedHeadSha?: string }>): Promise<
-    Pick<ScmPullRequestSummary, 'url' | 'state' | 'headBranch' | 'headSha' | 'mergeCommitSha' | 'containsReturnedHead'> | null>;
+  readPullRequest(input: Readonly<{ sessionId: string; prRef: { url: string }; returnedHeadSha?: string }>): Promise<LinkedPullRequest | null>;
   readDeployment(input: Readonly<{ serverId: string; environmentId: string; deploymentId: string }>): Promise<
     Readonly<{ deploymentId: string; environmentId: string; projectSourceId: string; state: 'succeeded' | 'failed'; sha: string }> | null>;
   compareCommit(input: Readonly<{ sessionId: string; baseOid: string; headOid: string }>): Promise<'equal' | 'forward' | 'diverged' | undefined>;
@@ -29,20 +30,51 @@ export async function writeTodoPullRequestHandoffV1(input: Readonly<{
   if (todo.state !== 'ready_for_review' || (finish.requireCleanDeployment && !finish.deployTo)) {
     return { ok: false as const, reason: 'invalid_input' };
   }
-  const pr = await evidence?.readPullRequest({ sessionId: claimant.sessionId, prRef: finish.prRef });
+  const { sessionId } = claimant;
+  const { prRef } = finish;
+  const namedHead = prRef.headSha;
+  const request = { sessionId, prRef };
+  let pr = await (namedHead === undefined
+    ? evidence?.readPullRequest(request)
+    : evidence?.readPullRequest({ ...request, returnedHeadSha: namedHead }).catch(allowUnverifiedReturn));
+  // A forge can read the PR even when its optional ancestry check is unavailable.
+  if (pr === undefined && namedHead !== undefined) pr = await evidence?.readPullRequest(request);
   if (!pr) return { ok: false as const, reason: 'task_pr_unavailable' };
-  if (pr.url !== finish.prRef.url || (branch !== undefined && branch !== pr.headBranch)
-    || (finish.prRef.headSha !== undefined && pr.headSha !== finish.prRef.headSha)) {
+  if (pr.url !== prRef.url || (branch !== undefined && branch !== pr.headBranch)) {
     return { ok: false as const, reason: 'task_pr_mismatch' };
   }
-  const mergeCommitSha = pr.state === 'merged' && finish.prRef.headSha ? pr.mergeCommitSha : undefined;
-  if (pr.state !== 'open' && !mergeCommitSha) return { ok: false as const, reason: 'task_pr_not_open' };
+  if (pr.state !== 'open' && pr.state !== 'merged') return { ok: false as const, reason: 'task_pr_not_open' };
+
+  const returnedHeadSha = namedHead ?? pr.headSha ?? undefined;
+  const merge = pr.state === 'merged'
+    ? await readVerifiedMergeCommit(pr, sessionId, returnedHeadSha, evidence).catch(allowUnverifiedReturn)
+    : undefined;
   const handoff: TaskHandoff = {
     ...finish, kind: finish.kind ?? 'mark_completed_on_merge', taskId: todo.id, attempt: claimant, returnVersion,
-    prRef: { url: pr.url, ...(pr.headSha ? { headSha: pr.headSha } : {}) },
-    ...(mergeCommitSha ? { mergeCommitSha } : {}),
+    prRef: { url: pr.url, ...(returnedHeadSha === undefined ? {} : { headSha: returnedHeadSha }) },
+    ...(merge?.ok ? { mergeCommitSha: merge.mergeCommitSha } : {}),
   };
   return { ok: true as const, todo: withHandoff({ ...todo, branch: pr.headBranch }, handoff, todo.updatedAt) };
+}
+
+function allowUnverifiedReturn(error: unknown): undefined {
+  if (!(error instanceof Error && 'code' in error && typeof error.code === 'string')) throw error;
+  return undefined;
+}
+
+async function readVerifiedMergeCommit(pr: LinkedPullRequest, sessionId: string, returnedHeadSha: string | undefined,
+  evidence: TodoLinkedEvidenceReaderV1 | undefined) {
+  if (!pr.mergeCommitSha) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
+  if (!returnedHeadSha) return { ok: false as const, reason: 'task_pr_returned_head_missing' };
+  if (!pr.headSha) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
+  if (returnedHeadSha !== pr.headSha) {
+    const relation = pr.containsReturnedHead === undefined
+      ? await evidence?.compareCommit({ sessionId, baseOid: returnedHeadSha, headOid: pr.headSha })
+      : pr.containsReturnedHead ? 'forward' : 'diverged';
+    if (relation === undefined) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
+    if (relation !== 'forward') return { ok: false as const, reason: 'task_pr_head_rewritten' };
+  }
+  return { ok: true as const, mergeCommitSha: pr.mergeCommitSha };
 }
 
 function legacyIncident(handoff: TaskHandoff): boolean {
@@ -173,17 +205,9 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
     if (!pr) return { ok: false as const, reason: 'task_pr_unavailable' };
     if (pr.url !== handoff.prRef.url) return { ok: false as const, reason: 'task_pr_mismatch' };
     if (pr.state !== 'merged') return { ok: false as const, reason: 'task_pr_not_merged' };
-    if (!pr.mergeCommitSha) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
-    if (!returnedHeadSha) return { ok: false as const, reason: 'task_pr_returned_head_missing' };
-    if (!pr.headSha) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
-    if (returnedHeadSha !== pr.headSha) {
-      const relation = pr.containsReturnedHead === undefined
-        ? await evidence?.compareCommit({ sessionId, baseOid: returnedHeadSha, headOid: pr.headSha })
-        : pr.containsReturnedHead ? 'forward' : 'diverged';
-      if (relation === undefined) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
-      if (relation !== 'forward') return { ok: false as const, reason: 'task_pr_head_rewritten' };
-    }
-    mergeCommitSha = pr.mergeCommitSha;
+    const merge = await readVerifiedMergeCommit(pr, sessionId, returnedHeadSha, evidence);
+    if (!merge.ok) return merge;
+    mergeCommitSha = merge.mergeCommitSha;
   }
   if (claim.kind === 'merge') return { ok: true as const, todo: withHandoff(todo, { ...handoff, mergeCommitSha }, now) };
 

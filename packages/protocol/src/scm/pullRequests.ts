@@ -428,6 +428,7 @@ export const ScmPullRequestOpenOrReuseRequestSchema = lazyZodSchema(() => (<T ex
   body: z.optional(z.string()),
   draft: z.optional(z.boolean()),
   defaultBranchPushPolicy: z.optional(ScmDefaultBranchPushPolicySchema),
+  returnReport: z.optional(z.boolean()),
 })));
 export type ScmPullRequestOpenOrReuseRequest = z.infer<typeof ScmPullRequestOpenOrReuseRequestSchema>;
 

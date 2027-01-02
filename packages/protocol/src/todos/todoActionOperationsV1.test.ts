@@ -966,12 +966,12 @@ describe('Internal Task Action revisions', () => {
   });
 
   it.each(['selected', 'empty', 'lost_reply', 'fresh_confirmation', 'moved_on', 'read_only', 'failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take', 'standalone',
-    'other_pr_apply', 'other_pr_give', 'same_pr_apply', 'same_pr_give', 'pr_replay', 'pr_give_replay',
+    'other_pr_apply', 'other_pr_give', 'same_pr_apply', 'same_pr_give', 'pr_replay', 'pr_give_replay', 'pr_url_only_give',
     'same_document_apply', 'same_document_give', 'document_new_round', 'pr_new_round_apply', 'pr_new_round_give', 'pr_new_round_replaced',
     'pr_before_return', 'pr_before_return_computer_offline', 'pr_before_return_unknown_url', 'pr_before_return_other_pr_apply', 'pr_before_return_other_pr_give', 'revision_range_at_return', 'document_new_edition', 'pr_start_task_unavailable'] as const)(
     'takes the returned Task through an actual Review correction: %s', async scenario => {
       const handover = ['failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take',
-        'other_pr_give', 'same_pr_give', 'pr_give_replay', 'same_document_give', 'pr_new_round_give', 'pr_before_return_other_pr_give'].includes(scenario);
+        'other_pr_give', 'same_pr_give', 'pr_give_replay', 'pr_url_only_give', 'same_document_give', 'pr_new_round_give', 'pr_before_return_other_pr_give'].includes(scenario);
       const pullRequest = scenario.includes('_pr_') || scenario.startsWith('pr_');
       const prUrl = 'https://github.com/acme/reviews/pull/';
       const prSource = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/reviews', number: 42 } } as const;
@@ -1014,7 +1014,8 @@ describe('Internal Task Action revisions', () => {
           attempt = newAttempt;
         }
         const result = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'ready_for_review',
-          claim: { kind: 'result', ...(scm ? { finish: { prRef: { url: returnUrl(work.prNumber), headSha: captureHead } } }
+          claim: { kind: 'result', ...(scm ? { finish: { prRef: { url: returnUrl(work.prNumber),
+            ...(scenario === 'pr_url_only_give' ? {} : { headSha: captureHead }) } } }
             : { results: [{ artifactId: 'guide', bodyVersion }] }) } }, attempt);
         if (result.status !== 'applied' || !('todo' in result)) throw new Error('Task was not returned: ' + JSON.stringify(result));
         return result.todo;
@@ -1281,7 +1282,7 @@ describe('Internal Task Action revisions', () => {
           await expectUntouched(first);
           return;
         }
-        if (scenario === 'pr_give_replay' || scenario === 'pr_new_round_give') {
+        if (scenario === 'pr_give_replay' || scenario === 'pr_new_round_give' || scenario === 'pr_url_only_give') {
           expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { sessionId: handoverSession,
             initialInput: { status: 'accepted' } } });
           await expect(handOver('first-start')).resolves.toMatchObject({ ok: true, result: { sessionId: handoverSession } });
@@ -2654,7 +2655,7 @@ describe('Internal Task Action revisions', () => {
     expect(task.current().todo.handoff?.mergeCommitSha).toBeUndefined();
   });
 
-  it('refuses a first stale PR head and replays the committed head through the Action executor', async () => {
+  it('keeps the returned PR head after a push and replays it through the Action executor', async () => {
     const task = linkedTaskFixture();
     const firstHead = '1'.repeat(40);
     const secondHead = '2'.repeat(40);
@@ -2677,16 +2678,14 @@ describe('Internal Task Action revisions', () => {
       state: 'ready_for_review', claim: { kind: 'result', report: 'Result', results,
         finish: { prRef: { ...task.prRef, headSha } } } }, context);
     task.pr.headSha = secondHead;
-    expect(await report(firstHead)).toMatchObject({ ok: true, result: { status: 'refused', reason: 'task_pr_mismatch' } });
-    expect(task.current().version).toBe(1);
     expect(await executor.execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 1,
       claim: { kind: 'accept', returnVersion: 1, acceptedBy: { kind: 'person', accountId: 'reviewer' } },
     }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(task.current().version).toBe(1);
-    expect(await report(secondHead)).toMatchObject({ ok: true, result: { status: 'applied', todo: {
-      version: 2, state: 'ready_for_review', results: firstResults, handoff: { prRef: { headSha: secondHead } },
+    expect(await report(firstHead)).toMatchObject({ ok: true, result: { status: 'applied', todo: {
+      version: 2, state: 'ready_for_review', results: firstResults, handoff: { prRef: { headSha: firstHead } },
     } } });
-    task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha };
+    task.pr = { ...task.pr, state: 'merged', headSha: firstHead, mergeCommitSha: task.sha };
     const merge = await executor.execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 2,
       state: 'completed', claim: { kind: 'merge' } },
     { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: task.scope.accountId });
@@ -2694,12 +2693,12 @@ describe('Internal Task Action revisions', () => {
     expect(merge).not.toHaveProperty('result.todo.completedBy');
     expect(task.current().todo).not.toHaveProperty('completedBy');
     await task.edit(3, 'Edited title');
-    task.pr.headSha = firstHead;
-    expect(await report(secondHead, [{ artifactId: 'another', bodyVersion: 7 }])).toMatchObject({ ok: true, result: { status: 'applied', todo: {
+    task.pr.headSha = secondHead;
+    expect(await report(firstHead, [{ artifactId: 'another', bodyVersion: 7 }])).toMatchObject({ ok: true, result: { status: 'applied', todo: {
       title: 'Fix the regression', version: 2, state: 'ready_for_review', results: firstResults,
-      handoff: { prRef: { headSha: secondHead } },
+      handoff: { prRef: { headSha: firstHead } },
     } } });
-    expect(prReads).toBe(3);
+    expect(prReads).toBe(2);
     expect(task.current()).toMatchObject({ version: 4, todo: { title: 'Edited title', state: 'completed', results: firstResults } });
   });
 
@@ -2748,7 +2747,8 @@ describe('Internal Task Action revisions', () => {
         ...(expectedVersion === 1 ? { state: 'ready_for_review' } : {}) },
       scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'task', claimant: task.attempt, linkedEvidence,
     });
-    expect(await transition(1, { kind: 'result', finish: { prRef: task.prRef } })).toMatchObject({
+    const prRef = { url: task.prRef.url, ...(headless ? {} : { headSha: returnedHeadSha }) };
+    expect(await transition(1, { kind: 'result', finish: { prRef } })).toMatchObject({
       status: 'applied', todo: { version: 2, state: 'ready_for_review' },
     });
     task.pr = { ...task.pr, state: 'merged', mergeCommitSha: missingMergeCommit ? undefined : task.sha,
@@ -3042,16 +3042,81 @@ describe('Internal Task Action revisions', () => {
     });
   });
 
-  it('publishes the completion of a Task returned with an already merged pull request', async () => {
-    const handoff = linkedTaskFixture();
-    handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
-    await expect(handoff.transition(1, 'ready_for_review', {
-      kind: 'result', report: 'Already merged',
-      finish: { kind: 'mark_completed_on_merge', prRef: { ...handoff.prRef, headSha: handoff.pr.headSha! } },
-    })).resolves.toMatchObject({ status: 'applied', todo: {
-      state: 'completed', lifecycle: { completed: { occurredAt: expect.any(Number) } },
-    } });
+  it.each(['merge', 'deployment'] as const)('completes a URL-only Task return by %s using the head read at settlement', async kind => {
+    const work = linkedTaskFixture();
+    const deployTo = { environmentId: 'production', projectSourceId: 'source' };
+    await expect(work.transition(1, 'ready_for_review', {
+      kind: 'result', finish: { prRef: { url: work.prRef.url },
+        ...(kind === 'deployment' ? { deployTo, requireCleanDeployment: true } : {}) },
+    })).resolves.toMatchObject({ status: 'applied', todo: { handoff: { prRef: work.prRef } } });
+
+    work.pr = { ...work.pr, state: 'merged', mergeCommitSha: work.sha };
+    work.deployment = { ...deployTo, deploymentId: 'deploy-1', state: 'succeeded', sha: work.sha };
+    await expect(work.transition(2, undefined, kind === 'merge' ? { kind } : { kind, deploymentId: 'deploy-1' }))
+      .resolves.toMatchObject({ status: 'applied', todo: { state: 'completed', handoff: {
+        prRef: work.prRef, mergeCommitSha: work.sha,
+        ...(kind === 'deployment' ? { deploymentOutcome: 'clean' } : {}),
+      } } });
   });
+
+  it.each([
+    { scenario: 'equal heads', relation: 'equal', state: 'completed' },
+    { scenario: 'forward history', relation: 'forward', state: 'completed' },
+    { scenario: 'rewritten history', relation: 'diverged', state: 'ready_for_review' },
+    { scenario: 'unknown history', relation: undefined, state: 'ready_for_review' },
+    { scenario: 'a URL-only return', relation: 'equal', urlOnly: true, state: 'completed' },
+    { scenario: 'forward history with acceptance required', relation: 'forward', requireAccept: true, state: 'ready_for_review' },
+  ] satisfies Array<{
+    scenario: string;
+    relation: 'equal' | 'forward' | 'diverged' | undefined;
+    state: 'completed' | 'ready_for_review';
+    urlOnly?: boolean;
+    requireAccept?: boolean;
+  }>)('returns an already merged PR with $scenario', async ({ relation, state, urlOnly, requireAccept }) => {
+      const work = linkedTaskFixture();
+      const liveHead = relation === 'equal' ? work.prRef.headSha : '2'.repeat(40);
+      work.pr = { ...work.pr, state: 'merged', headSha: liveHead, mergeCommitSha: work.sha };
+      work.compareCommit = async () => relation;
+      await expect(work.transition(1, 'ready_for_review', {
+        kind: 'result', report: 'Already merged', finish: {
+          prRef: urlOnly ? { url: work.prRef.url } : work.prRef,
+          ...(requireAccept ? { requireAccept } : {}),
+        },
+      })).resolves.toMatchObject({ status: 'applied', todo: { state, handoff: { prRef: work.prRef },
+        ...(state === 'completed' ? { lifecycle: { completed: { occurredAt: expect.any(Number) } } } : {}),
+      } });
+      expect(work.current().todo.handoff?.mergeCommitSha).toBe(relation === 'equal' || relation === 'forward' ? work.sha : undefined);
+      expect(work.current().todo.attemptBinding).toBeUndefined();
+  });
+
+  it.each([{ comparisonAvailable: true }, { comparisonAvailable: false }])(
+    'returns an already merged PR when the forge comparison is available: $comparisonAvailable', async ({ comparisonAvailable }) => {
+      const work = linkedTaskFixture();
+      const laterHead = '2'.repeat(40);
+      const linkedEvidence = createTodoLinkedEvidenceReaderV1(async (actionId, input) => {
+        if (actionId === 'scm.log.list') {
+          return { ok: false, errorCode: 'scm_unavailable', error: 'Local history is unavailable' };
+        }
+        expect(actionId).toBe('scm.pullRequest.get');
+        const pinned = (input as { returnedHeadSha?: string }).returnedHeadSha === work.prRef.headSha;
+        if (pinned && !comparisonAvailable) return { ok: false, errorCode: 'scm_unavailable', error: 'Forge comparison is unavailable' };
+        return { ok: true, result: { success: true, pullRequest: {
+          provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com' },
+          title: 'The fix', baseBranch: 'main', ...work.pr, state: 'merged', headSha: laterHead,
+          mergeCommitSha: work.sha, ...(pinned ? { containsReturnedHead: true } : {}),
+        } } };
+      });
+      const result = await executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+        input: { taskId: 'task', expectedVersion: 1, state: 'ready_for_review',
+          claim: { kind: 'result', finish: { prRef: work.prRef } } },
+        scope: work.scope, port: work.port, claimant: work.attempt, linkedEvidence, requireCurrent() {}, createId: () => 'unused',
+      });
+      expect(result).toMatchObject({ status: 'applied', todo: {
+        state: comparisonAvailable ? 'completed' : 'ready_for_review', handoff: { prRef: work.prRef },
+      } });
+      expect(work.current().todo.handoff?.mergeCommitSha).toBe(comparisonAvailable ? work.sha : undefined);
+      expect(work.current().todo.attemptBinding).toBeUndefined();
+    });
 
   it('hands off only the claimed Task to an open PR and completes it only after that PR is verified merged', async () => {
     const handoff = linkedTaskFixture();
@@ -3063,6 +3128,9 @@ describe('Internal Task Action revisions', () => {
     expect(handoff.current()).toMatchObject({ version: 1, todo: { state: 'started', attemptBinding: handoff.attempt } });
 
     handoff.pr = { ...handoff.pr, ...handoff.prRef };
+    await expect(handoff.transition(1, 'ready_for_review', { ...result, branch: 'another-branch' }))
+      .resolves.toEqual({ status: 'refused', reason: 'task_pr_mismatch' });
+    expect(handoff.current().todo.attemptBinding).toEqual(handoff.attempt);
     await expect(handoff.transition(1, 'ready_for_review', result, { ...handoff.attempt, runId: 'stale' })).resolves
       .toEqual({ status: 'refused', reason: 'task_claim_lost' });
     await expect(handoff.transition(1, 'ready_for_review', result)).resolves.toMatchObject({ status: 'applied', todo: {
@@ -3103,7 +3171,7 @@ describe('Internal Task Action revisions', () => {
       const sentryIssueRef = incidentIssueRef('53');
       const claim = renderWorkflowActionTextV1(binding.document, 'json', index => {
         const reference = binding.input[index];
-        if (reference?.kind === 'result' && reference.producer.blockId === 'work') return handoff.prRef.url;
+        if (reference?.kind === 'result' && reference.producer.blockId === 'work') return handoff.prRef;
         if (reference?.kind === 'result' && reference.producer.blockId === 'read-task-origin') {
           return sentryIssueRef;
         }
@@ -3222,7 +3290,7 @@ async function changeWorkerLink(work: ReturnType<typeof linkedTaskFixture>,
 
 function linkedTaskFixture(blockedBy?: string[]) {
   const attempt = { sessionId: 'worker', runId: 'work-run' };
-  const prRef = { url: 'https://github.com/my-org/my-repo/pull/2' };
+  const prRef = { url: 'https://github.com/my-org/my-repo/pull/2', headSha: '1'.repeat(40) };
   let todo = { ...createTodoItemV1({ id: 'task', title: 'Fix the regression', blockedBy }, 1),
     state: 'started' as const, attemptBinding: attempt, runLink: attempt };
   let version = 1;
@@ -3238,7 +3306,7 @@ function linkedTaskFixture(blockedBy?: string[]) {
     },
   };
   const evidence = {
-    pr: { ...prRef, state: 'open', headBranch: 'worker/fix', headSha: '1'.repeat(40) } as { url: string; state: 'open' | 'merged'; headBranch: string; headSha?: string; mergeCommitSha?: string },
+    pr: { ...prRef, state: 'open', headBranch: 'worker/fix' } as { url: string; state: 'open' | 'merged'; headBranch: string; headSha?: string; mergeCommitSha?: string },
     prAvailable: true,
     compareCommit: async ({ baseOid, headOid }: { sessionId: string; baseOid: string; headOid: string }):
       Promise<'equal' | 'forward' | 'diverged' | undefined> => baseOid === headOid ? 'equal' : undefined,
