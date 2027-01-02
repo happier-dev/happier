@@ -1054,9 +1054,10 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
   });
 
   it('rejects a malformed private projection before it can become the adopted E2 authority', async () => {
+    const definition = storedDefinition(1);
     const malformed = {
-      ...storedDefinition(1),
-      sourceInstanceId: 'server-readable-leak',
+      ...definition,
+      storedDefinitionEnvelope: { ...definition.storedDefinitionEnvelope, sourceInstanceId: 'server-readable-leak' },
     };
     const owner = createAutomationEventAdoptedDefinitionSetV1({
       caller,
@@ -1071,6 +1072,26 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
 
     await expect(owner.refresh()).resolves.toEqual({ kind: 'discarded', reason: 'invalidPage' });
     expect(owner.readPublicProjection()).toEqual({ kind: 'initializing' });
+  });
+
+  it('strips additive Home answer metadata before projecting a private definition', async () => {
+    const definition = storedDefinition(1);
+    const additiveHomeAnswer = { ...definition, sourceInstanceId: 'server-readable-leak' };
+    const project = vi.fn(projectStoredDefinition);
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions: async () => page('7', [additiveHomeAnswer], null),
+      projectStoredDefinition: async ({ storedDefinition: stored }) => project(stored),
+    });
+
+    await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+    expect(project.mock.calls).toEqual([[definition]]);
+    expect(JSON.stringify(owner.readPublicProjection())).not.toContain('server-readable-leak');
   });
 
   it('treats malformed private transport bytes as unavailable on a revision-confirming source read', async () => {
