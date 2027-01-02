@@ -164,7 +164,6 @@ async function revealRecoveryKey(
     const reveal = page.getByTestId('settings-account-recovery-key-reveal');
     await expect(reveal).toBeVisible({ timeout: 60_000 });
     await reveal.press('Enter');
-    await page.getByTestId('web-modal-confirm').click();
     await expect(reveal).toHaveAttribute('aria-label', 'Hide recovery key');
     const key = (await page.getByTestId('settings-account-recovery-key-value').innerText()).trim();
     await reveal.press('Enter');
