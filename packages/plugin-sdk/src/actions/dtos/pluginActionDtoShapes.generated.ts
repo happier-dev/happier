@@ -57819,14 +57819,6 @@ export type ActionDtoShape_d426d4da2bc3b517 = [
         kind: 'secretGrant';
     }
 ][0];
-export type ActionDtoShape_d429b7c14527a312 = [
-    {
-        roundOrdinal: number;
-        requiredRepliesSettled: boolean;
-        changesRequested: boolean;
-        hasOpenFinding: boolean | null;
-    }
-][0];
 export type ActionDtoShape_d42ad7e4afb10821 = [
     {
         source: 'probe';
@@ -64680,6 +64672,15 @@ export type ActionDtoShape_ee4f9ee55954924c = [
     {
         buttonColor: null | string;
         iconHint: null | string;
+    }
+][0];
+export type ActionDtoShape_ee5ac0a5962f5827 = [
+    {
+        roundOrdinal: number;
+        requiredRepliesSettled: boolean;
+        changesRequested: boolean;
+        hasOpenFinding: boolean | null;
+        hasFinding?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_ee5c3a4fa674b2c5 = [
