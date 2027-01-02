@@ -67,4 +67,16 @@ describe('SessionRepositoryTreeBrowserView unavailable target', () => {
         expect(screen.findByTestId('repository-tree-root-error-action')).toBeNull();
         expect(screen.findByTestId('source-control-unavailable')).toBeNull();
     });
+
+    it('says that access was withdrawn instead of waiting for files nobody can read any more', async () => {
+        const session = createSessionFixture({ id: 'files-session', serverId, active: false,
+            lifecycleStateReason: 'machine_access_withdrawn',
+            metadata: { machineId: 'files-machine', path: '/repo', host: 'files.local', homeDir: '/tmp' } });
+        storage.setState(state => ({ sessions: { [session.id]: session }, machines: {}, machineListByServerId: { [serverId]: [] },
+            machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' } }));
+        const screen = await renderScreen(<SessionRepositoryTreeBrowserView sessionId="files-session" serverId={serverId} onOpenFile={() => {}} />);
+        const states = screen.findAllByType(SurfaceStateCard).map(node => node.props);
+        expect(states).toEqual([expect.objectContaining({ kind: 'unavailable', title: 'session.accessWithdrawn' })]);
+        expect(states[0]?.reason).toContain('session.accessWithdrawnBody');
+    });
 });

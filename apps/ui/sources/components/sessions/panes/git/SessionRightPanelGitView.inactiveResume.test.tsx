@@ -74,6 +74,21 @@ describe('SessionRightPanelGitView (inactive session resume)', () => {
         if (retained) expect(screen.findHostByTestId('session-rightpanel-git-surface:commit')).not.toBeNull();
     });
 
+    it('says that access was withdrawn instead of waiting for changes nobody can read any more', async () => {
+        const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
+        storage.getState().applySessions([createSessionFixture({
+            id: 's1', serverId: runtime.serverId, active: false, lifecycleStateReason: 'machine_access_withdrawn',
+            metadata: { machineId: 'm1', path: '/repo', host: 'test-machine' },
+        })]);
+        storage.getState().applyMachines([], true, { sourceServerId: runtime.serverId });
+        storage.setState(state => ({ machineListStatusByServerId: { ...state.machineListStatusByServerId, [runtime.serverId]: 'idle' } }));
+        const screen = await renderScreen(<runtime.Wrapper>
+            <SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" />
+        </runtime.Wrapper>);
+        expect(screen.getTextContent()).toContain('session.accessWithdrawnBody');
+        expect(screen.findHostByTestId('session-rightpanel-git-loading')).toBeNull();
+    });
+
     it('keeps last-known changes under a paused freshness line and resumes the exact Home', async () => {
         const resume = vi.fn(async () => true);
         const otherHomeResume = vi.fn(async () => true);

@@ -6,11 +6,14 @@ import { WorkspaceRepositoryTreeBrowserView } from '@/components/projects/files/
 import { hrefForDestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
+import { describeSessionAccessWithdrawn, SessionAccessWithdrawnState } from '@/components/sessions/access/SessionAccessWithdrawnState';
+import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
 import { describeCheckoutUnreachable, useCheckoutReachability, type CheckoutMachineScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { useSessionFileUploadAvailability } from '@/components/sessions/files/useSessionFileUploadAvailability';
 import { storage, useSessionDirectoryKind, useSessionProjectScmSnapshot, useSessionRepositoryTreeExpandedPaths, useSessionServerId, useSetting } from '@/sync/domains/state/storage';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { useScmSessionAutoRefresh } from '@/scm/refresh/useScmSessionAutoRefresh';
@@ -63,18 +66,22 @@ function UnavailableSessionFiles(props: Readonly<{
     rootLabel: string;
     machineName: string | null;
     machineScope: CheckoutMachineScope | null;
+    /** The person lost the Session's computer: nothing is waited for, and no listing is tried. */
+    accessWithdrawn: boolean;
     paneHeaderLine: PaneHeaderLine | null;
 }>) {
     // The + keeps its place; its rows give the pane's one reason (lab FB1o).
     const reachability = useCheckoutReachability(props.machineScope);
-    const unavailableReason = reachability.unreachable
+    const unavailableReason = props.accessWithdrawn ? describeSessionAccessWithdrawn(props.machineName) : reachability.unreachable
         ? describeCheckoutUnreachable(reachability)
         : t('files.pane.workspaceUnavailableReason');
     const action = React.useMemo(() => <RepositoryTreeCreateMenu createEnabled={false} uploadEnabled={false} isWeb={Platform.OS === 'web'}
         uploadDestinationLabel={props.rootLabel} unavailableReason={unavailableReason} onSelect={ignoreUnavailableAction} />,
         [props.rootLabel, unavailableReason]);
     usePaneHeaderSlotContent(React.useMemo(() => ({ action, line: props.paneHeaderLine }), [action, props.paneHeaderLine]));
-    return <View style={styles.root}><RepositoryTreeRootErrorState kind="unavailable" machineName={props.machineName} machineScope={props.machineScope} /></View>;
+    return <View style={styles.root}>{props.accessWithdrawn
+        ? <SessionAccessWithdrawnState testID="session-files-access-withdrawn" machineName={props.machineName} />
+        : <RepositoryTreeRootErrorState kind="unavailable" machineName={props.machineName} machineScope={props.machineScope} />}</View>;
 }
 
 export type SessionRepositoryTreeBrowserViewProps = Readonly<{
@@ -115,6 +122,8 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
     const displayMachineScope = React.useMemo(() => serverId && displayIdentity.machineId && displayIdentity.basePath
         ? { serverId, machineId: displayIdentity.machineId } : null,
         [serverId, displayIdentity.machineId, displayIdentity.basePath]);
+    const endedSession = useSessionSelector(props.sessionId, serverId, session => session?.active === false ? session : null);
+    const accessWithdrawn = useSessionMachineAccessRemoved(endedSession, serverId);
     const expandedPaths = useSessionRepositoryTreeExpandedPaths(props.sessionId);
     const setExpandedPaths = React.useCallback((paths: string[]) => storage.getState().setSessionRepositoryTreeExpandedPaths(props.sessionId, paths), [props.sessionId]);
     const withoutFolder = useSessionDirectoryKind(props.sessionId, serverId) === 'managed';
@@ -176,8 +185,8 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
         };
     }, [onOpenFile, openSessionGallery, paneInsetPx, phone, props.sessionId, rootLabel, serverId]);
 
-    if (!scope) return <UnavailableSessionFiles rootLabel={rootLabel} machineName={machineName}
-        machineScope={displayMachineScope} paneHeaderLine={chrome.paneHeaderLine} />;
+    if (!scope || accessWithdrawn) return <UnavailableSessionFiles rootLabel={rootLabel} machineName={machineName}
+        accessWithdrawn={accessWithdrawn} machineScope={displayMachineScope} paneHeaderLine={chrome.paneHeaderLine} />;
     return (
         <WorkspaceRepositoryTreeBrowserView
             {...props}

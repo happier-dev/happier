@@ -16,6 +16,7 @@ import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneSco
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { NotSourceControlRepositoryState, SourceControlSessionInactiveState, SourceControlStaleSnapshotNotice, SourceControlUnavailableState } from '@/components/workspaces/scm/states';
+import { SessionAccessWithdrawnState } from '@/components/sessions/access/SessionAccessWithdrawnState';
 import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
@@ -727,6 +728,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             size={effectiveScmSnapshot ? 'line' : undefined}
         />
     ) : null;
+
+    if (!effectiveScmSnapshot && machineAccessRemoved) {
+        return <SessionAccessWithdrawnState testID="session-rightpanel-git-access-withdrawn" machineName={machineName} />;
+    }
 
     if (!effectiveScmSnapshot && managedStoppedState) return managedStoppedState;
 
