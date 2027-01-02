@@ -1,3 +1,4 @@
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1, WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
@@ -184,8 +185,11 @@ async function readAuthoredWorkStartPreferences(
     signal?.throwIfAborted();
     const { session } = options;
     const metadata = readSessionOwnerMetadataView(session);
-    // Without a published Project or checkout, an ordinary Session has no census to wait for.
-    const linked = metadata && (session.projectKey || metadata.workspaceId || metadata.projectId);
+    const publishedProject = metadata && (session.projectKey || metadata.workspaceId || metadata.projectId);
+    // The admitted start already names the Project while checkout publication is still pending.
+    const birthProject = publishedProject ? undefined : readSessionCreationCorrespondence(metadata)?.recipe.projectContext;
+    const projectHomeAtBirth = birthProject?.projectRef?.serverId ?? birthProject?.sourceRef?.serverId;
+    const linked = publishedProject || (projectHomeAtBirth && areServerProfileIdentifiersEquivalent(projectHomeAtBirth, scope.serverId));
     const lookup = (state: WorkStartCheckoutState) => {
         if (!linked) return 'read';
         const current = areServerAccountScopesEqual(scope, state.profileScope);

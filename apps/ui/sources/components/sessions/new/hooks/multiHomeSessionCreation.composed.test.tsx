@@ -679,6 +679,7 @@ describe('multi-Home Session creation composition', () => {
         accountId?: string;
         targetServerId?: string;
         authoringOriginAtBirth?: boolean;
+        onAdmittedSpawn?: Parameters<typeof createSessionCreationActionHttpBoundary>[0]['sessionSpawnNew'];
         useOpeningSettingsScope?: boolean;
         useEncryptedMachineRow?: boolean;
         additionalMachine?: Readonly<{ id: string; host: string; overrides?: Partial<import('@/sync/domains/state/storageTypes').Machine> }>;
@@ -727,13 +728,15 @@ describe('multi-Home Session creation composition', () => {
                     { serverId: targetProfile.serverIdentityId!, serverHttpBaseUrl: targetProfile.serverUrl }, {
                         spawnConnectedServicesList: (input, context) => listSpawnConnectedServicesForActions({ ...input, signal: context?.signal }),
                     }),
-                sessionSpawnNew: async ({ admittedInput, context }) => {
+                sessionSpawnNew: async (spawn) => {
+                    const { admittedInput, context } = spawn;
                     if (!admittedInput) throw new Error('Expected admitted Session creation input');
                     const received = boundary.requests.find(request => request.remote.requestId === context?.actionRequestId);
                     if (!received) throw new Error('Expected the actual receiving HTTP request');
                     const requestHeaders = received.remote.requestHeaders;
                     sessionCreationEffects.push({ serverUrl: targetProfile.serverUrl,
                         token: requestHeaders.get('authorization')?.replace(/^Bearer /, '') ?? '', input: admittedInput, requestHeaders });
+                    if (params.onAdmittedSpawn) return params.onAdmittedSpawn(spawn);
                     if (socketBoundary.refusal) throw socketBoundary.refusal;
                     return socketBoundary.result ?? { type: 'error', code: 'spawn_failed', retryable: false };
                 },
@@ -7491,6 +7494,205 @@ describe('multi-Home Session creation composition', () => {
         expect(record.ownerMetadata).toMatchObject({ t: 'plain', v: { work: { memoryEnabled: true } } });
         if (record.ownerMetadata?.t !== 'plain') throw new Error('Expected plain owner metadata');
         expect(record.ownerMetadata.v.work?.authoringOriginV1).toBeUndefined();
+    });
+
+    it('saves shared Project choices on the first Send after a cold Session open', async () => {
+        const { buildProjectNewSessionOrigin, buildProjectNewSessionSeed, admitProjectAuthoringOrigin } =
+            await import('@/components/projects/detail/projectRouteState');
+        const { seedAndOpenNewSession } = await import('@/components/sessions/new/newSessionSeedComposer');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+        const { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } =
+            await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionCreationCorrespondence, normalizeSessionCreationOrganizationPlacementV1, readSessionCreationCorrespondence } =
+            await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { resolveBundledAgentIdFromContributionIdentity } = await import('@happier-dev/agents');
+        const { PROJECT_SOURCES_READ_BATCH_PATH_V1 } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+        const { CURRENT_PENDING_INPUT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+        const { readSessionCheckoutLookup } = await import('@/sync/domains/session/sessionAcceptedWorkspace');
+        const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+        const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+        const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const sessionId = 'scoped-start-O-cWVrvB91JswJNlgHbGttbj3wgeOSG0VOSyy5Ne0Yo';
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        const source = { id: 'shared-cold-project', name: 'Shared Project', revision: 1,
+            owner: { kind: 'account', accountId: 'project-owner' }, audience: [], createdByAccountId: 'project-owner' };
+        const defaults = { ok: true, source, canManage: false, sessionDefaults: { revision: 1, defaults: {
+            settings: { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' },
+        } } };
+        const directory = '/workspace/shared-project';
+        const machineId = 'machine-b';
+        let homeIdentity = '';
+        const checkout = () => ({ id: '1f6994f1-505b-4d91-b951-51835d29f7fe', serverId: homeIdentity,
+            machineId, rootPath: directory, projectKey: 'recipient-project-key', createdAtMs: 1,
+            source: { sourceId: source.id, revision: source.revision } });
+        const releaseRows = createDeferred<void>();
+        let holdRows = false;
+        let heldListRequests = 0;
+        let record: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> | undefined;
+        sessionHttpBoundary = async (url, init) => {
+            const target = new URL(url);
+            const { pathname } = target;
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') {
+                const features = createRootLayoutFeaturesResponse({ capabilities: {
+                    serverIdentity: { serverIdentityId: homeIdentity },
+                } });
+                features.capabilities.session.pendingInput = { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION };
+                return Response.json(features);
+            }
+            if (pathname === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            if (pathname === '/v1/account/project-rows/list') {
+                if (holdRows) {
+                    heldListRequests++;
+                    await releaseRows.promise;
+                }
+                return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout()] }));
+            }
+            if (pathname === '/v1/account/project-rows/read') return Response.json({ status: 'absent' });
+            if (pathname === `/v1/projects/sources/${source.id}`) return Response.json(defaults);
+            if (pathname === PROJECT_SOURCES_READ_BATCH_PATH_V1) {
+                return Response.json({ results: [{ sourceId: source.id, result: defaults }] });
+            }
+            if (pathname === `/v2/sessions/${sessionId}` && record) {
+                if (init?.method === 'PATCH') {
+                    const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
+                    if (patch.mode !== 'owner') throw new Error('Expected the owner tuple writer');
+                    record = SessionCurrentProjectionRecordV1Schema.parse({
+                        ...record, metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
+                        metadataVersion: record.metadataVersion + 1,
+                        agentState: patch.agentState.ciphertext, agentStateVersion: (record.agentStateVersion ?? 0) + 1,
+                    });
+                    return Response.json(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+                        sharedMetadata: { version: record.metadataVersion }, agentState: { version: record.agentStateVersion } }));
+                }
+                return Response.json({ session: record });
+            }
+            if (pathname === `/v1/sessions/${sessionId}/turns`) {
+                return Response.json({ v: 1, sessionId, updatedAt: record?.updatedAt, turns: [] });
+            }
+            if (pathname === `/v1/sessions/${sessionId}/messages`) {
+                return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+            }
+            return pending.handle(target, init) ?? coreHttp(pathname);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('cold-shared-choices', {
+            applyConnectionManager: true, beforeActivateHome: async home => { homeIdentity = home.serverIdentityId!; },
+        }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const hook = await renderProductionCreateCaller({
+            activeServerId: scope.serverId, targetServerId: scope.serverId, draftId,
+            onAdmittedSpawn: async ({ admittedInput, sessionCreationTag }) => {
+                if (!admittedInput) throw new Error('Expected the receiving start admission');
+                expect(admittedInput.projectContext).toMatchObject({
+                    projectRef: { projectKey: checkout().projectKey }, sourceRef: { sourceId: source.id },
+                });
+                const correspondence = buildSessionCreationCorrespondence({
+                    identity: { sessionCreationTag },
+                    recipe: {
+                        execution: { machineId: admittedInput.executionTarget.machineId, directory: admittedInput.directory },
+                        organization: normalizeSessionCreationOrganizationPlacementV1(admittedInput.organizationPlacement),
+                        agentTarget: admittedInput.agentTarget, projectContext: admittedInput.projectContext,
+                    },
+                });
+                const agentId = resolveBundledAgentIdFromContributionIdentity(admittedInput.agentTarget.identity);
+                if (!agentId) throw new Error('Expected the bundled Agent from the start');
+                const metadata = buildCommittedLaunchMetadata({
+                    directory, options: {
+                        sessionCreationCorrespondence: correspondence,
+                        runtimeDescriptorV1: { v: 1, agentId, agent: {} },
+                    },
+                });
+                const { path, host } = metadata;
+                if (typeof path !== 'string' || typeof host !== 'string') throw new Error('Expected daemon launch path and host');
+                const now = Date.now();
+                record = SessionCurrentProjectionRecordV1Schema.parse({
+                    ...createPlainSessionCurrentProjectionRecordFixture({
+                        id: sessionId, metadata: { ...metadata, path, host },
+                        active: false, activeAt: now, createdAt: now, updatedAt: now,
+                    }),
+                    ownerAccountId: scope.accountId, pendingVersion: 0, pendingCount: 0,
+                });
+                return { type: 'success', disposition: 'created', sessionId,
+                    executionTarget: admittedInput.executionTarget, organizationPlacement: correspondence.recipe.organization,
+                    initialInput: { status: 'notRequested' } };
+            },
+            beforeMount: async () => {
+                await sync!.refreshProjectAccountRows(undefined, { fresh: true });
+                const workspace = { serverId: scope.serverId, workspaceId: checkout().id, machineId, rootPath: directory };
+                const origin = buildProjectNewSessionOrigin({ scope, workspace, page: 'overview', routeParams: {} });
+                if (!origin) throw new Error('Expected the Project New Session origin');
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                expect(seedAndOpenNewSession({ scope, createDraftId: () => draftId,
+                    isCurrent: () => lifetime?.isCurrent() === true,
+                    admitOrigin: origin => admitProjectAuthoringOrigin(origin, scope),
+                    seed: buildProjectNewSessionSeed(workspace, origin),
+                    navigateToNewSession: () => { routeBoundary.params = { draftId }; },
+                })).toMatchObject({ kind: 'opened', draftId });
+            },
+        });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().managedDefaults?.projectRead?.status).toBe('ready'));
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())({ initialMessage: 'skip' }); });
+            expect(record, JSON.stringify(modalBoundary.alert.mock.calls)).toBeDefined();
+        } finally {
+            await hook.unmount();
+        }
+
+        // Reopen with a cold census while the daemon's later workspace publication has yet to arrive.
+        holdRows = true;
+        storage.getState().clearProjectAccountRowsScope();
+        storage.getState().activateProjectAccountRowsScope(scope);
+        const rows = sync!.refreshProjectAccountRows(undefined, { fresh: true });
+        try {
+            await vi.waitFor(() => expect(heldListRequests).toBe(1));
+            expect(await sync!.ensureSessionVisibleForMessageRoute(sessionId, {
+                serverId: scope.serverId, forceRefresh: true, hydrateMessages: false,
+            })).toMatchObject({ kind: 'available' });
+            const session = storage.getState().sessions[sessionId]!;
+            const metadata = readSessionOwnerMetadataView(session);
+            expect(session.projectKey ?? null).toBeNull();
+            expect(metadata?.workspaceId).toBeUndefined();
+            expect(metadata?.projectId).toBeUndefined();
+            expect(readSessionCreationCorrespondence(metadata)?.recipe.projectContext).toMatchObject({
+                projectRef: { projectKey: checkout().projectKey }, sourceRef: { sourceId: source.id },
+            });
+            expect(readSessionCheckoutLookup(session, scope, storage.getState())).toBe('reading');
+
+            const localId = 'cold-shared-project-send';
+            const sending = submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+                session, sessionId, serverId: scope.serverId, text: 'Start on this shared Project',
+                accountLifetime: captureActiveServerAccountScopeLifetime() ?? undefined,
+                callerSurface: 'session_composer', localId, configuredMode: 'agent_queue', sessionInactiveResumePolicy: 'manual',
+                requestedAction: { v: 1, kind: 'enqueue' }, resumeCapabilityOptions: {},
+            });
+            let sendSettled = false;
+            void sending.then(() => { sendSettled = true; }, () => { sendSettled = true; });
+            await vi.waitFor(() => {
+                const optimistic = storage.getState().sessionPending[sessionId]?.messages.find(message => message.localId === localId);
+                expect(sendSettled || optimistic?.source === 'local_outbound' || pending.enqueued.has(localId)).toBe(true);
+            });
+            const postedBeforeRows = pending.enqueued.has(localId);
+            releaseRows.resolve();
+            await rows;
+            const sent = await sending;
+            expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success', persistence: 'pending', localId });
+            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'project', saveAsTasks: 'always', saveAsTasksSource: 'project',
+            });
+            expect(postedBeforeRows).toBe(false);
+            expect(heldListRequests).toBe(1);
+        } finally {
+            releaseRows.resolve();
+            await rows;
+        }
     });
 
     it('shows a fixed Team setting for an untouched Project folder and sends its Project context', async () => {
