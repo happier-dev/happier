@@ -172,7 +172,8 @@ const reason = () => z.string().check(z.refine(reason => Boolean(reason.trim()))
 export const WorkflowLocatorRepairAnswerV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ occurrence: WorkflowInvocationRecordIdSchema, locator: WorkflowLocatorV1Schema, reason: reason(),
     requestId: z.string().check(z.minLength(1)) }),
-  z.strictObject({ occurrence: WorkflowInvocationRecordIdSchema, noRepair: reason() }),
+  // An Agent may also say a plain yes here and explain it beside it. That is still a clear answer.
+  z.object({ occurrence: WorkflowInvocationRecordIdSchema, noRepair: z.union([reason(), z.literal(true)]), reason: z.optional(reason()) }),
 ]));
 
 export const WorkflowLocatorRepairResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -236,7 +237,7 @@ export function workflowLocatorRepairDefinitionV1(
       'For each occurrence, use its named Browser view in your Session. Replay the steps before the failed step, then inspect the open page.',
       'Work out what the failed step was meant to do from its saved title, action, original locator and the steps and expectations around it. Use the original role, name and page context when available.',
       'Only propose a control when the evidence shows it has the same purpose and effect in this test, including what it acts on. A rename can fit when the surrounding UI and behavior support it. A similar label, the same role or a single match alone is insufficient.',
-      'If there is no equivalent control or the evidence is insufficient, return {occurrence,noRepair} and explain what you found. For example, a control that saves invoice filters cannot stand in for one that exports a CSV.',
+      'If there is no equivalent control or the evidence is insufficient, return {occurrence,noRepair}. Write noRepair as one short plain sentence for the person who owns the test: what you found and why it does not do this job. For example, a control that saves invoice filters cannot stand in for one that exports a CSV.',
       `Once you have identified an equivalent control, confirm it matches exactly once with ${BROWSER_AUTOMATION_CHECK_ACTION_ID_V1} on that view using payload {locator,expect:{kind:"count",value:1}}. This check only confirms that the locator is unique.`,
       'Answer with one JSON object. Its repairs array lists {occurrence,locator,reason,requestId} or {occurrence,noRepair}. For a replacement, explain the evidence that it performs the same job. The requestId is for the uniqueness check.',
       'Write each reason as one short plain sentence for the person who owns the test: what changed on the page and why this control does the same job, with its visible name, such as: The button is now called "Keep filter" and still saves the filter.',

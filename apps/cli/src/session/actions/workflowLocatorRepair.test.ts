@@ -88,6 +88,19 @@ describe('Workflow repair Session output', () => {
     });
 
     it.each([
+        { said: { noRepair: 'Keep filter saves a filter. It exports nothing.' }, explanation: 'Keep filter saves a filter. It exports nothing.' },
+        { said: { noRepair: true, reason: 'Keep filter saves a filter. It exports nothing.' }, explanation: 'Keep filter saves a filter. It exports nothing.' },
+        { said: { noRepair: true }, explanation: undefined },
+    ])('keeps a clear "nothing here does this job" as the answer: $said', async ({ said, explanation }) => {
+        const result = await materializeWorkflowLocatorRepair({
+            sessionId: 'search-session', marker, answer: { repairs: [{ occurrence, ...said }] },
+        });
+        expect(result).toEqual({ kind: 'locator_repair.v1', repairs: [
+            { kind: 'no_repair', occurrence, reason: 'no_replacement', ...(explanation === undefined ? {} : { explanation }) },
+        ] });
+    });
+
+    it.each([
         { ...check, requestId: 'other-request' },
         { ...check, input: reviewInput(source.oldLocator, { kind: 'count', value: 1 }) },
         { ...check, status: 'failed' as const },

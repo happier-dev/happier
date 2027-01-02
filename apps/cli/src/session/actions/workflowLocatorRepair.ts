@@ -26,7 +26,10 @@ export async function materializeWorkflowLocatorRepair(input: Readonly<{
         const answer = WorkflowLocatorRepairAnswerV1Schema.safeParse(matches.length === 1 ? matches[0] : undefined);
         if (!answer.success) return { kind: 'no_repair', occurrence, reason: 'no_answer' };
         const proposed = answer.data;
-        if ('noRepair' in proposed) return { kind: 'no_repair', occurrence, reason: 'no_replacement', explanation: proposed.noRepair };
+        if ('noRepair' in proposed) {
+            const explanation = proposed.noRepair === true ? proposed.reason : proposed.noRepair;
+            return { kind: 'no_repair', occurrence, reason: 'no_replacement', ...(explanation === undefined ? {} : { explanation }) };
+        }
         const target = targets.get(occurrence);
         if (!target || sameStrictJsonValue(target.source.oldLocator, proposed.locator)) {
             return { kind: 'no_repair', occurrence, reason: 'browser_proof_unavailable' };
