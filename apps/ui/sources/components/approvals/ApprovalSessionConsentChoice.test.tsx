@@ -97,6 +97,17 @@ describe('Next time in this Session', () => {
     expect(writes).toEqual([{ actionId: 'browser.bridge.attachTab', audience: 'agent', mode: 'allowed' }]);
   });
 
+  it('says that Always for the Agent\'s choice on a computer covers every window and screen', async () => {
+    const { writes, write } = recordingWriter();
+    const screen = await renderScreen(<Sheet write={write} actionId="computer.target.select" />);
+    await approve();
+    expect(writes).toEqual([]);
+    await screen.pressByTestIdAsync('approvals.session-consent:always');
+    expect(screen.getTextContent()).toContain(t('sessionRemotePermissionGrants.consent.computerTargetsDescription', { agent: 'Claude' }));
+    await approve();
+    expect(writes).toEqual([{ actionId: 'computer.target.select', audience: 'agent', mode: 'allowed' }]);
+  });
+
   it('saves nothing when the person keeps Ask again', async () => {
     const { writes, write } = recordingWriter();
     const screen = await renderScreen(<Sheet write={write} />);

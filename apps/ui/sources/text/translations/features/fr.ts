@@ -20045,6 +20045,8 @@ const sessionRemotePermissionGrantTranslations = { fr: {
             browserStepsDescription: ({ agent }) => `${agent} peut ouvrir des pages, cliquer et saisir du texte dans le navigateur de cette session sans demander. Modifie-le dans Session › Autorisé.`,
             browserTabs: 'Rattacher tes onglets et utiliser le navigateur',
             browserTabsDescription: ({ agent }) => `${agent} peut rattacher des onglets de ton propre navigateur, et ouvrir des pages, cliquer et saisir du texte dans le navigateur de cette session sans demander. Modifie-le dans Session › Autorisé.`,
+            computerTargetsDescription: ({ agent }) => `${agent} peut choisir n’importe quelle fenêtre ou n’importe quel écran pour cette session, y compris le bureau entier, sans demander. Modifie-le dans Session › Autorisé.`,
+            computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} peut choisir n’importe quelle fenêtre ou n’importe quel écran sur ${target} pour cette session, y compris le bureau entier, sans demander. Modifie-le dans Session › Autorisé.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} peut exécuter ${action} sur ${target} dans cette session sans demander. Modifie-le dans Session › Autorisé.`,
             approvedOnce: 'Approuvé une fois. Impossible de l’enregistrer pour cette session ; on te redemandera.',
             agentFallback: 'L’agent',

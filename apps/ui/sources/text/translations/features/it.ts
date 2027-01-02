@@ -20017,6 +20017,8 @@ const sessionRemotePermissionGrantTranslations = { it: {
             browserStepsDescription: ({ agent }) => `${agent} può aprire pagine, fare clic e scrivere nel browser di questa sessione senza chiedere. Modificalo in Sessione › Consentito.`,
             browserTabs: 'Collegare le tue schede e usare il browser',
             browserTabsDescription: ({ agent }) => `${agent} può collegare schede del tuo browser e aprire pagine, fare clic e scrivere nel browser di questa sessione senza chiedere. Modificalo in Sessione › Consentito.`,
+            computerTargetsDescription: ({ agent }) => `${agent} può scegliere qualsiasi finestra o schermo per questa sessione, anche l’intero desktop, senza chiedere. Modificalo in Sessione › Consentito.`,
+            computerTargetsOnTargetDescription: ({ agent, target }) => `${agent} può scegliere qualsiasi finestra o schermo su ${target} per questa sessione, anche l’intero desktop, senza chiedere. Modificalo in Sessione › Consentito.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} può eseguire ${action} su ${target} in questa sessione senza chiedere. Modificalo in Sessione › Consentito.`,
             approvedOnce: 'Approvato una volta. Impossibile salvarlo per questa sessione; ti verrà chiesto di nuovo.',
             agentFallback: 'L’agente',

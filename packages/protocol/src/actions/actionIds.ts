@@ -1965,6 +1965,8 @@ export function isComputerRecoveryActionIdV1(actionId: string): actionId is type
   return (COMPUTER_RECOVERY_ACTION_IDS_V1 as readonly string[]).includes(actionId);
 }
 
+/** An Agent proposes which window or desktop its Session works on. */
+export const COMPUTER_TARGET_SELECT_ACTION_ID = 'computer.target.select';
 /** Effects that can use the exact Machine-person source shared with a Global Voice attempt. */
 export const COMPUTER_CAPTURE_ACTION_ID = 'computer.capture';
 export const COMPUTER_QUERY_ACTION_ID = 'computer.query';
