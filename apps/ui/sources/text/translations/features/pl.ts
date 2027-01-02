@@ -12606,7 +12606,8 @@ const translated = Shared_machineDetailPageTranslations.translated;
 const machineDetailPageTranslations = { pl: translated({
         machineDetailPage: {
             pairAgain: {
-                signedOut: "Ta maszyna została wylogowana. Sparuj ją ponownie, aby kontynuować.",
+                signedOut: "Sparuj tę maszynę ponownie, aby kontynuować.",
+                ownerMustPair: "Właściciel tej maszyny musi ją ponownie sparować.",
                 action: "Sparuj ponownie",
                 instruction: "Uruchom to polecenie na tej samej maszynie, a następnie zatwierdź parowanie za pomocą tego konta.",
             },

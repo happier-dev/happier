@@ -56,6 +56,20 @@ describe('Session creation target preparation V1', () => {
     if (!prepared.ok) expect(SessionSpawnNewResultV1Schema.parse(prepared.result)).toEqual(prepared.result);
   });
 
+  it.each(['raw', 'transport'] as const)('keeps the Computer pairing refusal from %s preflight', shape => {
+    const code = 'machine_key_unconfirmed';
+    const raw = { error: 'private native detail', errorCode: code, effectAttempted: false };
+    let refusal: unknown = raw;
+    if (shape === 'transport') {
+      try { readMachineActionRpcResult(raw); } catch (error) { refusal = error; }
+    }
+
+    const prepared = readSessionCreationTargetPreparationResultV1(refusal);
+    expect(prepared).toMatchObject({ ok: false, result: { type: 'error', code: 'spawn_failed', retryable: true,
+      launchError: { kind: 'launch_error', code, message: 'The owner of this computer needs to pair it again.' } } });
+    if (!prepared.ok) expect(SessionSpawnNewResultV1Schema.parse(prepared.result)).toEqual(prepared.result);
+  });
+
   it.each([401, 403])('preserves an HTTP %s admission cause without exposing transport details', status => {
     const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
       errorCode: 'access_denied', httpStatus: status };

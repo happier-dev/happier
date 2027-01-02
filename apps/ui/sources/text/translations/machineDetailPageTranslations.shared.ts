@@ -131,7 +131,8 @@ export const localHistory = {
 export const english = {
     machineDetailPage: {
         pairAgain: {
-            signedOut: "This Machine was signed out. Pair it again to continue.",
+            signedOut: "Pair this Machine again to continue.",
+            ownerMustPair: "The owner of this computer needs to pair it again.",
             action: "Pair again",
             instruction: "Run this command on the same Machine, then approve the pairing with this Account.",
         },

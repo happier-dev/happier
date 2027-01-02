@@ -5,7 +5,7 @@ import { SCM_OPERATION_ERROR_CODES } from '../../scm/operationError.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING } from '../../machines/machineAccessV1.js';
-import { isRpcMachineAdmissionUnavailable, readRpcMachineOfflineRefusal, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailable, readRpcMachineOfflineRefusal, readRpcErrorCode, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '../../rpc/errors.js';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
@@ -178,6 +178,11 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
         launchError: projectSessionWorkspaceLaunchErrorV1('workspace_disk_full') };
     }
     return { ...projectSessionCreationTargetPreparationFailureV1({ ok: false, code }), ...failureEvidence };
+  }
+  if (code === RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED) {
+    return { type: 'error', code: 'spawn_failed', retryable: true, ...failureEvidence,
+      failureCause: failureEvidence.failureCause ?? projectActionFailureCauseV1(error, 'session.target_preparation'),
+      launchError: { kind: 'launch_error', code, message: RPC_ERROR_MESSAGES.MACHINE_KEY_UNCONFIRMED } };
   }
   return code === 'agent_isolation_unavailable' || code === 'filesystem_identity_custody_unavailable'
     || code === 'MACHINE_ENCRYPTION_UNAVAILABLE'

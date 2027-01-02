@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
+import { presentSessionTargetMachinePairingRequired } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -18,7 +19,7 @@ import { isRequesterDirectoryLaunchPreparable } from '@/utils/sessions/machineDe
  */
 export function NewSessionRequesterFolderHint(
   props: Readonly<{
-    isolation: Pick<ReturnType<typeof useMachineOwnIsolationStatus>, 'status' | 'loading' | 'failed' | 'retry'> | undefined;
+    isolation: Pick<ReturnType<typeof useMachineOwnIsolationStatus>, 'status' | 'loading' | 'failed' | 'failureCode' | 'retry'> | undefined;
     testID?: string;
   }>,
 ): React.ReactElement | null {
@@ -32,9 +33,10 @@ export function NewSessionRequesterFolderHint(
           testID={`${testID}.failed`}
           kind="warning"
           size="line"
-          title={isolation.status?.protection === 'unavailable'
-            ? describeAgentIsolationUnavailable(isolation.status.status)
-            : t('newSession.requesterFoldersFailed')}
+          title={presentSessionTargetMachinePairingRequired(isolation.failureCode)
+            ?? (isolation.status?.protection === 'unavailable'
+              ? describeAgentIsolationUnavailable(isolation.status.status)
+              : t('newSession.requesterFoldersFailed'))}
           action={{
             label: t('common.retry'),
             onPress: isolation.retry,

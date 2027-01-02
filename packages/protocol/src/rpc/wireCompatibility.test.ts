@@ -53,6 +53,7 @@ describe('rpc wire compatibility', () => {
       TEAM_AUTHENTICATION_UNAVAILABLE: 'RPC_TEAM_AUTHENTICATION_UNAVAILABLE',
     });
     expect(RPC_ERROR_MESSAGES).toEqual({
+      MACHINE_KEY_UNCONFIRMED: 'The owner of this computer needs to pair it again.',
       METHOD_NOT_AVAILABLE: 'RPC method not available',
       METHOD_NOT_FOUND: 'Method not found',
       FORBIDDEN: 'Forbidden',

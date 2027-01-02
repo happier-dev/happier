@@ -18,7 +18,7 @@ import { SessionCreationCurrentnessFailureV1Schema, type SessionSpawnLaunchError
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
-import { presentDirectSharedSignInStartupRefusal, presentPoolWithoutAccount, presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection, presentUnreadableAccountPluginIntent } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionTargetMachinePairingRequired, presentDirectSharedSignInStartupRefusal, presentPoolWithoutAccount, presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection, presentUnreadableAccountPluginIntent } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { presentProjectCrewStartRefusal } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
@@ -409,6 +409,9 @@ export function presentSavedCheckoutRefusal(code: string): string | null {
 }
 
 function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
+    const pairing = presentSessionTargetMachinePairingRequired(code)
+        ?? (cause && !('kind' in cause) ? presentSessionTargetMachinePairingRequired(cause.errorCode) : null);
+    if (pairing) return pairing;
     if (code === ACCOUNT_RECIPIENT_KEY_UNAVAILABLE && cause && !('kind' in cause)
         && cause.nativeErrorReason === 'encryption_setup_required') return t('settingsAccount.firstKeyRecovery.title');
     if (isExternalActionMachineKeyRefusalCode(code) && code !== ACCOUNT_RECIPIENT_KEY_UNAVAILABLE) return t('errors.ownMachineKeysOutdated');
@@ -456,7 +459,8 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
 export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR) {
         return teamCredentialReconnectPresentation(detail.teamCredential?.reasonCode)?.message
-            ?? presentDirectSharedSignInStartupRefusal(detail.code);
+            ?? presentDirectSharedSignInStartupRefusal(detail.code)
+            ?? presentSessionTargetMachinePairingRequired(detail.code);
     }
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR && detail.providerError.missingPresetSecret) {
         return presentMissingPresetSecret(detail.providerError.missingPresetSecret);
@@ -512,6 +516,7 @@ function resolveSessionSpawnNewResultFailureBody(
     if (result.type === 'error') {
         const { errorCode, failureCause: refusalCause } = projectSessionSpawnNewRefusalFailureV1(result);
         const refusal = presentDirectSharedSignInActionRefusal(errorCode, refusalCause)
+            ?? presentSessionTargetMachinePairingRequired(launchError?.code)
             ?? presentSessionCreationRefusal(result.code, refusalCause);
         if (refusal) return refusal;
     }

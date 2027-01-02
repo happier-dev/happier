@@ -12615,7 +12615,8 @@ const translated = Shared_machineDetailPageTranslations.translated;
 const machineDetailPageTranslations = { ru: translated({
         machineDetailPage: {
             pairAgain: {
-                signedOut: "Вход на этой машине завершён. Чтобы продолжить, выполните сопряжение снова.",
+                signedOut: "Чтобы продолжить, выполните сопряжение этой машины снова.",
+                ownerMustPair: "Владельцу этой машины нужно снова выполнить её сопряжение.",
                 action: "Выполнить сопряжение снова",
                 instruction: "Выполните эту команду на той же машине, затем подтвердите сопряжение в этой учётной записи.",
             },

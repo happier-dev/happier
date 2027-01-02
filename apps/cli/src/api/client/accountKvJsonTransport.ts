@@ -11,7 +11,8 @@ import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJson
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { isMachineCliSignIn, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -288,7 +289,12 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
       throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is invalid');
     }
   })();
-  if (!encryption || !crypto) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is unavailable');
+  if (!encryption || !crypto) {
+    const message = !encryption && isMachineCliSignIn(params.credentials)
+      ? PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE
+      : 'Account encryption material is unavailable';
+    throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', message);
+  }
   const { contentRoot: candidateRoot, ...material } = crypto;
   const activeContentRoot = readAccountE2eeCustody(params.credentials) === 'active' ? candidateRoot : undefined;
   const contentRoot = admittedWritePolicy.writeRule === 'current' ? activeContentRoot : undefined;

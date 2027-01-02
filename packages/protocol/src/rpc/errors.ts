@@ -81,6 +81,7 @@ export const RPC_ERROR_MESSAGES = {
   FORBIDDEN: 'Forbidden',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'Session machine control unavailable',
   SESSION_RUNNER_ACCESS_REVOKED: 'Access to the temporary computer was withdrawn, and we couldn’t confirm whether the program ended.',
+  MACHINE_KEY_UNCONFIRMED: 'The owner of this computer needs to pair it again.',
   TEAM_AUTHENTICATION_REQUIRED: 'Team authentication required',
   TEAM_AUTHENTICATION_UNAVAILABLE: 'Team authentication unavailable',
 } as const;

@@ -12565,7 +12565,8 @@ const translated = Shared_machineDetailPageTranslations.translated;
 const machineDetailPageTranslations = { pt: translated({
         machineDetailPage: {
             pairAgain: {
-                signedOut: "A sessão desta máquina foi terminada. Emparelhe-a novamente para continuar.",
+                signedOut: "Emparelhe novamente esta máquina para continuar.",
+                ownerMustPair: "O proprietário desta máquina precisa de a emparelhar novamente.",
                 action: "Emparelhar novamente",
                 instruction: "Execute este comando na mesma máquina e aprove o emparelhamento com esta conta.",
             },

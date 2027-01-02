@@ -42,12 +42,13 @@ export type PairingProvisioningClaim<Material = PairingProvisioningResponse> =
   | Readonly<{ ok: false; reason: PairingProvisioningFailure }>;
 
 export const PAIRING_CONTENT_RELINK_REQUIRED = 're_link_required';
+export const PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE = 'Pair this device again from a trusted device that has the current Account key.';
 
 export class PairingContentRelinkRequiredError extends Error {
   readonly code = PAIRING_CONTENT_RELINK_REQUIRED;
 
   constructor() {
-    super('Pair this device again from a trusted device that has the current Account key.');
+    super(PAIRING_CONTENT_RELINK_REQUIRED_MESSAGE);
     this.name = 'PairingContentRelinkRequiredError';
   }
 }

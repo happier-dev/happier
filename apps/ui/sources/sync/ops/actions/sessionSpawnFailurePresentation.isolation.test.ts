@@ -3,7 +3,7 @@ import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/sys
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { preloadTranslations, t } from '@/text';
-import { presentSessionCredentialReconnectFailure, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
+import { resolveSessionSpawnErrorDetailFailureMessage, presentSessionCredentialReconnectFailure, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
   resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 
@@ -19,7 +19,22 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     const message = resolveSessionSpawnNewActionFailureMessage({
       ok: false, errorCode: 'machine_key_unconfirmed', error: 'machine_key_unconfirmed', effectAttempted: false,
     }, 'details');
-    expect(message).toBe(t('errors.ownMachineKeysOutdated'));
+    expect(message).toBe('The owner of this computer needs to pair it again.');
+  });
+
+  it('explains who can pair a shared computer when target preparation refuses a start', async () => {
+    await preloadTranslations('en');
+    const launchError = { kind: 'launch_error', code: 'machine_key_unconfirmed',
+      message: 'Session target preparation was refused.' } as const;
+    const refusal = { type: 'error', code: 'spawn_failed', retryable: false, launchError } satisfies SessionSpawnNewResultV1;
+    const action = projectSessionSpawnNewRefusalFailureV1(refusal);
+    const recovery = 'The owner of this computer needs to pair it again.';
+    expect(resolveSessionSpawnNewResultFailureMessage(refusal, undefined, 'details')).toBe(recovery);
+    expect(resolveSessionSpawnNewActionFailureMessage(action, 'details')).toBe(recovery);
+    expect(resolveSessionSpawnNewOperationFailureMessage({ result: refusal, error: {
+      errorCode: action.errorCode, error: action.error, failureCause: action.failureCause,
+    } }, 'details')).toBe(recovery);
+    expect(resolveSessionSpawnErrorDetailFailureMessage(launchError)).toBe(recovery);
   });
 
   it('retains the redacted launch refusal inside a signed Action error envelope', async () => {

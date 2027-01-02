@@ -281,6 +281,11 @@ describe('session creation target preparation transport failures', () => {
       code: 'not_authenticated',
     },
     {
+      label: 'unconfirmed Machine key',
+      error: () => Object.assign(new Error('private Machine key detail'), { rpcErrorCode: 'machine_key_unconfirmed' }),
+      code: 'machine_key_unconfirmed',
+    },
+    {
       label: 'target refusal',
       error: () => Object.assign(new Error('private refusal detail'), { rpcErrorCode: 'target_unavailable' }),
       code: 'target_unavailable',
@@ -325,10 +330,15 @@ describe('session creation target preparation transport failures', () => {
         launchError: {
           kind: 'launch_error',
           code,
-          ...(code === 'target_unavailable' || code === 'not_authenticated' || code === 'SPAWN_FAILED' ? {} : { rpcErrorCode: code }),
+          ...(code === 'target_unavailable' || code === 'not_authenticated' || code === 'SPAWN_FAILED' || code === 'machine_key_unconfirmed' ? {} : { rpcErrorCode: code }),
         },
       },
     });
+    if (code === 'machine_key_unconfirmed') {
+      expect(result).toMatchObject({ result: { retryable: true, launchError: {
+        message: 'The owner of this computer needs to pair it again.',
+      } } });
+    }
     if (code === 'SPAWN_FAILED') {
       expect(result).toMatchObject({ result: { failureCause: { phase: 'session.target_preparation',
         errorClass: 'Error', errorCode: null, httpStatus: 503 } } });

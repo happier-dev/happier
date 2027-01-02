@@ -12487,7 +12487,8 @@ const translated = Shared_machineDetailPageTranslations.translated;
 const machineDetailPageTranslations = { 'zh-Hant': translated({
         machineDetailPage: {
             pairAgain: {
-                signedOut: "此機器已登出。請重新配對以繼續。",
+                signedOut: "請重新配對此機器以繼續。",
+                ownerMustPair: "此機器的擁有者需要重新配對它。",
                 action: "重新配對",
                 instruction: "在同一台機器上執行這個指令，然後使用此帳戶核准配對。",
             },

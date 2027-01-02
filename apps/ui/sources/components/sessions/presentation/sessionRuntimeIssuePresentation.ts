@@ -1,3 +1,4 @@
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { EncryptionPolicyRejectionCodeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isUnreadableAccountPluginIntentCauseV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -505,6 +506,10 @@ function presentComposerAttachmentFailure(issue: SessionRuntimeIssueV1 | null | 
         : 'session.runtimeFailure.composerAttachmentUnreadable');
 }
 
+export function presentSessionTargetMachinePairingRequired(code: unknown): string | null {
+    return code === RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED ? t('machineDetailPage.pairAgain.ownerMustPair') : null;
+}
+
 export function presentSessionStartupFailureCauseFromRedactedText(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
@@ -513,6 +518,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     startupAgentId?: string,
     configuredAgentTitle?: string,
 ): string | null {
+    const pairing = presentSessionTargetMachinePairingRequired(code);
+    if (pairing) return pairing;
     if (code === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
     if (setupFailure) return setupFailure;

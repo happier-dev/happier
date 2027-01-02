@@ -61,6 +61,18 @@ describe('NewSessionRequesterFolderHint (a member starting on someone else’s m
     await screen.unmount();
   });
 
+  it('names who has to pair the shared computer when checking folders is refused', async () => {
+    const screen = await render({
+      status: null,
+      loading: false,
+      failed: true,
+      failureCode: 'machine_key_unconfirmed',
+      retry: vi.fn(),
+    });
+    expect(screen.getTextContent()).toContain('The owner of this computer needs to pair it again.');
+    await screen.unmount();
+  });
+
   it('says why the machine refuses every Agent start', async () => {
     const screen = await render({
       status: { protection: 'unavailable', status: { kind: 'unavailable', code: 'workspace_not_ready' } },

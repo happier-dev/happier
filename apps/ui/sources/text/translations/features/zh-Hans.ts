@@ -12466,7 +12466,8 @@ const translated = Shared_machineDetailPageTranslations.translated;
 const machineDetailPageTranslations = { 'zh-Hans': translated({
         machineDetailPage: {
             pairAgain: {
-                signedOut: "此机器已退出登录。请重新配对以继续。",
+                signedOut: "请重新配对此机器以继续。",
+                ownerMustPair: "此机器的所有者需要重新配对它。",
                 action: "重新配对",
                 instruction: "在同一台机器上运行此命令，然后使用此账户批准配对。",
             },

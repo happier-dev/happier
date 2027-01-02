@@ -1,4 +1,4 @@
-import { afterAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/sessionOpsNetworkBoundary')).createSessionOpsSocketIoClientBoundary(importOriginal));
@@ -8,6 +8,7 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 const network = await installSessionOpsNetworkBoundary();
+beforeEach(() => network.resetRequests());
 afterAll(() => network.dispose());
 const { useMachineOwnIsolationStatus } = await import('./useMachineOwnIsolationStatus');
 
@@ -36,5 +37,24 @@ it('reads the member folders again once the computer has finished applying separ
         await waitForTestEvent(hook.subscribe, () => hook.getCurrent(), value => value.launchPreparable);
         expect(hook.getCurrent()).toMatchObject({ loading: false, failed: false });
         expect(reads()).toBe(2);
+    } finally { await hook.unmount(); }
+});
+
+it('keeps the typed Machine refusal from the folder status read', async () => {
+    const home = await network.addHome('https://pairing-home', 'pairing-guest', { serverIdentityId: 'pairing-home' });
+    const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const serverId = resolveServerProfileScopeId(home);
+    const machine = createMachineFixture({ id: 'pairing-required', isShared: true, active: true, activeAt: Date.now() });
+    await publishMachineInventoryForTest({ serverId, accountId: 'pairing-guest' }, [machine]);
+    network.setRpcAckResponder(async request => ({
+        ok: false,
+        error: 'Pairing required',
+        errorCode: request.method === 'machines.agentIsolation.status' ? 'machine_key_unconfirmed' : 'METHOD_NOT_FOUND',
+    }));
+    const hook = await renderHook(() => useMachineOwnIsolationStatus({ machineId: machine.id, machine, serverId, enabled: true }));
+    try {
+        await waitForTestEvent(hook.subscribe, () => hook.getCurrent(), value => value.failed);
+        expect(network.requests.some(request => request.method === 'machines.agentIsolation.status')).toBe(true);
+        expect(hook.getCurrent()).toMatchObject({ status: null, failed: true, failureCode: 'machine_key_unconfirmed' });
     } finally { await hook.unmount(); }
 });

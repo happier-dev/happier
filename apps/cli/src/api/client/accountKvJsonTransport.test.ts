@@ -22,7 +22,8 @@ import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recover
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { legacyAccountKvVectors } from '../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
 import { decryptResult, decodeBase64, encrypt, encodeBase64, getRandomBytes } from '@/api/encryption';
-import type { StoredCredentials } from '@/persistence';
+import { readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { installOwnAccountSignIn } from '@/testkit/auth/ownAccountSignIn';
 import tweetnacl from 'tweetnacl';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -226,6 +227,26 @@ function accountKvHttp(initial: readonly { key: string; encoded: string }[],
         serverBaseUrl: 'https://task-home.test', resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer token' }) });
     return { rows, post, transport };
 }
+
+it('tells the keyless paired terminal to pair again when its Account becomes encrypted', async () => {
+    await withTempDir('account-kv-terminal-relink-', async directory => {
+        const serverId = 'terminal-relink-home';
+        const undo = await installOwnAccountSignIn({ directory, serverId, accountId: 'owner', encryption: null });
+        try {
+            const credentials = await readStoredCredentialsForServerId(serverId);
+            if (!credentials) throw new Error('Expected the stored terminal sign-in');
+            const { transport } = accountKvHttp([]);
+            const code = 'account_storage_currentness_unavailable';
+            await expect(transport(credentials, 'setting').compareAndSet({}, -1)).rejects.toMatchObject({
+                code, message: 'Pair this device again from a trusted device that has the current Account key.',
+            });
+            await expect(transport({ ...credentials, credentialProvenance: 'api_token' }, 'setting').compareAndSet({}, -1))
+                .rejects.toMatchObject({ code, message: 'Account encryption material is unavailable' });
+        } finally {
+            undo();
+        }
+    });
+});
 
 it('opens a retained Account Task at its stored revision and refuses mismatched Todo content', async () => {
     accountKvHttp(legacyAccountKvVectors);
