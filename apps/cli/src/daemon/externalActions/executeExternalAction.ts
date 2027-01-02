@@ -20,7 +20,7 @@ import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { projectRequesterReviewKey, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows, retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
+import { readGuestReviewRunAdmission } from './reviewRunKeyRefusal';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
@@ -1062,8 +1062,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (!input.receivingFullMachine && readRequesterAccountActionContext(requesterContext?.authorization)?.reviewRoles) {
     return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_refused');
   }
-  const reviewKeyRefusal = await readReviewRunKeyRefusal(actionId.data, decodedInput, requesterContext?.authorization);
-  if (reviewKeyRefusal) return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId, execution: reviewKeyRefusal });
+  const terminalHostInvocation = accountPrincipal?.authentication.kind === 'terminal'
+    && requesterContext?.invocation?.caller.kind === 'host' && requesterContext.invocation.authority === 'present_user';
+  const reviewAdmission = await readGuestReviewRunAdmission(actionId.data, decodedInput, requesterContext?.authorization,
+    terminalHostInvocation && !sessionActionOrigin && !workflowActionOrigin && !envelope.data.pluginInvocation);
+  if (reviewAdmission.refusal) return prepare({ v: 1, actionId: actionId.data,
+    requestId: envelope.data.requestId, execution: reviewAdmission.refusal });
 
   if (restrictedSessionStart?.birth && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1) {
     const participant = SessionSpawnNewMachineActionInputV2Schema.safeParse(decodedInput).data?.discussionParticipant;
@@ -1731,6 +1735,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
+    ...(reviewAdmission.round && actionSurface === 'cli' && !pluginCaller
+      && target.kind === 'session' && target.sessionId === reviewAdmission.round.sessionId
+      ? { admittedReviewRound: reviewAdmission.round } : {}),
     ...(retainedSessionKey ? { retainedSessionKeyOpened: true } : {}),
     ...(scopedWorkProof ? { scopedWorkProof } : {}),
     ...(guestWorkKey ? { guestWorkKey } : {}),
@@ -1968,9 +1975,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           accountPrincipal?.authentication.kind === 'terminal' ? accountPrincipal.authority : undefined)
         : input.principal.authority,
     // Home keeps a terminal below its person's authority. Who typed the command arrives in their signed request.
-    ...(accountPrincipal?.authentication.kind === 'terminal' && actionSurface === 'cli' && !pluginCaller
-      && requesterContext?.invocation?.caller.kind === 'host' && requesterContext.invocation.authority === 'present_user'
-      ? { typedTerminalCommand: true as const } : {}),
+    ...(terminalHostInvocation && actionSurface === 'cli' && !pluginCaller ? { typedTerminalCommand: true as const } : {}),
     actionCaller: pluginCaller ?? sessionActionOrigin?.caller ?? invocation?.caller ?? { kind: 'host' },
     ...(selectedCarrier && mountedCaller.status === 'available' ? { mountedSelectedActionInput: {
       carrier: selectedCarrier, isMountedCallerCurrent: mountedCaller.isMountedCallerCurrent,

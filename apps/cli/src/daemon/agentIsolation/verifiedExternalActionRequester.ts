@@ -1,5 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcLocalActionContext } from '@/api/rpc/types';
 import type { StoredCredentials } from '@/persistence';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { matchesAccountKeyProofV1, verifyScopedWorkProofsV1, type ScopedWorkProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
@@ -17,6 +17,8 @@ export type VerifiedExternalActionRequester = Readonly<{
     isCurrent: () => Promise<boolean>;
     /** The daemon opened this retained transcript request with its Session key. */
     retainedSessionKeyOpened?: true;
+    /** A Full terminal request naming this guest's retained Review Run in this Session. */
+    admittedReviewRound?: NonNullable<RpcLocalActionContext['admittedReviewRound']>;
     scopedWorkProof?: ScopedWorkProofV1;
     guestWorkKey?: string;
     /** Original Deploy input opened by the scoped token ingress on this installation. */

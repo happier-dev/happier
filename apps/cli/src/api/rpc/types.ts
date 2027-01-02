@@ -53,6 +53,8 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
         /** Opened at ingress and carried on the private daemon-to-Session channel. */
         guestWorkKey?: string;
     }>;
+    /** The daemon verified this terminal request against the guest's retained Review. */
+    admittedReviewRound?: Readonly<{ sessionId: string; accountId: string; runId: string; reviewId: string }>;
     /** Native requester already qualified for this attached Workflow Start by the local daemon. */
     admittedWorkflowRunNativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
     /** Preset already admitted for this attached Workflow Start by the local daemon. */

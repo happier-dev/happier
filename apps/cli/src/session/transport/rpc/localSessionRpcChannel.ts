@@ -106,7 +106,7 @@ export type LocalSessionRpcActionContext = Readonly<Pick<RpcLocalActionContext,
   | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1'
   | 'workflowTriggerAsk' | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody' | 'bypassApprovals'
   | 'admittedWorkflowRunNativeRequester' | 'admittedWorkflowRunLaunchPreset' | 'reviewedQuestionAnswerDigest'
-  | 'admittedSessionRunStarter' | 'executionRunLaunchOrigin' | 'admittedRestrictedSessionRunStart'>> & Readonly<{
+  | 'admittedSessionRunStarter' | 'admittedReviewRound' | 'executionRunLaunchOrigin' | 'admittedRestrictedSessionRunStart'>> & Readonly<{
     admittedReview?: Readonly<{
       authorization: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
       serverId: string;
@@ -124,9 +124,20 @@ function isAdmittedReviewCall(method: string, request: unknown, sessionId: strin
     && isAdmittedReviewStartBindingV1(binding);
 }
 
+function isAdmittedReviewRoundCall(method: string, request: unknown, sessionId: string, accountId: string,
+  context: LocalSessionRpcActionContext | undefined): boolean {
+  const round = context?.admittedReviewRound;
+  const operand = readRecord(request);
+  return !!round && round.sessionId === sessionId && round.accountId === accountId && round.runId === operand.runId
+    && typeof round.reviewId === 'string' && round.reviewId.length > 0
+    && context.surface === 'cli' && context.authority === 'account_automation'
+    && method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && isReviewNewRoundRunActionV1('execution.run.action', operand.actionId);
+}
+
 function allowsAdmittedStart(registration: Pick<LocalSessionRpcDescriptorV1, 'admittedStarts' | 'accountId'>,
   method: string, request: unknown, sessionId: string, context: LocalSessionRpcActionContext | undefined,
   admittedRunLaunchOrWait: boolean): boolean {
+  if (registration.admittedStarts && isAdmittedReviewRoundCall(method, request, sessionId, registration.accountId, context)) return true;
   return registration.admittedStarts === 'review'
     ? isAdmittedReviewCall(method, request, sessionId, registration.accountId, context)
     : registration.admittedStarts === true && admittedRunLaunchOrWait;
@@ -660,7 +671,13 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     reply(response, 403, { error: 'Invalid local Workflow Preset', errorCode: 'RPC_FORBIDDEN' });
     return;
   }
-  const carrier = (admittedContext as LocalSessionRpcActionContext | undefined)?.admittedReview;
+  const context = admittedContext as LocalSessionRpcActionContext | undefined;
+  if (context?.admittedReviewRound && !isAdmittedReviewRoundCall(unscopedPacketMethod, packet.params,
+    registered.target.sessionId, registered.accountId, context)) {
+    reply(response, 403, { error: 'Review round admission does not match this Session', errorCode: 'RPC_FORBIDDEN' });
+    return;
+  }
+  const carrier = context?.admittedReview;
   const review = carrier && registered.accountId && isAdmittedReviewCall(unscopedPacketMethod, packet.params,
     registered.target.sessionId, registered.accountId, admittedContext as LocalSessionRpcActionContext)
     ? await restoreAdmittedReview(carrier, registered.target.sessionId) : undefined;
@@ -1166,7 +1183,9 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   if (credentialKind === 'restricted_machine'
     && !(descriptor.admittedStarts === 'review' && admittedReview
       && input.localActionContext?.admittedReview?.authorization.binding.restrictedTarget === true)) return null;
-  if (!admittedReview && descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
+  const admittedReviewRound = isAdmittedReviewRoundCall(input.method, input.request, input.sessionId,
+    descriptor.accountId, input.localActionContext);
+  if (!admittedReview && !admittedReviewRound && descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
   const admittedRunStartWait = isAdmittedRunStartWait(input.method, input.sessionId, descriptor.accountId, input.localActionContext);
   if (descriptor.rpcCalls === false && !allowsAdmittedStart(descriptor, input.method, input.request, input.sessionId,
     input.localActionContext, admittedRunLaunch || admittedRunStartWait)) return null;

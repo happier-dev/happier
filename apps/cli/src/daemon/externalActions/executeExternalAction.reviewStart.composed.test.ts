@@ -7,7 +7,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encrypt } from '@/api/encryption';
 import { resolveDefaultDirectoryForMachine } from '../../../../ui/sources/utils/sessions/machineDefaultDirectory';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
-import { deleteRetainedExecutionRunHistory, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { deleteRetainedExecutionRunHistory, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import * as processIdentityReader from '@/daemon/processIdentity';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
@@ -63,7 +63,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import axios from 'axios';
-import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
@@ -240,6 +240,7 @@ type ReviewRequest = Readonly<{
   repeatWhileEnding?: true;
   attachedEngine?: boolean;
   isolatedReviewer?: 'role' | 'engine';
+  signedTerminalRound?: true;
   /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
   sessionChanges?: boolean;
   stopAttached?: boolean;
@@ -297,14 +298,16 @@ async function startReview(request: ReviewRequest = {}) {
   let relaySessionStart: ((packet: RpcRequest) => Promise<unknown>) | undefined;
   let receivedReviewAdmission: LocalSessionRpcActionContext | undefined;
   channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, async (call: RpcRequest, answer: (reply: unknown) => void) => {
-    if (call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}` && relaySessionStart) {
-      if (socket.handshake.auth.token !== tokenFor(requesterId)) {
+    const signedRound = request.signedTerminalRound && call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`;
+    if ((call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}` || signedRound) && relaySessionStart) {
+      if (socket.handshake.auth.token !== tokenFor(requesterId)
+        && !(signedRound && socket.handshake.auth.token === createOtherComputerSignInToken(requesterId, machineId))) {
         answer({ ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Invalid Session owner' });
         return;
       }
       const result = await relaySessionStart({
         ...call,
-        callerAuthority: 'present_user',
+        callerAuthority: signedRound ? 'account_automation' : 'present_user',
         authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
       });
       answer({ ok: true, result });
@@ -398,6 +401,7 @@ async function startReview(request: ReviewRequest = {}) {
         ? { sessionId: reviewedSessionId, ...(request.sessionChanges ? {} : { cwd, scope: 'repository' as const }), instructions: review.instructions,
           reviewers: [{ kind: 'engine' as const, engineId: 'codex',
             ...(request.isolatedReviewer === 'role' ? { roleId: requesterReviewer.roleId } : {}),
+            ...(request.signedTerminalRound ? { modelId: 'fixture-review-model' } : {}),
             ...(!inheritsSession ? { connectedServices: usesSharedPool || emptyPool ? reviewPoolSelection
               : restrictedAttachedReview || request.payer === 'own account' ? reviewSignInSelection : null } : {}),
             ...(hasSharedPool ? { runnerAgentTarget: { kind: 'agent' as const,
@@ -531,11 +535,14 @@ async function startReview(request: ReviewRequest = {}) {
     const keptSessionKey = request.attachedEngine && request.encrypted ? new Uint8Array(32).fill(5) : undefined;
     const sessionMetadata = (metadata: object) => keptSessionKey
       ? encodeBase64(encrypt(keptSessionKey, 'dataKey', metadata), 'base64') : JSON.stringify(metadata);
+    const sessionDataEncryptionKey = request.signedTerminalRound && keptSessionKey && material?.contentRoot
+      ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+        contentRoot: material.contentRoot, dataKey: keptSessionKey, randomBytes })) : null;
     const sessionRow = (id: string) => ({ id, machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
       seq: 0, createdAt: 1, updatedAt: 1, active: request.attachedEngine === true, activeAt: 1,
       encryptionMode: keptSessionKey ? 'e2ee' : 'plain', metadata: sessionMetadata({ machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
         flavor: 'claude', path: request.attachedEngine ? cwd : '/repo' }), metadataVersion: 1, metadataLayoutVersion: 0, agentState: null, agentStateVersion: 0,
-      dataEncryptionKey: null, latestTurnStatus: 'completed', pendingCount: 0, pendingPermissionRequestCount: 0,
+      dataEncryptionKey: sessionDataEncryptionKey, latestTurnStatus: 'completed', pendingCount: 0, pendingPermissionRequestCount: 0,
       pendingUserActionRequestCount: 0, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
         capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ features: {},
@@ -698,11 +705,12 @@ async function startReview(request: ReviewRequest = {}) {
       }
       if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
       if (path === `/v1/actions/${actionId}/execution-authorization/verify`
-        || request.replayDetachedRound && path === `/v1/actions/${REVIEW_NEW_ROUND_ACTION_ID_V1}/execution-authorization/verify`
+        || (request.replayDetachedRound || request.signedTerminalRound)
+          && path === `/v1/actions/${REVIEW_NEW_ROUND_ACTION_ID_V1}/execution-authorization/verify`
         || request.checkRunProofRequired && [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1]
           .some(id => path === `/v1/actions/${id}/execution-authorization/verify`)) {
         homeVerifications[verificationPhase]++;
-        if (request.rightWithdrawnBeforeStart) {
+        if (request.rightWithdrawnBeforeStart || request.signedTerminalRound && accessTakenAway) {
           return { status: 403, data: { code: 'permission_denied' } };
         }
         const resolvedTarget = decodeExternalActionResolvedTargetV1(String(config?.headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]));
@@ -1141,7 +1149,7 @@ async function startReview(request: ReviewRequest = {}) {
     let repeated: Promise<unknown> | undefined;
     let reviewerWorkflow: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse> | undefined;
     const createNativeExecutor = (admitted?: RequesterAccountActionContext) => {
-          if (request.encrypted) expect(admitted).toBeUndefined();
+          if (request.encrypted && !request.signedTerminalRound) expect(admitted).toBeUndefined();
           const executor = createCliActionExecutorFromCredentials({ // Restricted daemon ports use the installed Account; ordinary
           // requester executors use the opened requester credentials.
           credentials: admitted?.credentials ?? installed,
@@ -1150,7 +1158,9 @@ async function startReview(request: ReviewRequest = {}) {
             externalActionMachineInstallationId: installation.installationId,
             ...(admitted ? { savedSecretOperationContext: admitted.savedSecretOperationContext,
             actionsSettingsProvider: createSnapshotActionSettingsProvider(
-              () => admitted.savedSecretOperationContext.readSnapshot()!, admitted.savedSecretOperationContext) } : {
+              () => admitted.accountSettingsContext ? admitted.savedSecretOperationContext.readSnapshot()
+                : createWithheldRequesterAccountSettings(admitted.credentials, admitted.accountEncryptionCurrentness.settingsVersion ?? 0),
+              admitted.savedSecretOperationContext) } : {
               actionsSettingsProvider: { getActionsSettings: () => createWithheldRequesterAccountSettings(installed, 1).settings.actionsSettingsV1,
                 getAccountSettings: () => createWithheldRequesterAccountSettings(installed, 1).settings },
             }),
@@ -1278,6 +1288,9 @@ async function startReview(request: ReviewRequest = {}) {
           ownCredentials: installed, resolveAuthenticatedOwnAccountId: async () => custodianAccountId,
         } : {}),
         purpose: { kind: 'external_action' }, machineId, serverId: homeId, serverHttpBaseUrl: homeUrl,
+        ...(request.signedTerminalRound && keptSessionKey ? { targetResolution: {
+          keepsRequesterSession: async id => id === sessionId && preparation.authorization.binding.accountId === requesterId,
+        } } : {}),
         isRetainedCustodyCurrent: async () => !(request.hostStopped && beforeCut),
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
         createExecutor: createNativeExecutor,
@@ -1817,7 +1830,109 @@ async function startReview(request: ReviewRequest = {}) {
         await deleteRetainedExecutionRunHistory(run.runId);
         expect(Boolean(readPendingRunReviewSignIns(reviewHost))).toBe(false);
       }
-      if (!restrictedAttachedReview) {
+      if (request.signedTerminalRound) {
+        const record = await readRetainedExecutionRunRecord(run.runId);
+        expect(record, 'the completed first round on disk').toMatchObject({
+          state: { sessionId, intent: 'review', intentInput: { reviewRound: { reviewId, roundOrdinal: 1 } } },
+          requesterWorkAttributionV1: { accountId: requesterId },
+        });
+        expect(record?.executionAuthorizationToken, 'the first round’s admission').toBeDefined();
+        const press = async (choice: {
+          runId?: string; sessionId?: string; reviewId?: string; accountId?: string; agent?: true;
+        } = {}) => {
+          const requestedRunId = choice.runId ?? run.runId;
+          const requestedSessionId = choice.sessionId ?? sessionId;
+          const requestedReviewId = choice.reviewId ?? reviewId;
+          const accountId = choice.accountId ?? requesterId;
+          const requestId = randomBytes(16).toString('hex');
+          const authentication = { kind: 'terminal' as const, tokenEpoch: 7 };
+          const origin = choice.agent ? { ...sessionActionOrigin, requestId } : undefined;
+          const nextBinding = { ...binding, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, accountId, requestId, authentication };
+          const input = { runId: requestedRunId, sessionId: requestedSessionId, fresh: true };
+          const invocation = projectExternalActionRequesterInvocationV1({
+            actionId: nextBinding.actionId, target, account: { accountId, serverId: homeId }, authentication,
+            context: origin ? { actionCaller: origin.caller, surface: 'agent', authority: 'account_automation',
+              defaultSessionId: sessionId, callerPermissionMode: 'default' }
+              : { actionCaller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+            requesterPolicy: { requestId, input, settings: settings.actionsSettingsV1, settingsVersion: 1,
+              settingsWithheld: request.encrypted === true },
+          });
+          if (!invocation || 'ok' in invocation) throw new Error('Requester invocation could not be projected');
+          const nextMaterial = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+          const outgoing = request.encrypted ? sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy(currentness), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: nextBinding, material: nextMaterial, input, randomBytes,
+          }) : { v: 1 as const, requestId, target, input };
+          const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(outgoing);
+          const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
+            ...rootAuthorization.binding, ...nextBinding, requestEnvelopeDigest, admittedMachineRole: machineAdmission.role,
+            ...(request.encrypted && !origin ? { fullRequesterStart: true } : {}),
+            ...(origin ? { sessionActionOrigin: origin,
+              sessionActionSource: { machineId, installationId: installation.installationId } } : {}),
+          } });
+          const nextAuthorization = sealExternalActionRequesterAccountContextV1({
+            authorization: root,
+            credentials: await encodeRequesterCredentials({ token: createOtherComputerSignInToken(accountId, machineId), encryption: null }),
+            ...(request.encrypted ? { transportMaterial: nextMaterial } : {}),
+            ...(request.encrypted && !origin && reviewKey && restrictedReviewBirth ? {
+              reviewRunKey: { discussionId: requestedReviewId, reviewDataKey: encodeBase64(reviewKey),
+                dataEncryptionKey: restrictedReviewBirth.dataEncryptionKey },
+            } : {}),
+            purpose: { kind: 'external_action' }, ...recipient, randomBytes, invocation,
+          });
+          const result = parseExternalActionDaemonDispatchResult(await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
+            actionId: nextBinding.actionId, envelope: outgoing, executionAuthorization: nextAuthorization,
+            principal: { accountId, authentication, authority: 'account_automation', ...(origin ? { sessionActionOrigin: origin } : {}) },
+            placement: { machineId, target },
+          }, { authorization: ACTION_API_SERVER_ORIGIN, machineAdmission: { ...machineAdmission, actorAccountId: accountId },
+            signal: new AbortController().signal }));
+          if (result?.kind === 'invalid_request') return { ok: false as const, errorCode: result.errorCode };
+          const reply = result?.kind === 'response' ? result.prepared.response : undefined;
+          if (!reply) throw new Error(`Expected the signed terminal Action reply (${result?.kind ?? 'unknown'})`);
+          return reply.v === 2 && outgoing.v === 2 ? openExternalActionResponseV2({ envelope: reply, request: outgoing,
+            binding: { ...nextBinding, requestEnvelopeDigest }, material: nextMaterial }) : reply.v === 1 ? reply.execution : undefined;
+        };
+        reviewReturnsFinding = false;
+        const nextTurn = createDeferred();
+        onTestFinished(() => nextTurn.resolve());
+        reviewTurn = nextTurn;
+        const answer = await press();
+        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { reviewRound: { reviewId, roundOrdinal: 2 } } });
+        if (!answer?.ok) throw new Error('Expected a new Review round');
+        const next = ReviewNativeNewRoundResultV1Schema.parse(answer.result);
+        nextTurn.resolve();
+        await executionRuns.waitForTerminal(next.runId);
+        const first = executionRuns.get(run.runId);
+        const second = executionRuns.get(next.runId);
+        expect(second?.status, JSON.stringify(second?.error)).toBe('succeeded');
+        expect(second).toMatchObject({ sessionId, requesterWorkAttributionV1: { accountId: requesterId },
+          launch: { connectedServicesSelection: first?.launch.connectedServicesSelection } });
+        expect([first?.launch.modelId, second?.launch.modelId]).toEqual(['fixture-review-model', 'fixture-review-model']);
+        await expectGuestSessionSignIn?.(next.runId);
+        const artifact = await readWith(reviewId, credentials);
+        const rounds = ReviewArtifactBodyV1Schema.parse(JSON.parse(String(artifact?.body))).rounds;
+        expect(rounds.map(({ ordinal, runs }) => ({ ordinal, runs }))).toMatchObject([
+          { ordinal: 1, runs: [{ kind: 'execution', runId: run.runId }] },
+          { ordinal: 2, runs: [{ kind: 'execution', runId: next.runId }] },
+        ]);
+
+        if (!request.encrypted) return;
+        const afterRound = executionRuns.listPublic().length;
+        for (const [label, operand] of [
+          ['another Account', { accountId: 'another-guest' }],
+          ['another Session', { sessionId: otherSessionId }],
+          ['another Review', { reviewId: 'another-review' }],
+          ['another Run', { runId: 'another-run' }],
+          ['an Agent caller', { agent: true }],
+        ] as const) {
+          expect(await press(operand), label).toMatchObject({ ok: false });
+        }
+        accessTakenAway = true;
+        expect(await press(), 'withdrawn access').toMatchObject({ ok: false });
+        accessTakenAway = false;
+        expect(executionRuns.listPublic()).toHaveLength(afterRound);
+      }
+      if (!restrictedAttachedReview && !request.signedTerminalRound) {
         reviewReturnsFinding = false;
         const nextTurn = createDeferred();
         onTestFinished(() => nextTurn.resolve());
@@ -2260,6 +2375,12 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
   it.each([false, true])('carries the Full guest’s Review admission into an attached finding (encrypted: %s)', async encrypted => {
     await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted });
   });
+
+  it.each([{ encrypted: false, mode: 'plain' }, { encrypted: true, mode: 'encrypted' }])(
+    'continues a Full $mode guest Review through the signed terminal Action', async ({ encrypted }) => {
+      await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted, signedTerminalRound: true });
+    },
+  );
 
   it.each([
     { encrypted: false, mode: 'plain' }, { encrypted: true, mode: 'encrypted' },

@@ -306,6 +306,22 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     };
   };
 
+  const readAdmittedGuestReviewRound = (sessionId: string, request: unknown,
+    opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext | undefined => {
+    const runtime = opts?.runtimeAccountContext;
+    if (!runtime || !isTypedTerminalCommand(runtime, REVIEW_NEW_ROUND_ACTION_ID_V1)) return undefined;
+    const verified = readRetainedVerifiedExternalActionRequester(runtime.externalActionExecutionAuthorization);
+    const round = verified?.admittedReviewRound;
+    if (!verified || !round) return undefined;
+    const { binding } = verified.authorization;
+    const { actionId, runId } = readRecord(request);
+    if (actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1 || round.sessionId !== sessionId || round.runId !== runId
+      || binding.machineId !== params.machineActionDirectTargetTransport?.machineId
+      || binding.installationId !== params.externalActionMachineInstallationId) return undefined;
+    return { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+      actionRequestId: binding.requestId, admittedReviewRound: round };
+  };
+
   const admitExecutionRunContext = async (
     opts?: ExecutionRunActionTransportOptions,
     sessionId?: string,
@@ -1509,6 +1525,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
           request,
         );
+      }
+      const admittedRound = readAdmittedGuestReviewRound(sessionId, request, opts);
+      if (admittedRound) {
+        const { executeExecutionRunAction } = await import('@/session/services/executionRuns');
+        const { SessionRpcTransportUnavailableError } = await import('@/session/services/resolveSessionTransportContext');
+        return await executeExecutionRunAction({ token: params.token, sessionId, mode: 'deferred',
+          resolveEncryption: async () => { throw new SessionRpcTransportUnavailableError('encryption_material_unavailable'); },
+          localActionContext: admittedRound, ...executionRunAuthorityCeiling(admittedRound),
+          request: withoutNamedReview(request), ...(opts?.signal ? { signal: opts.signal } : {}) });
       }
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) {

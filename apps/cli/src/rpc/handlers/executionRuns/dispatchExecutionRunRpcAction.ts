@@ -2235,16 +2235,27 @@ async function readKeptGuestReview(
   input: unknown,
   caller: RpcActionExecutorContext | undefined,
 ): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1 }> | ExecutionRunRpcFailure | null> {
-  const guestAccountId = host.guestSessionRequesterAccountId;
   const { sessionId } = host;
   const request = readRecord(input);
+  const terminal = caller?.admittedReviewRound;
+  const guestAccountId = host.guestSessionRequesterAccountId ?? (terminal ? host.runtimeAccountId : undefined);
+  const refusesReview = () => terminal ? executionRunNotFound() : null;
   if (!guestAccountId || sessionId === null || actionId !== EXECUTION_RUN_ACTION_ACTION_ID_V1
     || typeof request.actionId !== 'string' || !isReviewRunStartActionIdV1(request.actionId) || typeof request.runId !== 'string'
-    || !isPresentSessionOwnerRunRequest(host, caller) || caller.agentAuthoredContent || caller.contentFromAnotherPerson
-    || caller.actionRequestAttributionV1 || caller.runtimeRunId) return null;
+    || !caller || caller.agentAuthoredContent || caller.contentFromAnotherPerson
+    || caller.actionRequestAttributionV1 || caller.runtimeRunId) return refusesReview();
+  if (terminal) {
+    if (request.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1 || terminal.runId !== request.runId
+      || terminal.sessionId !== sessionId || terminal.accountId !== guestAccountId
+      || caller.surface !== 'cli' || caller.authority !== 'account_automation' || caller.actionCaller?.kind !== 'host'
+      || readRunSessionWriteReceipt(sessionId, caller.rpcSessionAuthorization)?.authority !== 'sessionOwner') {
+      return executionRunNotFound();
+    }
+  } else if (!isPresentSessionOwnerRunRequest(host, caller)) return null;
   const run = await manager.getForRequest(request.runId.trim(), sessionId, caller.requesterWorkAttributionV1,
     { protectedObservationAccountId: guestAccountId, scopedWorkProof: undefined });
-  if (run?.intent !== 'review' || run.requesterWorkAttributionV1?.accountId !== guestAccountId) return null;
+  if (run?.intent !== 'review' || run.requesterWorkAttributionV1?.accountId !== guestAccountId) return refusesReview();
+  if (terminal && readRecord(readRecord(run.intentInput).reviewRound).reviewId !== terminal.reviewId) return executionRunNotFound();
   const authorization = run.executionAuthorization;
   if (authorization?.binding.accountId !== guestAccountId) {
     return { ok: false, errorCode: 'review_record_unavailable',

@@ -60,6 +60,7 @@ export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterCont
     operationCancellation?: ActionOperationCancellation;
     requesterWorkAttributionV1?: RpcLocalActionContext['requesterWorkAttributionV1'];
     admittedSessionRunStarter?: RpcLocalActionContext['admittedSessionRunStarter'];
+    admittedReviewRound?: RpcLocalActionContext['admittedReviewRound'];
     admittedWorkflowRunNativeRequester?: RpcLocalActionContext['admittedWorkflowRunNativeRequester'];
     admittedWorkflowRunLaunchPreset?: RpcLocalActionContext['admittedWorkflowRunLaunchPreset'];
     operationReview?: RpcLocalActionContext['operationReview'];
@@ -294,6 +295,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.workStartPreferencesV1
             ? { workStartPreferencesV1: localActionContext.workStartPreferencesV1 } : {}),
         ...(localActionContext?.admittedSessionRunStarter ? { admittedSessionRunStarter: localActionContext.admittedSessionRunStarter } : {}),
+        ...(localActionContext?.admittedReviewRound ? { admittedReviewRound: localActionContext.admittedReviewRound } : {}),
         ...(localActionContext?.admittedRestrictedSessionRunStart
             ? { admittedRestrictedSessionRunStart: localActionContext.admittedRestrictedSessionRunStart } : {}),
         ...(localActionContext?.admittedWorkflowRunNativeRequester === undefined ? {}

@@ -2149,7 +2149,7 @@ describe('admitted requester Action projection', () => {
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
     const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-    const { readReviewRunKeyRefusal } = await import('@/daemon/externalActions/reviewRunKeyRefusal');
+    const { readGuestReviewRunAdmission } = await import('@/daemon/externalActions/reviewRunKeyRefusal');
     const { retainExecutionRunState } = await import('@/daemon/executionRunRegistry');
     const homeId = 'srv_current_machine_fixture';
     const accountSecret = new Uint8Array(32).fill(41);
@@ -2221,8 +2221,8 @@ describe('admitted requester Action projection', () => {
         if (comparison) expect(admitted?.credentials.heldWorkflowRun?.runId).toBe(runId);
         // Whatever prints or forwards the sign-in never carries the Discussion's key.
         expect(inspect(admitted?.credentials, { depth: null })).not.toContain(reviewRunKey.reviewDataKey);
-        const refusal = await readReviewRunKeyRefusal(actionId, input, prepared.authorization);
-        if (refused === null) expect(refusal).toBeNull();
+        const { refusal } = await readGuestReviewRunAdmission(actionId, input, prepared.authorization, false);
+        if (refused === null) expect(refusal).toBeUndefined();
         else expect(refusal).toMatchObject({ ok: false, errorCode: refused, effectAttempted: false });
       } finally { await prepared.dispose(); }
     });
