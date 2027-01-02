@@ -6,6 +6,7 @@ import type { Tx } from '@/storage/inTx';
 import { completeNativeUsageCoverageKeysSql, readPartialNativeUsageSources } from '../nativeUsageSourceCoverage';
 import { assertUsageReaderOpen } from '../query/projectUsageAnalyticsDemands';
 import { createUsageCoverageEvidence } from '../query/projectUsageCoverageEvidence';
+import { USAGE_SUM_QUARTER_MS } from '../usageSum';
 import { countedUsageReadPageRows, type CountedSelection } from './readCountedUsage';
 
 export async function readCountedUsageCoverage(tx: Tx, accountId: string, query: UsageAnalyticsQueryRequest,
@@ -17,7 +18,11 @@ export async function readCountedUsageCoverage(tx: Tx, accountId: string, query:
     const evidenceOrderId = sql.sql`COALESCE(${field('evidenceOrderId')}, CAST(${field('id')} AS ${textType}))`;
     const ordered = selection.mysql ? sql.sql`CONCAT(${orderTime(evidenceAt)}, ${orderTime(evidenceCreatedAt)}, ${evidenceOrderId})`
         : sql.sql`${orderTime(evidenceAt)} || ${orderTime(evidenceCreatedAt)} || ${evidenceOrderId}`;
-    const start = startMs === undefined ? sql.sql`TRUE` : sql.sql`${evidenceAt} >= ${timestamp(startMs)}`;
+    // foldUsageConversation only attaches evidence within the same UTC quarter hour.
+    // Bound the indexed observation time but keep the exact evidence cutoff and later losses.
+    const start = startMs === undefined ? sql.sql`TRUE` : sql.sql`
+        ${field('observedAt')} >= ${timestamp(Math.floor(startMs / USAGE_SUM_QUARTER_MS) * USAGE_SUM_QUARTER_MS)}
+        AND ${evidenceAt} >= ${timestamp(startMs)}`;
     const end = endMs === undefined ? sql.sql`TRUE` : sql.sql`${evidenceAt} < ${timestamp(endMs)}`;
     const beforeLoss = endMs === undefined ? sql.sql`TRUE` : sql.sql`(${field('affectedSinceMs')} IS NULL OR ${field('affectedSinceMs')} < ${endMs})`;
     const asOf = endMs === undefined ? field('asOfMs') : sql.sql`CASE WHEN ${field('asOfMs')} <= ${endMs} THEN ${field('asOfMs')} END`;
