@@ -9,7 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-import { describeExperimentOpenTry, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
+import { describeExperimentOpenTry, describeExperimentPause, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
 import { experimentPictureTile } from './experimentPathLayout';
 import { ExperimentStepPicture } from './ExperimentStepPicture';
 import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, listExperimentOpenTries, readExperimentNotHeld, readExperimentStepPictures, readExperimentTryBase, readExperimentValueSoFar, resolveExperimentStepId, type ExperimentCurrentTry, type ExperimentTry, type ExperimentView } from './experimentView';
@@ -38,7 +38,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
     /** Its number as soon as there is one; visitors decide on theirs only at the end of a round. */
     const openLine = (item: ExperimentCurrentTry) => {
         const soFar = view.visitors ? null : readExperimentValueSoFar(item);
-        return view.paused ? t('experiments.paused') : soFar === null ? describeExperimentOpenTry(view, item) : measure.format(soFar);
+        return describeExperimentPause(view, item) ?? (soFar === null ? describeExperimentOpenTry(view, item) : measure.format(soFar));
     };
     const tryPictures = React.useMemo(() => pictureLifetime && readExperimentStepPictures(view), [pictureLifetime, view]);
     const pictureOf = (id: string) => {

@@ -100,6 +100,12 @@ export function describeExperimentBeside(item: ExperimentCurrentTry): string {
     return item.stage === 'making' ? t('experiments.sideBySide.beingMade') : describeExperimentStage(item);
 }
 
+/** A Run that stands still says so in place of what its tries do; the one just resumed says that it goes on. */
+export function describeExperimentPause(view: ExperimentView, item?: Pick<ExperimentCurrentTry, 'id'>): string | null {
+    if (!view.paused) return null;
+    return view.resuming && view.hold === undefined && (item === undefined || item.id === view.current?.id) ? t('session.resuming') : t('experiments.paused');
+}
+
 /** What is being tried, in one line: in the list, on a phone and for a screen reader. */
 export function describeExperimentOpenTry(view: ExperimentView, item: ExperimentCurrentTry): string {
     return describeExperimentVisitorRound(view) ?? (view.beside?.length ? describeExperimentBeside(item) : describeExperimentStage(item));

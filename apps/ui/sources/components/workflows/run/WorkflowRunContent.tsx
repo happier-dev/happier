@@ -180,6 +180,7 @@ import { WorkflowRunReportCard } from './WorkflowRunReportCard';
 import { WorkflowRunCameBack } from './WorkflowRunCameBack';
 import { WorkflowRunAnswersCard, readWorkflowRunAnswers } from './WorkflowRoundAnswers';
 import { resolveWorkflowRunReport } from './workflowRunReport';
+import { findQueuedWorkflowRetry, holdsOnlyInterruptedWorkflowSteps, isWorkflowRunParkedOnInterruptedSteps, listWorkflowAttentionSteps, readWorkflowPermissionHold } from './workflowRunResumption';
 import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { workflowStepResultShownByRunReview, projectWorkflowReviewerStatuses } from './workflowRunReviewResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -301,7 +302,7 @@ export type WorkflowRunContentProps = Readonly<{
      * detail there; the Run's controls follow in the body.
      */
     embedded?: boolean;
-    /** The page around this Run already names it and leads back; on a wide window it also holds Pause and Stop. */
+    /** The page around this Run already names it, leads back and holds Pause, Resume and Stop. */
     underTitle?: boolean;
     /** What that page says above this Run, in one scroll with it: on a phone there is no second place for it. */
     lead?: React.ReactNode;
@@ -927,10 +928,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const showsSuiteResults = suiteTests.length > 0 || suiteResults?.retry !== undefined;
     const roomWaitMachines = useWorkflowRoomWaitMachines(listWorkflowRoomWaitMachineIds(props.invocations, structureProgressById),
         props.serverId ?? undefined);
-    // The accepted retry publishes its pending replacement before history can retire the previous hold.
-    const queuedRetry = (props.run.state === 'queued' || props.run.state === 'claimed')
-        && !props.run.attentionRequired && !props.run.invocationAttentionRequired && !stopPending
-        ? props.invocations.find((entry) => entry.lifecycle === 'pending' && entry.attempt !== '0') : undefined;
+    const queuedRetry = findQueuedWorkflowRetry(props);
     const machineWait = presentWorkflowRunMachineWait(props.run.state,
         { reachable: props.machineReachable, name: props.machineName ?? props.run.machineId,
             namePending: props.machineNamePending, start: props.computerStart }, props.run.startWaitReason);
@@ -952,12 +950,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // Rows keep their identity through live updates that change no recorded status.
     const recordedStatuses = useStableValueBySignature(projectedStatuses,
         [...projectedStatuses].map(([id, status]) => `${id}:${status.label}:${status.sessionStarting === true}`).join('|'));
-    const held = props.run.heldStep;
-    const permissionHold = queuedRetry === undefined && held?.kind === 'child_session_permission'
-        && held.invocationId !== props.pendingRetryInvocationId ? held : null;
+    const permissionHold = readWorkflowPermissionHold({ run: props.run, pendingRetryInvocationId: props.pendingRetryInvocationId, queuedRetry });
     const attentionRows = React.useMemo(
-        () => queuedRetry !== undefined ? [] : props.invocations.filter((entry) => entry.id !== props.pendingRetryInvocationId
-            && isWorkflowAttentionInvocation(entry, derivedStructure.get(entry.id)?.coverageKind, props.run.state, props.cancelRequested)),
+        () => listWorkflowAttentionSteps({ runState: props.run.state, invocations: props.invocations, coverageOf: (id) => derivedStructure.get(id)?.coverageKind,
+            pendingRetryInvocationId: props.pendingRetryInvocationId, cancelRequested: props.cancelRequested, queuedRetry }),
         [derivedStructure, props.invocations, props.run.state, props.cancelRequested, props.pendingRetryInvocationId, queuedRetry],
     );
     const attentionCount = attentionRows.length + (permissionHold && !attentionRows.some(row => row.id === permissionHold.invocationId) ? 1 : 0);
@@ -1167,6 +1163,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
      * failed row — rather than to "the latest row". When the Run is terminal and
      * no selected final result exists, the absence is stated instead of implied.
      */
+    const controlsAround = props.underTitle === true;
     const canResume = canResumeWorkflowRunBoundary({ run: props.run, canEdit: props.onResume !== undefined });
     const machineLabel = props.machineName ?? props.run.machineId;
     const setupMachine = React.useMemo(() => (props.run.machineId && props.machineName
@@ -1266,14 +1263,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const asksQuestion = (invocation: WorkflowRunInvocationIndexV1) =>
         isWorkflowQuestionHold(invocation.lifecycle, structureProgressById?.get(invocation.id));
     const firstAttention = attentionRows[0];
-    // Interrupted steps ask nobody for a review or an approval: each only waits to be resumed.
-    const onlyInterruptedSteps = firstAttention !== undefined && permissionHold === null
-        && props.invocations.every((row) => (row.lifecycle !== 'waiting_for_review' && row.lifecycle !== 'waiting_for_approval')
-            || derivedStructure.get(row.id)?.coverageKind === 'structural');
-    // Resuming one of several hands the Run to its computer again, which parks it on the others until it reports
-    // them interrupted: all that time the Run is interrupted, and each can still go on.
-    const parkedOnInterruptedSteps = onlyInterruptedSteps
-        && (props.run.state === 'waiting_for_review' || props.run.state === 'queued' || props.run.state === 'claimed');
+    const onlyInterruptedSteps = holdsOnlyInterruptedWorkflowSteps({ attentionSteps: attentionRows, permissionHold, invocations: props.invocations,
+        coverageOf: (id) => derivedStructure.get(id)?.coverageKind });
+    const parkedOnInterruptedSteps = isWorkflowRunParkedOnInterruptedSteps(props.run.state, onlyInterruptedSteps);
     const outcomeRun = React.useMemo(() => parkedOnInterruptedSteps ? { ...props.run, state: 'interrupted' as const } : props.run,
         [parkedOnInterruptedSteps, props.run]);
     // Only a date ends this wait, so the Run says until when and asks nobody; the date arrives with the steps.
@@ -1791,7 +1783,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             size="md"
         />
     ) : null;
-    const resumeAction = canResume ? (
+    const resumeAction = canResume && !controlsAround ? (
         <ToolbarButton
             key="resume"
             testID={`${testIDPrefix}-resume`}
@@ -1920,7 +1912,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const showViewActions = showCurrentWork || (!sourceFolded
         && (viewsShown || props.sourceAction != null || props.sourceActionPending === true));
     const showViewSwitch = navigationShown || showViewActions;
-    const stopAvailable = props.run.availability.cancel && props.onCancel !== undefined;
+    const stopAvailable = props.run.availability.cancel && props.onCancel !== undefined && !controlsAround;
+    const pauseAvailable = props.run.availability.pause && props.onPause !== undefined && !controlsAround;
     // The Wait card owns the paired Stop while it can act. During an exact read the Run header keeps Stop.
     const stopInReview = stopAvailable && props.reviewOffersRunStop === true;
     const stopLabel = props.pendingControl === 'cancel' ? t('workflows.run.stopping')
@@ -1969,7 +1962,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         <>
             {stopLeads ? stopControl : null}
             {outcomeActions}
-            {props.run.availability.pause && props.onPause !== undefined ? (
+            {pauseAvailable ? (
                 // Pause is the quiet one beside the bordered Stop (lab run-A): two outlines side by side would
                 // say the two are equals. It reads what it does, "Pause after this step" (07 §2.3 item 6).
                 <SectionActionButton
@@ -1997,10 +1990,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     );
     // A phone's navigation bar keeps only `⋯`; the state's own actions (Run again, See failures, Stop) stay
     // in the page under the outcome they answer, so the failed page's next step is never behind a menu (lab P1).
-    const hasStateControls = canResume || remedyAction !== null || startMachineAction !== null
+    const hasStateControls = resumeAction !== null || remedyAction !== null || startMachineAction !== null
         || (onRunAgain !== undefined && !runAgainFolded) || runFailedAction !== null || (onAnotherRound !== undefined && !anotherRoundFolded)
         || (terminalOutcome !== null && (terminalOutcome.kind !== 'result_absent' || props.view !== 'steps' || resultIsReview))
-        || (props.run.availability.pause && props.onPause !== undefined)
+        || pauseAvailable
         || (stopAvailable && !stopInReview);
     const pageStateControls = phone && props.embedded !== true && hasStateControls;
     const runControls = (

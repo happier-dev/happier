@@ -12,7 +12,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import { capitalizeExperimentWords, describeExperimentConfirmation, describeExperimentEnd, describeExperimentSideBySide, describeExperimentStage } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentConfirmation, describeExperimentEnd, describeExperimentPause, describeExperimentSideBySide, describeExperimentStage } from './experimentCopy';
 import { ExperimentNowLine } from './ExperimentNowLine';
 import { ExperimentQuestion } from './ExperimentQuestion';
 import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
@@ -102,14 +102,15 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
     if (asked) return <ExperimentQuestion answering={null} problem={null} {...props.question} view={view} item={asked} />;
     const together = describeExperimentSideBySide(view);
     const current = view.current ?? readConfirming(view) ?? (view.lastTry || view.collectsIdeas ? null : readNext(view));
-    const still = view.paused ? 'pause' : current?.stage === 'queued' ? 'clock' : current?.stage === 'needs_you' ? 'warning-circle' : null;
+    const pause = describeExperimentPause(view);
+    const still = view.resuming ? null : pause ? 'pause' : current?.stage === 'queued' ? 'clock' : current?.stage === 'needs_you' ? 'warning-circle' : null;
     const mark = still ? <Icon name={still} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
-    if (!current && together) return <ExperimentNowLine icon={mark} title={view.paused ? t('experiments.paused') : together.title} line={view.paused ? undefined : together.line} />;
-    if (!current) return <ExperimentNowLine icon={mark} title={view.paused ? t('experiments.paused') : t('experiments.headlineMeasuring')} />;
+    if (!current && together) return <ExperimentNowLine icon={mark} title={pause ?? together.title} line={pause ? undefined : together.line} />;
+    if (!current) return <ExperimentNowLine icon={mark} title={pause ?? t('experiments.headlineMeasuring')} />;
     // While it is checked everything is measured already, so its bar stays full.
     const counted = !view.waitsFor && (current.stage === 'measuring' || current.stage === 'measuring_again' || current.stage === 'checking');
     return (
-        <ExperimentNowLine icon={mark} title={view.waitsFor ? <ExperimentVersionNames versions={view.waitsFor} openChat={props.openChat} /> : together?.title ?? current.name} line={view.paused ? t('experiments.paused') : view.lastTry && view.current ? `${view.waitsFor && together ? together.line : describeExperimentStage(current)} · ${t('experiments.lastTry')}` : together?.line ?? describeExperimentStage(current)} beside={props.beside}>
+        <ExperimentNowLine icon={mark} title={view.waitsFor ? <ExperimentVersionNames versions={view.waitsFor} openChat={props.openChat} /> : together?.title ?? current.name} line={pause ?? (view.lastTry && view.current ? `${view.waitsFor && together ? together.line : describeExperimentStage(current)} · ${t('experiments.lastTry')}` : together?.line ?? describeExperimentStage(current))} beside={props.beside}>
             {counted ? (
                 <View style={[styles.pips, props.beside ? styles.pipsBeside : null]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     {Array.from({ length: current.readingsTotal }, (_, index) => <View key={index} style={[styles.pip, index < current.readingsDone ? styles.pipDone : null]} />)}

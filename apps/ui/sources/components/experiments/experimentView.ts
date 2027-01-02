@@ -124,6 +124,8 @@ export type ExperimentView = Readonly<{
     /** The evaluator's word on the best version, never a comparison made on screen. */
     reached: boolean;
     paused: boolean;
+    /** Resume was just pressed: the try it goes on with is `current`. */
+    resuming?: true;
     end: ExperimentEnd | null;
     /** Why it had to end early, where the Run says so. */
     endReason?: string;

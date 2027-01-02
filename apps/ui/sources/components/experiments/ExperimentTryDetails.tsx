@@ -10,7 +10,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentBeside, describeExperimentConfirmation, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
+import { describeExperimentBeside, describeExperimentConfirmation, describeExperimentOutcome, describeExperimentPause, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
 import type { ExperimentOpenChat } from './ExperimentNow';
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentPicturePair } from './ExperimentPicturePair';
@@ -38,9 +38,9 @@ export function describeExperimentTryHeader(view: ExperimentView, id: string): R
         const shown = view.tries.find((candidate) => candidate.id === id);
         if (shown) return { title: shown.name, subtitle: t('experimentVisitors.now.round', { count: shown.order }) };
     }
-    if (view.current?.id === id) return { title: view.current.name, subtitle: view.paused ? t('experiments.paused') : t(view.compared ? 'experiments.versionRunning' : 'experiments.tryRunning', { count: view.current.order }) };
+    if (view.current?.id === id) return { title: view.current.name, subtitle: describeExperimentPause(view, view.current) ?? t(view.compared ? 'experiments.versionRunning' : 'experiments.tryRunning', { count: view.current.order }) };
     const beside = view.beside?.find((candidate) => candidate.id === id);
-    if (beside) return { title: beside.name, subtitle: view.paused ? t('experiments.paused') : describeExperimentBeside(beside) };
+    if (beside) return { title: beside.name, subtitle: describeExperimentPause(view, beside) ?? describeExperimentBeside(beside) };
     const item = view.tries.find((candidate) => candidate.id === id);
     return item ? { title: item.name, subtitle: t(view.compared ? 'experiments.versionOf' : 'experiments.tryOf', { number: item.order, count: view.tries.length + listExperimentOpenTries(view).length }) }
         : { title: view.compared ? t('experiments.today') : t('experiments.before'), subtitle: view.before.value === null ? describeExperimentUnmeasuredBefore(view) : t('experiments.beforeSubtitle') };

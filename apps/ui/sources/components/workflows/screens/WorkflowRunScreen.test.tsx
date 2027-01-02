@@ -134,6 +134,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { findWorkflowBlock, rewriteWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { compareWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { ExperimentNow } from '@/components/experiments/ExperimentNow';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowRunPeekDetailsView } from '@/components/sessions/work/WorkflowRunPeekDetailsView';
 import { useSessionWorkOpeners } from '@/components/sessions/work/useSessionWorkOpeners';
@@ -2990,6 +2991,128 @@ describe('WorkflowRunScreen', () => {
             expect(screen.findAllHostsByTestId('workflow-run-cancel')).toHaveLength(0);
             expect(screen.findAllHostsByTestId('workflow-run-header').flatMap((header) => header.findAll((node) => node.props.role === 'heading'
                 || node.props.accessibilityRole === 'header'))).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('offers Pause and Stop of an experiment once on a phone, beside its views', async () => {
+        Object.assign(platformViewport, { width: 390, height: 844 });
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, availability: { cancel: true, pause: true } });
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await act(async () => screen.findAllByType(SegmentedTabBar).find((bar) => bar.props.activeTabId === 'path')!.props.onSelectTab('steps'));
+            await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
+            expect.soft(screen.findAllHostsByTestId('experiment-stop')).toHaveLength(1);
+            expect.soft(screen.findAllHostsByTestId('experiment-pause')).toHaveLength(1);
+            expect.soft(screen.findAllHostsByTestId('workflow-run-cancel')).toHaveLength(0);
+            expect.soft(screen.findAllHostsByTestId('workflow-run-pause')).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    /** Two tries of an experiment whose computer stopped; the second one may have been resumed since. */
+    const interruptedTries = async (run: ReturnType<typeof createWorkflowRunSummaryFixture>, resumed: boolean, other: 'needs_attention' | 'waiting_for_approval' = 'needs_attention') => {
+        const root = createWorkflowInvocationIndexFixture({ runId: run.id, id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
+        const build = (id: string, sequence: string, round: number, lifecycle: 'needs_attention' | 'waiting_for_approval' | 'superseded' | 'pending', attempt = '0') => {
+            const index = createWorkflowInvocationIndexFixture({ runId: run.id, id, parentRecordId: root.id, sequence, memberOrdinal: String(28 + round), lifecycle, attempt });
+            return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt, logicalInvocationRecordId: id,
+                invocationPath: { blockId: 'build', scope: [{ kind: 'iteration', blockId: 'trials', index: round }] },
+                ...(lifecycle === 'pending' ? { previousAttemptRecordId: '66666666-6666-4666-8666-666666666666' } : { reason: { code: 'workflow_step_stopped_with_daemon' }, uncertainPriorEffects: { activity: 'stopped' },
+                    execution: { kind: 'session', sessionId: 'builder', localInputId: 'input-1' } }),
+            }) };
+        };
+        const measured = await createFallenExperimentRows(run.id);
+        const history = measured.slice(0, measured.findIndex(({ progress }) => progress.invocationPath.blockId === 'evaluate') + 1)
+            .map((row) => ({ ...row, parentRevision: run.revision }));
+        const first = build('55555555-5555-4555-8555-555555555555', '30', 1, other);
+        const second = build('66666666-6666-4666-8666-666666666666', '31', 2, resumed ? 'superseded' : 'needs_attention');
+        const again = build('77777777-7777-4777-8777-777777777777', '32', 2, 'pending', '1');
+        const rows = [...history, first, second, ...(resumed ? [again] : [])];
+        const invocations = [root, ...rows.map(({ index }) => index)];
+        detailActions.getInvocation.mockImplementation(({ invocationId }) => Promise.resolve({ invocation: rows.find(({ index }) => index.id === invocationId) ?? first }));
+        keyInvocationReads(invocations, new Map(rows.map(({ index, progress }) => [index.id, progress])));
+        return { second, again, page: { run, invocations, invocationDetails: rows,
+            attentionInvocations: rows.flatMap(({ index }) => index.lifecycle === 'needs_attention' || index.lifecycle === 'waiting_for_approval' ? [index] : []),
+            definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } } };
+    };
+
+    it('says of the resumed try what the head of the Run says, from the press on', async () => {
+        stubBrowserEventWindowForTests('https://server-a');
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'workflow_step_stopped_with_daemon', workflowCustodyState: 'settled',
+            origin: { kind: 'direct' }, availability: { cancel: true, pause: false, resumeBoundary: false } });
+        const { second, again, page } = await interruptedTries(run, false);
+        for (const id of page.attentionInvocations.map((index) => index.id)) nativeRecoveryEvidence.set(id, { activity: 'not_active', canReattach: false, canContinueConversation: true });
+        const answer = createDeferred<WorkflowInvocationRetryResultV1>();
+        detailActions.retryInvocation.mockReturnValue(answer.promise);
+        const screen = await renderRunScreen(page);
+        const show = (view: 'path' | 'list' | 'steps') => act(async () => screen.findAllByType(SegmentedTabBar)
+            .find((bar) => ['path', 'list', 'steps'].includes(bar.props.activeTabId) && bar.props.tabs[0].id === 'path')!.props.onSelectTab(view));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-resume')).not.toBeNull());
+            await screen.pressByTestIdAsync('experiment-resume');
+            await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
+            await act(async () => readContentProps()!.onSelectInvocation(second.index.id));
+            await vi.waitFor(() => expect(readContentProps()?.onAcknowledgeUncertainPriorEffects).toBeTypeOf('function'));
+            await act(async () => readContentProps()!.onAcknowledgeUncertainPriorEffects!());
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-retry-same')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflow-run-retry-same');
+            await vi.waitFor(() => expect(detailActions.retryInvocation).toHaveBeenCalledOnce());
+            expect(screen.getTextContent(screen.findByTestId('workflow-run-outcome')!)).toContain(t('session.resuming'));
+            const saysResuming = async (when: string) => {
+                await show('path');
+                const line = screen.getTextContent(screen.findAllByType(ExperimentNow)[0]);
+                expect.soft(screen.findAllByType(ExperimentNow)[0]!.props.view.current.order, when).toBe(3);
+                expect.soft(line, when).toContain(t('session.resuming'));
+                expect.soft(line, when).not.toContain(t('experiments.paused'));
+                expect.soft(screen.getTextContent(), when).not.toContain(t('experiments.endFailed'));
+                expect.soft(screen.findByTestId('experiment-resume'), when).toBeNull();
+                expect.soft(screen.findByTestId('experiment-pause'), when).toBeNull();
+            };
+            await saysResuming('pressed');
+            await act(async () => answer.resolve({ run: { ...run, state: 'queued', revision: run.revision + 1, attentionRequired: false, invocationAttentionRequired: false,
+                availability: { ...run.availability, pause: true } }, invocation: again.index, disposition: 'accepted' }));
+            await saysResuming('accepted');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['queued', 'claimed', 'running', 'waiting_for_review'] as const)('asks nobody while a resumed Run is taken up again beside another interrupted try (%s)', async (state) => {
+        stubBrowserEventWindowForTests('https://server-a');
+        Object.assign(platformViewport, { width: 390, height: 844 });
+        const run = createWorkflowRunSummaryFixture({ state, attentionRequired: true, origin: { kind: 'direct' }, availability: { cancel: true, pause: true } });
+        const { page } = await interruptedTries(run, true);
+        const screen = await renderRunScreen(page);
+        try {
+            await vi.waitFor(() => expect(screen.findAllByType(ExperimentNow)).not.toHaveLength(0));
+            const line = screen.getTextContent(screen.findAllByType(ExperimentNow)[0]);
+            // What stands still is the try that wasn't resumed; what goes on is the one that was.
+            expect.soft(screen.findAllByType(ExperimentNow)[0]!.props.view.current.order).toBe(state === 'running' ? 3 : 2);
+            expect.soft(line).not.toContain(t('experiments.stageNeedsYou'));
+            // The head of the Run says Interrupted until its computer works on it, and Running then.
+            expect.soft(line.includes(t('experiments.paused'))).toBe(state !== 'running');
+            expect.soft(screen.findAllHostsByTestId('experiment-pause')).toHaveLength(state === 'running' ? 1 : 0);
+            expect.soft(screen.findAllHostsByTestId('experiment-stop')).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('still asks while another try waits for an approval', async () => {
+        stubBrowserEventWindowForTests('https://server-a');
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', attentionRequired: true, origin: { kind: 'direct' }, availability: { cancel: true, pause: true } });
+        const { page } = await interruptedTries(run, true, 'waiting_for_approval');
+        const screen = await renderRunScreen(page);
+        try {
+            await vi.waitFor(() => expect(screen.findAllByType(ExperimentNow)).not.toHaveLength(0));
+            const line = screen.getTextContent(screen.findAllByType(ExperimentNow)[0]);
+            expect(screen.findAllByType(ExperimentNow)[0]!.props.view.current.order).toBe(2);
+            expect(line).toContain(t('experiments.stageNeedsYou'));
         } finally {
             await screen.unmount();
         }

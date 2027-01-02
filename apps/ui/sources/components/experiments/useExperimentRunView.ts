@@ -8,13 +8,14 @@ import { classifyWorkflowInvocationCoverage } from '@/components/workflows/prese
 import { describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import { readWorkflowRunResumption } from '@/components/workflows/run/workflowRunResumption';
 import { projectWorkflowInvocationRecovery } from '@/components/workflows/run/workflowRunDetailPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
 import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
-import { selectWorkflowInvocationCurrentOpened, selectWorkflowInvocationRecoveryAvailability, selectWorkflowRunWindowInvocations, workflowRunStoreKey, type WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
+import { resolveVisibleWorkflowInvocations, selectWorkflowInvocationCurrentOpened, selectWorkflowInvocationRecoveryAvailability, selectWorkflowRunWindowInvocations, workflowRunStoreKey, type WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
 import { EXPERIMENT_VISITOR_WORDS, describeExperimentMeasurementChanged, describeExperimentMeasurementUnverified } from './experimentCopy';
@@ -65,6 +66,8 @@ export function useExperimentRunView(input: Readonly<{
     definition?: WorkflowDefinitionV1 | null;
     canResumeSteps?: boolean;
     checkingStepRecovery?: boolean;
+    /** The step whose Resume was pressed and isn't answered yet. */
+    pendingRetryInvocationId?: string | null;
 }>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; withVisitors: boolean | undefined; failure: unknown;
     /** It waits in its steps for the person, who goes on with each of them there. */
     resumesInSteps: boolean }> {
@@ -75,11 +78,18 @@ export function useExperimentRunView(input: Readonly<{
     const experiment = React.useMemo(() => projectOpenedExperimentRun(run, known, stop), [known, run, stop]);
     const resumesInSteps = React.useMemo(() => input.canResumeSteps !== false && run.state === 'interrupted' && !run.availability.resumeBoundary
         ? goesOnFromStep(run, known) : false, [input.canResumeSteps, known, run]);
-    const paused = run.state === 'paused' || run.state === 'pause_requested'
+    const pendingRetryInvocationId = input.pendingRetryInvocationId;
+    // The same decision as the head of the Run's own page, which stands over its steps.
+    const { resuming, parked, resumedInvocationIds } = React.useMemo(() => readWorkflowRunResumption({ run, invocations: resolveVisibleWorkflowInvocations(known), pendingRetryInvocationId,
+        coverageOf: (id) => {
+            const progress = selectWorkflowInvocationCurrentOpened(known, id)?.progress;
+            return classifyWorkflowInvocationCoverage(progress?.blockKind, progress?.frame !== undefined);
+        } }), [known, pendingRetryInvocationId, run]);
+    const paused = resuming || parked || run.state === 'paused' || run.state === 'pause_requested'
         || (run.state === 'interrupted' && (run.availability.resumeBoundary || resumesInSteps || input.checkingStepRecovery === true
             || (input.canResumeSteps === true && readingHistory && (known === undefined || !known.history.loaded || known.history.nextCursor !== null))));
     const tried = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
-        title, maxTries, paused, ...(spending ? { spending } : {}),
+        title, maxTries, paused, resuming, resumedInvocationIds, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
         unanswered: t('experiments.endNotKnown'), endedUnmeasured: t('experiments.endedUnmeasured'), endedUnjudged: t('experiments.endedUnjudged'), brokeName: (name) => t('experiments.brokeName', { name }), notGoodEnough: (target) => t('experiments.notGoodEnough', { target }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
         measurementChanged: describeExperimentMeasurementChanged(),
@@ -91,7 +101,7 @@ export function useExperimentRunView(input: Readonly<{
             return describeWorkflowStepStop(reason, workflowProducerReferenceLabel(definition, blockId), block?.kind === 'action' ? block.actionId : undefined);
         },
         describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
-    }, originalCommittedRevision), [definition, experiment, maxTries, originalCommittedRevision, paused, spending, title]);
+    }, originalCommittedRevision), [definition, experiment, maxTries, originalCommittedRevision, paused, resumedInvocationIds, resuming, spending, title]);
     const recorded = experiment?.visitors;
     const { name: place } = useEnvironmentName(accountLifetime.scope.serverId, recorded?.unnamedPlaceId ?? null);
     const visitors = React.useMemo(() => recorded === undefined || place === null ? recorded : { ...recorded, place }, [place, recorded]);

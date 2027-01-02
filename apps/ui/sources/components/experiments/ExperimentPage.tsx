@@ -144,7 +144,7 @@ export function ExperimentPage(props: Readonly<{
     const resume = props.onResume ?? (props.resumeInSteps && pageView !== 'steps' ? () => setPageView('steps') : undefined);
     const controls = (
         <View style={styles.controls}>
-            {view.paused && resume ? control('resume', 'play', resume) : !view.paused && props.onPause ? control('pause', 'pause', props.onPause) : null}
+            {view.resuming ? null : view.paused && resume ? control('resume', 'play', resume) : !view.paused && props.onPause ? control('pause', 'pause', props.onPause) : null}
             {props.onStop ? control('stop', 'stop', props.onStop) : null}
         </View>
     );

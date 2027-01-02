@@ -6,7 +6,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentOpenTry, describeExperimentReason } from './experimentCopy';
+import { describeExperimentOpenTry, describeExperimentPause, describeExperimentReason } from './experimentCopy';
 import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, listExperimentOpenTries, readExperimentBaseValue, readExperimentTryBase, readExperimentValueSoFar, type ExperimentView } from './experimentView';
 
 type Row = Readonly<{ id: string; name: string; result: string; against: string; verdict: string; kept?: boolean; gain?: boolean; start?: boolean; broken?: boolean }>;
@@ -24,7 +24,7 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
     const current = open.map((item): Row => {
         const soFar = readExperimentValueSoFar(item);
         return { id: item.id, name: item.name, result: soFar === null ? '' : measure.format(soFar), against: against(readExperimentBaseValue(view, item.baseId), soFar),
-            verdict: view.paused ? t('experiments.paused') : describeExperimentOpenTry(view, item) };
+            verdict: describeExperimentPause(view, item) ?? describeExperimentOpenTry(view, item) };
     });
     // On a phone the newest stands first: the rest is a long way down.
     const orders = new Map([...view.tries, ...open].map((item) => [item.id, item.order]));

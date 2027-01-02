@@ -3769,7 +3769,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onBack={() => safeRouterBack({ router, fallbackHref: '/workflows' })}
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
                 onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined} canResumeSteps={canReadRecovery}
-                checkingStepRecovery={canCheckExperimentSteps && (foregroundRecoveryPending || experimentRecoveryPending)}
+                checkingStepRecovery={canCheckExperimentSteps && (foregroundRecoveryPending || experimentRecoveryPending)} pendingRetryInvocationId={pendingRetryInvocationId}
                 onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
                 onTryAgain={canStop && summary.state === 'cancelled' && summary.availability.cancel ? () => { void submitControl('cancel'); } : undefined}
                 stop={experimentStop}

@@ -82,6 +82,8 @@ export function ExperimentRunPage(props: Readonly<{
     /** Whether this person may go on with an interrupted step. */
     canResumeSteps?: boolean;
     checkingStepRecovery?: boolean;
+    /** The step whose Resume was pressed and isn't answered yet. */
+    pendingRetryInvocationId?: string | null;
     onStop?: () => void;
     /** Asks the site of a stopped Run once more to bring its visitors back. */
     onTryAgain?: () => void;
@@ -93,8 +95,8 @@ export function ExperimentRunPage(props: Readonly<{
     /** The question after a round is open beside the steps, with its answers. */
     questionInSteps?: boolean;
 }>) {
-    const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, canResumeSteps, checkingStepRecovery, onOpenSession, onOpenExecutionRun, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
-    const { view: drawn, experiment, failure, resumesInSteps } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition, canResumeSteps, checkingStepRecovery });
+    const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, canResumeSteps, checkingStepRecovery, pendingRetryInvocationId, onOpenSession, onOpenExecutionRun, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
+    const { view: drawn, experiment, failure, resumesInSteps } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition, canResumeSteps, checkingStepRecovery, pendingRetryInvocationId });
     const goingBack = useExperimentGoBack({ runId: run.id, visitors: experiment?.visitors, ended: drawn !== null && drawn.end !== null, accountLifetime, canChange: canAnswer });
     const read = withServedVersion(drawn, goingBack.servesOriginal);
     const movedFrom = readExperimentRunMovedFrom(inputs);
