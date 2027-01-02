@@ -551,8 +551,9 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
 
     React.useEffect(() => {
         latestEditorThemeRef.current = editorTheme;
+        if (!editorRef.current) return;
         const monaco = window.monaco;
-        if (!editorRef.current || !monaco) return;
+        if (!monaco) return;
         try {
             applyMonacoEditorTheme(monaco, editorTheme);
         } catch {
@@ -1008,8 +1009,9 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
 
     React.useEffect(() => {
         const model = modelRef.current;
+        if (!model) return;
         const monaco = window.monaco;
-        if (!model || !monaco?.editor?.setModelLanguage) return;
+        if (!monaco?.editor?.setModelLanguage) return;
         try {
             monaco.editor.setModelLanguage(model, language);
         } catch {
