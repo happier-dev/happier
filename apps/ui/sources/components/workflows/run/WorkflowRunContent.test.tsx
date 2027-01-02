@@ -4353,6 +4353,21 @@ describe('WorkflowRunContent', () => {
     expect.soft(lastScreen!.getTextContent()).not.toContain('workflows.run.attentionReviewSentence');
     expect.soft(lastScreen!.getTextContent()).not.toContain('workflows.runState.waiting_for_review');
     expect.soft(lastScreen!.getTextContent()).toContain('workflows.runState.interrupted');
+    // While its computer takes the Run again: the resumed attempt is replaced, its next one and the step after it wait.
+    const resumedOne = ([['first', 'superseded', '0'], ['first-again', 'pending', '1'], ['inv-1', 'needs_attention', '0'],
+      ['third', 'needs_attention', '0'], ['after', 'pending', '0']] as const)
+      .map(([id, lifecycle, attempt]) => createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root', lifecycle, attempt }));
+    const structure = new Map(resumedOne.map(({ id }, index) => [id, { invocationId: id, blockId: id === 'after' ? 'report' : 'analyze',
+      nodeId: id === 'after' ? 'report' : 'analyze', occurrence: [{ kind: 'item' as const, blockId: 'files', index }], isFrame: false,
+      coverageKind: 'executable' as const }]));
+    for (const state of ['claimed', 'running'] as const) {
+      await render({ run: createWorkflowRunSummaryFixture({ state, attentionRequired: true }), onCancel: vi.fn(),
+        invocations: resumedOne, invocationStructure: structure });
+      expect.soft(lastScreen!.getTextContent(), state).not.toContain('workflows.recovery.nextStop');
+      expect.soft(lastScreen!.getTextContent(), state).not.toContain('workflows.run.attentionReviewSentence');
+      expect.soft(lastScreen!.getTextContent(), state).not.toContain('workflows.runState.waiting_for_review');
+      expect.soft(lastScreen!.getTextContent(), state).toContain(`workflows.runState.${state === 'claimed' ? 'interrupted' : state}`);
+    }
     // As soon as one of the steps really asks, the Run still says that it waits for the person.
     for (const asking of ['inv-1', 'inv-2']) {
       await render({ run: createWorkflowRunSummaryFixture({ state: 'waiting_for_review' }), onCancel: vi.fn(),
