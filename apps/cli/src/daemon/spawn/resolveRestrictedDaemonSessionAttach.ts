@@ -38,14 +38,16 @@ type RestrictedDaemonSessionRead = Readonly<{
   onRefusal?: (stage: string, httpStatus?: number) => void;
 }>;
 
+type OpenedRestrictedSession = Readonly<{
+  rawSession: RawSessionRecord;
+  material: SessionTransportEncryptionMaterial;
+}>;
+
 /**
  * Reads the Session another person's signed Start created on this Machine, with the key their device
  * sealed to this installation. The Machine owner's Account keys never take part. The caller clears the key.
  */
-export async function openRestrictedDaemonSession(input: RestrictedDaemonSessionRead): Promise<Readonly<{
-  rawSession: RawSessionRecord;
-  material: SessionTransportEncryptionMaterial;
-}> | null> {
+export async function openRestrictedDaemonSession(input: RestrictedDaemonSessionRead): Promise<OpenedRestrictedSession | null> {
   const { sessionId, binding, authority, token, signal } = input;
   const { machineId, installationId, serverIdentityId: homeId } = binding;
   const path = `/v2/sessions/${encodeURIComponent(sessionId)}`;
@@ -108,7 +110,10 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
 
 /** Opens a scoped Session this Machine runs, or can run again, with that Session's own kept start. The caller clears the key. */
 export async function openKeptScopedSession(kept: StoppedScopedSession,
-  home: Parameters<typeof readScopedSessionHomeAuthority>[0], signal?: AbortSignal) {
+  home: Parameters<typeof readScopedSessionHomeAuthority>[0], signal?: AbortSignal): Promise<Readonly<{
+  authority: RestrictedDaemonSessionRead['authority'];
+  opened: OpenedRestrictedSession | null;
+}> | null> {
   const { sessionId, scopedSessionRequester: requester } = kept;
   const signed = await readScopedSessionHomeAuthority(home, requester);
   if (!signed) return null;
@@ -123,7 +128,7 @@ export async function openOwnScopedSessionHere(input: Readonly<{
   person: Pick<ScopedSessionRequester, 'attribution' | 'homeServerIdentityId'>;
   home: Parameters<typeof readScopedSessionHomeAuthority>[0];
   signal?: AbortSignal;
-}>) {
+}>): Promise<Readonly<{ kept: StoppedScopedSession; opened: OpenedRestrictedSession }> | undefined> {
   const { sessionId, person, home, signal } = input;
   const kept = await readKeptScopedSession(sessionId);
   const runsFor = kept?.scopedSessionRequester;
