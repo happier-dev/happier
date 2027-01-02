@@ -418,6 +418,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         && (
             (
                 runtimeWorking
+                && (runtimePresentation.projectedTurnInProgress || runtimePresentation.freshThinking)
                 && supportsInFlightSteer
                 && !canSteerNow
                 // The notice says the first message runs next. One that couldn't be sent says so itself.

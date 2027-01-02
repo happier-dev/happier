@@ -3158,6 +3158,23 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.nonSteerableNotice') !== null).toBe(shown);
     });
 
+    it('keeps a queued wake waiting while the Session has no open turn', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = {
+            active: true, thinking: false, latestTurnStatus: 'failed',
+            presence: 'online', agentStateVersion: 1,
+            agentState: { controlledByUser: false, capabilities: {
+                inFlightSteer: true, inFlightSteerSupported: true, inFlightSteerAvailable: false,
+            } },
+        };
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [queuedMessage('p1', Date.now())], discardedMessages: [],
+        }));
+        await act(async () => { storage.getState().markSessionOptimisticThinking('s1'); });
+
+        expect(screen.findByTestId('pendingMessages.nonSteerableNotice')).toBeNull();
+    });
+
     it('shows the terminal-draft variant of the notice when the CLI published user_terminal_draft', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = {
