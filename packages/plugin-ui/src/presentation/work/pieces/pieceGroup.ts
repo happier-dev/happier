@@ -1,5 +1,3 @@
-import { canPickUpTodoV1 } from '@happier-dev/plugin-sdk/protocol';
-
 export const PIECE_GROUP_ORDER = [
   'needs_you', 'failed', 'can_start', 'working', 'waiting', 'ready_for_review', 'done', 'stopped', 'canceled',
 ] as const;
@@ -51,5 +49,5 @@ export function resolvePieceGroup(input: PieceGroupInput): PieceGroup | null {
     if (readiness?.ready === false && readiness.reason === 'blocker_not_terminal') return 'waiting';
     return sessionLoading ? 'waiting' : 'working';
   }
-  return state !== undefined && canPickUpTodoV1(state, readiness?.ready) ? 'can_start' : 'waiting';
+  return state === 'unstarted' && readiness?.ready === true ? 'can_start' : 'waiting';
 }
