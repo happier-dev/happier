@@ -564,6 +564,59 @@ class ComposerEditTextTest {
     assertTrue(keys.isEmpty())
   }
 
+  @Test fun acceptedSendClearsAComposingWordBeforeTheNextLetter() {
+    for (leadingText in listOf("", "A longer draft with several words and a last word: ")) {
+      val editor = editor()
+      editor.setControlledDocument(leadingText, editor.nativeEventCount, emptyList(), emptyList())
+      editor.setSelection(editor.length())
+      val connection = editor.onCreateInputConnection(EditorInfo())!!
+      assertTrue(connection.setComposingText("に", 1))
+      val sentText = leadingText + "に"
+      val sentEventCount = editor.nativeEventCount
+      editor.setControlledDocument(sentText, sentEventCount, emptyList(), emptyList())
+      assertEquals(sentText, editor.text.toString())
+      assertTrue(editor.isComposing())
+
+      editor.setControlledDocument("", sentEventCount, emptyList(), emptyList())
+      assertEquals("", editor.text.toString())
+      assertFalse(editor.isComposing())
+      connection.finishComposingText()
+      assertEquals("", editor.text.toString())
+
+      val nextConnection = editor.onCreateInputConnection(EditorInfo())!!
+      assertTrue(nextConnection.setComposingText("x", 1))
+      editor.setControlledDocument("", sentEventCount, emptyList(), emptyList())
+      nextConnection.finishComposingText()
+      assertEquals("x", editor.text.toString())
+    }
+  }
+
+  @Test fun firstComposingLetterSurvivesAControlledUpdateWithoutAValue() {
+    val editor = editor()
+    editor.setControlledDocument("", editor.nativeEventCount, emptyList(), emptyList())
+    val connection = editor.onCreateInputConnection(EditorInfo())!!
+    assertTrue(connection.setComposingText("に", 1))
+
+    editor.setControlledDocument(null, editor.nativeEventCount, emptyList(), emptyList())
+
+    assertEquals("に", editor.text.toString())
+    assertTrue(editor.isComposing())
+  }
+
+  @Test fun decorationsParkedDuringCompositionSurviveAClearWithoutDecorations() {
+    val editor = editor()
+    editor.setControlledDocument("", editor.nativeEventCount, emptyList(), emptyList())
+    val connection = editor.onCreateInputConnection(EditorInfo())!!
+    assertTrue(connection.setComposingText("に", 1))
+    val count = editor.nativeEventCount
+    val decoration = mapOf("start" to 0, "end" to 1, "treatment" to "underline", "label" to "Composer warning")
+    editor.setControlledDocument(null, count, null, listOf(decoration))
+    editor.setControlledDocument("", count, emptyList(), null)
+
+    connection.finishComposingText()
+    assertEquals("Composer warning", editor.createAccessibilityNodeInfo().hintText.toString())
+  }
+
   @Test fun staleControlledEchoCannotReplaceACommittedComposition() {
     val editor = editor()
     editor.setSelection(editor.length())

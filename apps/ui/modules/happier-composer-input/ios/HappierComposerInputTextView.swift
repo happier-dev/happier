@@ -314,8 +314,18 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   @discardableResult
   func setControlledDocument(value: String? = nil, references: [[String: Any]]? = nil, eventCount acknowledgedEventCount: Int? = nil) -> Bool {
     if let acknowledgedEventCount, acknowledgedEventCount < eventCount { return false }
-    guard pendingDocument?.isCommand != true else { return false }
     let pending = pendingDocument?.acknowledgedEventCount == acknowledgedEventCount ? pendingDocument : nil
+    if acknowledgedEventCount != nil, value == "", markedTextRange != nil, textStorage.length > 0 {
+      // The App cleared the acknowledged draft. Retire its marked text and any parked update.
+      pendingDocument = nil
+      rendering = true
+      super.unmarkText()
+      rendering = false
+      let mutated = applyDocument(DocumentUpdate(text: value, references: references ?? pending?.references, isCommand: false))
+      flushDeferredUpdates()
+      return mutated
+    }
+    guard pendingDocument?.isCommand != true else { return false }
     return admitDocument(DocumentUpdate(text: value ?? pending?.text,
                                         references: references ?? pending?.references,
                                         selection: pendingDocument?.selection,

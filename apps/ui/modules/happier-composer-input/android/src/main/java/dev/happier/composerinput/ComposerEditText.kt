@@ -40,6 +40,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputContentInfo
+import android.view.inputmethod.InputMethodManager
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.view.ViewCompat
@@ -261,7 +262,9 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
 
   private fun updateDocument(update: DocumentUpdate) {
     if (update.eventCount != null && update.eventCount < nativeEventCount) return
-    if (isComposing()) {
+    val composing = isComposing()
+    val clearsComposition = composing && update.eventCount != null && update.value == "" && length() > 0
+    if (composing && !clearsComposition) {
       val command = pendingDocument?.takeIf { it.eventCount == null }
       if (command != null && update.eventCount != null) {
         // A controlled echo cannot replace an explicit command waiting for IME completion.
@@ -277,8 +280,14 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
     val previousSelection = sourceSelection()
     var commandEdit: NativeEdit? = null
     var newEnd = 0
+    val decorations = if (clearsComposition) update.decorations ?: pendingDocument?.decorations else update.decorations
     applyingControlled = true
     try {
+      if (clearsComposition) {
+        // The App cleared the acknowledged draft. Retire any update parked against that draft.
+        pendingDocument = null
+        BaseInputConnection.removeComposingSpans(text!!)
+      }
       val value = update.value
       if (value != null && text.toString() != value) {
         val before = text.toString()
@@ -303,7 +312,7 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
         commandEdit = NativeEdit(offset, empty, empty, previousSelection, previousSelection, update.historyId)
       }
       update.references?.let(::applyReferences)
-      update.decorations?.let { decorationSpecs = it; applyDecorations() }
+      decorations?.let { decorationSpecs = it; applyDecorations() }
       setSourceSelection(update.selection ?: previousSelection)
       commandEdit?.let { edit ->
         edit.after = fragment(edit.start, newEnd)
@@ -312,6 +321,7 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
         discardEdits(redoEdits)
       }
     } finally { applyingControlled = false }
+    if (clearsComposition) context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
     // A controlled edit can change the line count exactly like a typed one (`afterTextChanged`), but
     // TextView asks for no layout while its host sizes it exactly. The host relays this pass, whose
     // `onLayout` reports the new content height; without it a restored draft stayed one line tall.

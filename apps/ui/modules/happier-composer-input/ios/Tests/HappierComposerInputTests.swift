@@ -248,6 +248,41 @@ final class HappierComposerInputTests: XCTestCase {
     XCTAssertEqual(input.sourceSelection, ["start": 4, "end": 4])
   }
 
+  func testAcceptedSendClearsAComposingWordBeforeTheNextLetter() {
+    for leadingText in ["", "A longer draft with several words and a last word: "] {
+      let input = HappierComposerTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+      input.setControlledDocument(value: leadingText, references: [], eventCount: input.eventCount)
+      input.selectedRange = NSRange(location: (leadingText as NSString).length, length: 0)
+      input.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+      let sentText = leadingText + "に"
+      let sentEventCount = input.eventCount
+      input.setControlledDocument(value: sentText, references: [], eventCount: sentEventCount)
+      XCTAssertEqual(input.sourceText, sentText)
+      XCTAssertNotNil(input.markedTextRange)
+
+      input.setControlledDocument(value: "", references: [], eventCount: sentEventCount)
+      XCTAssertEqual(input.sourceText, "")
+      XCTAssertNil(input.markedTextRange)
+      input.unmarkText()
+      XCTAssertEqual(input.sourceText, "")
+
+      input.setMarkedText("x", selectedRange: NSRange(location: 1, length: 0))
+      input.setControlledDocument(value: "", references: [], eventCount: sentEventCount)
+      input.unmarkText()
+      XCTAssertEqual(input.sourceText, "x")
+    }
+  }
+
+  func testFirstComposingLetterSurvivesAControlledUpdateWithoutAValue() {
+    let input = HappierComposerTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+    input.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+
+    input.setControlledDocument(value: nil, references: [], eventCount: input.eventCount)
+
+    XCTAssertEqual(input.sourceText, "に")
+    XCTAssertNotNil(input.markedTextRange)
+  }
+
   func testStaleControlledCompositionEchoCannotRestoreAnEarlierMarkedValue() {
     let input = makeInput(prefix: "", suffix: "")
     input.selectedRange = NSRange(location: 1, length: 0)
