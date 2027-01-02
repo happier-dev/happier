@@ -44,7 +44,8 @@ const REACH: Readonly<Partial<Record<PluginUiHostApiRequestMethodV1, Reach>>> = 
     setComposerDecorations: composer, acquireComposerInputLock: composer, pickComposerMedia: composer,
     // Names the focused message box; every use of that name is checked above.
     activeComposer: always,
-    // The person picks, drags, opens or sends in the App's own screen.
+    // The person picks, drags, opens or sends in the App's own screen. pickWorkspaceFile with `content` also gives the page the
+    // picked file itself; that one file is all it receives, read as the person who picked it.
     statOpenableContent: always, readOpenableContent: always, openSurface: always, openManagedMachineConfiguration: always,
     openConnectedAccounts: always, pickWorkspaceFile: always, selectActionInput: always, openExpressionPicker: always,
     openPageMachinePicker: always, openAutomationEvent: always, openAssignmentStart: always,

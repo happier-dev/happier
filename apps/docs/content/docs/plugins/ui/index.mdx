@@ -446,8 +446,8 @@ request when the surface closes. `picked` returns a checkout-relative path that
 you can put in a draft for the person to review. `cancelled` leaves the draft
 alone. An unavailable checkout or an out-of-checkout selection returns
 `checkout_unavailable` or `outside_checkout`. Pass the chosen path to your
-ordinary Action when the person confirms it. The picker supplies neither file
-contents nor permission to perform the Action.
+ordinary Action when the person confirms it. Without `content` the picker supplies
+no file contents. It never supplies permission to perform the Action.
 
 Pass `content: true` when you need the file itself: `picked` then also carries
 its bytes as `base64`, read with the access of the person who picked it. A
