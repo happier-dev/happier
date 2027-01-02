@@ -170,7 +170,10 @@ export function createProviderActionExecuteV1(host: Readonly<{
   /** Authenticated owner-only snapshot; no Provider decision is made by the host. */
   readSessionMetadata?(input: Readonly<{ machineId: string; sessionId: string }>, context: ActionExecutorContext): Promise<Readonly<Record<string, unknown>> | null>;
   rpc(input: Readonly<{ machineId: string; method: string; request: ProviderActionRequestV1; context: ActionExecutorContext;
-    operationTimeoutMs?: null }>): Promise<unknown>;
+    operationTimeoutMs?: null;
+    /** Only the transport of an own Machine reply can attach an effect to the validated connection write. */
+    onOwnMachineConnectionReply?: (afterWrite: () => void) => void;
+  }>): Promise<unknown>;
   setDefault(input: ProviderDefaultModelSelectionMutationV1, context: ActionExecutorContext): Promise<Pick<AccountSettingsMutationResult, 'status'>>;
   account?: AccountProviderActionExecuteV1;
   /** A device with the person's own signed-in Account can enable a saved connection without asking the Machine. */
@@ -252,8 +255,12 @@ export function createProviderActionExecuteV1(host: Readonly<{
       }
     }
     let result: unknown;
+    let acknowledgeOwnCatalogWrite: (() => void) | undefined;
     try {
       result = await host.rpc({ machineId, method, request, context,
+        ...(method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE ? {
+          onOwnMachineConnectionReply: (afterWrite: () => void) => { acknowledgeOwnCatalogWrite = afterWrite; },
+        } : {}),
         // The projection owns its end-to-end Provider budget and source-scoped
         // refusals. A shorter acknowledgement timer would discard those results.
         ...(method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION ? { operationTimeoutMs: null } : {}),
@@ -303,6 +310,11 @@ export function createProviderActionExecuteV1(host: Readonly<{
     if (!parsed.success || output.status === 'success' && typeof output.action === 'string' && output.action !== input.action) {
       const error = createProviderErrorV1(mutation ? 'provider_rpc_mutation_outcome_unknown' : 'provider_rpc_response_invalid', errorContext);
       return failProviderActionV1(error);
+    }
+    // A grant returned for the requester is saved by the Account writer below.
+    if (acknowledgeOwnCatalogWrite && output.status === 'success' && 'connection' in output
+      && output.created !== false && output.machineGrant === undefined) {
+      acknowledgeOwnCatalogWrite();
     }
     // Mutation ACKs survive post-commit Account retirement; reads never disclose stale content.
     if (!mutation) host.assertCurrent(context, request);

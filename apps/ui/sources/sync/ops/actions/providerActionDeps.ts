@@ -11,7 +11,7 @@ import { readDisabledAccountPluginIds } from '@/sync/domains/plugins/availabilit
 import { readProviderCatalogForMutationInContext,
   writeProviderCatalogAndPublishInContext } from '@/sync/api/account/apiProviderCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
-import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
+import { invalidateProviderCatalogAfterAcknowledgedMutation, readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
@@ -24,6 +24,11 @@ import { createUiAccountProviderUsage } from '@/providers/actions/accountProvide
 export function createUiProviderActionExecuteV1(account: LazyActionAccountContext,
   options?: Readonly<{ onRpcDispatched?: () => void; onRpcReadUpdate?: (value: unknown) => void }>,
 ): NonNullable<ActionExecutorDeps['providerActionExecute']> {
+  function invalidateAcknowledgedCatalog(): void {
+    void invalidateProviderCatalogAfterAcknowledgedMutation(account.accountLifetime.scope, account.assertAccountCurrent)
+      .catch(() => {});
+  }
+
   return createProviderActionExecuteV1({
     assertCurrent: context => { context.signal?.throwIfAborted(); account.assertCurrent(); },
     readSessionMetadata: async ({ sessionId }, context) => {
@@ -34,7 +39,8 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         throw error;
       }
     },
-    rpc: ({ machineId, method, request, context, operationTimeoutMs }) => withActionAccountRequestSignal(account, context.signal, async signal => {
+    rpc: ({ machineId, method, request, context, operationTimeoutMs, onOwnMachineConnectionReply }) => withActionAccountRequestSignal(account, context.signal, async signal => {
+      const acknowledgeOwnMachine = () => onOwnMachineConnectionReply?.(invalidateAcknowledgedCatalog);
       // Provider reads and grants on a shared worker use the requester's Account custody.
       if ((request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.refresh'
         || readRequesterProviderMachineActionRoleV1(request.actionId))
@@ -53,13 +59,14 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
             ? { answerOnOwnRestrictedMachine: () => executeAccount(request, { ...context, signal }, { machineId, ownRestricted: true }) }
             : {}),
           onTransportIssued: () => { context.signal?.throwIfAborted(); account.assertCurrent(); options?.onRpcDispatched?.(); },
+          ...(onOwnMachineConnectionReply ? { onOwnMachineAcknowledged: acknowledgeOwnMachine } : {}),
         });
         if (execution) {
           if (!execution.ok) throw createActionExecuteFailureError(execution);
           return execution.result;
         }
       }
-      return machineRpcWithServerScope<unknown, typeof request.input>({
+      const result = await machineRpcWithServerScope<unknown, typeof request.input>({
         machineId, method, payload: request.input, serverId: account.serverId, accountId: account.accountId,
         signal,
         ...(request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.list'
@@ -81,6 +88,8 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         } } : {}),
         onDispatched: () => { context.signal?.throwIfAborted(); account.assertCurrent(); options?.onRpcDispatched?.(); },
       });
+      acknowledgeOwnMachine();
+      return result;
     }),
     setDefault: (input, context) => account.mutateRawSettings(raw => applyProviderDefaultModelSelectionV1(raw, input),
       { signal: context.signal, observeOutcome: true, confirmOnReadback: true }),

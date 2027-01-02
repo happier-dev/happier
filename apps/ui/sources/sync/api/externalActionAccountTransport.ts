@@ -4853,6 +4853,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     /** The Workflow files the person has just agreed to for this start, by path. */
     agreedWorkflowFiles?: Readonly<Record<string, string>>;
     onTransportIssued?: () => void;
+    /** Marks a successful signed Machine reply under this Account's own custody. */
+    onOwnMachineAcknowledged?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
     onHandoffRecapFrame?: HandoffRecapReceiver;
 }>;
@@ -5394,6 +5396,7 @@ async function executeOriginalAccountMachineActionWithAuthority(
         if (settledOwnMachine) refusedSettledOwnMachines.add(settledOwnMachine);
         return await executeOriginalAccountMachineActionWithAuthority(params, true);
     }
+    if (result.ok && transport.machineCustody && !foreignCustody) params.onOwnMachineAcknowledged?.();
     return result;
 }
 

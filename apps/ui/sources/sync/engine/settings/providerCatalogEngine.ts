@@ -1,6 +1,6 @@
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
-import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
+import { homeAccountChangeRowsAlreadyHeld, invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/homeAccountChange';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readProviderCatalog } from '@/sync/api/account/apiProviderCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
@@ -63,8 +63,11 @@ export async function readProviderCatalogForAction(scope: ServerAccountScope, si
     await loader.readIfNeeded(targetFor(scope), signal);
     return getProviderCatalogSnapshot(scope)?.catalog ?? { status: 'unavailable', reason: 'authority-not-confirmed' } as const;
 }
-export function invalidateProviderCatalogAfterAcknowledgedMutation(scope: ServerAccountScope, assertCurrent: () => void): Promise<void> {
-    try { assertCurrent(); } catch { return Promise.resolve(); }
+export async function invalidateProviderCatalogAfterAcknowledgedMutation(scope: ServerAccountScope, assertCurrent: () => void): Promise<void> {
+    try { assertCurrent(); } catch { return; }
+    // The next edit must not join an older Home row read while the catalog reloads.
+    // Retire that transport admission before withdrawing the catalog snapshot.
+    invalidateHomeAccountReadJoins(scope.serverId);
     const target = targetFor(scope);
     publicationGuards.set(target.key, assertCurrent);
     return loader.invalidate(target).finally(() => {

@@ -13,12 +13,14 @@ import { createExperimentalProviderModelProjectionFixture, createProviderModelPr
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderMachineGrantV1Schema } from '@happier-dev/protocol/providers/grants/v1';
 import { ProviderBatchJobV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -248,6 +250,136 @@ describe('Provider Account source visibility Action', () => {
             ok: true, result: { connections: [{ connectionId: 'pc_a', displayName: 'Renamed source' }] },
         });
         expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before + 2);
+    });
+
+    it.each(['socket', 'signed Home'] as const)('deletes after the %s Machine acknowledgement without borrowing a held pre-write Provider row', async transport => {
+        let catalog = catalogFixture();
+        const owner = 'provider-race-owner';
+        const serverIdentityId = 'srv_provider_grant_race';
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(28));
+        const machine = createMachineFixture({ id: 'grant-machine', activeAt: Date.now(),
+            ...(transport === 'signed Home' ? { ...machineRowKeysFixture(installation, 'grant-installation'),
+                installationId: 'grant-installation', accessClass: 'full',
+                managedMachineRef: { homeId: serverIdentityId, managedId: 'managed-grant-machine' },
+                access: { custodian: { accountId: owner, displayName: 'Provider owner' }, role: 'manage',
+                    resourceMode: 'plain', accessState: 'ready' },
+            } : {}),
+        });
+        const { serverId, accountId } = await account.restore({ catalog, machines: [machine],
+            ...(transport === 'signed Home' ? { accountId: owner, serverIdentityId, currentAccount: true } : {}),
+            waivedActions: ['providers.connections.enabled.set', 'providers.connections.delete'] });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const { refreshProviderCatalog } = await import('@/sync/engine/settings/providerCatalogEngine');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const executor = createDefaultActionExecutor();
+        // The restored profile may use a URL alias; the App opens the catalog under its proven Home.
+        const target = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+            actionCaller: { kind: 'host' as const }, serverId, expectedAccountId: accountId };
+        const acquired = createDeferred<void>();
+        const release = createDeferred<void>();
+        const writes: Array<number | 'absent'> = [];
+        const grant = ProviderMachineGrantV1Schema.parse({ v: 1, connectionId: 'pc_a', machineId: machine.id,
+            connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 });
+        let revision = 1;
+        let holdNextGet = true;
+        let postGrantReads = 0;
+        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: async () => {
+                const snapshot = { body: { status: 'present', revision, content: { t: 'plain', v: catalog } } };
+                if (holdNextGet) {
+                    holdNextGet = false;
+                    acquired.resolve();
+                    await release.promise;
+                } else if (revision === 2) {
+                    postGrantReads++;
+                }
+                return snapshot;
+            },
+        });
+        let machineWrites = 0;
+        const commitMachineGrant = (payload: unknown) => {
+            expect(payload).toMatchObject({ action: 'setEnabled', scope: 'machine', connectionId: 'pc_a' });
+            // The Machine commits to Home before its acknowledgement; the Home wake has not arrived.
+            catalog = { ...catalog, machineGrants: [grant] };
+            revision++;
+            machineWrites++;
+        };
+        const actionId = 'providers.connections.enabled.set';
+        if (transport === 'signed Home') {
+            const actionPath = `/v1/actions/${actionId}`;
+            account.home.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'owned-machine-grant',
+                    installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
+                        accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId, accountEncryptionMode: 'plain',
+                        custodianAccountId: accountId, machineId: machine.id, installationId: machine.installationId,
+                        actionId, requestId: request.envelope.requestId, target: request.envelope.target,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                    } }) };
+            } });
+            account.home.answer(serverId, actionPath, { select: body => {
+                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                if (envelope.v !== 1) throw new Error('Expected the signed Plain Device request');
+                commitMachineGrant(envelope.input);
+                return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true,
+                    result: { status: 'success', action: 'setEnabled', connection: createProviderConnectionViewFixture({ connectionId: 'pc_a' }) },
+                } } };
+            } });
+        } else {
+            providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE, async ({ payload }, next) => {
+                commitMachineGrant(payload);
+                return next();
+            });
+        }
+        account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: input => {
+                const mutation = ProviderConnectionsRowMutationV1Schema.parse(input);
+                writes.push(mutation.expectedRevision);
+                if (mutation.expectedRevision !== revision) return { status: 409, body: { status: 'conflict', revision } };
+                if (mutation.content?.t !== 'plain') throw new Error('Expected a Plain Provider row');
+                catalog = mutation.content.v;
+                revision++;
+                return { body: { status: 'updated', revision, cursor: revision } };
+            },
+        });
+
+        const oldRead = refreshProviderCatalog(target);
+        try {
+            await acquired.promise;
+            const enabled = await executor.execute(actionId, {
+                action: 'setEnabled', scope: 'machine', enabled: true, connectionId: 'pc_a', machineId: machine.id,
+            }, context);
+            expect(enabled, JSON.stringify(enabled)).toMatchObject({ ok: true, result: { status: 'success' } });
+            if (transport === 'signed Home') {
+                expect(account.home.requestsFor(`/v1/actions/${actionId}/execution-authorization`)).toHaveLength(1);
+                expect(account.home.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
+            }
+            expect(machineWrites).toBe(1);
+            const deletion = executor.execute('providers.connections.delete', {
+                action: 'delete', connectionId: 'pc_b',
+            }, context);
+            try {
+                await vi.waitFor(() => expect(writes).toEqual([2]));
+            } catch {
+                // In the broken path, let the old borrower finish to check the actual refusal.
+                release.resolve();
+                const result = await deletion;
+                throw new Error(`The App edit did not commit on the new row: ${JSON.stringify({ writes, result })}`);
+            }
+            await expect(deletion).resolves.toMatchObject({ ok: true, result: { status: 'success' } });
+            expect(postGrantReads).toBe(1);
+            expect(catalog.machineGrants).toEqual([grant]);
+            expect(catalog.connectionTombstones).toMatchObject([{ id: 'pc_b' }]);
+        } finally {
+            release.resolve();
+            await oldRead;
+        }
+        const { getProviderCatalogSnapshot } = await import('@/sync/store/settings/providerCatalogSnapshot');
+        expect(getProviderCatalogSnapshot(target)).toMatchObject({
+            status: 'ready', revision: 3,
+            data: { machineGrants: [grant], connectionTombstones: [{ id: 'pc_b' }] },
+        });
     });
 
     it('reads the selected Provider Connection Batch through its Machine Action', async () => {
