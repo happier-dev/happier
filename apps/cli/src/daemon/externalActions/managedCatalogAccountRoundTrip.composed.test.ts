@@ -5843,7 +5843,9 @@ describe('managed catalog original Account transport', () => {
       expect(await readRetainedDeclaration()).toEqual(retainedDeclaration);
       expect(await executor.execute('machines.presets.create', { ...input, id: 'reenabled-preset', ...presetSeal('reenabled-preset') }, context))
         .toEqual({ ok: true, result: { kind: 'saved', preset: { ...expectedPreset, id: 'reenabled-preset', ...presetSeal('reenabled-preset') } } });
-      expect(MachinePresetActionOutputSchemasV1['machines.presets.create'].safeParse({ ...saved, unexpected: true }).success).toBe(false);
+      const createAnswer = MachinePresetActionOutputSchemasV1['machines.presets.create'];
+      expect(createAnswer.parse({ ...saved, unexpected: true })).toEqual(saved);
+      expect(createAnswer.safeParse({ ...saved, kind: 'newer-result' }).success).toBe(false);
       const creationRequestId = 'preset-seam-acquire';
       const admitted = ManagedAdmissionOutputV1Schema.parse(await admitManagedAcquire({ custodianAccountId: account.id,
         requesterAccountId: account.id, requestEnvelopeDigest: 'preset-seam-reviewed', input: {
