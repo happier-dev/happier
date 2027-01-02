@@ -932,15 +932,24 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     } finally { await reopened.dispose(); }
   });
 
-  it('leaves the result on the Run of a restricted guest without attempting to return it', async () => {
+  it.each([
+    { starterAccountId: 'session-owner', canReturn: true },
+    { starterAccountId: 'another-person', canReturn: false },
+  ])('returns a guest Run result on a borrowed machine only to the same requester ($starterAccountId)', async ({ starterAccountId, canReturn }) => {
     const sessionId = 'parent_session';
+    const attribution = ActionRequestAttributionV1Schema.parse({ requestRef: 'guest-helper-start',
+      requester: { serverId: 'guest-home', accountId: 'session-owner' },
+      persona: { serverId: 'guest-home', sessionId }, origin: null });
     const starter = createFinishingRun(sessionId, { runId: 'guest-starter', status: 'succeeded', finishedAtMs: 2,
-      retentionPolicy: 'resumable', resumeHandle: ExecutionRunResumeHandleSchema.parse({
+      admittedAccountId: starterAccountId, retentionPolicy: 'resumable', resumeHandle: ExecutionRunResumeHandleSchema.parse({
         kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'guest-starter-provider',
       }) });
     await retainExecutionRunState(starter.runs.get(starter.runId)!);
     const answer = 'Result in the guest Run';
-    await retainTerminalRun(answer, undefined, 'succeeded', { preset: 'quiet' }, 'bounded', 'guest-starter');
+    await retainTerminalRun(answer, undefined, 'succeeded', { preset: 'quiet' }, 'bounded', 'guest-starter', {
+      actionRequestAttributionV1: attribution,
+      launchOrigin: { kind: 'session', sessionId },
+    });
     // The guest owns the encrypted Session. This process has the foreign Machine's
     // bearer and the guest Session key. Only the network transport is a stand-in.
     const transportSocket = createApiSessionSocketStub({ connected: false });
@@ -963,11 +972,22 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
         permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Guest Run fixture]' }) },
     });
     try {
-      expect(await host.takeWorkerUpdate(sessionId, new AbortController().signal)).toBeNull();
+      const report = await host.takeWorkerUpdate(sessionId, new AbortController().signal);
+      if (canReturn) {
+        expect(report).toBeNull();
+        expect(returnAdmission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          recipient: { kind: 'execution_run', runId: 'guest-starter' },
+          inputAdmission: expect.objectContaining({
+            request: expect.objectContaining({ actionRequestAttributionV1: attribution }),
+          }),
+          text: expect.stringContaining(answer),
+        }));
+      } else {
+        expect(returnAdmission).not.toHaveBeenCalled();
+      }
       await expect(host.getForRequest('retained-run', sessionId, undefined, { scopedWorkProof: undefined })).resolves.toMatchObject({
         status: 'succeeded', latestToolResult: answer,
       });
-      expect(returnAdmission).not.toHaveBeenCalled();
     } finally {
       await host.dispose();
       await session.close();
