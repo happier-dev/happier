@@ -2678,8 +2678,9 @@ export class ApiSessionClient extends EventEmitter {
                     return 'after_runtime_idle';
                 }
                 if (this.accountSettingsSyncBarrier === null) return requested;
-                // The last read failed, for example while the daemon restarted: this waiting input asks for one more.
-                if (this.readProtectedSessionSettings && !this.protectedSettingsRefreshAbort) void this.refreshProtectedSessionSettings(null);
+                // The last read failed, for example while the daemon or the Home was away: this waiting input asks for one more.
+                if (!this.readProtectedSessionSettings) void this.readAccountSettingsAgainAfterFailure(this.accountSettingsSyncBarrier);
+                else if (!this.protectedSettingsRefreshAbort) void this.refreshProtectedSessionSettings(null);
                 if (requested !== 'after_runtime_idle') this.pendingClaimUsedSettingsBarrier = true;
                 return 'after_runtime_idle';
             },
@@ -3222,6 +3223,14 @@ export class ApiSessionClient extends EventEmitter {
                 })(),
             ]);
         });
+    }
+
+    /** A read still under way keeps its own answer; only a failed one that nothing newer replaced is asked again. */
+    private async readAccountSettingsAgainAfterFailure(lastRead: Promise<boolean>): Promise<void> {
+        if (await lastRead || this.closed || this.accountSettingsSyncBarrier !== lastRead || !this.hasOwnerMetadataAuthority()) return;
+        const version = this.accountSettingsHighestObservedVersion;
+        await runWithServerHttpBaseUrl(this.transport.serverUrl, () =>
+            this.refreshAccountSettingsForMinimumVersion(version >= 0 ? version : null)).catch(() => undefined);
     }
 
     private async refreshAccountSettingsForMinimumVersion(settingsVersion: number | null): Promise<void> {

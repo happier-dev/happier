@@ -1039,6 +1039,56 @@ describe('ApiSessionClient live account settings convergence', () => {
             expect.not.objectContaining({ deliveryTiming: 'after_runtime_idle' }));
     });
 
+    it('delivers the first message of an owner Session whose settings could not be read while the Home was away', async () => {
+        let homeIsBack = false;
+        const connected = deferred<void>();
+        const { client, userSocket, sessionSocket } = createClient({
+            onSessionFollowInvalidated: () => connected.resolve(),
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { sharing: { pendingQueueV2: { enabled: true } } },
+                capabilities: { session: { pendingInput: { protocolVersion: 1 } } },
+            }) }),
+        });
+        await connected.promise;
+        const settingsReads = () => http.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings').length;
+        const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === '/v1/account/profile') return { status: 200, data: { id: 'account-1' } };
+            if (pathname !== '/v2/account/settings') return { status: 404, data: {} };
+            if (!homeIsBack) throw new Error('The Home is away');
+            return { status: 200, data: { content: { t: 'plain', v: {
+                sessionPendingQueueDeliveryTiming: 'after_foreground_ready' } }, version: 5 } };
+        });
+        sessionSocket.emitWithAck.mockImplementation(async (event: string) => {
+            if (event === 'pending-materialize-next') return { ok: true, didMaterialize: false, pendingCount: 1,
+                pendingBlockedCount: 0, pendingVersion: 1, localId: 'first-input', deferredReason: 'runtime_activity_unknown' };
+            throw new Error('Unexpected socket event');
+        });
+        const wake = vi.spyOn(client, 'wakePendingMaterialization');
+        const claim = () => client.materializeNextPendingMessageSafely({
+            deliveryTiming: 'after_foreground_ready', reconcileWhenEmpty: 'force' });
+
+        userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 5 }, 'while-away'));
+        await vi.waitFor(() => expect(settingsReads()).toBe(1));
+        await new Promise<void>(resolve => setImmediate(resolve));
+
+        // Still away: the message waits, and the failed read does not repeat by itself.
+        await claim();
+        await vi.waitFor(() => expect(settingsReads()).toBe(2));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(settingsReads()).toBe(2);
+        expect(wake).not.toHaveBeenCalled();
+
+        homeIsBack = true;
+        await Promise.all([claim(), claim()]);
+        await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+        expect(settingsReads()).toBe(3);
+        sessionSocket.emitWithAck.mockClear();
+        await claim();
+        expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('pending-materialize-next',
+            expect.not.objectContaining({ deliveryTiming: 'after_runtime_idle' }));
+    });
+
     it.each(['ordinary', 'protected'] as const)('wakes Pending once when Settings convergence releases a blocked claim for %s Sessions', async (kind) => {
         const response = deferred<{ status: number; data: unknown }>();
         const connected = deferred<void>();
