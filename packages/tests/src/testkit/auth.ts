@@ -189,6 +189,7 @@ export async function createTestAuthMtls(
     subject?: string;
     fingerprint?: string;
     issuer?: string;
+    provisionPlain?: true;
   },
 ): Promise<TestAuthMtls> {
   const headers: Record<string, string> = {};
@@ -210,7 +211,8 @@ export async function createTestAuthMtls(
 
   const res = await fetchJson<{ token?: string; success?: boolean; error?: unknown }>(`${baseUrl}/v1/auth/mtls`, {
     method: 'POST',
-    headers,
+    headers: identity.provisionPlain ? { ...headers, 'Content-Type': 'application/json' } : headers,
+    ...(identity.provisionPlain ? { body: JSON.stringify({ provisionPlain: true }) } : {}),
     timeoutMs: 15_000,
   });
 

@@ -1,8 +1,10 @@
+import { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } from '@happier-dev/protocol/account/settings/accountSettings';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
 import { createTestAuthMtls } from '../../src/testkit/auth';
+import { upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -22,7 +24,8 @@ describe('core e2e: plaintext keyless accounts require settings v2', () => {
       extraEnv: {
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
         AUTH_ANONYMOUS_SIGNUP_ENABLED: '0',
-        AUTH_SIGNUP_PROVIDERS: '',
+        AUTH_SIGNUP_PROVIDERS: 'mtls',
+        HAPPIER_SERVER_TRUST_PROXY: '127.0.0.1',
 
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
@@ -41,6 +44,7 @@ describe('core e2e: plaintext keyless accounts require settings v2', () => {
     const auth = await createTestAuthMtls(server.baseUrl, {
       email: 'alice@example.com',
       issuer: 'CN=Example Root CA',
+      provisionPlain: true,
     });
 
     const v1 = await fetchJson<any>(`${server.baseUrl}/v1/account/settings`, {
@@ -58,31 +62,24 @@ describe('core e2e: plaintext keyless accounts require settings v2', () => {
     expect(typeof v2get.data?.version).toBe('number');
 
     const nextSettings = {
-      schemaVersion: 2,
+      schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
       backendEnabledById: {},
       notificationsSettingsV1: { v: 1, pushEnabled: true, ready: true, permissionRequest: false },
     };
 
-    const v2post = await fetchJson<any>(`${server.baseUrl}/v2/account/settings`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        expectedVersion: v2get.data?.version ?? 0,
-        content: { t: 'plain', v: nextSettings },
-      }),
-      timeoutMs: 15_000,
+    const writtenVersion = await upsertPlainAccountSettingsV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      expectedVersion: v2get.data?.version,
+      settings: nextSettings,
     });
-    expect(v2post.status).toBe(200);
-    expect(v2post.data?.success).toBe(true);
 
     const v2get2 = await fetchJson<any>(`${server.baseUrl}/v2/account/settings`, {
       headers: { Authorization: `Bearer ${auth.token}` },
       timeoutMs: 15_000,
     });
     expect(v2get2.status).toBe(200);
+    expect(v2get2.data?.version).toBe(writtenVersion);
     expect(v2get2.data?.content?.t).toBe('plain');
     expect(v2get2.data?.content?.v?.notificationsSettingsV1?.pushEnabled).toBe(true);
   }, 240_000);
