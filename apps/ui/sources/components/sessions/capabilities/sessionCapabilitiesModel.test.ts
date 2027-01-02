@@ -8,8 +8,9 @@ import type { PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availab
 import type { CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { buildSessionCapabilitiesModel } from './sessionCapabilitiesModel';
 import { t } from '@/text';
+import { readSessionCapabilitiesWithoutPreviewV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { sessionCapabilityApplyNotice } from './sessionCapabilityApplyNotice';
-import { resolveCapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
+import { readCapabilityLaunchRestartFromMetadataV1, resolveCapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 
 const context = { machineId: 'machine', machinePlatform: 'posix', projectKey: 'project', directory: '/repo', agentId: 'codex' } as const;
 const names = { machineName: () => 'MacBook', projectName: () => 'Project', agentName: () => 'Codex', agentNames: (ids: readonly string[]) => ids.map(() => 'Codex'), folderLabel: () => '~/repo' };
@@ -59,6 +60,17 @@ describe('the session capability sheet data owner', () => {
         ]);
         const refreshing = buildSessionCapabilitiesModel({ ...modelInput, mcpProjectScope: () => undefined });
         expect(refreshing.groups[1]?.rows.map(row => row.scope)).toEqual(['', '']);
+    });
+    it("does not call a server Off that the person's own start brought to somebody else's computer", async () => {
+        const view = await readSessionCapabilitiesWithoutPreviewV1({
+            failure: { code: 'agent_isolation_unavailable' },
+            readSession: async () => ({ metadata: {}, sessionRunning: true, launchRestart: readCapabilityLaunchRestartFromMetadataV1({}),
+                agent: { vendorResume: 'unsupported', skillsLiveReload: 'unsupported' } }),
+            readStartToolServers: async () => ({ ok: true, servers: [{ id: 'mcp-guest', name: 'guest-tool', code: 'session_on_others_machine' }] }),
+        });
+        if (!view.ok) throw new Error('Expected the servers the start brought');
+        expect(buildSessionCapabilitiesModel({ ...fixture(), selection: undefined, view, rules: () => [] }).groups[1]?.rows[0])
+            .toMatchObject({ title: 'guest-tool', dimmed: false, scope: '' });
     });
     it('offers both explicit bulk choices when one target has enabled a capability and another has disabled it', () => {
         const input = fixture();

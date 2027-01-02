@@ -289,7 +289,8 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
         let scopeLabel = '';
         if (override === 'on') {
             scopeLabel = t('capabilities.session.thisSession');
-        } else if (rules !== null && (!decidedBy || decidingRule)) {
+        } else if (rules !== null && (decidedBy ? decidingRule : !selected)) {
+            // Without a deciding rule only a row that isn't on may say "Off".
             if (item.kind === 'mcp_server' && item.source === 'plugin' && decidingRule?.target.t === 'allMachines'
                 && decidingRule.enabled && decidingRule.agentId === undefined) {
                 // An Everywhere binding applies only where the plugin itself is admitted.
