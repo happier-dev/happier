@@ -289,7 +289,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         unsavedChanged: 'The run passed, but the file changed in the meantime, so the new recording wasn’t saved. Your file stays as it is',
         unsavedLost: 'The new recording was lost, so nothing was saved',
         unsavedOther: 'The run passed, but its new answers couldn’t be saved',
-        unsavedKept: 'Your earlier answers stay',
+        unsavedKept: 'Earlier answers stay',
         recordBlocked: ({ names, count }) => `To record, set ${names} to Live first. ${count === 1 ? 'It has' : 'They have'} no saved answers yet`,
         recordNoTests: 'Add a test to the suite first',
         test: 'Test mode',

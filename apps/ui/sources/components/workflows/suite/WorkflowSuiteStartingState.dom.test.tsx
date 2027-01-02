@@ -966,7 +966,7 @@ it.each([...UNSAVED, FILE_CHANGED])('says why a run that %s (%s) left no answers
     expect(find(`${ROW}-stop`)).toBeNull();
 });
 
-it.each([...UNSAVED.map(([state, errorCode, reason]) => [state, errorCode, `${reason} · Your earlier answers stay`] as const), FILE_CHANGED])(
+it.each([...UNSAVED.map(([state, errorCode, reason]) => [state, errorCode, `${reason} · Earlier answers stay`] as const), FILE_CHANGED])(
     'says beside the saved answers that the new recording of a run that %s (%s) left them as they are', async (state, errorCode, reason) => {
         const { says, services } = await recording(MAPS);
         await press('start-services');

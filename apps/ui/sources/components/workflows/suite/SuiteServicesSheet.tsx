@@ -93,26 +93,30 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; /** 
         writeSuiteService(props, service.id, mode === 'answers' && !service.launch ? { ...service, mode } : { ...rest, mode });
     };
     const words = modeWords(chosen).title;
+    const action = active ? !props.editable ? null : (
+        <RoundButton testID={`${testID}-stop`} display="secondary" size="small" title={t('common.stop')} disabled={active.stop === null} onPress={() => active.stop?.()} />
+    ) : records ? (
+        <RoundButton testID={`${testID}-record`} display="secondary" size="small" title={t('workflowSuites.start.record')} disabled={recording.active !== null || blocker !== null}
+            leading={<Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} onPress={() => records(service.id)} />
+    ) : service.mode !== 'answers' || withoutAnswers ? null : (
+        <View><TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta" tone="strong"
+            onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable)} /></View>
+    );
     return (
-        <View testID={testID} style={[styles.row, props.first ? null : styles.ruled]}>
+        <View testID={testID} style={[styles.row, phone ? styles.rowPhone : null, props.first ? null : styles.ruled]}>
             <View style={[styles.head, phone ? styles.headPhone : null]}>
                 <View style={styles.what}>
                     <View style={styles.glyph}><Icon name={chosen === 'caught' ? 'envelope' : 'globe'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
-                    {/* One fact a line, so that a button beside them never changes how tall the row is. */}
+                    {/* One fact a line, so that a button never changes how tall the row is; on a phone it stands beside the name alone. */}
                     <View style={styles.facts}>
-                        <Text variant="body" style={styles.title}>{namedByHost(service) ? shownAddress(service.origins) : service.name}</Text>
+                        <View style={phone ? styles.namePhone : null}>
+                            <Text variant="body" style={[styles.title, phone ? styles.what : null]}>{namedByHost(service) ? shownAddress(service.origins) : service.name}</Text>
+                            {phone ? action : null}
+                        </View>
                         {namedByHost(service) ? null : <Text variant="meta" style={styles.host}>{shownAddress(service.origins)}</Text>}
                         {active || (withoutAnswers && unsaved) ? null : <Text variant="meta" style={styles.sentence}>{said}</Text>}
                     </View>
-                    {active ? !props.editable ? null : (
-                        <RoundButton testID={`${testID}-stop`} display="secondary" size="small" title={t('common.stop')} disabled={active.stop === null} onPress={() => active.stop?.()} />
-                    ) : records ? (
-                        <RoundButton testID={`${testID}-record`} display="secondary" size="small" title={t('workflowSuites.start.record')} disabled={recording.active !== null || blocker !== null}
-                            leading={<Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} onPress={() => records(service.id)} />
-                    ) : service.mode !== 'answers' || withoutAnswers ? null : (
-                        <View><TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta" tone="strong"
-                            onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable)} /></View>
-                    )}
+                    {phone ? null : action}
                 </View>
                 {!props.editable ? <Text variant="body" style={styles.mode}>{words}</Text> : (
                     <View style={phone ? styles.modePhone : styles.mode}>
@@ -238,7 +242,8 @@ export const showSuiteServicesSheet = (target: SuiteSheetTarget, editable: boole
 
 const styles = StyleSheet.create(theme => ({
     // The edges and the icon column of the "Add a service" row below, which is an ordinary list row.
-    row: { minHeight: 56, justifyContent: 'center', gap: theme.space.s4, paddingVertical: theme.space.s10, paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
+    row: { minHeight: 56, justifyContent: 'center', paddingVertical: theme.space.s10, paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
+    rowPhone: { gap: theme.space.s4 },
     head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     headPhone: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s8 },
     beneath: { gap: theme.space.s2, paddingStart: PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx },
@@ -246,6 +251,8 @@ const styles = StyleSheet.create(theme => ({
     what: { flexGrow: 1, flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     glyph: { width: PAGE_LIST_METRICS.rowLeadingColumnPx, alignItems: 'center', marginEnd: PAGE_LIST_METRICS.rowLeadingGapPx - theme.space.s12 },
     facts: { flex: 1, minWidth: 0 },
+    // As tall as the small button it can hold.
+    namePhone: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 28 },
     title: { color: theme.colors.text.primary, ...Typography.default('medium') },
     host: { color: theme.colors.text.tertiary },
     sentence: { color: theme.colors.text.secondary },
