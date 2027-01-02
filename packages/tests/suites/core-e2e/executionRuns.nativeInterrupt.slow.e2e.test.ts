@@ -168,7 +168,7 @@ it.each([
       const replaced = await replacement;
       if (!replaced.ok) throw new Error(`Replacement refused (${replaced.errorCode})`);
       if (sessionId) expect(replaced.result).toMatchObject({ status: 'replied', localId: replacementInputId });
-      else expect(replaced.result).toEqual({ ok: true });
+      else expect(replaced.result).toMatchObject({ ok: true, runActivity: 'already_working' });
       await waitFor(async () => {
         const run = await readRun();
         return run.turnInFlight === false && run.inputTurns?.last?.inputIds.includes(localInputId) === false;
