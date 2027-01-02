@@ -668,6 +668,10 @@ export function createStopSession(params: Readonly<{
     ): Promise<StopSessionResult> => {
       const retirementStartedAtMs = Date.now();
       let superseded = false;
+      // Withdrawal and a downgrade to Restricted can dispose of the local attachment without an Account write.
+      // The exact runner or the installed computer already reports the process end.
+      const canPublishServiceability = options?.lifecycleStateReason !== 'machine_access_withdrawn'
+        && options?.endOpenRuns !== true;
       const disposition = await executeTerminalHostDisposition({
         happyHomeDir: configuration.happyHomeDir,
         sessionId: normalizedSessionId,
@@ -676,7 +680,8 @@ export function createStopSession(params: Readonly<{
         intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' },
         readAttachmentState: readHostAttachmentState,
         removeAttachmentInfo: params.removeHostAttachmentInfo ?? removeTerminalHostAttachmentInfo,
-        beforeDescriptorRetirement: retireStrandedAttachment || (params.retireExactTerminalControlServiceability && retiredTerminalMode)
+        beforeDescriptorRetirement: canPublishServiceability
+          && (retireStrandedAttachment || (params.retireExactTerminalControlServiceability && retiredTerminalMode))
           ? async ({ attachmentInfo: currentAttachmentInfo }) => {
               const serviceabilityStartedAtMs = Date.now();
               if (retireStrandedAttachment) {

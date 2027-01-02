@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,10 @@ import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types'
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
+import { readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { resolveSessionClientDurableMutationJournalPaths } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
+import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withConfiguredDaemonTestHome, writeDaemonStateFixture } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readProcessIdentityByPid } from '../processIdentity';
@@ -39,7 +43,7 @@ import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifec
 import { MACHINE_SESSION_STOP_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
 import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/sessionLifecycleActions';
 import { readTrackedSessionRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
-import { createWorkspaceSyncRelationshipCredentialCustody, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, createWorkspaceSyncRelationshipCredentialCustody, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { registerMachineAccessLossReceiver } from '../externalActions/registerMachineAccessLossReceiver';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { reopenEndedScopedSession, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
@@ -127,6 +131,8 @@ const heldRunnerFixture = `
  */
 it.each([
   { turn: 'idle', encryptionMode: 'plain' },
+  { turn: 'idle', encryptionMode: 'plain', borrowedTerminal: true },
+  { turn: 'running', encryptionMode: 'e2ee', borrowedTerminal: true },
   { turn: 'running', encryptionMode: 'plain' },
   // The turn never settles by itself (it waits for an answer): the guest ends it with Stop.
   { turn: 'stopped', encryptionMode: 'plain' },
@@ -173,8 +179,9 @@ it.each([
     { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake', stallsOnStop: true },
   ] as const : []),
 ] as const)(
-  'ends a guest Session ($turn, $encryptionMode, plain Machine $plainMachine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing runner admission $missingRunnerAdmission, missing work key $missingWorkKey, boundary refused $boundaryRefused, stalls on Stop $stallsOnStop, after end $afterEnd, restart during pick $restartDuringPick, pick through RPC $pickThroughMachine, Workflow switch $workflowPick) without using their Account sign-in',
-  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingRunnerAdmission, missingWorkKey, boundaryRefused, afterEnd, restartDuringPick, pickThroughMachine, plainMachine, workflowPick }: Readonly<{
+  'ends a guest Session ($turn, $encryptionMode, borrowed terminal $borrowedTerminal, plain Machine $plainMachine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing runner admission $missingRunnerAdmission, missing work key $missingWorkKey, boundary refused $boundaryRefused, stalls on Stop $stallsOnStop, after end $afterEnd, restart during pick $restartDuringPick, pick through RPC $pickThroughMachine, Workflow switch $workflowPick) without using their Account sign-in',
+  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingRunnerAdmission, missingWorkKey, boundaryRefused, afterEnd, restartDuringPick, pickThroughMachine, plainMachine, workflowPick, borrowedTerminal }: Readonly<{
+    borrowedTerminal?: true;
     workflowPick?: 'running' | 'stopped';
     restartDuringPick?: 'shutdown' | 'handover';
     pickThroughMachine?: boolean;
@@ -209,6 +216,32 @@ it.each([
           createLiveWorkProducerGroup(() => liveWork ? [liveWork] : null),
         ] });
         const sessionId = 'guest-session';
+        let withdrawn = false;
+        let homeActive = true;
+        let homeTurn = turn === 'running' ? 'in_progress' : 'idle';
+        const installedMachine = borrowedTerminal ? new ApiMachineClient(credentials.token, {
+          id: 'machine', installationId: installation.installationId, encryptionMode: 'plain', metadata: null,
+          metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        }) : null;
+        if (installedMachine) Reflect.set(installedMachine, 'socket', {
+          connected: true,
+          // Match the Home's foreign terminal fixture in machineUpdateHandler.currentness.sqlite.integration.spec.ts.
+          async emitWithAck(method: string, payload: unknown) {
+            expect(withdrawn).toBe(true);
+            const authority = { kind: 'generation', publisherGeneration: '1' };
+            if (method === MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1) {
+              expect(payload).toEqual({ v: 1, sessionId });
+              return { v: 1, sessionId, status: 'captured', authority };
+            }
+            if (method === MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1) {
+              expect(payload).toEqual({ v: 1, sessionId, authority });
+              expect(homeTurn).toBe(turn === 'running' ? 'completed' : 'idle');
+              homeActive = false;
+              return { v: 1, sessionId, status: 'closed' };
+            }
+            throw new Error(`Unexpected Home machine RPC ${method}`);
+          },
+        });
         let raw: ReturnType<typeof createSessionRecordFixture> | undefined;
         const admittedTarget = { homeId: 'home-identity', accountId: 'guest', sessionId, machineId: 'machine',
           installationId: installation.installationId };
@@ -265,6 +298,8 @@ it.each([
             grantReads++;
             return { status: 200, data: { ok: true, grants: [granted, selectedGrant, lastGrant].filter(grant => grant !== undefined) } };
           }
+          if (withdrawn && pathname === `/v1/sessions/${sessionId}/turns/mutations`)
+            throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Session not found' } } });
           if (pathname !== `/v2/sessions/${sessionId}/pending/activation/fail`) throw new Error(`Unexpected Home write ${pathname}`);
           expect(body).toMatchObject({ requestId: resume.requestId, requestedAt: resume.requestedAt });
           resume = { ...resume, status: 'failed' };
@@ -289,7 +324,7 @@ it.each([
           if (renewal && path === `/v2/sessions/${sessionId}`) {
             return { status: 404, data: { error: 'Session not found' } };
           }
-          if (path.includes('/v2/sessions/') && (ownerPresses || guestStop || renewal))
+          if (path.includes('/v2/sessions/') && (ownerPresses || guestStop || renewal || withdrawn))
             throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Session not found' } } });
           if (path.includes('/v2/sessions/') && raw)
             return { status: 200, data: { session: raw } };
@@ -336,7 +371,7 @@ it.each([
           spawnAwaiterByKey: new Map(),
           spawnResultResolverByKey: new Map(),
           spawnWebhookTimeoutByKey: new Map(),
-          getApiMachineForSessions: () => null,
+          getApiMachineForSessions: () => withdrawn ? installedMachine : null,
           recoverWaitingSessionStart: (session, startedFor) => recoverWaitingSessionStart(session, startedFor),
           spawnResourceCleanupByKey: new Map(),
           sessionAttachCleanupByKey: new Map(),
@@ -1001,6 +1036,23 @@ it.each([
             // On reconnect the Home withdraws from whoever is named here. This stand-in runner answers no read, so coverage stays open.
             expect(await askAsHome({ kind: 'requesters' })).toMatchObject({ kind: 'requesters', accountIds: expect.arrayContaining(['guest', 'second-guest']) });
           }
+          let storedSignInPath: string | undefined;
+          if (borrowedTerminal) {
+            const attachment = await writeTerminalHostAttachmentInfo({
+              happyHomeDir: homeDir, sessionId, lifecycle: 'borrowed',
+              handle: { kind: 'tmux', sessionName: 'user-shell', paneId: 'user-pane',
+                attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+            });
+            tracked.hostedTerminal = {
+              mode: 'tmux', tmux: { target: 'user-shell:user-pane' },
+              controlServiceabilityV1: { v: 1, attachmentId: attachment.attachmentId, state: 'servable', observedAt: 1 },
+            };
+            if (turn === 'running') tracked.activeTurnId = 'original-turn';
+            ({ path: storedSignInPath } = await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId, attribution: requester,
+              credentials: { token: 'withdrawn-guest', encryption: encryptionMode === 'plain' ? null :
+                { type: 'dataKey', publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) } } }));
+            withdrawn = true;
+          }
           const withdrawal = askAsHome({ subjectAccountId: 'guest' });
           if (turn === 'stopped') {
             expect(await stopAs('another-guest')).not.toMatchObject({
@@ -1017,7 +1069,12 @@ it.each([
             expect(child.exitCode === null && child.signalCode === null).toBe(
               true,
             );
+            homeTurn = 'completed';
             await push(idle);
+          }
+          if (borrowedTerminal) {
+            await exited;
+            await vi.waitFor(() => expect(homeActive).toBe(false));
           }
           expect(
             await Promise.race([
@@ -1028,12 +1085,29 @@ it.each([
           expect(sessions.size).toBe(0);
           await expect(access(guestLink!)).rejects.toMatchObject({ code: 'ENOENT' });
           await expect(access(secondLink!)).resolves.toBeUndefined();
+          if (storedSignInPath) {
+            await expect(access(storedSignInPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId })).resolves.toBeNull();
+            expect(homeTurn).toBe(turn === 'running' ? 'completed' : 'idle');
+            if (turn === 'running') {
+              const { queuePath } = resolveSessionClientDurableMutationJournalPaths({
+                activeServerDir: configuration.activeServerDir, custody: 'daemon', sessionId,
+              });
+              const persisted: unknown = JSON.parse(await readFile(queuePath, 'utf8'));
+              expect(persisted).toMatchObject({ mutations: [{ payload: { action: 'end_session', turnId: 'original-turn' } }] });
+            }
+            await expect(askAsHome({ subjectAccountId: 'guest' })).resolves.toMatchObject({ kind: 'settled' });
+          }
           await exited;
         } finally {
           if (child.exitCode === null && child.signalCode === null)
             child.kill('SIGKILL');
           await exited;
           sessions.clear();
+          if (installedMachine) {
+            Reflect.set(installedMachine, 'socket', null);
+            await installedMachine.shutdown();
+          }
           await machineRpc?.dispose();
           await runtime.stopControlServer();
           await custody.close();

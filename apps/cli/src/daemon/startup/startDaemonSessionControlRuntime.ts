@@ -341,7 +341,7 @@ import {
 } from '@/api/session/transcriptQueries';
 import { executeLegacyDaemonPresetStart } from './executeLegacyDaemonPresetStart';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
-import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { refuseActionOnSessionWithoutRequesterSignInV1, refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { refuseByRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
@@ -8740,11 +8740,18 @@ export async function startDaemonSessionControlRuntime(
               })
             : terminal?.mode;
         if (terminalMode && terminalMode !== 'plain') {
-          await retireTerminalControlServiceabilityForCurrentAccount({
-            sessionId,
-            attachmentId: borrowedAttachmentId,
-            terminalMode,
-          });
+          try {
+            await retireTerminalControlServiceabilityForCurrentAccount({
+              sessionId,
+              attachmentId: borrowedAttachmentId,
+              terminalMode,
+            }, trackedSession.requesterWorkAttributionV1 ?? trackedSession.spawnOptions?.requesterWorkAttributionV1);
+          } catch (error) {
+            // Exit reporting is owned by the installed computer. Losing the
+            // requester's sign-in cannot prevent release of the exact local attachment.
+            if (!isPluginError(error) || (error.code !== 'requester_session_not_current'
+              && error.code !== refuseActionOnSessionWithoutRequesterSignInV1().errorCode)) throw error;
+          }
         }
         if (
           attachmentInfo?.version === 3 &&
