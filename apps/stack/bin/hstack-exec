@@ -93,7 +93,7 @@ parse() {
   if [ "$asks$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
     # The quick type check reads all its files in one process, in about twelve seconds.
-    case " $*" in *[\ /]typesOfFiles.mjs\ *) [ "$named" -le 1 ] || named=1 ;; esac
+    case " $*" in *[\ /]typesOfFiles.mjs\ *) named=1 ;; esac
     if [ -n "$base" ]; then
       case " $*" in *.e2e.*|*.browser.*|*integration*) named=0 ;; esac
     elif [ "$named" -gt 3 ] && [ "$where" = here ]; then
@@ -109,7 +109,7 @@ parse() {
         where=worker target=''
       elif [ -n "$base" ]; then
         # On 2 January 2027 such a run with a patch gave its result after ten minutes, and here after half a minute.
-        say 'Without --base and --patch this runs here in about 30 s, on the files in the shared folder.'
+        say 'This waits for a place on a worker. Without --base and --patch it runs here now, on the files in the shared folder.'
       elif [ "$where" = worker ]; then
         say 'the named tests run here, on a worker with --target=NAME'; where=here
       fi
@@ -354,7 +354,7 @@ run_here() {
     exec 8>&- ;;
   esac
   # All runs share the modules Vitest transformed, one folder per installed versions of foreign packages: our own in
-  # `importers` come and go about twice a day. The folder in place of _metadata.json stops Vitest from emptying the
+  # `importers` come and go every day. The folder in place of _metadata.json stops Vitest from emptying the
   # cache when a test runs a Vitest of its own.
   VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(foreign_versions "$root/node_modules/.pnpm/lock.yaml")"
   export VITEST_FS_MODULE_CACHE_PATH

@@ -430,6 +430,7 @@ test('a run that names more than three test files goes to a worker, and stays he
   assert.equal(where('--local', '--', 'echo', ...files), 'here');
   // The quick type check reads them all in one process.
   assert.equal(where('--', 'echo', 'apps/cli/scripts/typesOfFiles.mjs', ...files), 'here');
+  assert.equal(where('--worker', '--', 'echo', 'apps/cli/scripts/typesOfFiles.mjs', 'apps/cli/src/a.ts'), 'here');
   // --worker names no computer, so the same rule holds for it.
   assert.equal(where('--worker', '--', 'echo', files[0]), 'here');
   assert.equal(where('--target=w', '--', 'echo', files[0]), 'worker');
@@ -447,12 +448,13 @@ test('a run that names more than three test files goes to a worker, and stays he
   const hints = (...options) => {
     const result = run('--base=HEAD', ...options);
     assert.match(result.stderr, /running on w/);
-    return result.stderr.match(/Without --base and --patch this runs here/g)?.length ?? 0;
+    return result.stderr.match(/Without --base and --patch it runs here now/g)?.length ?? 0;
   };
   assert.equal(hints('--', 'echo', files[0]), 0, 'a busy host takes none');
   execFileSync('git', ['config', '--unset', 'happier.directTestMaxLoad'], { cwd: repo });
   assert.equal(hints('--', 'echo', ...files.slice(1)), 1);
   assert.equal(hints('--worker', '--', 'echo', 'apps/cli/scripts/typesOfFiles.mjs', ...files), 1);
+  assert.equal(hints('--', 'echo', 'apps/cli/scripts/typesOfFiles.mjs', 'apps/cli/src/a.ts'), 1);
   assert.equal(hints('--', 'echo', ...files), 0);
   assert.equal(hints('--target=w', '--', 'echo', files[0]), 0);
   assert.equal(hints('--', 'echo', 'a.browser.test.ts'), 0);
