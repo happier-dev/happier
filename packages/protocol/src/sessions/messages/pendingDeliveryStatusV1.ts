@@ -8,7 +8,7 @@ import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema, type ConnectedServiceUxDiagnosticV1 } from '../../connect/connectedServiceUxDiagnostics.js';
 import { readTeamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import type { PendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
-import { normalizePendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, normalizePendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -152,6 +152,13 @@ export type PendingDeliveryArchivedUncertaintyReasonV1 = 'dismissed_uncertain' |
 export const PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1 = ['resent_as_new', 'session_input_muted',
   ...SESSION_PENDING_PREPARED_FIRST_RESEND_REQUIRED_REASONS_V1, ...PENDING_DELIVERY_RESOLVED_REASONS_V1] as const;
 const pendingDeliveryHiddenDiscardedReasonsV1 = new Set<string>(PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1);
+
+/** Home releases these foreground blocks to the Session's next publisher. */
+export function isPendingDeliveryAwaitingSuccessorV1(status: PendingDeliveryStatusV1): boolean {
+  return status.status === 'blocked' && (status.reason === 'host_retired_before_dispatch'
+    || (status.reason === 'runtime_config_blocked'
+      && status.runtimeIssueV1?.failureCause?.actionCause?.phase === DIRECT_SIGN_IN_RESTART_FAILURE_PHASE));
+}
 
 export type PendingDeliveryStatusTransitionTargetV1 =
   | PendingDeliveryStatusV1

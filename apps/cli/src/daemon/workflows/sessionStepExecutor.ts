@@ -1357,6 +1357,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         credentials: deps.credentials,
         sessionId: params.invocation.execution.sessionId,
         localId: params.invocation.execution.localInputId,
+        ...(params.invocation.reason?.code === WORKFLOW_STEP_STOPPED_WITH_DAEMON ? { followSuccessor: true } : {}),
         ...(observingHomeOrigin ? { observeThroughHomeReplyWait: true } : {}),
         onAttentionRequired: observeAttention(params.invocation.execution.sessionId, params.invocation.execution.localInputId),
         ...(params.invocation.observationDeadline?.kind === 'at'

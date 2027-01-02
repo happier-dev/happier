@@ -4,10 +4,11 @@ import { isRpcMachineAdmissionUnavailable, RPC_ERROR_CODES } from '@happier-dev/
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
-import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isPendingDeliveryAwaitingSuccessorV1, isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import { isActiveLatestTurnStatus } from '@/api/session/sessionTurnStatusSnapshot';
@@ -274,6 +275,8 @@ export type WaitForSessionInputResultParams = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** Canonical ask waits on this original input's immutable fulfillment, not just text. */
   observeReply?: boolean;
+  /** Continue waiting while Home keeps this foreground input for the next publisher. */
+  followSuccessor?: boolean;
   workflowDeliveryMachineId?: string;
   /** Workflow report materialization may need the first answer of a failed turn. */
   includeFirstAssistantText?: true;
@@ -826,6 +829,8 @@ function readReplyWaitAuthorizationRefusal(error: unknown): 'not_authenticated' 
 
 type CurrentPromptDeliveryObservationParams = Readonly<{
   observePublisherLoss?: boolean;
+  followSuccessor?: boolean;
+  usesHomeReplyWait?: boolean;
   observeEarlierBlocked?: (blocked: EarlierBlockedPendingMessage | null) => void | Promise<void>;
   token: string;
   sessionId: string;
@@ -840,9 +845,10 @@ type CurrentPromptDeliveryObservationParams = Readonly<{
   workflowDelivery?: Readonly<{ credentials: StoredCredentials; observerMachineId: string; targetMachineId: string | null }>;
 }>;
 function buildPromptDeliveryWatch(sessionId: string, localId: string, observePublisherLoss: boolean,
-  workflowDelivery?: CurrentPromptDeliveryObservationParams['workflowDelivery']): SessionEventSourceWatch {
+  followSuccessor: boolean, workflowDelivery?: CurrentPromptDeliveryObservationParams['workflowDelivery']): SessionEventSourceWatch {
   return {
-    sessionUpdates: workflowDelivery ? true : observePublisherLoss ? body => body.active === false : false,
+    sessionUpdates: workflowDelivery ? true : body =>
+      (observePublisherLoss && body.active === false) || (followSuccessor && body.archivedAt != null),
     pendingChanges: true,
     messages: body => body.message.localId === localId,
     ephemerals: event => event.type === 'session-message-reply-pending-v1'
@@ -857,7 +863,8 @@ function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationPa
 function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams): Promise<CurrentPromptDeliveryOutcome>;
 async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams & { readReply?: () => Promise<OriginalReplyRead> }): Promise<CurrentPromptDeliveryOutcome | FulfilledReplyObservation> {
   const { workflowDelivery } = params;
-  const watch = buildPromptDeliveryWatch(params.sessionId, params.localId, params.observePublisherLoss === true, workflowDelivery);
+  const followSuccessor = params.followSuccessor === true && !params.recipient && !workflowDelivery;
+  const watch = buildPromptDeliveryWatch(params.sessionId, params.localId, params.observePublisherLoss === true, followSuccessor, workflowDelivery);
   const ownsEvents = !params.events;
   const events = params.events ?? openSessionEventSource({ ...params, watch });
   if (!ownsEvents) events.setWatch(watch);
@@ -894,7 +901,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       const revision = events.currentRevision();
       await params.beforeInputObservation?.();
       params.signal?.throwIfAborted();
-      let terminalReply = await readTerminalReply();
+      let terminalReply = followSuccessor ? undefined : await readTerminalReply();
       // Read custody after reply progress so a concurrent pre-provider refusal
       // cannot be observed as a generic failed reply before its discard reason.
       const entry = workflowDelivery && await readPendingQueueV2DeliveryEntryByLocalIdFromServer(params).catch((error: unknown) => {
@@ -940,6 +947,15 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
         && deliveryStatus.reason === 'provider_rejected_before_acceptance') {
         // Home stores the diagnostic with the refusal. The first Reply read can precede that commit.
         terminalReply = await readTerminalReply();
+      }
+      if (followSuccessor && !terminalReply) terminalReply = await readTerminalReply();
+      const awaitingSuccessor = followSuccessor && deliveryStatus?.status === 'blocked'
+        && isPendingDeliveryAwaitingSuccessorV1(deliveryStatus) ? deliveryStatus : undefined;
+      if (awaitingSuccessor?.runtimeIssueV1 && terminalReply && !terminalReply.acceptedTurnId
+        && terminalReply.observation.outcome.kind === 'failed'
+        && isDeepStrictEqual(terminalReply.observation.outcome.runtimeIssueV1, awaitingSuccessor.runtimeIssueV1)) {
+        // Older Homes stored this exact delivery refusal as the original's outcome.
+        terminalReply = undefined;
       }
       if (terminalReply) {
         // An accepted turn owns the input ref and transcript diagnostic. A pre-dispatch failure owns only its original Reply.
@@ -987,7 +1003,11 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
         if (!await events.waitForChange(revision, params)) break;
         continue;
       }
-      if (deliveryStatus?.status === 'blocked') {
+      if (awaitingSuccessor && !params.usesHomeReplyWait) {
+        const session = await fetchSessionById({ ...params, reason: 'session-control' });
+        if (session?.archivedAt != null) throw createHomeReplyWaitEndedError('session_archived');
+      }
+      if (deliveryStatus?.status === 'blocked' && !awaitingSuccessor) {
         const { reason, runtimeIssueV1 } = deliveryStatus;
         return { kind: 'blocked', reason, ...(inputDeliveryIssue ? { inputDeliveryIssue } : {}),
           ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
@@ -1543,6 +1563,7 @@ function openHomeReplyWaitEventSource(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; localId: string; onSessionDeleted: () => void;
   onReply?: (reply: OriginalReplyRead) => void;
   observePublisherLoss?: boolean;
+  stopAtPendingBlock: boolean;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   openReconnectEvents?: (watch: SessionEventSourceWatch | undefined) => SessionEventSource;
@@ -1583,6 +1604,7 @@ function openHomeReplyWaitEventSource(params: Readonly<{
             held = await retryHomeOperation({ signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS }, async () => {
               const answer = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
                 localId: params.localId, signal, observePublisherLoss: params.observePublisherLoss,
+                stopAtPendingBlock: params.stopAtPendingBlock,
                 ...(publishAttention ? { knownPendingRequests } : {}),
                 ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
               if (params.outlivesHomeRestart && answer !== 'unsupported' && answer.settled === 'server_shutdown') {
@@ -1688,6 +1710,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     } : undefined;
     const usesHomeReplyWait = !workflowDelivery && (params.observeThroughHomeReplyWait || params.throughSignedStart);
     const observePublisherLoss = params.observePublisherLoss === true;
+    const followSuccessor = params.followSuccessor !== false && !params.recipient && !workflowDelivery;
     let heldReply: OriginalReplyRead | undefined;
     const readReply = () => heldReply ? Promise.resolve(heldReply) : readOriginalReply({ credentials: params.credentials,
       sessionId: sessionTarget.sessionId, localId, signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
@@ -1702,10 +1725,11 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           onSessionDeleted: () => removed.abort(),
           onReply: reply => { heldReply = reply; },
           observePublisherLoss,
+          stopAtPendingBlock: !followSuccessor,
           ...(params.reconnectAfterHeldReply ? { openReconnectEvents: openEvents } : {}),
           ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
-      : openEvents(buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss, workflowDelivery));
+      : openEvents(buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss, followSuccessor, workflowDelivery));
     const diagnosticTranscript = { token: params.credentials.token, sessionId: sessionTarget.sessionId, ctx: sessionTarget.ctx,
       signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders };
     const notifyEarlierBlocked = params.observeEarlierBlocked;
@@ -1732,6 +1756,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       scope: params.scope,
       events,
       observePublisherLoss,
+      followSuccessor,
+      usesHomeReplyWait,
       ...(params.recipient ? { recipient: params.recipient } : {}),
       ...(observeEarlierBlocked ? { observeEarlierBlocked } : {}),
       ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
@@ -3270,6 +3296,7 @@ export async function sendSessionMessage(
       sessionId,
       localId,
       ...(usesSharedAccountPending ? { scope: 'user' as const } : {}),
+      followSuccessor: true,
       deadlineMs,
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.resolveAuthorizationHeaders

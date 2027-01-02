@@ -17,6 +17,9 @@ import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { waitForSessionMessageReplySettled } from '@/session/services/sessionMessageReply';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import {
   accountSettingsParse, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -116,7 +119,7 @@ import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessio
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { signOwnInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
-import { hashProcessCommand, readKeptScopedSession, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, keepScopedSessionStoppedByPerson, readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { reopenEndedScopedSession, reopenWaitingScopedSessions } from '@/daemon/sessions/reopenScopedSession';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -146,7 +149,7 @@ import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../se
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { createSessionPublisherPresence } from '../../../../server/sources/app/presence/sessionPublisherPresence';
 import { getOrCreateServerIdentityId } from '../../../../server/sources/app/serverIdentity/serverIdentity';
-import { blockPendingDelivery, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '../../../../server/sources/app/session/pending/pendingMessageService';
+import { blockPendingDelivery, deletePendingMessage, markPendingActivationFailed, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '../../../../server/sources/app/session/pending/pendingMessageService';
 import { applySessionTurnMutation, createSessionMessage } from '../../../../server/sources/app/session/sessionWriteService';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
@@ -2143,6 +2146,12 @@ describe('a guest Workflow step on a restricted computer', () => {
     ['plain', 'unreadable input receipt'],
     ['plain', 'person stops the turn'], ['e2ee', 'person stops the turn'],
     ['plain', 'Stop, restart, and Try again'],
+    ['plain', 'successor answers the undispatched input with default policy'],
+    ['plain', 'successor answers the undispatched input with continue policy'],
+    ['plain', 'delete the undispatched input while waiting for a successor'],
+    ['plain', 'refuse the undispatched input before the successor starts'],
+    ['plain', 'person stops the Session while the undispatched input waits for a successor'],
+    ['plain', 'successor answers after a direct sign-in restart block'],
     ['plain', 'retire a refused Workflow step'],
     ['plain', 'retire a queued Workflow step on Stop'],
     ['plain', 'keep an accepted Workflow step'],
@@ -2439,7 +2448,14 @@ describe('a guest Workflow step on a restricted computer', () => {
       }
       const retiresWorkflowInput = phase === 'retire a refused Workflow step'
         || phase === 'retire a queued Workflow step on Stop' || phase === 'keep an accepted Workflow step';
-      if (phase !== 'Stop, restart, and Try again' && !retiresWorkflowInput) {
+      const deletedBeforeSuccessor = phase === 'delete the undispatched input while waiting for a successor';
+      const refusedBeforeSuccessor = phase === 'refuse the undispatched input before the successor starts';
+      const personStopsBeforeSuccessor = phase === 'person stops the Session while the undispatched input waits for a successor';
+      const waitsForSignInRestart = phase === 'successor answers after a direct sign-in restart block';
+      const stopsBeforeDispatch = deletedBeforeSuccessor || refusedBeforeSuccessor || personStopsBeforeSuccessor || waitsForSignInRestart
+        || phase === 'successor answers the undispatched input with default policy'
+        || phase === 'successor answers the undispatched input with continue policy';
+      if (phase !== 'Stop, restart, and Try again' && !retiresWorkflowInput && !stopsBeforeDispatch) {
         const originalAdmission = await enqueueOriginalInput();
         expect(originalAdmission, JSON.stringify({ originalAdmission, requests })).toMatchObject({ status: 'accepted', localId: originalId });
       }
@@ -2457,8 +2473,8 @@ describe('a guest Workflow step on a restricted computer', () => {
         expect(result, `Could not apply ${update.action}: ${JSON.stringify(result)}`).toMatchObject({ ok: true, didApply: true });
       };
       const accept = async (localId: string, turnId: string,
-        begin?: (turnFacts: ReturnType<typeof stampTurnFacts>) => Promise<void>) => {
-        const claim = await materializeNextPendingMessage({ ...provider, deliveryState: 'provider',
+        begin?: (turnFacts: ReturnType<typeof stampTurnFacts>) => Promise<void>, delivery = provider) => {
+        const claim = await materializeNextPendingMessage({ ...delivery, deliveryState: 'provider',
           deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
         if (!claim.ok || !claim.didMaterialize || !claim.message.content) throw new Error('The exact Pending input was not delivered');
         expect(claim.message.localId).toBe(localId);
@@ -2477,18 +2493,242 @@ describe('a guest Workflow step on a restricted computer', () => {
         const finalContent = settledMeta ? body({ ...payload, meta: settledMeta }) : content;
         const turnFacts = stampTurnFacts({ sessionWorkDepth: 0,
           provenance: readSessionMessageProvenance(settledMeta ?? meta, 'stored') ?? undefined });
-        const settlement = await settlePendingInputAdmission({ ...provider, localId, decision: { kind: 'admit', finalContent,
+        const settlement = await settlePendingInputAdmission({ ...delivery, localId, decision: { kind: 'admit', finalContent,
           ...(request?.v === 2 && request.replyIntent ? { validation: { reply: { mode: request.replyIntent.mode, workflow: request.workflow } } } : {}),
         } });
         expect(settlement).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
         if (begin) await begin(turnFacts);
         else await applyTurn(turnId, { action: 'begin', startingInputId: localId, ...turnFacts });
-        expect(await resolveAcceptedPendingDelivery({ ...provider, localId, acceptedTurn: { kind: 'newTurn', turnId } }))
+        expect(await resolveAcceptedPendingDelivery({ ...delivery, localId, acceptedTurn: { kind: 'newTurn', turnId } }))
           .toMatchObject({ ok: true, didResolve: true });
         const accepted = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
         expect(accepted).toMatchObject({ acceptedTurnId: turnId, acceptedTurnKind: 'newTurn' });
         return { seq: accepted.seq, turnFacts };
       };
+      if (stopsBeforeDispatch) {
+        const runId = workflow.runId;
+        const project = { ...workspace, machineId };
+        const first = definition.blocks[0];
+        if (first.kind !== 'step') throw new Error('Expected an Agent step');
+        const authored: WorkflowDefinitionV1 = { ...definition, blocks: [
+          phase === 'successor answers the undispatched input with continue policy'
+            ? { ...first, onFailure: { then: 'continue' } } : first,
+        ] };
+        const target = { runId, definition: authored, inputs: {}, executionTarget: { kind: 'session' }, authorization } as const;
+        const { home, reopen } = await createPersistedWorkflow(false, authored, { runId, accountId: guest.id, workspace: project });
+        const drain = createDaemonAdmissionDrain();
+        const lifetime = new AbortController();
+        const observing = Promise.withResolvers<string>();
+        const releaseObserver = Promise.withResolvers<void>();
+        const rejoined = Promise.withResolvers<void>();
+        const guestToken = await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const client = new ApiSessionClient(guestToken,
+          createMockSession({ id: sessionId, encryptionMode: 'plain', encryptionKey: sessionKey }), {
+            metadataAuthority: { kind: 'shared_editor' },
+            authenticatedAccountId: guest.id,
+            durableMutationDeliveryInitiallyActive: false,
+            transport: { serverId: configuration.activeServerId, serverUrl: origin,
+              createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+          });
+        onTestFinished(() => client.close());
+        const run = (store: DurableWorkflowCoordinatorStore, signal: AbortSignal, incumbent = false) => {
+          const executeStep = createWorkflowSessionStepExecutor({
+            credentials,
+            prepareConversation: async () => ({ kind: 'workflow_session_conversation',
+              existing: { ...project, sessionId, agentTarget } }),
+            materializeConversation: async () => ({ sessionId, machineAdmissionTransport }),
+            sessionInput: {
+              enqueue: enqueueWorkflowSessionInput,
+              observe: async request => {
+                if (incumbent) {
+                  observing.resolve(request.localId);
+                  await releaseObserver.promise;
+                  return observeWorkflowSessionInputResult({ ...request, snapshotAtMs: Date.now() });
+                }
+                expect(request).toMatchObject({ followSuccessor: true });
+                rejoined.resolve();
+                return observeWorkflowSessionInputResult({ ...request, observeThroughHomeReplyWait: true });
+              },
+            },
+          });
+          return createTestWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
+            resolveWorkspace: async () => ({ ok: true, workspace: project, publishWithAdmission: true }), executeStep })
+            .run({ ...target, signal });
+        };
+        let incumbent: DurableWorkflowCoordinatorStore | undefined;
+        const boundary = createWorkflowClaimStopBoundary(home, drain, lifetime.signal, () => incumbent);
+        incumbent = await reopen(0, { execute: boundary.execute });
+        const running = run(incumbent, boundary.signal, true).catch((error: unknown) => error);
+        onTestFinished(async () => {
+          lifetime.abort();
+          releaseObserver.resolve();
+          await running;
+          boundary.dispose();
+        });
+        const localId = await Promise.race([observing.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+        const record = home.rows().find(({ index }) => index.parentRecordId === rootRecordId);
+        if (!record) throw new Error('Expected the step invocation');
+        const input = { kind: 'session', sessionId, localInputId: localId };
+        const prepared = await (await reopen()).readByLogicalInvocation(record.index.id);
+        expect(prepared).toMatchObject({ lifecycle: 'running', execution: input });
+        expect(prepared?.execution).not.toHaveProperty('turnId');
+        const claim = await materializeNextPendingMessage({ ...provider, deliveryState: 'provider',
+          deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+        expect(claim).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        // The socket has delivered Home's exact claim to the client. The Agent is still preparing its input.
+        (client as unknown as { materializationRuntime: { markPendingQueueMaterializedLocalId: (localId: string, action: string) => void } })
+          .materializationRuntime.markPendingQueueMaterializedLocalId(localId, 'send');
+        expect(client.holdsOnlyUndispatchedProviderInput([localId])).toBe(true);
+        const unmarkedWait = deletedBeforeSuccessor ? observeWorkflowSessionInputResult({
+          credentials, sessionId, localId, signal: lifetime.signal, observePublisherLoss: true, observeThroughHomeReplyWait: true,
+        }) : undefined;
+        void unmarkedWait?.catch(() => {});
+        const control = createDaemonControlApp({
+          admissionDrain: drain, machineId, controlToken: 'test-token',
+          getChildren: () => [{ trackingKey, happySessionId: sessionId, pid: process.pid, startedBy: 'daemon' }],
+          stopSession: async (_id, _intent, _signal, stop) => {
+            expect(stop?.hostStopping).toBe(true);
+            if (waitsForSignInRestart) {
+              await expect(blockPendingDelivery({ ...provider, localId, reason: 'runtime_config_blocked',
+                runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                  code: 'agent_signed_out', occurredAt: Date.now(),
+                  failureCause: { phase: 'client_start', failureReason: 'authentication_required',
+                    actionCause: { phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: 'Error',
+                      errorCode: null, httpStatus: null } } },
+              })).resolves.toMatchObject({ ok: true, didUpdate: true });
+            } else {
+              client.retireUndispatchedProviderInput();
+              await client.waitForConnectedProviderInputSettlements();
+            }
+            releaseObserver.resolve();
+            return { status: 'stopped' };
+          },
+          spawnSession: async () => { throw new Error('Unexpected Session spawn'); },
+          requestShutdown: () => {}, onHappySessionWebhook: () => {},
+        });
+        onTestFinished(() => control.close());
+        const stopped = await control.inject({ method: 'POST', url: '/stop',
+          headers: { 'x-happier-daemon-token': 'test-token' }, payload: { stopSessions: true } });
+        expect(stopped.json()).toMatchObject({ status: 'stopping' });
+        await expect(running).resolves.toMatchObject({ message: 'runtime_interrupted' });
+        await drain.joinWorkflowStopFacts(lifetime.signal);
+        const marked = await (await reopen()).readByLogicalInvocation(record.index.id);
+        expect(marked).toMatchObject({ lifecycle: 'running', reason: WORKFLOW_STEP_STOPPED_WITH_DAEMON, execution: input });
+        expect(marked?.execution).not.toHaveProperty('turnId');
+        if (!waitsForSignInRestart) {
+          expect(requests).toContainEqual({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/${encodeURIComponent(localId)}/delivery/block`,
+            status: 200, signed: false });
+        }
+        const heldReason = waitsForSignInRestart ? 'runtime_config_blocked' : 'host_retired_before_dispatch';
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } }))
+          .toMatchObject({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: heldReason });
+        const observed = await observeWorkflowSessionInputResult({ credentials, sessionId, localId,
+          snapshotAtMs: Date.now(), observePublisherLoss: true, followSuccessor: true });
+        expect(observed).toMatchObject({ ok: true, result: { kind: 'pending' } });
+        expect(observed).not.toHaveProperty('replyOutcome');
+        const unmarked = await observeWorkflowSessionInputResult({ credentials, sessionId, localId,
+          snapshotAtMs: Date.now(), observePublisherLoss: true });
+        expect(unmarked).toMatchObject({ ok: true, result: { kind: 'failed',
+          runtimeIssueV1: { code: waitsForSignInRestart ? 'agent_signed_out' : 'host_retired_before_dispatch' } } });
+
+        if (unmarkedWait) {
+          await expect(unmarkedWait).resolves.toMatchObject({ ok: true, result: { kind: 'failed',
+            runtimeIssueV1: { code: 'host_retired_before_dispatch' } } });
+        }
+
+        const reclaimed = await reopen();
+        await expect(reclaimed.resumeDaemonStoppedSessions(credentials)).resolves.toBeUndefined();
+        const resumed = run(reclaimed, lifetime.signal);
+        void resumed.catch(() => {});
+        await Promise.race([rejoined.promise, resumed.then(result => { throw new Error(JSON.stringify(result)); })]);
+        expect((await reclaimed.readByLogicalInvocation(record.index.id))?.lifecycle).toBe('running');
+
+        onTestFinished(async () => {
+          lifetime.abort();
+          if (personStopsBeforeSuccessor) {
+            // Fastify injection does not close the held request on Axios cancellation.
+            await deletePendingMessage({ actorUserId: guest.id, sessionId, localId,
+              authentication: createPresentUserSessionAccessAuthentication() });
+          }
+          await resumed.catch(() => {});
+        });
+        if (personStopsBeforeSuccessor) {
+          await removeSessionMarker(trackingKey);
+          await expect(keepScopedSessionStoppedByPerson(sessionId)).resolves.toBe(true);
+          await db.session.update({ where: { id: sessionId }, data: { active: false } });
+          const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId }));
+          await reopenEndedScopedSession({ token, serverId: configuration.activeServerId, serverHttpBaseUrl: origin,
+            machineId, spawnSession }, sessionId);
+          expect(spawnSession).not.toHaveBeenCalled();
+          expect(await readKeptScopedSession(sessionId)).toMatchObject({ personStoppedAt: expect.any(Number) });
+          expect(await observeWorkflowSessionInputResult({ credentials, sessionId, localId,
+            snapshotAtMs: Date.now(), observePublisherLoss: true, followSuccessor: true }))
+            .toMatchObject({ ok: true, result: { kind: 'pending' } });
+          expect((await reclaimed.readByLogicalInvocation(record.index.id))?.lifecycle).toBe('running');
+          expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([localId]);
+          return;
+        }
+
+        const replyWait = waitForSessionMessageReplySettled({ credentials: { token: guestToken }, sessionId, localId, signal: lifetime.signal });
+        void replyWait.catch(() => {});
+        if (deletedBeforeSuccessor || refusedBeforeSuccessor) {
+          if (deletedBeforeSuccessor) {
+            await expect(deletePendingMessage({ actorUserId: guest.id, sessionId, localId,
+              authentication: createPresentUserSessionAccessAuthentication(),
+            })).resolves.toMatchObject({ ok: true, pendingCount: 0 });
+          } else {
+            // No publisher was started. The scoped reopen returns a named refusal for this exact input.
+            await db.session.update({ where: { id: sessionId }, data: { active: false } });
+            const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+            await expect(markPendingActivationFailed({ actorUserId: guest.id, sessionId, requestId: localId,
+              requestedAt: pending.createdAt.getTime(), failureCode: 'runtime_start_failed', scopedReopen: true,
+              failureDetails: { reason: 'spawn-rejected', runtimeReason: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 },
+            })).resolves.toMatchObject({ ok: true, didFail: true });
+          }
+          await expect(replyWait).resolves.toMatchObject({ settled: 'reply', reply: { status: 'available', progress: {
+            outcome: deletedBeforeSuccessor ? { kind: 'cancelled' } : { kind: 'failed',
+              runtimeIssueV1: { code: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } },
+          } } });
+          await resumed;
+          expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([localId]);
+          return;
+        }
+
+        const successor = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+          binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (successor.status !== 'registered') throw new Error(`Session publisher registration returned ${successor.status}`);
+        const delivery = { ...provider, publisherAuthority: { ...binding, committedFence: successor.committedFence } };
+        const turnId = 'successor-turn';
+        const attemptedInputs: string[] = [];
+        const accepted = await accept(localId, turnId, async turnFacts => {
+          attemptedInputs.push(localId);
+          await applyTurn(turnId, { action: 'begin', startingInputId: localId, ...turnFacts });
+        }, delivery);
+        const replyId = randomUUID();
+        expect(await createSessionMessage({ ...delivery, localId: replyId, messageRole: 'agent', inputAdmission: 'transcriptOnly',
+          content: body({ role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: 'successor answer' } },
+            meta: { runtimeTurnId: turnId, [WORKFLOW_ANSWER_META_KEY_V1]: accepted.turnFacts.workflowInvocation } }),
+        })).toMatchObject({ ok: true });
+        const reply = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: replyId } } });
+        await applyTurn(turnId, { action: 'complete', transcriptAnchors: { startUserMessageSeq: accepted.seq,
+          userMessageSeqs: [accepted.seq], startSeqInclusive: accepted.seq, endSeqInclusive: reply.seq, finalAssistantMessageSeq: reply.seq } });
+        expect(await db.sessionTurn.findFirst({ where: { sessionId, turnId } })).toMatchObject({ status: 'completed' });
+        expect(attemptedInputs).toEqual([localId]);
+        expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([localId]);
+        const afterAnswer = await observeWorkflowSessionInputResult({ credentials, sessionId, localId,
+          snapshotAtMs: Date.now(), observePublisherLoss: true });
+        expect(afterAnswer).toMatchObject({ ok: true, replyOutcome: { kind: 'answer' } });
+        await expect(replyWait).resolves.toMatchObject({ settled: 'reply', reply: { status: 'available', progress: {
+          outcome: { kind: 'answer' },
+        } } });
+        await expect(resumed).resolves.toMatchObject({ state: 'succeeded' });
+        expect(await reclaimed.readByLogicalInvocation(record.index.id)).toMatchObject({
+          lifecycle: 'completed', result: 'successor answer',
+        });
+        expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([localId]);
+        return;
+      }
       if (stopLaterInput) {
         const accepted = phase === 'stop accepted later input';
         const uncertain = phase === 'stop uncertain later input';

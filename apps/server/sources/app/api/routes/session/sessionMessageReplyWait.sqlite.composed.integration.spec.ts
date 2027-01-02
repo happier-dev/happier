@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { Agent, get } from 'node:http';
 import { io as connect } from 'socket.io-client';
@@ -13,7 +14,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionMessageFromPending } from '@/app/session/pending/pendingMessageTranscriptCommit';
-import { enqueuePendingMessage, discardPendingMessage } from '@/app/session/pending/pendingMessageService';
+import { blockPendingDelivery, enqueuePendingMessage, discardPendingMessage } from '@/app/session/pending/pendingMessageService';
 import { bindSessionInputReplyAcceptedTurnInTx, readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
 import { preparePresenceTimeouts } from '@/app/presence/timeout';
@@ -343,6 +344,33 @@ describe('held settled reply wait', () => {
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true } }))
                 .toEqual({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
         }
+    });
+
+    it('keeps an ordinary reply wait open while its input awaits a sign-in restart, until archive', async () => {
+        const open = openWaits();
+        const localId = 'ordinary-input-saved-for-restart';
+        const { account, session, url } = await waitingInput(localId);
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const read = (suffix = '') => app.inject({ method: 'GET', url: `${url}${suffix}`,
+                headers: { 'x-test-user-id': account.id } });
+            const held = read('?wait=settled');
+            await expectHeld(held, open);
+            expect(await blockPendingDelivery({ actorUserId: account.id, sessionId: session.id, localId, authentication,
+                reason: 'runtime_config_blocked', runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                    code: 'agent_signed_out', occurredAt: Date.now(),
+                    failureCause: { phase: 'client_start', failureReason: 'authentication_required',
+                        actionCause: { phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: 'Error',
+                            errorCode: null, httpStatus: null } },
+                },
+            })).toMatchObject({ ok: true, didUpdate: true });
+            expect((await read()).json()).toMatchObject({ status: 'available', progress: { mode: 'wait' } });
+            const terminalOnBlock = await read('?wait=settled&delivery=stop-at-block');
+            expect(terminalOnBlock.json()).toMatchObject({ settled: 'delivery_blocked' });
+            await expectHeld(held, open);
+            await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: session.id, wasArchived: false, archivedAt: new Date() }));
+            expect((await held).json()).toMatchObject({ settled: 'session_archived', reply: { status: 'available', progress: { mode: 'wait' } } });
+        });
     });
 
     it('settles a Workflow reply on generic uncertain custody while its Session is still active', async () => {

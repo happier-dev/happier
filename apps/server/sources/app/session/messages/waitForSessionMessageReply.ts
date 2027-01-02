@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import { isSessionMessageReplyReadSettledV1, type SessionMessageReplyReadResultV1,
     type SessionMessageReplyKnownPendingRequestsV1, type SessionMessageReplyWaitResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { isPendingDeliveryAwaitingSuccessorV1, normalizePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { eventRouter } from '@/app/events/eventRouter';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { Tx } from '@/storage/inTx';
@@ -49,6 +51,7 @@ export async function waitForSessionMessageReplySettlement(params: Readonly<{
     signal: AbortSignal; shutdown: AbortSignal;
     knownPendingRequests?: SessionMessageReplyKnownPendingRequestsV1;
     observePublisherLoss?: boolean;
+    stopAtPendingBlock?: boolean;
 }>): Promise<SessionMessageReplyWaitResultV1 | null> {
     let changed = false;
     let wake: (() => void) | null = null;
@@ -72,13 +75,22 @@ export async function waitForSessionMessageReplySettlement(params: Readonly<{
                 });
                 const key = { sessionId: params.sessionId, localId: params.localId };
                 const needsOriginal = reply.status === 'none';
-                if (!needsOriginal && isSessionMessageReplyReadSettledV1(reply)) return { reply, settled: true };
+                const settledReply = !needsOriginal && isSessionMessageReplyReadSettledV1(reply);
+                const unsuccessfulInput = reply.status === 'available' && !reply.progress.acceptedTurnId
+                    && reply.progress.outcome?.kind === 'failed' ? reply.progress.outcome.runtimeIssueV1 : undefined;
+                if (settledReply && !unsuccessfulInput) return { reply, settled: true };
                 const pending = await tx.sessionPendingMessage.findUnique({
                     where: { sessionId_localId: key },
-                    select: { status: true, deliveryState: true, discardedReason: needsOriginal,
-                        messageRole: needsOriginal, targetExecutionRunId: needsOriginal,
+                    select: { status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true,
+                        discardedReason: needsOriginal, messageRole: needsOriginal, targetExecutionRunId: true,
                         inputAdmissionReceipt: needsOriginal, turnStartWitnessId: needsOriginal },
                 });
+                const delivery = normalizePendingDeliveryStatusV1(pending ?? {});
+                const heldForSuccessor = !params.stopAtPendingBlock && pending?.targetExecutionRunId === null && delivery.status === 'blocked'
+                    && isPendingDeliveryAwaitingSuccessorV1(delivery);
+                if (settledReply && !(heldForSuccessor && isDeepStrictEqual(unsuccessfulInput, delivery.runtimeIssueV1))) {
+                    return { reply, settled: true };
+                }
                 if (needsOriginal && !await isAwaitingOriginalTurnInTx(tx, key, pending)) return { reply, settled: true };
                 const includePendingRequests = params.knownPendingRequests !== undefined;
                 const session = await tx.session.findUnique({
@@ -87,7 +99,7 @@ export async function waitForSessionMessageReplySettlement(params: Readonly<{
                         pendingUserActionRequestCount: includePendingRequests },
                 });
                 return { reply, settled: false, archived: session?.archivedAt != null,
-                    blocked: pending?.status === 'queued' && pending.deliveryState === 'blocked',
+                    blocked: delivery.status === 'blocked' && !heldForSuccessor,
                     pendingRequests: session && includePendingRequests ? {
                         pendingPermissionRequestCount: session.pendingPermissionRequestCount,
                         pendingUserActionRequestCount: session.pendingUserActionRequestCount,

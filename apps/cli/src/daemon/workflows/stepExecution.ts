@@ -664,6 +664,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   snapshotAtMs?: number;
   /** Opt a snapshot into the same Home publisher-loss observation as a live wait. */
   observePublisherLoss?: true;
+  followSuccessor?: true;
   deadlineMs?: number;
   timeoutAfterInputMs?: number;
   workingDeadline?: import('./workflowDeadline').WorkflowObservationClock;
@@ -713,6 +714,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     localId: params.localId,
     ...(params.workflowDeliveryMachineId ? { workflowDeliveryMachineId: params.workflowDeliveryMachineId, scope: 'user' as const } : {}),
     observeReply: params.observeReply !== false && !params.workflowDeliveryMachineId,
+    followSuccessor: params.followSuccessor === true,
     observePublisherLoss: params.observeReply !== false
       && (params.snapshotAtMs === undefined || params.observePublisherLoss === true),
     includeFirstAssistantText: true,

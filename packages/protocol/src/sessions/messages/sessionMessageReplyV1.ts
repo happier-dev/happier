@@ -276,6 +276,7 @@ export type SessionMessageReplyReadResultV1 = z.infer<typeof SessionMessageReply
  */
 export const SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1 = 'settled' as const;
 export const SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1 = 'publisher-loss' as const;
+export const SESSION_MESSAGE_REPLY_STOP_AT_PENDING_BLOCK_QUERY_V1 = 'stop-at-block' as const;
 export const SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1 = 'publication' as const;
 const pendingRequestCountsSchema = lazyZodSchema(() => z.pick(SessionAgentStateActivitySummaryV1Schema, {
   pendingPermissionRequestCount: true, pendingUserActionRequestCount: true,

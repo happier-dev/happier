@@ -1583,7 +1583,7 @@ export async function settleUnacceptedSessionInputReplyInTx(tx: Tx, sessionId: s
 
 /** Only the refusal that closed this original reply may be reopened with its Pending release. */
 export async function reopenUnacceptedSessionInputReplyAfterRefusalInTx(
-    tx: Tx, sessionId: string, localId: string, refusal: SessionRuntimeIssueV1,
+    tx: Tx, sessionId: string, localId: string, refusal: SessionRuntimeIssueV1, options?: Readonly<{ exact: true }>,
 ): Promise<void> {
     const original = await readOriginal(tx, sessionId, localId);
     if (!original?.progress) return;
@@ -1593,7 +1593,7 @@ export async function reopenUnacceptedSessionInputReplyAfterRefusalInTx(
     const displayedRefusal = progress.outcome.runtimeIssueV1;
     // Pending can refine a rejected send to reconnect-required while the author
     // still sees the first refusal. Both refer to the same unaccepted input.
-    const refinedCredentialRefusal = refusal.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+    const refinedCredentialRefusal = !options?.exact && refusal.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
         && displayedRefusal?.occurredAt === refusal.occurredAt
         && isSessionCredentialRefusal(displayedRefusal);
     if (!refinedCredentialRefusal && !isDeepStrictEqual(displayedRefusal, projectSessionRuntimeIssueMetadataV1(refusal))) return;

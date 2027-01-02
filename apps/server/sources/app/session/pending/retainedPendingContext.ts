@@ -1,5 +1,5 @@
-import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isPendingDeliveryAwaitingSuccessorV1, normalizePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { reopenUnacceptedSessionInputReplyAfterRefusalInTx } from '@/app/session/messages/sessionMessageReply';
 import { getActivePrismaRuntime } from '@/storage/db';
 
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
@@ -125,11 +125,14 @@ export async function releaseUndispatchedPendingInputsInTx(
 
     const blocked = await tx.sessionPendingMessage.findMany({
         where,
-        select: { id: true, deliveryBlockedReason: true, deliveryFailure: true, inputAdmissionReceipt: true },
+        select: { id: true, localId: true, deliveryBlockedReason: true, deliveryFailure: true, inputAdmissionReceipt: true },
     });
-    const held = blocked.filter(row => row.deliveryBlockedReason === 'host_retired_before_dispatch'
-        || SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data?.failureCause?.actionCause?.phase
-            === DIRECT_SIGN_IN_RESTART_FAILURE_PHASE);
+    const held = blocked.filter(row => isPendingDeliveryAwaitingSuccessorV1(normalizePendingDeliveryStatusV1({
+        ...row, status: 'queued', deliveryState: 'blocked',
+    })));
+    for (const row of held) {
+        await reopenPendingReplyAfterSuccessorHoldInTx(tx, sessionId, row);
+    }
     if (!target) {
         for (const ids of portableQueryChunks({ values: held.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
             if (ids.length) await tx.sessionPendingMessage.updateMany({ where: { id: { in: [...ids] } }, data });
@@ -172,6 +175,16 @@ export async function moveWaitingInputsToMachineInTx(tx: Tx, target: SessionInpu
             },
             select: { id: true },
         });
+    }
+}
+
+/** Older Homes could settle an original while still holding it for the next publisher. */
+export async function reopenPendingReplyAfterSuccessorHoldInTx(
+    tx: Tx, sessionId: string, row: Readonly<{ localId: string; deliveryBlockedReason: string | null; deliveryFailure: unknown }>,
+): Promise<void> {
+    const delivery = normalizePendingDeliveryStatusV1({ ...row, status: 'queued', deliveryState: 'blocked' });
+    if (delivery.status === 'blocked' && delivery.runtimeIssueV1 && isPendingDeliveryAwaitingSuccessorV1(delivery)) {
+        await reopenUnacceptedSessionInputReplyAfterRefusalInTx(tx, sessionId, row.localId, delivery.runtimeIssueV1, { exact: true });
     }
 }
 

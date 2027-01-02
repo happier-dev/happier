@@ -1,3 +1,5 @@
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 
@@ -96,22 +98,29 @@ describe("SessionPendingMessage DB contract", () => {
             content: { t: "plain", v: { role: "user", content: { type: "text", text: "waiting" } } },
             requestedAction: { v: 1, kind: "enqueue" }, status: "queued", deliveryState: "blocked",
         } satisfies Omit<Prisma.SessionPendingMessageCreateManyInput, "localId" | "position">;
+        const heldForSignIn = projectSessionRuntimeIssueMetadataV1({
+            v: 1, scope: "primary_session", status: "failed", source: "agent_session_error",
+            code: "agent_signed_out", occurredAt: 2,
+            failureCause: {
+                phase: "client_start", failureReason: "unknown",
+                actionCause: {
+                    phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: "Error",
+                    errorCode: "agent_signed_out", httpStatus: null,
+                },
+            },
+        } satisfies SessionRuntimeIssueV1);
+        const retired = { v: 1, scope: "primary_session", status: "failed", source: "agent_session_error",
+            code: "host_retired_before_dispatch", occurredAt: 3 };
+        const observing = { v: 1, mode: "wait", disposition: "observing" };
+        const refused = { ...observing, outcome: { kind: "failed", runtimeIssueV1: retired } };
+        const otherFailure = { ...refused, outcome: { kind: "failed", runtimeIssueV1: { ...retired, occurredAt: 4 } } };
+        const accepted = { ...refused, acceptedTurnId: "already-accepted" };
         await db.sessionPendingMessage.createMany({
             data: [
                 {
                     ...held, localId: "sign-in-restart", position: 1, deliveryBlockedReason: "runtime_config_blocked",
-                    inputAdmissionReceipt: receipt,
-                    deliveryFailure: {
-                        v: 1, scope: "primary_session", status: "failed", source: "agent_session_error",
-                        code: "agent_signed_out", occurredAt: 2,
-                        failureCause: {
-                            phase: "client_start", failureReason: "unknown",
-                            actionCause: {
-                                phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: "Error",
-                                errorCode: "agent_signed_out", httpStatus: null,
-                            },
-                        },
-                    },
+                    inputAdmissionReceipt: receipt, deliveryFailure: heldForSignIn,
+                    replyProgress: { ...observing, outcome: { kind: "failed", runtimeIssueV1: heldForSignIn } },
                 },
                 { ...held, localId: "config-block", position: 2, deliveryBlockedReason: "runtime_config_blocked" },
                 {
@@ -120,13 +129,19 @@ describe("SessionPendingMessage DB contract", () => {
                 },
                 {
                     ...held, localId: "run-input", position: 4, deliveryBlockedReason: "host_retired_before_dispatch",
-                    targetExecutionRunId: "child-run",
+                    targetExecutionRunId: "child-run", deliveryFailure: retired, replyProgress: refused,
                 },
+                ...[
+                    { localId: "old-refusal", replyProgress: refused },
+                    { localId: "different-refusal", replyProgress: otherFailure },
+                    { localId: "already-accepted", replyProgress: accepted },
+                ].map((row, index) => ({ ...held, ...row, position: 5 + index,
+                    deliveryBlockedReason: "host_retired_before_dispatch", deliveryFailure: retired })),
             ],
         });
 
         const result = await inTx(tx => releaseUndispatchedPendingInputsInTx(tx, session.id, target));
-        expect(result).toBe(2);
+        expect(result).toBe(5);
         const rows = await db.sessionPendingMessage.findMany({
             where: { sessionId: session.id },
             select: { localId: true, deliveryState: true, inputAdmissionReceipt: true },
@@ -137,7 +152,17 @@ describe("SessionPendingMessage DB contract", () => {
             { localId: "config-block", deliveryState: "blocked", inputAdmissionReceipt: null },
             { localId: "native-answer", deliveryState: null, inputAdmissionReceipt: null },
             { localId: "run-input", deliveryState: "blocked", inputAdmissionReceipt: null },
+            { localId: "old-refusal", deliveryState: null, inputAdmissionReceipt: null },
+            { localId: "different-refusal", deliveryState: null, inputAdmissionReceipt: null },
+            { localId: "already-accepted", deliveryState: null, inputAdmissionReceipt: null },
         ]);
+        const replies = await db.sessionPendingMessage.findMany({ where: { sessionId: session.id },
+            select: { localId: true, replyProgress: true } });
+        expect(Object.fromEntries(replies.map(row => [row.localId, row.replyProgress]))).toMatchObject({
+            "run-input": refused, "already-accepted": accepted, "different-refusal": otherFailure,
+        });
+        expect(replies.find(row => row.localId === "sign-in-restart")?.replyProgress).toEqual(observing);
+        expect(replies.find(row => row.localId === "old-refusal")?.replyProgress).toEqual(observing);
 
         await expect(inTx(tx => releaseUndispatchedPendingInputsInTx(tx, session.id, target))).resolves.toBe(0);
     });

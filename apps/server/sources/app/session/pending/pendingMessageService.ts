@@ -52,7 +52,7 @@ import { publishSessionArchiveTransition } from '@/app/session/archive/publishSe
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { withdrawRetainedPendingNativeAnswerInTx } from "./retainedPendingNativeAnswer";
 import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
-import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
+import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt, reopenPendingReplyAfterSuccessorHoldInTx } from './retainedPendingContext';
 import { isPendingStartSignInRefusal, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { derivePendingSendAsNewLocalId, isRefusedPendingInput, isUnavailablePendingProviderPredecessor, RETURNED_CONDITIONAL_STEER_REASON, wasRefusedInputSentAgain } from './selectPendingProviderInvocation';
@@ -93,7 +93,7 @@ import { storageSql } from "@/storage/storageSql";
 import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryRetainedResolutionV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryAwaitingSuccessorV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryRetainedResolutionV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isConditionalPendingSteerClaim, isPendingTerminalTeamRefusal, normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -5427,28 +5427,33 @@ async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId
         where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId },
             ...(recipient === 'foreground' ? { targetExecutionRunId: null } : {}),
             ...(scopedReopen ? { createdAt: new Date(scopedReopen.requestedAt), messageRole: 'user' } : {}) },
-        select: { status: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true,
+        select: { status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true, providerAction: true,
             requestedAction: true, updatedAt: true, targetExecutionRunId: true },
     });
     if (!existing) return 'not-found' as const;
+    const returnedBeforeDispatch = scopedReopen && isPendingDeliveryAwaitingSuccessorV1(normalizePendingDeliveryStatusV1(existing));
     if (existing.status === 'queued' && existing.deliveryState === 'blocked'
-        && existing.deliveryBlockedReason === reason) return 'unchanged' as const;
+        && existing.deliveryBlockedReason === reason && !(returnedBeforeDispatch && issue)) return 'unchanged' as const;
     if (scopedReopen) {
         const action = normalizePendingRequestedActionV1(existing.requestedAction, 'stored');
         if (action.kind === 'reset_start' || action.kind === 'recover_execution_run') return 'conflict' as const;
     }
-    const returnedBeforeDispatch = scopedReopen && existing.deliveryState === 'blocked'
-        && existing.deliveryBlockedReason === 'host_retired_before_dispatch';
-    if (existing.status !== 'queued' || existing.providerAction !== null
-        || (existing.deliveryState !== null && !returnedBeforeDispatch)) return 'conflict' as const;
+    if (existing.status !== 'queued' || (!returnedBeforeDispatch
+        && (existing.deliveryState !== null || existing.providerAction !== null))) return 'conflict' as const;
     const updated = await tx.sessionPendingMessage.updateMany({
         where: { sessionId, localId, targetExecutionRunId: existing.targetExecutionRunId, status: 'queued', deliveryState: existing.deliveryState,
-            deliveryBlockedReason: existing.deliveryBlockedReason, providerAction: null, updatedAt: existing.updatedAt },
-        data: { deliveryState: 'blocked', deliveryBlockedReason: reason, deliveryFailure: issue
+            deliveryBlockedReason: existing.deliveryBlockedReason, providerAction: existing.providerAction, updatedAt: existing.updatedAt },
+        data: { deliveryState: 'blocked', deliveryBlockedReason: reason, providerAction: null, deliveryFailure: issue
             ? projectSessionRuntimeIssueMetadataV1(issue) : getActivePrismaRuntime().DbNull },
     });
     if (updated.count !== 1) return 'conflict' as const;
-    if (returnedBeforeDispatch) return 'updated' as const;
+    if (returnedBeforeDispatch) {
+        if (issue) {
+            await reopenPendingReplyAfterSuccessorHoldInTx(tx, sessionId, { ...existing, localId });
+            await settleUnacceptedSessionInputReplyInTx(tx, sessionId, localId, 'failed', issue);
+        }
+        return 'updated' as const;
+    }
     return existing.targetExecutionRunId === null ? 'blocked' as const : 'blocked-run' as const;
 }
 
@@ -6507,6 +6512,7 @@ export async function blockPendingDelivery(params: {
                 }
                 const alreadyBlocked = !refinesRefusal && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason;
                 if (alreadyBlocked && params.onlyIfUnclaimed) return { ok: false, error: "delivery-settlement-conflict" } as const;
+                const deliveryFailure = params.runtimeIssueV1 ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1) : undefined;
                 if (!alreadyBlocked) {
                     const persisted = pendingDeliveryStatusToPersistence(target);
                     const { count } = await tx.sessionPendingMessage.updateMany({
@@ -6532,16 +6538,18 @@ export async function blockPendingDelivery(params: {
                             ...persisted,
                             ...(refinesRefusal ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
                             ...(target.status === "discarded" ? { discardedAt: new Date() } : {}),
-                            deliveryFailure: params.runtimeIssueV1
-                                ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
-                                : getActivePrismaRuntime().DbNull,
+                            deliveryFailure: deliveryFailure ?? getActivePrismaRuntime().DbNull,
                         },
                     });
                     if (count !== 1) return { ok: false, error: "delivery-settlement-conflict" } as const;
                 }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
                 const definitiveRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed';
-                if (!refinesRefusal && reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
+                const waitsForSuccessor = targetExecutionRunId === null && isPendingDeliveryAwaitingSuccessorV1(alreadyBlocked
+                    ? normalizePendingDeliveryStatusV1(existing)
+                    : { ...target, ...(deliveryFailure ? { runtimeIssueV1: deliveryFailure } : {}) });
+                if (!waitsForSuccessor && !refinesRefusal && reason !== 'delivery_outcome_uncertain'
+                    && (params.runtimeIssueV1 || definitiveRefusal)
                     && progress.success
                     && (progress.data.workflow
                         ? localId === deriveWorkflowSessionInputLocalIdV2(progress.data.workflow)

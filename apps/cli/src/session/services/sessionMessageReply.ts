@@ -5,7 +5,7 @@ import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, r
   type SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Reader,
   SessionMessageReplyWaitResultV1Reader, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, isSessionMessageReplyReadSettledV1,
-  SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
+  SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1, SESSION_MESSAGE_REPLY_STOP_AT_PENDING_BLOCK_QUERY_V1,
   type SessionMessageReplyWaitResultV1, type SessionMessageReplyKnownPendingRequestsV1,
   encodeSessionMessageReplyKnownPendingRequestsV1,
   SessionMessageReplyMutationResultV1Schema, SessionMessageReplyCapabilityV1Schema,
@@ -146,11 +146,13 @@ export async function readSessionMessageReply(input: ReplyAddress & Readonly<{ i
 export async function waitForSessionMessageReplySettled(input: ReplyAddress & Readonly<{
   knownPendingRequests?: SessionMessageReplyKnownPendingRequestsV1;
   observePublisherLoss?: boolean;
+  stopAtPendingBlock?: boolean;
 }>): Promise<SessionMessageReplyWaitResultV1 | 'unsupported'> {
   const countsQuery = input.knownPendingRequests === undefined ? ''
     : `&pendingRequests=${encodeSessionMessageReplyKnownPendingRequestsV1(input.knownPendingRequests)}`;
   const path = `${replyPath(input)}?wait=${SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1}${countsQuery}`
-    + (input.observePublisherLoss ? `&observe=${SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1}` : '');
+    + (input.observePublisherLoss ? `&observe=${SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1}` : '')
+    + (input.stopAtPendingBlock ? `&delivery=${SESSION_MESSAGE_REPLY_STOP_AT_PENDING_BLOCK_QUERY_V1}` : '');
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
   const held = SessionMessageReplyWaitResultV1Reader.safeParse(response.data);

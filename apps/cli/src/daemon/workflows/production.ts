@@ -1269,7 +1269,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       if (row.execution?.kind !== 'session') continue;
       const observed = await observeWorkflowSessionInputResult({
         credentials, sessionId: row.execution.sessionId,
-        localId: row.execution.localInputId, snapshotAtMs: Date.now(), observePublisherLoss: true,
+        localId: row.execution.localInputId, snapshotAtMs: Date.now(), observePublisherLoss: true, followSuccessor: true,
         ...(signal ? { signal } : {}),
       });
       if (!observed.ok) throw new WorkflowRuntimeInterruption();

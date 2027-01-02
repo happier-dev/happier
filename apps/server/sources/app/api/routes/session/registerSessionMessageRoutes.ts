@@ -157,7 +157,7 @@ import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResul
     SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
     SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1,
     SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1, SessionMessageReplyWaitResultV1Schema,
-    readSessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    SESSION_MESSAGE_REPLY_STOP_AT_PENDING_BLOCK_QUERY_V1, readSessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { waitForSessionMessageReplySettlement } from '@/app/session/messages/waitForSessionMessageReply';
 import { readSessionMessagePage } from './readSessionMessagePage';
 export { readSessionMessagePage } from './readSessionMessagePage';
@@ -495,6 +495,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
         try {
             const knownPendingRequests = readSessionMessageReplyKnownPendingRequestsV1(request.query.pendingRequests);
             const settled = await waitForSessionMessageReplySettlement({ ...params, signal: left.signal, shutdown: shutdown.signal,
+                stopAtPendingBlock: request.query.delivery === SESSION_MESSAGE_REPLY_STOP_AT_PENDING_BLOCK_QUERY_V1,
                 ...(knownPendingRequests !== undefined ? { knownPendingRequests } : {}) });
             return settled ? reply.send(settled) : reply;
         } finally {

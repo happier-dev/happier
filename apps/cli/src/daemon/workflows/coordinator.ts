@@ -7466,7 +7466,7 @@ async function executeStepBlockOnTarget(
     resultContract: step.result,
     ...(admitted.execution && !restartBeforeSpawn && !(isOriginInput && !rejoining) ? { execution: admitted.execution } : {}),
     ...(admitted.recovery ? { recovery: admitted.recovery } : {}),
-    ...(restartBeforeSpawn ? { reason: { code: WORKFLOW_STEP_STOPPED_WITH_DAEMON } } : {}),
+    ...(admitted.reason === WORKFLOW_STEP_STOPPED_WITH_DAEMON ? { reason: { code: WORKFLOW_STEP_STOPPED_WITH_DAEMON } } : {}),
     ...(admitted.workspace ? { workspace: admitted.workspace } : {}),
     ...(admitted.poolCapacityWait ? { poolCapacityWait: admitted.poolCapacityWait } : {}),
     ...(admitted.previousAttemptRecordId ? { previousAttemptRecordId: admitted.previousAttemptRecordId } : {}),
