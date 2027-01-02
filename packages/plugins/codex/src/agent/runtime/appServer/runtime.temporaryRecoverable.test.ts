@@ -1,3 +1,6 @@
+import { createProviderAccountUsageStore } from '../../../../../../../apps/cli/src/daemon/connectedServices/accountUsage/store';
+import { ProviderAccountUsageAdoptionV1Schema } from '../../../../../../../apps/cli/src/daemon/connectedServices/accountUsage/adoption';
+import { canonicalizeAgentAccountUsageSnapshot } from '../../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -3819,6 +3822,132 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
+  it.each([1, 2])('keeps chat1 free after %i live pool changes and late quota from a native helper', async (changes) => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-pool-quota-'));
+    const store = createProviderAccountUsageStore();
+    const records: AgentAccountUsageRecordSnapshotInput[] = [];
+    const adoptions: Array<{ fromRecordId: string; toRecordId: string }> = [];
+    const events: CodexAppServerEvent[] = [];
+    const quota = (used: number) => ({
+      rateLimits: { primary: { used_percent: used, resets_at: Date.now() + 60_000 } },
+    });
+    const usage = (profile: string) => store.listSnapshots().find(
+      snapshot => snapshot.accountSubject.id === `acct_${profile}`,
+    )?.meters[0]?.utilizationPct;
+    const runtime = createRuntime({
+      processEnv: { CODEX_HOME: codexHome },
+      accountUsage: createAccountUsageService({
+        async recordSnapshot(input) {
+          const snapshot = canonicalizeAgentAccountUsageSnapshot(input.snapshot);
+          if (!snapshot) return { status: 'rejected', reason: 'invalid_snapshot' };
+          store.recordSnapshot(snapshot, { live: true });
+          records.push(input);
+          return { status: 'recorded' };
+        },
+        async adoptProvisionalRecord({ adoption }) {
+          const result = store.prepareAdoption(ProviderAccountUsageAdoptionV1Schema.parse({
+            providerId: adoption.stableRecordKey.providerId,
+            ...adoption,
+          })).commit();
+          adoptions.push(result);
+          return result;
+        },
+      }),
+    });
+    runtime.events.subscribe(event => events.push(event));
+    const switchTo = async (profileId: string, generation: number, used: number) => {
+      const accountId = `acct_${profileId}`;
+      clientState.setAccountReadResult({ account: { id: accountId, email: `${profileId}@example.test` } });
+      clientState.setRateLimitsSnapshot(quota(used));
+      const selection = { kind: 'group', serviceId: 'openai-codex', groupId: 'pool', activeProfileId: profileId, generation };
+      await expect(asConnectedServiceAuthRuntime(runtime).runtimeAuth.apply({
+        serviceId: 'openai-codex',
+        reason: 'manual',
+        authGeneration: {
+          credential: buildConnectedServiceCredentialRecord({
+            now: 1_000, serviceId: 'openai-codex', profileId, kind: 'oauth', expiresAt: 2_000,
+            oauth: {
+              accessToken: `${profileId}-access`, refreshToken: `${profileId}-refresh`,
+              idToken: `${profileId}-id`, scope: null, tokenType: null,
+              providerAccountId: accountId, providerEmail: `${profileId}@example.test`,
+            },
+          }),
+          forcedWorkspaceId: accountId,
+          selection,
+        },
+      })).resolves.toMatchObject({ ok: true, activeAccountId: accountId });
+      await vi.waitFor(() => expect(usage(profileId)).toBe(used));
+    };
+
+    try {
+      await startCodexAppServerRuntime(runtime);
+      await waitForUsageRecordCount(records, 1);
+      expect(records[0]?.snapshot.accountSubject.kind).toBe('provisionalLocalSubject');
+      await writeFile(join(codexHome, 'auth.json'), JSON.stringify({
+        tokens: { id_token: { chatgpt_account_id: 'acct_chat1' } },
+      }));
+      emitNotification('account/rateLimits/updated', quota(5));
+      await vi.waitFor(() => expect(adoptions).toHaveLength(1));
+      await switchTo('chat1', 1, 5);
+      if (changes === 2) {
+        await switchTo('chat2', 2, 100);
+      } else {
+        const first = store.listSnapshots().find(snapshot => snapshot.accountSubject.id === 'acct_chat1')!;
+        const recordKey = { ...first.recordKey, accountSubjectId: 'acct_chat2' };
+        const exhausted = canonicalizeAgentAccountUsageSnapshot({
+          ...first, recordKey, accountSubject: { kind: 'providerSubject', id: 'acct_chat2' },
+          meters: first.meters.map(meter => ({ ...meter, utilizationPct: 100 })),
+        });
+        expect(exhausted).not.toBeNull();
+        store.recordSnapshot(exhausted!);
+      }
+
+      await runtime.send({ v: 1, text: 'Lead works with a native helper' }, { turnId: 'lead-before-change' });
+      emitNotification('item/started', {
+        threadId: 'thread-1', turnId: 'turn-1',
+        item: { type: 'subAgentActivity', kind: 'started', agentThreadId: 'helper-thread' },
+      });
+      await clientState.handlers.get('turn/started')?.({
+        threadId: 'helper-thread', turn: { id: 'helper-turn' },
+      });
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'tool-call', toolName: 'SubAgent', toolInput: expect.objectContaining({ threadId: 'helper-thread' }),
+      }));
+
+      await switchTo('chat3', changes + 1, 12);
+      emitNotification('turn/completed', completedTurn('turn-1'));
+      await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      await runtime.send({ v: 1, text: 'Lead now answers with chat3' }, { turnId: 'lead-after-change' });
+
+      emitNotification('account/rateLimits/updated', quota(97)); // Late response to the helper's pre-switch request.
+      await waitForUsageRecordMatching(records, record => (
+        (record as AgentAccountUsageRecordSnapshotInput).snapshot.meters[0]?.utilizationPct === 97
+      ));
+      await clientState.handlers.get('turn/completed')?.({
+        threadId: 'helper-thread', turn: { id: 'helper-turn', status: 'failed', error: { message: 'Usage limit reached' } },
+      });
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'tool-result', output: expect.objectContaining({ threadId: 'helper-thread', status: 'failed' }),
+      }));
+
+      clientState.setRateLimitsSnapshot(quota(100));
+      emitNotification('account/rateLimits/updated', quota(100)); // Codex emits this just before chat3's refusal.
+      emitNotification('turn/completed', failedUsageLimitTurn('turn-2'));
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toMatchObject({
+        runtimeAuthClassification: {
+          kind: 'usage_limit', profileId: 'chat3', sourceProviderAccountId: 'acct_chat3',
+        },
+      });
+      expect(usage('chat2')).toBe(100);
+      expect(usage('chat3')).toBe(100);
+      expect(usage('chat1')).toBe(5);
+      expect(adoptions).toHaveLength(1);
+    } finally {
+      await runtime.dispose();
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it('does not adopt a provisional usage record after a stable-first applied group read', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-plugin-usage-group-'));
     const records: unknown[] = [];
@@ -3883,6 +4012,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       });
       expect((records[0] as { source?: unknown }).source).toEqual({
         serviceId: 'openai-codex',
+        expectedProfileId: 'backup',
       });
       expect(records[0]).not.toHaveProperty('appliedIdentity');
       expect(adoptions).toHaveLength(0);

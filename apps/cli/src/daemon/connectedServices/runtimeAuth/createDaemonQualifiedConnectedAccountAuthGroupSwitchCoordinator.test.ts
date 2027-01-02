@@ -1,4 +1,22 @@
 import '@/testkit/async/mockNodeTimers';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol/connect/build-connected-service-credential-record';
+import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
+import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import * as daemonControl from '@/daemon/controlClient';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+import { createCodexAppServerRuntime } from '../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime';
+import { createCodexNativeAppServerSessionRuntime } from '../../../../../../packages/plugins/codex/src/agent/runtime/appServer/native';
+import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import {
     QualifiedConnectedAccountGroupV4Schema,
     QualifiedConnectedAccountGroupRefSchema,
@@ -13,7 +31,7 @@ import {
     type QualifiedConnectedAccountGroupV4,
     type QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -172,7 +190,7 @@ function createPoolWakeCoordinator({
     writeGroup: (group: QualifiedConnectedAccountGroupV4) => void;
     readHomeGroup?: () => Promise<QualifiedConnectedAccountGroupV4>;
     onListAccounts?: () => void;
-    onApply?: (sessionId: string | undefined) => void | Promise<void>;
+    onApply?: (sessionId: string | undefined, profileId: string | null, generation: number) => void | Promise<void>;
     listedAccounts?: ReturnType<typeof accounts>;
     probeQuotaSnapshotsForGroup?: Parameters<typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]['probeQuotaSnapshotsForGroup'];
 }>) {
@@ -207,7 +225,7 @@ function createPoolWakeCoordinator({
             },
         },
         applyGeneration: async ({ sessionId, activeProfileId, generation }) => {
-            await onApply?.(sessionId);
+            await onApply?.(sessionId, activeProfileId, generation);
             return {
                 ok: true, mode: 'hot_apply',
                 materializedTargetByServiceId: activeProfileId ? {
@@ -2442,5 +2460,205 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         );
         expect(setActiveAccount).not.toHaveBeenCalled();
         expect(applyGeneration).not.toHaveBeenCalled();
+    });
+});
+
+it.each([
+    { name: 'the next request uses the newly applied account', refusedProfile: 'chat2', expectedProfile: 'chat3' },
+    { name: 'a former account refusal arrives late', refusedProfile: 'chat1', expectedProfile: 'chat2' },
+])('recovers a live Codex turn when $name', async ({ refusedProfile, expectedProfile }) => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-pool-refusal-'));
+    onTestFinished(() => rm(codexHome, { recursive: true, force: true }));
+    const poolService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
+    const serviceId = buildQualifiedPluginContributionKey(poolService);
+    const groupId = 'pool';
+    const profiles = ['chat1', 'chat2', 'chat3'];
+    const resetAt = Date.now() + 60_000;
+    const quotaReads: string[][] = [];
+    const accountUsageStore = createProviderAccountUsageStore();
+    const remaining = new Map(profiles.map(profileId => [profileId, 80]));
+    const handlers = new Map<string, (params: unknown) => void | Promise<void>>();
+    const emit = async (method: string, payload: unknown) => {
+        const handler = handlers.get(method);
+        if (!handler) throw new Error(`Missing Codex notification handler for ${method}`);
+        await handler(payload);
+    };
+    const dispatchedAccounts: string[] = [];
+    let interruptions = 0;
+    let providerProfile = 'chat1';
+    const core = createCodexAppServerRuntime({
+        directory: codexHome, happierSessionId: 'session-1', processEnv: { CODEX_HOME: codexHome },
+        host: { baseProcessEnv: {}, logger: { debug() {}, warn() {} },
+            refreshRuntimeAuth: async () => { throw new Error('Unexpected refresh'); },
+            createClient: async () => ({
+            launchFeatures: { realtimeConversationAdvertised: false },
+            request: async (method, params): Promise<ProtocolJsonValue> => {
+                if (method === 'account/login/start') {
+                    if (typeof params !== 'object' || params === null || !('chatgptAccountId' in params)
+                        || typeof params.chatgptAccountId !== 'string') throw new Error('Expected native account identity');
+                    providerProfile = params.chatgptAccountId;
+                    return { type: 'chatgptAuthTokens' };
+                }
+                if (method === 'account/read') return { account: { id: providerProfile } };
+                if (method === 'thread/start') return { thread: { id: 'thread-1' } };
+                if (method === 'turn/interrupt') interruptions += 1;
+                if (method === 'turn/start') {
+                    dispatchedAccounts.push(providerProfile);
+                    return { turn: { id: `native-turn-${dispatchedAccounts.length}` } };
+                }
+                return {};
+            },
+            notify: async () => {}, registerRequestHandler: () => () => {}, onNativeEvent: () => () => {},
+            onExit: () => () => {}, dispose: async () => {},
+            registerNotificationHandler: (method, handler) => {
+                handlers.set(method, handler);
+                return () => { handlers.delete(method); };
+            },
+        }) },
+    });
+    onTestFinished(() => core.dispose());
+    const base = createLifecycleParams({ policyAgentId: 'codex' });
+    Object.assign(base.session, { requiresDurableTurnCompletionMarker: true });
+    const native = createCodexNativeAppServerSessionRuntime(core, 'session-1');
+    const declaration = readAgentCatalogSnapshot().agentDefinitionsById.get('codex');
+    if (!declaration?.richDefinition || !declaration.pluginId) throw new Error('Missing Codex declaration');
+    const scope = new AbortController();
+    const services = createUnavailablePluginServices();
+    const contextFixture = createAcpSessionRuntimeContextFixture({
+        agent: declaration.richDefinition.definition, pluginId: declaration.pluginId, sessionId: 'session-1',
+        directory: codexHome, signal: scope.signal, session: base.session, services,
+        protocols: createPublicAcpRuntimeProtocols({ pluginId: declaration.pluginId, agentId: 'codex',
+            signal: scope.signal, isCurrent: () => !scope.signal.aborted, services }),
+    });
+    onTestFinished(async () => { scope.abort(); await contextFixture.dispose(); });
+    const runtime = createNativeAgentSessionOperations(native, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+        context: contextFixture.context, cwd: codexHome, connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+    });
+    let applied = { kind: 'group' as const, serviceId, groupId, activeProfileId: 'chat1', generation: 1,
+        credentialRevision: replacementCredentialRevision };
+    const apply = async (profileId: string, generation: number) => {
+        const selection = { ...applied, activeProfileId: profileId, generation };
+        const credential = buildConnectedServiceCredentialRecord({
+            serviceId: poolService.localId, profileId, kind: 'oauth', now: Date.now(), expiresAt: resetAt,
+            oauth: { accessToken: `${profileId}-access`, refreshToken: `${profileId}-refresh`, idToken: `${profileId}-id`,
+                scope: null, tokenType: null, providerAccountId: profileId, providerEmail: `${profileId}@example.test` },
+        });
+        if (!core.runtimeAuth) throw new Error('Missing Codex runtime auth control');
+        await expect(core.runtimeAuth.apply({ serviceId: poolService.localId, reason: 'manual',
+            authGeneration: {
+                credential: AgentRuntimeJsonValueSchema.parse(credential),
+                credentialRevision: replacementCredentialRevision,
+                forcedWorkspaceId: profileId,
+                selection: { ...selection, serviceId: poolService.localId },
+            },
+        })).resolves.toMatchObject({ ok: true, activeAccountId: profileId });
+        applied = selection;
+    };
+    let pool = QualifiedConnectedAccountGroupV4Schema.parse({
+        ...group({ activeConnectedAccountId: 'chat1', generation: 1, runtimeStateRevision: 0 }),
+        ref: { service: poolService, groupId },
+        members: profiles.map((connectedAccountId, index) => ({
+            v: 1, connectedAccountId, priority: [30, 10, 20][index], enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+        })),
+    });
+    const coordinator = createPoolWakeCoordinator({
+        poolService, groupId, accountUsageStore, readGroup: () => pool, writeGroup: next => { pool = next; },
+        listedAccounts: QualifiedConnectedAccountListResponseV4Schema.parse({
+            service: poolService,
+            accounts: profiles.map(accountId => ({
+                ref: { service: poolService, accountId }, status: 'connected', authenticationModeId: 'oauth',
+                revisionSemantics: 'revisioned', credentialRevision: replacementCredentialRevision,
+                configurationReady: true, configurationRevision: null, scopes: [],
+            })),
+        }),
+        onApply: async (_sessionId, profileId, generation) => {
+            if (profileId) await apply(profileId, generation);
+        },
+        probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
+            quotaReads.push([...profileIds]);
+            for (const profileId of profileIds) {
+                const remainingPct = remaining.get(profileId);
+                if (remainingPct === undefined) throw new Error(`Unknown provider profile ${profileId}`);
+                const recordKey = { providerId: 'openai', accountSubjectId: profileId, subjectKind: 'account' as const, quotaScope: 'account' as const };
+                const observedAtMs = Date.now();
+                accountUsageStore.recordSnapshot({
+                    v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'openai',
+                    accountSubject: { kind: 'providerSubject', id: profileId }, observedAtMs, fetchedAtMs: observedAtMs,
+                    staleAfterMs: 120_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+                    meters: [{ meterId: 'included', label: 'Included allowance', used: 100 - remainingPct, limit: 100, unit: 'unknown',
+                        utilizationPct: 100 - remainingPct, remainingPct, resetsAt: resetAt, status: 'ok',
+                        details: { limitCategory: 'usage_limit', providerLimitId: 'included' } }],
+                }, { sources: [{ serviceId, profileId, bindingKind: 'group_member', groupId, groupGeneration: pool.generation }], live: true });
+            }
+            return { status: 'complete', requestedProfileCount: profileIds.length,
+                completedProfileCount: profileIds.length, readProfileCount: profileIds.length };
+        },
+    });
+    const continuations: string[] = [];
+    const reports: unknown[] = [];
+    const source = async () => ({ serviceId, groupId, profileId: applied.activeProfileId, generation: applied.generation,
+        credentialRevision: applied.credentialRevision });
+    const tracked = { trackingKey: legacyPidSessionTrackingKey(255), pid: 255, startedBy: 'daemon' as const, happySessionId: 'session-1' };
+    const notify = vi.spyOn(daemonControl, 'notifyDaemonConnectedServiceRuntimeAuthFailure').mockImplementation(async body => {
+        const result = await handleConnectedServiceRuntimeAuthFailureForSession({
+            sessionId: body.sessionId,
+            switchesThisTurn: body.switchesThisTurn,
+            classification: sanitizeConnectedServiceRuntimeFailureClassification(body.classification),
+            recoveryInvocationSource: 'daemon_report',
+            getChildren: () => [tracked],
+            resolveRegisteredRuntimeAuthFailureSource: source, resolveCurrentRuntimeAuthFailureSource: source,
+            switchCoordinator: {
+                switchAfterClassifiedFailure: input => coordinator.switchAfterClassifiedFailure({ ...input, serviceId: poolService }),
+                confirmMemberQuotaExhausted: input => coordinator.confirmMemberQuotaExhausted({ ...input, serviceId: poolService }),
+            },
+            continueAfterRuntimeAuthSwitch: ({ activeProfileId }) => { continuations.push(activeProfileId); },
+        });
+        reports.push(result);
+        return { ok: true, result };
+    });
+    onTestFinished(() => notify.mockRestore());
+
+    await runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime, readAppliedConnectedAccount: () => applied,
+        deps: { ...base.deps, runPermissionModePromptLoopFn: async () => {
+            await apply('chat1', 1);
+            runtime.beginTurnLifecycle();
+            await runtime.sendTurnPrompt('Continue the answer', { localId: 'input', turnId: 'answer' });
+            const completion = runtime.waitForTurnCompletion().then(() => null, (error: unknown) => error);
+            const turn = { threadId: 'thread-1', turnId: 'native-turn-1' };
+            const command = { type: 'commandExecution', id: 'command-1', command: 'pwd' };
+            const formerRequestAccount = providerProfile;
+            await emit('item/started', { ...turn, item: { ...command, status: 'inProgress' } });
+            await apply('chat2', 2);
+            pool = { ...pool, activeConnectedAccountId: 'chat2', generation: 2 };
+            expect(dispatchedAccounts).toEqual(['chat1']);
+            expect(interruptions).toBe(0);
+            await emit('item/completed', { ...turn, item: { ...command, status: 'completed', exitCode: 0, output: codexHome } });
+            const refusingAccount = refusedProfile === 'chat1' ? formerRequestAccount : providerProfile;
+            expect(refusingAccount).toBe(refusedProfile);
+            remaining.set(refusingAccount, 0);
+            await emit('turn/completed', { ...turn, status: 'failed', turn: { id: turn.turnId, status: 'failed',
+                error: { message: "You've hit your usage limit.", codex_error_info: 'usage_limit_reached',
+                    resets_at: resetAt, rate_limits: { primary: { used_percent: 100, resets_at: resetAt } } } } });
+            expect(await completion).toBeInstanceOf(Error);
+            await vi.waitFor(() => expect(reports, 'daemon decisions for the native refusal').toHaveLength(1));
+            expect(notify.mock.calls[0]?.[0].classification).toMatchObject({ kind: 'usage_limit', profileId: 'chat2', groupId });
+            expect(quotaReads).toEqual([['chat2']]);
+            expect(pool.activeConnectedAccountId).toBe(expectedProfile);
+            expect(pool.members.flatMap(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+                && member.state.lastFailureKind ? [member.connectedAccountId] : [])).toEqual(expectedProfile === 'chat3' ? ['chat2'] : []);
+            if (expectedProfile === 'chat3') {
+                // Deliver the daemon's continuation through the same Session runtime.
+                expect(continuations).toEqual(['chat3']);
+                runtime.beginTurnLifecycle();
+                await runtime.sendTurnPrompt('Continue the answer', { localId: 'continuation', turnId: 'resumed-answer' });
+                const resumed = runtime.waitForTurnCompletion();
+                await emit('turn/completed', { threadId: 'thread-1', turn: { id: 'native-turn-2', status: 'completed' } });
+                await expect(resumed).resolves.toBeUndefined();
+                expect(dispatchedAccounts).toEqual(['chat1', 'chat3']);
+            }
+        } },
     });
 });

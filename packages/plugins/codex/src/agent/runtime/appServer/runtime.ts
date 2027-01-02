@@ -1610,6 +1610,7 @@ export function createCodexAppServerRuntime(
     if (!pendingTurn) return;
     pendingTurn.providerOperationIdentity = null;
     pendingTurn.providerAccountScope = undefined;
+    pendingTurn.rateLimits = undefined;
   };
 
   const readLiveProviderAccount = async (): Promise<CodexActiveProviderAccount | null> => {
@@ -1690,6 +1691,9 @@ export function createCodexAppServerRuntime(
     }
   };
 
+  const hasManagedAccountUsage = (): boolean => Boolean(params.connectedAccountService
+    || activeChatGptAuthTokensRefreshSelection || clientHasExternalAuthTokens || latestConnectedServiceRuntimeIdentity);
+
   const recordProviderAccountUsageSnapshot = async (
     rawSnapshot: unknown,
     options: RecordProviderAccountUsageSnapshotOptions,
@@ -1701,15 +1705,18 @@ export function createCodexAppServerRuntime(
     const observedAtMs = Date.now();
     try {
       const identityBeforeLiveRead = options.operationIdentity;
-      const liveProviderAccount = options.includeLiveAccountIdentity === true
+      let forceProvisional = latestConnectedServiceRuntimeIdentity !== identityBeforeLiveRead
+        || connectedServiceAuthApplyCount > 0 && identityBeforeLiveRead === null
+        || (identityBeforeLiveRead
+          ? !runtimeIdentityMatchesActiveSelection(identityBeforeLiveRead)
+          : hasManagedAccountUsage());
+      const liveProviderAccount = options.includeLiveAccountIdentity === true && !forceProvisional
         ? await readLiveProviderAccount()
         : null;
       let appliedIdentity = identityBeforeLiveRead;
-      let verifiedLiveProviderAccount: CodexActiveProviderAccount | null = null;
-      let forceProvisional = latestConnectedServiceRuntimeIdentity !== identityBeforeLiveRead
-        || (identityBeforeLiveRead === null && activeChatGptAuthTokensRefreshSelection !== null);
-      if (latestConnectedServiceRuntimeIdentity !== identityBeforeLiveRead) {
+      if (forceProvisional || latestConnectedServiceRuntimeIdentity !== identityBeforeLiveRead) {
         appliedIdentity = null;
+        forceProvisional = true;
       } else if (liveProviderAccount) {
         const verifiedIdentity = buildCodexLiveAccountRuntimeIdentity({
           liveProviderAccount,
@@ -1717,9 +1724,7 @@ export function createCodexAppServerRuntime(
           previousIdentity: identityBeforeLiveRead,
         });
         if (verifiedIdentity) {
-          latestConnectedServiceRuntimeIdentity = verifiedIdentity;
           appliedIdentity = verifiedIdentity;
-          verifiedLiveProviderAccount = liveProviderAccount;
         } else {
           appliedIdentity = null;
           forceProvisional = true;
@@ -1732,14 +1737,15 @@ export function createCodexAppServerRuntime(
       const authStoreProviderAccountIdProof = !appliedIdentity && !forceProvisional
         ? await readHostOwnedAuthStoreProof()
         : null;
-      if (latestConnectedServiceRuntimeIdentity !== identityFence) {
+      if (latestConnectedServiceRuntimeIdentity !== identityFence
+        || (appliedIdentity ? !runtimeIdentityMatchesActiveSelection(appliedIdentity) : hasManagedAccountUsage())) {
         appliedIdentity = null;
-        verifiedLiveProviderAccount = null;
         forceProvisional = true;
       }
-      const sourceContext = appliedIdentity
-        ? await service.resolveSourceContext({ serviceId: appliedIdentity.serviceId })
+      const sourceAddress = appliedIdentity
+        ? { serviceId: appliedIdentity.serviceId, expectedProfileId: appliedIdentity.profileId }
         : null;
+      const sourceContext = sourceAddress ? await service.resolveSourceContext(sourceAddress) : null;
       const provisionalDiscriminator = buildCodexProviderAccountUsageProvisionalDiscriminator({
         sourceContext,
         happierSessionId: runtimeTargetId,
@@ -1754,23 +1760,31 @@ export function createCodexAppServerRuntime(
           }
         : resolveCodexUsageSubjectRef({
             ...(forceProvisional ? {} : { authStoreProviderAccountIdProof }),
-            provisionalDiscriminator,
+            // A connection-wide report may belong to a helper or an earlier login.
+            // Keep its key distinct from the provisional key that can be adopted.
+            provisionalDiscriminator: forceProvisional ? `uncorrelated:${provisionalDiscriminator}` : provisionalDiscriminator,
           });
       const snapshot = mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
         subject,
         rawSnapshot,
-        rawResetCredits,
+        rawResetCredits: forceProvisional ? undefined : rawResetCredits,
         observedAtMs,
         fetchedAtMs: observedAtMs,
-        accountLabel: appliedIdentity?.accountLabel ?? verifiedLiveProviderAccount?.providerEmail ?? null,
+        accountLabel: appliedIdentity?.accountLabel ?? null,
       });
       const ordinaryUsageAllowed = readCodexOrdinaryUsageAllowed(rawSnapshot);
       const result = await service.recordSnapshot({
         snapshot,
         ...(ordinaryUsageAllowed === null ? {} : { ordinaryUsageAllowed }),
         ...(options.policyDisposition ? { policyDisposition: options.policyDisposition } : {}),
-        ...(sourceContext && appliedIdentity
-          ? { source: { serviceId: appliedIdentity.serviceId } }
+        ...(sourceContext && sourceAddress && appliedIdentity && (sourceContext.groupId ?? null) === appliedIdentity.groupId
+          ? {
+              source: sourceAddress,
+              ...(appliedIdentity.credentialFingerprint ? { credentialProof: {
+                providerAccountId: appliedIdentity.providerAccountId,
+                credentialFingerprint: appliedIdentity.credentialFingerprint,
+              } } : {}),
+            }
           : {}),
       });
       if (result.status !== 'recorded') {
@@ -1780,13 +1794,16 @@ export function createCodexAppServerRuntime(
         });
         return;
       }
+      if (forceProvisional) return;
       if (subject.kind === 'provisionalLocalSubject') {
-        publishedProvisionalProviderAccountUsageRecordId = buildAgentAccountUsageRecordId(snapshot.recordKey);
+        if (!hasManagedAccountUsage() && connectedServiceAuthApplyCount === 0) {
+          publishedProvisionalProviderAccountUsageRecordId = buildAgentAccountUsageRecordId(snapshot.recordKey);
+        }
         return;
       }
       const provisionalRecordId = publishedProvisionalProviderAccountUsageRecordId;
-      if (!provisionalRecordId) return;
       publishedProvisionalProviderAccountUsageRecordId = null;
+      if (!provisionalRecordId || appliedIdentity || hasManagedAccountUsage()) return;
       const adoptionResult = await service.adoptProvisionalRecord({
         adoption: {
           fromRecordId: provisionalRecordId,
@@ -1811,10 +1828,12 @@ export function createCodexAppServerRuntime(
     }
   };
 
-  const publishImmediateProviderAccountUsageSnapshot = async (): Promise<void> => {
+  const publishImmediateProviderAccountUsageSnapshot = async (
+    operationIdentity: CodexConnectedServiceRuntimeIdentity | null,
+  ): Promise<void> => {
     try {
       const appServerClient = await ensureClient();
-      const operationIdentity = latestConnectedServiceRuntimeIdentity;
+      if (operationIdentity && latestConnectedServiceRuntimeIdentity !== operationIdentity) return;
       const result = await readCodexRuntimeRateLimitsSnapshot(appServerClient);
       await recordProviderAccountUsageSnapshot(result.rawSnapshot, {
         operationIdentity,
@@ -2692,7 +2711,10 @@ export function createCodexAppServerRuntime(
     // turn until its quota evidence settles, before either native failure surface
     // can let that host dispose the provider or adopt another account.
     if (params.host.accountUsage && !apiKeyOperationIdentity && isCodexRuntimeAuthQuotaFailure(failure)) {
-      void publishImmediateProviderAccountUsageSnapshot().then(settleFailure);
+      const operationIdentity = activeTurn.providerOperationIdentity;
+      void publishImmediateProviderAccountUsageSnapshot(
+        operationIdentity?.serviceId === 'openai-codex' ? operationIdentity : null,
+      ).then(settleFailure);
     } else {
       settleFailure();
     }
@@ -2982,7 +3004,7 @@ export function createCodexAppServerRuntime(
       resolveMcpServerName,
     });
     nextClient.registerNotificationHandler('account/rateLimits/updated', (notificationParams) => {
-      if (pendingTurn) pendingTurn.rateLimits = notificationParams;
+      if (pendingTurn && !hasManagedAccountUsage()) pendingTurn.rateLimits = notificationParams;
       void recordProviderAccountUsageSnapshot(notificationParams, { operationIdentity: null });
     });
     const publishUsageObservation = (observation: CodexTokenUsageRuntimeObservation, notificationParams: unknown, responseBound: boolean): void => {
@@ -3545,6 +3567,7 @@ export function createCodexAppServerRuntime(
     await previousApply;
     try {
       invalidatePendingProviderOperationIdentity();
+      publishedProvisionalProviderAccountUsageRecordId = null;
       return await apply();
     } finally {
       connectedServiceAuthApplyCount -= 1;
@@ -4982,8 +5005,7 @@ export function createCodexAppServerRuntime(
       });
       void recordProviderAccountUsageSnapshot(rawSnapshot, { operationIdentity, ...options });
       return rawSnapshot;
-    }, () => !!(params.connectedAccountService || activeChatGptAuthTokensRefreshSelection
-      || clientHasExternalAuthTokens || latestConnectedServiceRuntimeIdentity)),
+    }, hasManagedAccountUsage),
     realtimeConversation,
     prepareProviderCliAttach,
     readNativeTranscriptPath(providerSessionId) {
