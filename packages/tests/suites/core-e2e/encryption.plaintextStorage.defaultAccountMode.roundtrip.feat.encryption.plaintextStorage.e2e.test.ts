@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
 import { createTestAuth } from '../../src/testkit/auth';
+import { buildSessionFixtureMetadata, currentSessionContentHeaders } from '../../src/testkit/sessions';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -26,7 +27,7 @@ describe('core e2e: plaintext default account mode', () => {
       },
     });
 
-    const auth = await createTestAuth(server.baseUrl);
+    const auth = await createTestAuth(server.baseUrl, { allowPlain: true });
 
     const currentMode = await fetchJson<any>(`${server.baseUrl}/v1/account/encryption`, {
       headers: { Authorization: `Bearer ${auth.token}` },
@@ -35,15 +36,19 @@ describe('core e2e: plaintext default account mode', () => {
     expect(currentMode.status).toBe(200);
     expect(currentMode.data?.mode).toBe('plain');
 
+    const metadata = buildSessionFixtureMetadata({ path: '/tmp', flavor: 'claude' });
     const create = await fetchJson<any>(`${server.baseUrl}/v1/sessions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${auth.token}`,
         'Content-Type': 'application/json',
+        ...currentSessionContentHeaders,
       },
       body: JSON.stringify({
         tag: 'e2e-plaintext-default-account-mode',
-        metadata: JSON.stringify({ v: 1, path: '/tmp', flavor: 'claude' }),
+        metadataLayoutVersion: metadata.metadataLayoutVersion,
+        sharedMetadata: metadata.sharedMetadata,
+        ownerMetadata: metadata.ownerMetadata,
         agentState: null,
         dataEncryptionKey: null,
       }),
@@ -60,6 +65,7 @@ describe('core e2e: plaintext default account mode', () => {
       headers: {
         Authorization: `Bearer ${auth.token}`,
         'Content-Type': 'application/json',
+        ...currentSessionContentHeaders,
         'Idempotency-Key': localId,
       },
       body: JSON.stringify({
