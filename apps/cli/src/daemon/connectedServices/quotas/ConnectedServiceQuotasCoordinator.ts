@@ -3051,6 +3051,7 @@ export class ConnectedServiceQuotasCoordinator {
           const accountStatus = await this.resolveQualifiedAccountStatusConsent(profile, signal);
           if (!accountStatus.consented) {
             if (verifyCredential) credentialProof = { kind: 'unsupported' };
+            if (input.proveActiveUsageRefusal) profilesWithoutQuotaReader.push(profileId);
             completedProfileIds.add(profileId);
             continue;
           }

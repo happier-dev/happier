@@ -2145,6 +2145,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 && typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs)
                 && retryAtMs !== null && retryAtMs <= this.deps.nowMs();
             const canRefuteUsageRefusal = !confirmedActiveUsageRefusal && !recordedUsageRefusal;
+            let recordedUsageRefusalProbe: ConnectedServiceAuthGroupQuotaProbeResult | undefined;
             let quotaProvedExhaustedProfileId: string | null = null;
             let activeProfileWithoutQuotaReader: Readonly<{ profileId: string; generation: number; credentialRevision: string | null }> | undefined;
             if ((canRefuteUsageRefusal || (recordedUsageRefusal && datedRetryIsDue()))
@@ -2177,6 +2178,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         }
                         // A recorded refusal only needs this probe to identify a missing reader.
                         // A delayed or failed read must leave eligible alternatives available.
+                        if (recordedUsageRefusal) recordedUsageRefusalProbe = probe || undefined;
                         const needsQuotaProof = canRefuteUsageRefusal
                             && (refusedAccount !== profileId || input.allowCurrentProfileRetry === true);
                         const wait = needsQuotaProof ? resolveConnectedServiceAuthGroupQuotaProbeWait({
@@ -2569,7 +2571,12 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     decisionTrace: selected.decisionTrace,
                 });
                 const nowMs = this.deps.nowMs();
-                const retryAtMs = resolveEarliestRetryAtMs(selected.excluded, nowMs);
+                const probeRetryAtMs = resolveConnectedServiceAuthGroupQuotaProbeWait({
+                    probeResult: recordedUsageRefusalProbe, hasSelectedProfile: false, nowMs,
+                })?.retryAtMs;
+                const retryAtMs = resolveEarliestRetryAtMs(
+                    probeRetryAtMs === undefined ? selected.excluded : [...selected.excluded, { retryAtMs: probeRetryAtMs }], nowMs,
+                );
                 const result = {
                     status: 'no_eligible_member',
                     generation: loaded.generation,

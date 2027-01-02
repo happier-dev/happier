@@ -127,6 +127,7 @@ import { ConnectedServiceAuthGroupGenerationConsumer } from '../accountGroups/ge
 import { createProviderAccountUsageStore } from '../accountUsage/store';
 import { createConnectedServiceContinuationMessageDispatcher } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuationResumePrompt';
+import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
@@ -2064,6 +2065,163 @@ it.each(['no reader', 'backoff', 'provider failure', 'retry during backoff'] as 
   await expect(recovery.observeCurrentGenerationForRecovery({ serviceId, groupId: 'team', observedProfileId: 'spent',
     failure: { reason: 'usage_limit', quotaScope: 'account' } }))
     .resolves.toMatchObject({ status: 'observed_generation', activeProfileId: 'spare', generation: 2 });
+});
+
+it.each([
+  { name: 'account reads are off', readsEnabled: false, providerRetryMs: null },
+  { name: 'the reader fails temporarily', readsEnabled: true, providerRetryMs: null },
+  { name: 'the reader reports a retry date', readsEnabled: true, providerRetryMs: 180_000 },
+])('recovers a dated one-account pool when $name', async ({ readsEnabled, providerRetryMs }) => {
+  let now = 1_000_000;
+  const resetAtMs = now + 60_000;
+  const probeIntervalMs = 90_000;
+  const service = { pluginId: 'example.reset-recovery', localId: 'account' };
+  const serviceId = buildQualifiedPluginContributionKey(service);
+  const groupId = 'pool';
+  const sessionId = 'session';
+  const profileId = 'work';
+  const profile = {
+    ref: { service, accountId: profileId }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: 'provider-work' }, scopes: [],
+  } satisfies QualifiedConnectedAccountProfileV4;
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { scriptedObservation: true });
+  const readUsageDays = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/provider-account-usage/day-summaries');
+    return { status: 200, data: { summaries: [], missingDays: [] } };
+  });
+  onTestFinished(() => readUsageDays.mockRestore());
+  const accountUsageStore = createProviderAccountUsageStore();
+  let group = buildQualifiedConnectedAccountGroupV4Fixture({
+    service, groupId, activeProfileId: profileId, memberProfileIds: [profileId],
+  });
+  const readGroup = async () => group;
+  const updateGroup = async (memberStates: readonly Readonly<{
+    connectedAccountId?: string;
+    state?: QualifiedConnectedAccountGroupV4['members'][number]['state'];
+  }>[]) => {
+    group = { ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
+      members: group.members.map(member => {
+        if (!('connectedAccountId' in member)) return member;
+        const patch = memberStates.find(entry => entry.connectedAccountId === member.connectedAccountId);
+        return patch?.state ? { ...member, state: patch.state } : member;
+      }) };
+    return group;
+  };
+  const quotas = createQuotaCoordinatorFixture({
+    api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null },
+    credentials: fixture.credentials, now: () => now, randomBytes, probeIntervalMs, accountUsageStore,
+    readAccountSettings: () => accountSettingsParse({ connectedServicesAccountUsageReadsByServiceIdV1: { [serviceId]: readsEnabled } }),
+    qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      resolveAccountStatusConsent: async () => ({ service, agents: [], consent: null }),
+      listScheduledAccounts: async () => [profile], listAccounts: async () => [profile],
+      listGroupQuotaTargets: async () => [{ profile, groupGeneration: group.generation }],
+      readGroup, listGroups: async () => [group], updateGroupRuntimeState: ({ runtimeState }) => updateGroup(runtimeState.memberStates),
+      readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }),
+    },
+  });
+  onTestFinished(() => quotas.disposeInBandQuotaPersistence());
+  const switchCoordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+    token: fixture.credentials.token, nowMs: () => now, accountUsageStore,
+    api: {
+      readGroup, listAccounts: async () => ({ service, accounts: [profile] }),
+      setActiveAccount: async () => { throw new Error('The one-account pool must keep its account'); },
+      updateRuntimeState: async ({ patch }) => updateGroup(patch.runtimeState.memberStates ?? []),
+    },
+    probeQuotaSnapshotsForGroup: args => quotas.probeGroupQuotaSnapshots({ ...args, serviceId }),
+    applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+  });
+  const tracked = { trackingKey: legacyPidSessionTrackingKey(994), pid: 994, startedBy: 'daemon' as const, happySessionId: sessionId };
+  const continuations: string[] = [];
+  const classification = {
+    kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+    source: 'structured_provider_error', serviceId, groupId, profileId, groupGeneration: group.generation,
+    expectedCredentialRevision: profile.credentialRevision, providerLimitId: 'weekly',
+    resetsAtMs: resetAtMs, retryAfterMs: null, action: null, planType: null, rateLimits: null,
+    runtimeIssueFingerprint: `usage-limit:provider:interrupted-turn:${now}:no-reset`,
+  } as const;
+  const recover = (failure: import('../runtimeAuth/types').ConnectedServiceRuntimeFailureClassification, retry: boolean) => {
+    const source = async () => ({ serviceId, groupId, profileId, generation: group.generation,
+      credentialRevision: profile.credentialRevision });
+    return handleConnectedServiceRuntimeAuthFailureForSession({
+      sessionId, getChildren: () => [tracked], classification: failure, nowMs: () => now,
+      recoveryInvocationSource: retry ? 'scheduler_retry' : 'daemon_report',
+      resolveRegisteredRuntimeAuthFailureSource: source,
+      switchCoordinator: {
+        switchAfterClassifiedFailure: args => switchCoordinator.switchAfterClassifiedFailure({ ...args, serviceId: service }),
+        observeCurrentGenerationForRecovery: args => switchCoordinator.observeCurrentGenerationForRecovery({ ...args, serviceId: service }),
+      },
+      continueAfterRuntimeAuthSwitch: target => { continuations.push(target.activeProfileId); },
+    });
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  parkedTimers.active = true;
+  const scheduler = new RuntimeAuthRecoveryScheduler({
+    nowMs: () => now, recover: ({ classification: failure }) => recover(failure, true),
+  });
+  const wakes: Promise<void>[] = [];
+  const unsubscribe = subscribeRuntimeAuthQuota({
+    store: accountUsageStore, now: () => now, isQuiescing: () => false, readGroup,
+    owns: async candidate => candidate === sessionId,
+    wakeMatchingQuotaRecoveries: input => {
+      const wake = scheduler.wakeMatchingQuotaRecoveries(input);
+      wakes.push(wake);
+      return wake;
+    },
+  });
+  onTestFinished(() => {
+    unsubscribe();
+    scheduler.dispose();
+    parkedTimers.active = false;
+    vi.useRealTimers();
+  });
+  const intake = await scheduler.beginClassifiedFailure({ sessionId, classification, resumePromptMode: 'standard' });
+  if (intake.status !== 'scheduled') throw new Error('Expected the Session to enter recovery');
+  const result = await recover({ ...classification, replayedFailureObservedAtMs: now, usageLimitRecoveryStartedAtMs: intake.armedAtMs }, false);
+  await scheduler.settleResultByKey({ sessionId, serviceId, profileId, groupId, expectedAttemptId: intake.attemptId,
+    classificationFailureKind: classification.kind, classificationResetsAtMs: resetAtMs, result });
+  expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: resetAtMs });
+  expect(continuations).toEqual([]);
+
+  const failure = providerRetryMs === null ? { status: 503 } : { status: 429, retryAfterMs: providerRetryMs };
+  await writeFile(fixture.observationScript, JSON.stringify({ failure }));
+  now = resetAtMs;
+  await scheduler.wake({ sessionId, reason: 'timer', attemptId: intake.attemptId });
+  if (!readsEnabled) {
+    await expect(readFile(fixture.marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(continuations).toEqual([profileId]);
+    return;
+  }
+  await expect(readFile(fixture.marker, 'utf8')).resolves.toBe(`${profileId}\n`);
+  expect(continuations).toEqual([]);
+  const retryAtMs = resetAtMs + (providerRetryMs ?? probeIntervalMs);
+  expect.soft(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: retryAtMs });
+
+  // Let the background quota read reach the daemon just before the scheduler's due wake.
+  now = retryAtMs;
+  await writeFile(fixture.observationScript, JSON.stringify({ observedAtMs: now, limits: [{ id: 'weekly', used: 20, remaining: 80, resetsAtMs: now + probeIntervalMs }] }));
+  quotas.registerSpawnTarget({ pid: tracked.pid, sessionId,
+    connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'group', groupId },
+    } },
+    connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+      kind: 'group', serviceId, groupId, activeProfileId: profileId, fallbackProfileId: profileId, generation: group.generation,
+    }]) },
+  });
+  await runWithServerHttpBaseUrl('https://quota-work.test', () => quotas.tickOnce());
+  await Promise.all(wakes);
+  await expect(readFile(fixture.marker, 'utf8')).resolves.toBe(`${profileId}\n${profileId}\n`);
+  expect(accountUsageStore.resolveBySource({ serviceId, profileId, bindingKind: 'group_member', groupId, groupGeneration: group.generation }))
+    .toMatchObject({ observedAtMs: now });
+  expect(group.members[0]?.state).not.toHaveProperty('lastFailureKind');
+  expect(wakes).toHaveLength(1);
+  expect(continuations).toEqual([profileId]);
+  expect(scheduler.read(sessionId)).toMatchObject({ status: 'resumed_awaiting_proof', nextRetryAtMs: null });
+  // The actual retry timer must be cancelled when the background read releases the turn.
+  await vi.advanceTimersByTimeAsync(providerRetryMs ?? probeIntervalMs);
+  expect(continuations).toEqual([profileId]);
 });
 
 it.each([
