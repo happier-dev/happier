@@ -2460,11 +2460,10 @@ class Sync {
           const changesOwed = this.changesCatchUpOwedWhileAway;
           this.changesCatchUpOwedWhileAway = false;
           if (socketStayedConnected) {
-              if (Platform.OS === 'ios' || Platform.OS === 'android') {
-                  const verification = new AbortController();
-                  this.foregroundSocketVerification = verification;
-                  apiSocket.connect({ verifyExisting: true, signal: verification.signal });
-              }
+              // A connection can die unnoticed while the App is away, in a browser tab as on a phone.
+              const verification = new AbortController();
+              this.foregroundSocketVerification = verification;
+              apiSocket.connect({ verifyExisting: true, signal: verification.signal });
               if (changesOwed) this.requestChangesCatchUp();
               return;
           }

@@ -652,6 +652,32 @@ describe('sync AppState pause/resume', () => {
         }
     });
 
+    it('checks the connection a web tab kept when a person comes back to it', async () => {
+        const browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
+        const visibility = vi.spyOn(browser.document, 'visibilityState', 'get').mockReturnValue('visible');
+        const show = (state: DocumentVisibilityState) => {
+            visibility.mockReturnValue(state);
+            browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+        };
+        try {
+            await loadSyncSingletonForTests();
+            const { sync } = await import('./sync');
+            (sync as unknown as { subscribeToUpdates(): void }).subscribeToUpdates();
+            for (const handler of socketStatusHandlers) handler('connected');
+            const resumeSync = vi.spyOn(sync, 'resumeSync').mockResolvedValue(undefined);
+            apiSocketDisconnect.mockClear();
+            apiSocketConnect.mockClear();
+
+            show('hidden');
+            show('visible');
+            expect(apiSocketConnect).toHaveBeenCalledExactlyOnceWith({ verifyExisting: true, signal: expect.any(AbortSignal) });
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+            expect(resumeSync).not.toHaveBeenCalled();
+        } finally {
+            browser.restore();
+        }
+    });
+
     it('keeps the Home\'s list observation through a connected tab hide, and publishes a real socket loss', async () => {
         // P03-REOPEN/JOURNEYS-2: the visibility pause's own disconnect published the Home "offline", so
         // every mounted Session list cell redrew on hide (1.2–1.5k renders) and again on show.
@@ -677,7 +703,7 @@ describe('sync AppState pause/resume', () => {
 
             visibility.mockReturnValue('visible');
             browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
-            expect(apiSocketConnect).not.toHaveBeenCalled();
+            expect(phase()).toBe(null);
             for (const handler of socketStatusHandlers) handler('error');
             expect(phase()).toBe('offline');
         } finally {
