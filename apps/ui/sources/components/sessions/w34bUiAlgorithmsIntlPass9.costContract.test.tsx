@@ -7,12 +7,16 @@ import * as cmCommands from '@codemirror/commands';
 import * as cmAutocomplete from '@codemirror/autocomplete';
 
 import type { Message } from '@happier-dev/session-core/messages';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -22,7 +26,6 @@ import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/
 const uiMockState = vi.hoisted(() => ({
     capturedRenderItems: [] as unknown[],
     storeUpdatesCheckedAt: 1_710_000_000_000 as number | null,
-    myListingsDetail: null as any,
 }));
 
 vi.mock('react-native', async () => {
@@ -130,19 +133,6 @@ vi.mock('@/components/store/StoreProjectScopeChip', () => ({
 vi.mock('@/components/store/inventory/ManagedInventoryCoverage', () => ({
     ManagedInventoryCoverage: () => null,
 }));
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: () => true,
-}));
-vi.mock('@/sync/api/communityIndex/apiCommunityIndexPublisher', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/api/communityIndex/apiCommunityIndexPublisher')>();
-    return {
-        ...actual,
-        readMyCommunityListings: vi.fn(async () => ({
-            ok: true as const,
-            value: { listings: uiMockState.myListingsDetail ? [uiMockState.myListingsDetail] : [] },
-        })),
-    };
-});
 vi.mock('@/components/ui/markdown/editor/MarkdownCodeEditorField', () => ({
     MarkdownCodeEditorField: () => React.createElement('MarkdownCodeEditorField'),
 }));
@@ -163,7 +153,6 @@ afterEach(async () => {
     vi.restoreAllMocks();
     uiMockState.capturedRenderItems = [];
     uiMockState.storeUpdatesCheckedAt = 1_710_000_000_000;
-    uiMockState.myListingsDetail = null;
     clearMachineRequestReachabilityForTest();
     await standardCleanup();
 });
@@ -323,13 +312,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
         SpyDateTimeFormat.supportedLocalesOf = RealDateTimeFormat.supportedLocalesOf;
 
         const originalDescriptor = Object.getOwnPropertyDescriptor(Intl, 'DateTimeFormat');
-        Object.defineProperty(Intl, 'DateTimeFormat', { value: SpyDateTimeFormat, configurable: true, writable: true });
-
-        storage.setState((prev) => ({
-            ...prev,
-            settingsScope: { serverId: 'srv-store', accountId: 'acct-store' },
-        }));
-        uiMockState.myListingsDetail = {
+        const listing = {
             id: 'l-w34b',
             slug: 'warm-paper',
             kind: 'designSystem',
@@ -352,6 +335,22 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
             reportCount: 0,
         };
 
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        const accountId = 'acct-store';
+        const homes = await serveActionHomes({
+            homes: [{ key: 'store', serverUrl: 'https://store-cost.test', accountId, currentAccount: true }],
+            route: ({ path }) => {
+                if (path === '/v1/features') return Response.json(features);
+                if (path === '/v1/community-index/mine') return Response.json({ listings: [listing] });
+            },
+        });
+        const serverId = homes.homes.store!.id;
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const scope = { serverId, accountId };
+        storage.setState({ profileScope: scope, settingsScope: scope });
+
+        Object.defineProperty(Intl, 'DateTimeFormat', { value: SpyDateTimeFormat, configurable: true, writable: true });
         try {
             const screen = await renderScreen(<StoreMyListingsScreen slug="warm-paper" />);
             await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.edit.title')).not.toBeNull());
@@ -370,6 +369,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
             await screen.unmount();
         } finally {
             if (originalDescriptor) Object.defineProperty(Intl, 'DateTimeFormat', originalDescriptor);
+            await homes.dispose();
         }
     });
 
