@@ -99,12 +99,15 @@ function resolveCurrentProfileQuotaRecoveryProof<TServiceIdentity>(input: Readon
     const evidence = input.selected.decisionTrace.candidates.find(
         (entry) => entry.profileId === chosen.profileId,
     )?.quotaEvidence;
+    const member = input.loaded.memberStatesByProfileId.get(chosen.profileId);
     const snapshot = projectConnectedServiceAuthGroupQuotaSnapshot(
-        input.loaded.memberStatesByProfileId.get(chosen.profileId)?.quotaSnapshot ?? null,
+        member?.quotaSnapshot ?? null,
         input.loaded.policy,
         input.request.modelId,
     );
     if (!snapshot || evidence?.status !== 'fresh' || input.receipt?.status === 'unknown_after_timeout') return undefined;
+    if (input.request.reason === 'usage_limit' && member?.lastFailureCode === CONFIRMED_ACCOUNT_USAGE_REFUSAL
+        && snapshot.capturedAtMs <= (member.lastObservedAtMs ?? -Infinity)) return undefined;
     const usable = input.request.reason === 'usage_limit'
         ? connectedServiceAuthGroupSnapshotProvesQuotaUsable(snapshot)
         : chosen.leastLimitedScore !== null && chosen.leastLimitedScore > 0;
@@ -2132,9 +2135,20 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 && refusedAccount === activeProfileId && (activeMember?.lastObservedAtMs ?? -Infinity) >= input.replayedFailureObservedAtMs
                 && (activeMember?.lastFailureCode === CONFIRMED_ACCOUNT_USAGE_REFUSAL
                     || activeMember?.lastFailureCode === ACCOUNT_USAGE_REFUSAL_CLEARED_BY_READING);
+            const retryAtMs = resolvePolicyRecoveryWaitRetryAtMs(input);
+            const waitsForReset = () => trigger === 'classified_failure' && shouldWaitForClassifiedFailure({
+                reason: input.reason,
+                recoveryMode: loaded.policy.recoveryMode,
+            });
+            const datedRetryIsDue = () => waitsForReset() && input.allowCurrentProfileRetry === true
+                && input.replayedFailureObservedAtMs !== undefined && refusedAccount === loaded.activeProfileId
+                && typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs)
+                && retryAtMs !== null && retryAtMs <= this.deps.nowMs();
+            const canRefuteUsageRefusal = !confirmedActiveUsageRefusal && !recordedUsageRefusal;
             let quotaProvedExhaustedProfileId: string | null = null;
             let activeProfileWithoutQuotaReader: Readonly<{ profileId: string; generation: number; credentialRevision: string | null }> | undefined;
-            if (!confirmedActiveUsageRefusal && !recordedUsageRefusal && datedActiveUsageRefusalAtMs !== undefined && loaded.activeProfileId) {
+            if ((canRefuteUsageRefusal || (recordedUsageRefusal && datedRetryIsDue()))
+                && datedActiveUsageRefusalAtMs !== undefined && loaded.activeProfileId) {
                 const profileId = loaded.activeProfileId;
                 const activeSinceMs = loaded.activeSince?.accountId === profileId ? loaded.activeSince.atMs : loaded.lastSwitchAt;
                 if (activeSinceMs != null && datedActiveUsageRefusalAtMs <= activeSinceMs) {
@@ -2145,7 +2159,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 if (!scope || scope === 'account' || scope === 'unknown' || input.providerLimitId?.trim()) {
                     const readQuota = () => readUsageRefusalQuota({ request: input, loaded, profileId,
                         refusalAtMs: datedActiveUsageRefusalAtMs, nowMs: this.deps.nowMs() });
-                    let quota = readQuota();
+                    let quota = canRefuteUsageRefusal ? readQuota() : undefined;
                     const probeQuota = this.deps.probeQuotaSnapshotsForGroup;
                     if (quota === undefined && probeQuota) {
                         const { generation, credentialRevision } = loaded;
@@ -2161,9 +2175,10 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             || loaded.credentialRevision !== credentialRevision) {
                             return this.completeSupersededFailure(lease, input, loaded);
                         }
-                        // On initial account refusal, this read can refute the limit. A missing
-                        // reading still lets selection consider other eligible accounts.
-                        const needsQuotaProof = refusedAccount !== profileId || input.allowCurrentProfileRetry === true;
+                        // A recorded refusal only needs this probe to identify a missing reader.
+                        // A delayed or failed read must leave eligible alternatives available.
+                        const needsQuotaProof = canRefuteUsageRefusal
+                            && (refusedAccount !== profileId || input.allowCurrentProfileRetry === true);
                         const wait = needsQuotaProof ? resolveConnectedServiceAuthGroupQuotaProbeWait({
                             probeResult: probe || undefined, hasSelectedProfile: false, nowMs: this.deps.nowMs(),
                         }) : null;
@@ -2173,7 +2188,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             return result;
                         }
                         if (probe?.status === 'complete') {
-                            if (probe.readProfileCount === 1) quota = readQuota();
+                            if (canRefuteUsageRefusal && probe.readProfileCount === 1) quota = readQuota();
                             if (quota === undefined && probe.profilesWithoutQuotaReader?.includes(profileId)) {
                                 activeProfileWithoutQuotaReader = { profileId, generation, credentialRevision: credentialRevision ?? null };
                             }
@@ -2394,14 +2409,10 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 }
                 selectionActiveProfileId = currentLoadedActiveProfileId;
             }
-            const waitForClassifiedFailure = trigger === 'classified_failure' && shouldWaitForClassifiedFailure({
-                reason: input.reason,
-                recoveryMode: loaded.policy.recoveryMode,
-            });
+            const waitForClassifiedFailure = waitsForReset();
             if (waitForClassifiedFailure && input.allowCurrentProfileRetry && loaded.activeBorrowedProfile
                 && refusedUsageLimitAccount !== null && loaded.activeProfileId === refusedUsageLimitAccount
                 && typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs)) {
-                const retryAtMs = resolvePolicyRecoveryWaitRetryAtMs(input);
                 if (retryAtMs !== null && retryAtMs <= this.deps.nowMs()) {
                     // Its broker route is already installed. Let the next request check the lender's live quota.
                     const result = { status: 'observed_generation', activeProfileId: refusedUsageLimitAccount,
@@ -2456,12 +2467,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             }
             const requireFreshQuotaEvidence = !refusedAccount && !input.allowUnprovenUsageLimitRetry
                 && probeResult?.status === 'incomplete';
-            const retryAtMs = resolvePolicyRecoveryWaitRetryAtMs(input);
             // Once the reported reset is due, a key with no quota reader can ask its vendor again.
-            const dueDatedRetryProfile = waitForClassifiedFailure && input.allowCurrentProfileRetry === true
-                && input.replayedFailureObservedAtMs !== undefined && refusedAccount === loaded.activeProfileId
-                && typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs)
-                && retryAtMs !== null && retryAtMs <= this.deps.nowMs() ? activeProfileWithoutQuotaReader : undefined;
+            const dueDatedRetryProfile = datedRetryIsDue() ? activeProfileWithoutQuotaReader : undefined;
             const recovery = await this.selectWithQuotaRecovery({
                 activeProfileWithoutQuotaReader: dueDatedRetryProfile,
                 trigger, request: input, overrides: input.memberStateOverridesByProfileId, activeProfileId: selectionActiveProfileId,

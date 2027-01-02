@@ -82,6 +82,7 @@ it.each([
   { scope: 'session', status: 429, solo: false, control: 'resume', reverseBindings: true },
   { scope: 'session', status: 429, solo: false, timed: true },
   { scope: 'session', status: 429, solo: false, timed: true, oneMemberPool: true },
+  { scope: 'session', status: 429, solo: false, timed: true, oneMemberPool: true, control: 'resume now' },
   { scope: 'session', status: 429, solo: false, timed: true, oneMemberPool: true, duringWait: 'new input' },
   { scope: 'session', status: 429, solo: false, timed: true, oneMemberPool: true, duringWait: 'stop' },
   { scope: 'session', status: 429, solo: true, timed: true },
@@ -634,9 +635,17 @@ it.each([
             return;
           }
 
-          vi.setSystemTime(resetAtMs);
-          await scheduler.wake({ sessionId, reason: 'timer' });
-          await scheduler.wake({ sessionId, reason: 'timer' });
+          if (control === 'resume now') {
+            await routeRuntimeAuthUsageLimitRecoveryCheckNow({
+              sessionId, metadata: storedMetadata, currentIssue: latestFailure,
+              checkRuntimeAuthUsageLimitRecovery: request => checkRuntimeAuthUsageLimitRecovery({ scheduler, ...request }),
+            });
+            expect(nowMs()).toBeLessThan(resetAtMs);
+          } else {
+            vi.setSystemTime(resetAtMs);
+            await scheduler.wake({ sessionId, reason: 'timer' });
+            await scheduler.wake({ sessionId, reason: 'timer' });
+          }
           expect(new Set(continuationProfiles)).toEqual(new Set(['primary']));
           expect(dispatchedInputs).toEqual([{ text: GENERIC_CONTINUATION_RESUME_PROMPT, localId: expect.any(String) }]);
 

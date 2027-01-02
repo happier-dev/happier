@@ -986,6 +986,105 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     })).resolves.toMatchObject({ status: 'no_eligible_member', generation: 7 });
   });
 
+  it.each([
+    { reader: 'unsupported', backupReset: null, target: 'primary' },
+    { reader: 'unsupported', backupReset: 18_000, target: 'backup' },
+    { reader: 'unsupported', backupReset: 30_000, target: 'primary' },
+    { reader: 'stale', backupReset: null, target: null },
+    { reader: 'fresh', backupReset: null, target: 'primary' },
+  ] as const)('handles a recorded Codex quota refusal at reset ($reader reader, backup reset $backupReset)', async ({ reader, backupReset, target }) => {
+    const firstReset = 20_000;
+    const refusalAt = 1_000;
+    let nowMs = (backupReset === 18_000 ? backupReset : firstReset) - 1;
+    let stored = stateWithCredential('primary', 7, failedCredentialRevision);
+    const record = (profileId: string, observedAtMs: number, resetsAtMs: number) => {
+      const memberStatesByProfileId = new Map(stored.memberStatesByProfileId);
+      memberStatesByProfileId.set(profileId, buildConnectedServiceAuthGroupObservedFailureMemberState({
+        existing: {},
+        reason: 'usage_limit',
+        quotaScope: 'account',
+        cooldownMs: stored.policy.cooldownMs,
+        planType: undefined,
+        observedAtMs,
+        resetsAtMs,
+        confirmedActiveUsageRefusal: true,
+      }));
+      stored = { ...stored, memberStatesByProfileId };
+    };
+    const publishQuota = (capturedAtMs: number) => {
+      const memberStatesByProfileId = new Map(stored.memberStatesByProfileId);
+      memberStatesByProfileId.set('primary', {
+        ...memberStatesByProfileId.get('primary'),
+        quotaSnapshot: { capturedAtMs, staleAfterMs: 60_000, effectiveRemainingPercent: 100 },
+      });
+      stored = { ...stored, memberStatesByProfileId };
+    };
+    stored = { ...stored, policy: { ...stored.policy, cooldownMs: 0, recoveryMode: 'switch_or_wait' },
+      members: backupReset === null ? stored.members.slice(0, 1) : stored.members };
+    record('primary', refusalAt, firstReset);
+    if (backupReset !== null) record('backup', refusalAt + 1, backupReset);
+    if (reader === 'stale') publishQuota(refusalAt - 1);
+    const probes = vi.fn(async () => {
+      if (reader === 'fresh') publishQuota(nowMs);
+      return { status: 'complete' as const, requestedProfileCount: 1, completedProfileCount: 1,
+        readProfileCount: reader === 'fresh' ? 1 : 0,
+        profilesWithoutQuotaReader: reader === 'unsupported' ? ['primary'] : [] };
+    });
+    const commitSwitch = vi.fn(async ({ toProfileId }: { toProfileId: string }) => {
+      stored = { ...stored, activeProfileId: toProfileId, generation: stored.generation + 1 };
+      return stored;
+    });
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => nowMs,
+      loadState: async () => stored,
+      probeQuotaSnapshotsForGroup: probes,
+      commitSwitch,
+      applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+    });
+    const wake = (observedAtMs = refusalAt, resetsAtMs = firstReset) => coordinator.switchAfterClassifiedFailure({
+      serviceId: 'openai-codex', groupId: 'main', sessionId: 'session',
+      reason: 'usage_limit', quotaScope: 'account', observedProfileId: 'primary',
+      refusalObservedAtMs: observedAtMs, replayedFailureObservedAtMs: observedAtMs, resetsAtMs,
+      allowCurrentProfileRetry: true,
+    });
+
+    await expect(wake()).resolves.toMatchObject({ status: 'no_eligible_member' });
+    expect(probes).not.toHaveBeenCalled();
+    nowMs++;
+    if (target === 'backup') {
+      await expect(wake()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 8 });
+      expect(probes).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await wake();
+    expect(probes).toHaveBeenCalledOnce();
+    expect(commitSwitch).not.toHaveBeenCalled();
+    if (target === null) {
+      expect(result).toMatchObject({ status: 'no_eligible_member' });
+    } else if (reader === 'fresh') {
+      expect(result).toMatchObject({ status: 'observed_generation', activeProfileId: 'primary', generation: 7,
+        quotaRecovery: { quotaSnapshot: { capturedAtMs: nowMs, effectiveRemainingPercent: 100 } } });
+    } else {
+      expect(result).toMatchObject({ status: 'observed_generation', activeProfileId: 'primary', generation: 7,
+        retryCurrentProfile: true });
+      if (backupReset === null) {
+        const secondRefusalAt = ++nowMs;
+        const secondReset = 40_000;
+        record('primary', secondRefusalAt, secondReset);
+        await expect(wake(secondRefusalAt, secondReset)).resolves.toMatchObject({
+          status: 'no_eligible_member', retryAtMs: secondReset,
+        });
+        expect(probes).toHaveBeenCalledOnce();
+        nowMs = secondReset;
+        await expect(wake(secondRefusalAt, secondReset)).resolves.toMatchObject({
+          status: 'observed_generation', retryCurrentProfile: true,
+        });
+        expect(probes).toHaveBeenCalledTimes(2);
+      }
+    }
+  });
+
   it('honors a recovery policy change during reset preparation before spending a credit', async () => {
     let stored: ConnectedServiceAuthGroupSwitchState = {
       ...state('primary', 1),
