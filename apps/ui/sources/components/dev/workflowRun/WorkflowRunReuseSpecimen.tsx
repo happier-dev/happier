@@ -15,7 +15,7 @@ import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflow
 
 type Ready = Extract<WorkflowRunReuseReview['privateStart'], { kind: 'ready' }>;
 type Scene = Readonly<{ audience: WorkflowRunRepeatAudience; changedSessionIds?: readonly string[]; privateStart: WorkflowRunReuseReview['privateStart'];
-    repeatAvailable?: false; stepsChanged?: true; replacements?: WorkflowRunReuseReview['artifactReplacements'];
+    repeatAvailable?: false; changedSteps?: NonNullable<WorkflowRunReuseReview['changedSteps']>; replacements?: WorkflowRunReuseReview['artifactReplacements'];
     /** Set where leaving a file out is refused. */
     refusal?: WorkflowRunReuseReview['replacementsRefusal'];
     /** The Run gave a result back, so its picture stands in front. */
@@ -44,10 +44,18 @@ const reading = (start: Ready, ...files: (readonly [id: string, name: string])[]
 const live = (start: Ready): Ready => ({ ...start, liveFiles: [{ blockId: 'read', name: 'orders.csv', path: 'shop/orders.csv' }] });
 const GONE = reading(live(leavingOut()), ['ads-gone', 'ads-november.csv']);
 
+const steps = (...names: string[]) => createWorkflowDefinitionFixture({ blocks: names.map((name, index) => ({ kind: 'step', id: `step-${index}`, name,
+    document: { text: `${name}.`, references: [], attachments: [] }, input: [], result: { kind: 'text' } })) });
+const LONG_START = ['Collect the orders', 'Read the ad costs', 'Read the newsletter numbers', 'Compare with October', 'Find what stands out'] as const;
+const LONG_END = ['Draw the charts', 'Write the summary', 'Check the figures', 'Translate it', 'Lay out the report', 'Post it in #marketing'] as const;
+
 const SCENES = {
     own: { audience: NOBODY, result: true, privateStart: reading(live(leavingOut('Post it in #marketing')), ['ads', 'ads-november.csv'], ['shop', 'shop-november.csv']) },
     plain: { audience: NOBODY, privateStart: live(leavingOut()) },
-    stepsChanged: { audience: NOBODY, result: true, stepsChanged: true, privateStart: reading(live(leavingOut('Post it in #marketing')), ['shop', 'shop-november.csv']) },
+    stepsChanged: { audience: NOBODY, result: true, changedSteps: { last: steps('Collect the numbers', 'Check the totals', 'Write the report'),
+        first: steps('Collect the numbers', 'Compare the channels', 'Write the report') }, privateStart: reading(live(leavingOut('Post it in #marketing')), ['shop', 'shop-november.csv']) },
+    manyStepsChanged: { audience: NOBODY, changedSteps: { last: steps(...LONG_START, 'Ask the shop about returns', ...LONG_END),
+        first: steps(...LONG_START, 'Guess the returns', ...LONG_END) }, privateStart: leavingOut('Post it in #marketing') },
     kept: { audience: NOBODY, result: true, privateStart: reading(leavingOut(), ['shop', 'shop-november.csv'], ['newsletter', 'newsletter-november.csv']) },
     fileGone: { audience: NOBODY, result: true, privateStart: GONE },
     fileReplaced: { audience: NOBODY, result: true, privateStart: GONE,
@@ -137,7 +145,7 @@ function Start({ scene, first, homeId }: Readonly<{ scene: Scene; first: Workflo
     const refusal = scene.refusal && Object.values(artifactReplacements?.$root ?? {}).includes(null) ? scene.refusal : null;
     const close = React.useCallback(() => setOpen(false), []);
     const props = React.useMemo(() => ({
-        reuseReview: { choice, onChangeChoice, repeatAvailable: scene.repeatAvailable !== false, stepsChanged: scene.stepsChanged === true, runId: RUN_ID, ranAt: RAN_AT, artifactReplacements, onReplaceArtifacts,
+        reuseReview: { choice, onChangeChoice, repeatAvailable: scene.repeatAvailable !== false, changedSteps: scene.changedSteps ?? null, runId: RUN_ID, ranAt: RAN_AT, artifactReplacements, onReplaceArtifacts,
             fileInputNames: () => [], replacementsRefusal: refusal,
             omittedBlocks: scene.privateStart.kind === 'ready' ? scene.privateStart.omittedBlocks : [],
             acceptedInputs: ACCEPTED_INPUTS, acceptedAudience: scene.audience, changedSessionIds: () => scene.changedSessionIds ?? scene.audience.sessionIds,

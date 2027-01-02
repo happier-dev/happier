@@ -84,6 +84,9 @@ export type RepeatResultCopy = Readonly<{
         changedTitle: (params: Readonly<{ name: string }>) => string;
         freshTitle: (params: Readonly<{ name: string }>) => string;
         onlyYouBody: string;
+        /** Under a repeat with its last or its first steps. */
+        stepsBody: string;
+        stepsOnlyYouBody: string;
         repeatIt: string;
         onlyYouGet: string;
         goOnWithout: string;

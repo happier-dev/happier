@@ -77,6 +77,8 @@ export const repeatResult = createRepeatResultTranslations({
         changedTitle: ({ name }) => `換用其他輸入重複${name}？`,
         freshTitle: ({ name }) => `為新的時段執行${name}？`,
         onlyYouBody: '相同的步驟，再來一次。只有你會收到。',
+        stepsBody: '用當時的輸入再執行一次。',
+        stepsOnlyYouBody: '再執行一次。只有你會收到。',
         repeatIt: '重複',
         onlyYouGet: '只有你會收到',
         goOnWithout: '不用這個檔案繼續',

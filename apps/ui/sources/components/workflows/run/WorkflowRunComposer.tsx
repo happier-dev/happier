@@ -319,8 +319,8 @@ export type WorkflowRunReuseReview = Readonly<{
   choice: WorkflowRunReuseChoice;
   onChangeChoice: (choice: WorkflowRunReuseChoice) => void;
   repeatAvailable: boolean;
-  /** Its steps were changed while it ran: it repeats with its `last` or its `first` ones, never exactly. */
-  stepsChanged: boolean;
+  /** Its steps were changed while it ran: it repeats with its `last` or its `first` ones, never exactly. Null ones aren't known yet. */
+  changedSteps: Readonly<Record<'last' | 'first', WorkflowDefinitionV1 | null>> | null;
   acceptedInputs: Readonly<Record<string, JsonValue>>;
   acceptedAudience: WorkflowRunRepeatAudience;
   changedSessionIds: (inputs: Readonly<Record<string, JsonValue>>) => readonly string[];
@@ -717,12 +717,14 @@ export function WorkflowRunComposer(
   const scopedRequesterMachineId = shownRequesterDisclosure?.signIn === 'scoped' ? shownRequesterDisclosure.machineId : null;
   const { replayRunId, agentOverride } = props;
   const retainedReplay = retainedSource?.kind === 'inline' ? retainedSource.replay : undefined;
-  const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition ? {
+  // Chosen steps that aren't read yet are shown, and can't start: nothing is asked about them.
+  const stepsUnread = repeatSteps !== undefined && props.startDisabled === true;
+  const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition && !stepsUnread ? {
     request: { source: { kind: 'inline' as const, definition: toWorkflowRunDefinition(reviewedDefinition),
       ...(retainedReplay ? { replay: retainedReplay } : replayRunId ? { replay: repeatSteps ? { runId: replayRunId, steps: repeatSteps } : { runId: replayRunId, agentOverride } } : {}) }, roleOverrides: [...startRoleOverrides],
       inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
     machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
-  } : null, [scopedRequesterMachineId, reviewedDefinition, retainedReplay, replayRunId, repeatSteps, agentOverride, startRoleOverrides, values, reviewedProject?.directory]));
+  } : null, [scopedRequesterMachineId, reviewedDefinition, stepsUnread, retainedReplay, replayRunId, repeatSteps, agentOverride, startRoleOverrides, values, reviewedProject?.directory]));
   const codeStepsWithTools = React.useMemo(() => scopedRequesterMachineId && reviewedDefinition
     ? readCodeStepsWithTools(reviewedDefinition) : undefined, [scopedRequesterMachineId, reviewedDefinition]);
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
@@ -1537,7 +1539,8 @@ export function WorkflowRunComposer(
     if (choice === 'private') return { title: t('repeatResult.reuse.freshTitle', { name: workflow }), subtitle: t('repeatResult.reuse.freshBody') };
     const name = month ? monthName(`${month}-01`) : workflow;
     return choice === 'changed' ? { title: t('repeatResult.reuse.changedTitle', { name }), subtitle: t('repeatResult.reuse.changedBody') }
-      : { title: choice === 'repeat' ? t('repeatResult.reuse.repeatTitle', { name }) : t(choice === 'last' ? 'repeatResult.reuse.lastSteps' : 'repeatResult.reuse.firstSteps'), subtitle: t(onlyYou ? 'repeatResult.reuse.onlyYouBody' : 'repeatResult.reuse.exactBody') };
+      : choice !== 'repeat' ? { title: t(choice === 'last' ? 'repeatResult.reuse.lastSteps' : 'repeatResult.reuse.firstSteps'), subtitle: t(onlyYou ? 'repeatResult.reuse.stepsOnlyYouBody' : 'repeatResult.reuse.stepsBody') }
+      : { title: t('repeatResult.reuse.repeatTitle', { name }), subtitle: t(onlyYou ? 'repeatResult.reuse.onlyYouBody' : 'repeatResult.reuse.exactBody') };
   }, [onlyYou, props.inputs, props.workflowName, reuseReview]);
   const submitRef = React.useRef(submit);
   submitRef.current = submit;

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { collectWorkflowLeavesV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -20,6 +21,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import { getAvatarUrl } from '@/sync/domains/profiles/profile';
+import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { useActiveServerAccountScope, useArtifacts, useProfile } from '@/sync/domains/state/storage';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -68,17 +70,19 @@ export function WorkflowRunReuseChoiceView(props: ViewProps) {
         const result = describeRepeatResultCard(row, Date.now());
         return choice !== 'private' && choice !== 'changed' ? { ...result, fact: t('repeatResult.reuse.onceMore') } : result;
     }, [choice, row]);
+    const changedSteps = review.changedSteps;
     const openThen = () => {
         props.onLeave();
         if (row) router.pushRetainingCurrent(artifactViewRoute(row.artifact.id, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
     };
     const options: HappierRadioChoiceOption<WorkflowRunReuseChoice>[] = [
         { id: 'private', testID: 'workflow-run-reuse-private', title: t('repeatResult.reuse.fresh') },
-        ...(review.stepsChanged ? [
-            { id: 'last' as const, testID: 'workflow-run-reuse-last', title: t('repeatResult.reuse.lastSteps') },
-            { id: 'first' as const, testID: 'workflow-run-reuse-first', title: t('repeatResult.reuse.firstSteps') },
+        // Both say what they run, so they can be told apart before one is chosen.
+        ...(changedSteps ? [
+            { id: 'last' as const, testID: 'workflow-run-reuse-last', title: t('repeatResult.reuse.lastSteps'), description: describeSteps(changedSteps.last) },
+            { id: 'first' as const, testID: 'workflow-run-reuse-first', title: t('repeatResult.reuse.firstSteps'), description: describeSteps(changedSteps.first) },
         ] : [{ id: 'repeat' as const, testID: 'workflow-run-reuse-repeat', title: t('repeatResult.reuse.exact') }]),
-        ...(props.canChangeInputs && !review.stepsChanged ? [{ id: 'changed' as const, testID: 'workflow-run-reuse-changed', title: t('repeatResult.reuse.changed') }] : []),
+        ...(props.canChangeInputs && !changedSteps ? [{ id: 'changed' as const, testID: 'workflow-run-reuse-changed', title: t('repeatResult.reuse.changed') }] : []),
     ];
     return <View style={styles.window}>
         {/* Another file counts only once it opens too. */}
@@ -117,6 +121,11 @@ export function WorkflowRunReuseChoiceView(props: ViewProps) {
             </View>
         </View>
     </View>;
+}
+
+/** Every step by its name on the Map, in the order they run. */
+function describeSteps(definition: WorkflowDefinitionV1 | null): string | undefined {
+    return definition === null ? undefined : collectWorkflowLeavesV1(definition).map(step => workflowBlockCardName(step)).join(' → ');
 }
 
 /** Whether the Home still has one edition, as the App reads any kept version. */

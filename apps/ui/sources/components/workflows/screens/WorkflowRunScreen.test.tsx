@@ -287,6 +287,8 @@ const storedRunDetails = new Map<string, Record<string, unknown>>();
 const retainedPlainRunIds = new Set<string>();
 type RunEnvelopes = Pick<ReturnType<typeof sealWorkflowRunAcceptedEnvelopesV1>, 'acceptedEnvelope' | 'displayEnvelope'>;
 const storedRunEnvelopes = new Map<string, RunEnvelopes>();
+/** Held open, the Home hasn't answered a read of a Run's changes yet. */
+let runRevisionsAnswer: Promise<void> | null = null;
 /** What a change of steps stored beside the Run while it ran. */
 const storedRunRevisions = new Map<string, readonly Readonly<{ id: string; revision: number; contentEnvelope: string }>[]>();
 // The persistent storage boundary seals the same seed admission already produced.
@@ -1365,6 +1367,7 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
             String(fixtureRecord(storedRunDetails.get(String(fields.runId))?.run ?? { ownerAccountId: 'account-a' }).ownerAccountId));
         case 'run-revisions.read': {
             const { afterRevision, throughRevision } = fixtureRecord(fields.selector);
+            await runRevisionsAnswer;
             return { revisionRecords: (storedRunRevisions.get(String(fields.runId)) ?? [])
                 .filter(({ revision }) => revision > Number(afterRevision) && revision <= Number(throughRevision)) };
         }
@@ -1416,6 +1419,7 @@ beforeEach(async (context) => {
     retainedPlainRunIds.clear();
     storedRunEnvelopes.clear();
     storedRunRevisions.clear();
+    runRevisionsAnswer = null;
     storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
     runStorageHomes.length = 0;
@@ -5675,6 +5679,30 @@ describe('WorkflowRunScreen', () => {
         expect(request.source.replay).toEqual({ runId: routeState.runId, steps });
         expect(WorkflowDefinitionV1Schema.parse(request.source.definition).blocks.map(block => block.id)).toEqual(sent);
         expect(request.source.frozenChildren).toBeUndefined();
+    });
+
+    it('says what both repeats of a changed Run do as soon as the window opens, and stays so once the chosen steps are read', async () => {
+        const screen = await renderChangedRun(CHANGED_RUN_LAST_STEPS);
+        const answer = createDeferred<void>();
+        runRevisionsAnswer = answer.promise;
+        const review = () => ({ last: screen.getTextContent(screen.findByTestId('workflow-run-reuse-last')!), first: screen.getTextContent(screen.findByTestId('workflow-run-reuse-first')!),
+            again: screen.getTextContent(screen.findByTestId('workflow-run-reuse-again')!), agent: screen.findByTestId('workflow-run-inputs-review-target') !== null });
+        const canStart = () => screen.findByTestId('workflow-run-inputs-run')?.props.disabled !== true;
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-reuse-last')).not.toBeNull());
+        const opened = review();
+        expect(opened.last).toContain('Collect the numbers → Check the totals → Write the report');
+        expect(opened.first).toContain('Collect the numbers → Compare the channels → Write the report');
+        expect(opened.agent).toBe(true);
+        expect(screen.getTextContent()).not.toContain(t('repeatResult.reuse.onlyYouBody'));
+        expect(canStart()).toBe(false);
+        answer.resolve();
+        await vi.waitFor(() => expect(canStart()).toBe(true));
+        expect(review()).toEqual(opened);
+        await screen.pressByTestIdAsync('workflow-run-reuse-first');
+        expect(review()).toEqual(opened);
+        await vi.waitFor(() => expect(canStart()).toBe(true));
+        expect(review()).toEqual(opened);
     });
 
     it('offers no repeat of a changed Run to somebody who cannot start it', async () => {

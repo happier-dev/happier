@@ -77,6 +77,8 @@ export const repeatResult = createRepeatResultTranslations({
         changedTitle: ({ name }) => `¿Repetir ${name} con otras entradas?`,
         freshTitle: ({ name }) => `¿Ejecutar ${name} para otro periodo?`,
         onlyYouBody: 'Los mismos pasos, una vez más. Solo te llega a ti.',
+        stepsBody: 'Se ejecuta otra vez, con las entradas de entonces.',
+        stepsOnlyYouBody: 'Se ejecuta otra vez. Solo te llega a ti.',
         repeatIt: 'Repetir',
         onlyYouGet: 'Solo te llega a ti',
         goOnWithout: 'Seguir sin él',
