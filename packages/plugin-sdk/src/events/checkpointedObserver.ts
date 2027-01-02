@@ -94,6 +94,8 @@ export type PluginCheckpointedEventAttemptProcessingV1 = Readonly<{
     complete: boolean;
     /** Opt in when the observer can prove the occurrence key identifies the same source fact across attempts. */
     checkpointOnOccurrenceConflict?: (observation: PluginEventObservationV1) => true | undefined;
+    /** Skip an observation when an earlier admission in this attempt already covers it. */
+    isCovered?: (observation: PluginEventObservationV1, admissions: NonNullable<PluginEventDispositionV1['admissions']>) => boolean;
     isCurrent(): Promise<boolean>;
     save(disposition: PluginEventDispositionV1): Promise<void>;
 }>;
@@ -120,6 +122,7 @@ async function processCheckpointedAttempt(
     if (!(await input.isCurrent())) return { kind: 'unsettled', admissions };
     for (const observation of input.observations) {
         input.context.signal.throwIfAborted();
+        if (input.isCovered?.(observation, admissions)) continue;
         const occurrenceKey = JSON.stringify([observation.eventRef.localId, observation.occurrenceId]);
         const retainedAdmissions = pendingObservations?.get(occurrenceKey);
         if (retainedAdmissions) {

@@ -1214,6 +1214,7 @@ function projectOpenPullRequestHeads(input: Readonly<{
 }>): Readonly<{
   heads: GithubRepositoryEventsCursorV1['openPullRequestHeads'];
   observations: readonly PluginEventObservationV1[];
+  coveringOpenings?: ReadonlyMap<string, string>;
   failure?: PromiseRejectedResult;
 }> {
   if (input.openPullRequests === undefined) return { heads: undefined, observations: [] };
@@ -1223,14 +1224,15 @@ function projectOpenPullRequestHeads(input: Readonly<{
   const observations: PluginEventObservationV1[] = [];
   const heads: NonNullable<GithubRepositoryEventsCursorV1['openPullRequestHeads']>[number][] = [];
   const prior = new Map(input.previous?.openPullRequestHeads?.map(pr => [pr.id, pr.headSha]));
-  const timelineOpens = new Set<string>();
+  const timelineOpens = new Map<string, { headSha: string; occurrenceId: string }>();
+  const coveringOpenings = new Map<string, string>();
   const timelineHeads = new Map<string, Set<string>>();
-  for (const { payload } of input.timeline) {
+  for (const { payload, occurrenceId } of input.timeline) {
     if (!isRecord(payload) || !isRecord(payload.pullRequest)) continue;
     const { id, action, headSha } = payload.pullRequest;
-    if (typeof id !== 'string') continue;
-    if (action === 'opened' || action === 'reopened') timelineOpens.add(id);
-    if (action !== 'synchronize' || typeof headSha !== 'string') continue;
+    if (typeof id !== 'string' || typeof headSha !== 'string') continue;
+    if (action === 'opened' || action === 'reopened') timelineOpens.set(id, { headSha, occurrenceId });
+    if (action !== 'synchronize') continue;
     const covered = timelineHeads.get(id) ?? new Set<string>();
     covered.add(headSha);
     timelineHeads.set(id, covered);
@@ -1249,15 +1251,17 @@ function projectOpenPullRequestHeads(input: Readonly<{
     }
     heads.push({ id, headSha });
     prior.delete(id);
-    if (previousHeadSha === undefined || previousHeadSha === headSha
-      || timelineOpens.has(id) || timelineHeads.get(id)?.has(headSha)) continue;
+    if (previousHeadSha === undefined || previousHeadSha === headSha || timelineHeads.get(id)?.has(headSha)) continue;
+    const occurrenceId = githubPullRequestHeadOccurrenceId(repositoryId, pullRequest, previousHeadSha);
+    const opening = timelineOpens.get(id);
+    if (opening?.headSha === headSha) coveringOpenings.set(occurrenceId, opening.occurrenceId);
     const event = normalizeGithubAutomationEvent({ kind: 'pullRequestLifecycle',
       repository: { repositoryId, nameWithOwner }, pullRequest });
     observations.push({
       eventRef: event.eventRef,
       sourceInstanceId: input.source.definition.sourceInstanceId,
       sourceContractVersion: input.source.definition.sourceContractVersion,
-      occurrenceId: githubPullRequestHeadOccurrenceId(repositoryId, pullRequest, previousHeadSha),
+      occurrenceId,
       occurredAt: updatedAtMs,
       observationReceivedAt: input.observedAtMs,
       observedDelta: 1,
@@ -1269,6 +1273,7 @@ function projectOpenPullRequestHeads(input: Readonly<{
   }
   return {
     heads, observations,
+    ...(coveringOpenings.size > 0 ? { coveringOpenings } : {}),
     ...(unreadable ? { failure: { status: 'rejected', reason: new PluginError({ code: 'github_api_response_invalid' }) } } : {}),
   };
 }
@@ -1691,12 +1696,12 @@ async function runObservedSource(input: Readonly<{
       })));
     const listedPullRequests = openPullRequests?.status === 'fulfilled' ? openPullRequests.value.pullRequests : undefined;
     const { filter, maximumObservationAgeMs } = input.source.definition;
-    // Both native IDs stay in the cursor. An opening that refreshed to the
-    // listed head covers a following synchronize for that head when only the
-    // action determines matching. Leave other matching and freshness to Home.
+    // Both native IDs stay in the cursor. For action-only matching, retain
+    // the synchronize until Home confirms that the refreshed opening covers it.
     const actionOnly = maximumObservationAgeMs === null
       && (filter === null || filter.all.every(clause => clause.field === '/pullRequest/action'));
-    const openingHeads = watchHeads && actionOnly ? new Map<string, string>() : undefined;
+    const openingHeads = new Map<string, { headSha: string; occurrenceId: string }>();
+    const coveringOpenings = new Map<string, string>();
     for (const observation of matchingObservations) {
       if (template && 'pullRequest' in observation.payload
         && 'action' in observation.payload.pullRequest) {
@@ -1706,9 +1711,11 @@ async function runObservedSource(input: Readonly<{
           && !openPreviewCache.get(`${number}:${id}`)) continue;
       }
       let payload: GithubAutomationEventPayloadV1 = observation.payload;
-      if (openingHeads && 'pullRequest' in payload && 'action' in payload.pullRequest
-        && payload.pullRequest.action === 'synchronize'
-        && openingHeads.get(payload.pullRequest.id) === payload.pullRequest.headSha) continue;
+      if (watchHeads && actionOnly && 'pullRequest' in payload && 'action' in payload.pullRequest
+        && payload.pullRequest.action === 'synchronize') {
+        const earlier = openingHeads.get(payload.pullRequest.id);
+        if (earlier?.headSha === payload.pullRequest.headSha) coveringOpenings.set(observation.occurrenceId, earlier.occurrenceId);
+      }
       const opening = refreshTimelineOpenings && listedPullRequests ? readTimelinePullRequestOpening(payload) : null;
       const listed = opening ? listedPullRequests?.get(opening.number)?.pullRequest : undefined;
       if (opening && listed?.id === opening.id && listed.headSha !== opening.headSha) {
@@ -1717,8 +1724,8 @@ async function runObservedSource(input: Readonly<{
           repository: payload.repository,
           pullRequest: { ...listed, action: opening.action },
         }).payload;
-        if (openingHeads && acceptsPullRequestAction(input.source, opening.action)) {
-          openingHeads.set(opening.id, listed.headSha);
+        if (watchHeads && actionOnly && acceptsPullRequestAction(input.source, opening.action)) {
+          openingHeads.set(opening.id, { headSha: listed.headSha, occurrenceId: observation.occurrenceId });
         }
       }
       observations.push({
@@ -1736,13 +1743,21 @@ async function runObservedSource(input: Readonly<{
     const disposition = await processCheckpointedPluginEventAttemptV1({
       context: input.context, definitions: [input.source.definition], observations, complete: failedOpenReads.length === 0, isCurrent: input.isDefinitionCurrent,
       checkpointOnOccurrenceConflict: observation => checkpointOnPullRequestHeadConflict(observation, refreshTimelineOpenings),
-      save: async () => { await putCheckpointRow(collection, createCheckpointRow({
-        source: input.source,
-        cursor: withOpenPullRequestHeads(withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds), heads.heads),
-        lastContiguousOccurrenceId: heads.observations.at(-1)?.occurrenceId
-          ?? projected.at(-1)?.occurrenceId ?? retained?.lastContiguousOccurrenceId ?? null,
-        baseline: retained?.baseline ?? { kind: 'currentHead', establishedAt: start },
-      }), { expectedRevision: retained?.row.revision ?? 'absent', signal: input.context.signal }); },
+      isCovered: coveringOpenings.size === 0 && !heads.coveringOpenings ? undefined : (observation, admissions) => {
+        const openingId = coveringOpenings.get(observation.occurrenceId) ?? heads.coveringOpenings?.get(observation.occurrenceId);
+        return openingId !== undefined && admissions.some(({ observation: earlier, result }) =>
+          earlier.occurrenceId === openingId && (result.kind === 'admitted' || result.kind === 'rejoined'));
+      },
+      save: async ({ admissions }) => {
+        const lastId = admissions?.at(-1)?.observation.occurrenceId;
+        const lastHeadId = lastId && isGithubPullRequestHeadOccurrenceId(lastId) ? lastId : undefined;
+        await putCheckpointRow(collection, createCheckpointRow({
+          source: input.source,
+          cursor: withOpenPullRequestHeads(withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds), heads.heads),
+          lastContiguousOccurrenceId: lastHeadId ?? projected.at(-1)?.occurrenceId ?? retained?.lastContiguousOccurrenceId ?? null,
+          baseline: retained?.baseline ?? { kind: 'currentHead', establishedAt: start },
+        }), { expectedRevision: retained?.row.revision ?? 'absent', signal: input.context.signal });
+      },
     });
     if (failedOpenReads.length > 0) throw failedOpenReads[0];
     if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));

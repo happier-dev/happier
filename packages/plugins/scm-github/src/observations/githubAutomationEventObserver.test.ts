@@ -3049,6 +3049,9 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     { scenario: 'a failed open listing', listingFailed: true },
     { scenario: 'a different pull request id in the listing', otherId: true },
     { scenario: 'a checkpoint retry after Home admitted A', retry: true },
+    { scenario: 'a native synchronize after a lost opening checkpoint', retry: true, retrySync: true },
+    { scenario: 'a changed head from the open list after a saved checkpoint', listAdvance: true },
+    { scenario: 'a changed head from the open list when a refreshed opening conflicts', retry: true, retryList: true },
     { scenario: 'two pushes between polls', pushes: true },
   ] as const satisfies readonly {
     scenario: string;
@@ -3060,10 +3063,13 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     otherId?: true;
     retry?: true;
     pushes?: true;
+    retrySync?: true;
+    listAdvance?: true;
+    retryList?: true;
   }[])('settles the opening and current PR head for $scenario', async (testCase) => {
-    const { action = 'opened', only, fork, sync, listingFailed, otherId, retry, pushes }:
+    const { action = 'opened', only, fork, sync, listingFailed, otherId, retry, pushes, retrySync, listAdvance, retryList }:
       { action?: string; only?: string; fork?: boolean; sync?: boolean; listingFailed?: boolean;
-        otherId?: boolean; retry?: boolean; pushes?: boolean } = testCase;
+        otherId?: boolean; retry?: boolean; pushes?: boolean; retrySync?: boolean; listAdvance?: boolean; retryList?: boolean } = testCase;
     const source: SourceDefinition = {
       ...definition({ automationId: 'repository-start', sourceSelectorId: sourceSelectorA,
         eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle }),
@@ -3072,7 +3078,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
         : { field: '/pullRequest/action', op: 'in', values: ['opened', 'reopened', 'synchronize'] }] },
       observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef, observationStartsAt: 1_000 },
     };
-    let failCheckpoint = retry === true;
+    let failCheckpoint = retry === true && !retryList;
     const checkpoints = createCheckpointCollection([], { beforePut: async () => {
       if (!failCheckpoint) return;
       failCheckpoint = false;
@@ -3088,7 +3094,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const opening = { ...captured, payload: { ...captured.payload, action } };
     const synchronize = { ...opening, id: '109', created_at: '1970-01-01T00:00:01.500Z',
       payload: { action: 'synchronize', pull_request: { ...pr, head: { ...pr.head, sha: headB } } } };
-    let head = retry || pushes ? headA : headB;
+    let head = retry || pushes || listAdvance ? headA : headB;
     let now = 2_000;
     let events: readonly unknown[] = sync ? [synchronize, opening] : [opening];
     let etag = 'opening';
@@ -3133,6 +3139,17 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     });
     const expectedHead = listingFailed || otherId ? headA : head;
     const admittedEvent = only === 'synchronize' ? synchronize : opening;
+    if (retryList) {
+      events = [];
+      etag = 'baseline';
+      await poll();
+      expect(checkpoints.rowCount()).toBe(1);
+      expect(presented).toEqual([]);
+      failCheckpoint = true;
+      events = [opening];
+      etag = 'opening';
+      now += 60_000;
+    }
     await poll();
     const admitted = listingFailed ? presented[0] : [...runs.values()][0];
     expect(admitted).toMatchObject({
@@ -3154,15 +3171,32 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       });
     }
     if (retry) {
-      expect(checkpoints.rowCount()).toBe(0);
+      expect(checkpoints.rowCount()).toBe(retryList ? 1 : 0);
       head = headB;
+      if (retrySync) {
+        events = [synchronize, opening];
+        etag = 'synchronize';
+      }
       now += 60_000;
       await poll();
-      expect(presented).toHaveLength(2);
+      expect(presented).toHaveLength(retrySync || retryList ? 3 : 2);
       expect(presented[1]).toMatchObject({
         ...nativeIdentity(opening), payload: { pullRequest: { action, headSha: headB } },
       });
-      expect(runs.size).toBe(1);
+      if (retrySync) expect(presented[2]).toMatchObject(nativeIdentity(synchronize));
+      else if (!retryList) expect(runs.size).toBe(1);
+    }
+    if (listAdvance) {
+      expect(checkpoints.rowCount()).toBe(1);
+      head = headB;
+      now += 60_000;
+      await poll();
+    }
+    if (retrySync || listAdvance || retryList) {
+      expect([...runs.values()].map(({ payload }) => payload)).toEqual([
+        expect.objectContaining({ pullRequest: expect.objectContaining({ action: 'opened', headSha: headA }) }),
+        expect.objectContaining({ pullRequest: expect.objectContaining({ action: 'synchronize', headSha: headB }) }),
+      ]);
     }
     if (pushes) {
       const push = (id: string, before: string, after: string) => ({
