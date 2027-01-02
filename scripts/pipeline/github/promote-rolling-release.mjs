@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
+import { runMutationAndConfirm } from './lib/gh-release-commands.mjs';
 import {
   downloadReleaseAssetWithRetry,
   isTransientReleaseTransportError,
@@ -291,29 +292,13 @@ async function uploadReleaseAssetWithRetry({ repo, releaseId, name, sourcePath, 
   }
 }
 
-function runMutationAndConfirm({ args, env, dryRun, confirm, failureMessage }) {
-  if (dryRun) {
-    run('gh', args, { env, dryRun: true });
-    return;
-  }
-  let mutationError = null;
-  try {
-    run('gh', args, { env });
-  } catch (error) {
-    mutationError = error;
-  }
-  if (confirm()) return;
-  if (mutationError) throw mutationError;
-  fail(failureMessage);
-}
-
 function ensureRefAtSha({ repo, tag, sha, env, dryRun }) {
   const current = readTagSha({ repo, tag, env, dryRun });
   if (!dryRun && current === sha) return;
   const args = current
     ? ['api', '-X', 'PATCH', `repos/${repo}/git/refs/tags/${tag}`, '-f', `sha=${sha}`, '-F', 'force=true']
     : ['api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/tags/${tag}`, '-f', `sha=${sha}`];
-  runMutationAndConfirm({
+  runMutationAndConfirm(run, {
     args,
     env,
     dryRun,
@@ -325,7 +310,7 @@ function ensureRefAtSha({ repo, tag, sha, env, dryRun }) {
 function deleteRefIfPresent({ repo, tag, env, dryRun }) {
   const current = readTagSha({ repo, tag, env, dryRun });
   if (!current && !dryRun) return;
-  runMutationAndConfirm({
+  runMutationAndConfirm(run, {
     args: ['api', '-X', 'DELETE', `repos/${repo}/git/refs/tags/${tag}`],
     env,
     dryRun,
@@ -339,12 +324,12 @@ function patchReleaseAndConfirm({ repo, releaseId, fields, env, dryRun, confirm,
   for (const [name, value] of Object.entries(fields)) {
     args.push(typeof value === 'boolean' ? '-F' : '-f', `${name}=${value}`);
   }
-  runMutationAndConfirm({ args, env, dryRun, confirm, failureMessage });
+  runMutationAndConfirm(run, { args, env, dryRun, confirm, failureMessage });
 }
 
 function deleteReleaseIfPresent({ repo, releaseId, env, dryRun }) {
   if (!releaseId) return;
-  runMutationAndConfirm({
+  runMutationAndConfirm(run, {
     args: ['api', '-X', 'DELETE', `repos/${repo}/releases/${releaseId}`],
     env,
     dryRun,
@@ -587,7 +572,7 @@ async function main() {
     if (dryRun) draftReleaseId = '<staging-release-id>';
 
     for (const asset of readReleaseAssetRows({ repo, releaseId: draftReleaseId, env: ghEnv, dryRun })) {
-      runMutationAndConfirm({
+      runMutationAndConfirm(run, {
         args: ['api', '-X', 'DELETE', `repos/${repo}/releases/assets/${asset.id}`],
         env: ghEnv,
         dryRun,

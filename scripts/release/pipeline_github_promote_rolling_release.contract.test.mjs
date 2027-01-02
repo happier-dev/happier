@@ -93,7 +93,8 @@ function fixture({ missingRolling = false } = {}) {
   writeFileSync(join(rolling, 'old-asset'), 'old\n');
 
   const log = join(root, 'gh.log');
-  const uploadCounter = join(root, 'upload-counter');
+  const transientUploadMarker = join(root, 'transient-upload-marker');
+  const publishPatchMarker = join(root, 'publish-patch-marker');
   const draftState = join(root, 'draft-state');
   const staleOtherDraftState = join(root, 'stale-other-draft-state');
   const staleOtherRefState = join(root, 'stale-other-ref-state');
@@ -110,7 +111,6 @@ function fixture({ missingRolling = false } = {}) {
   const downloadFailureCounter = join(root, 'download-failure-counter');
   const immutableChangeMarker = join(root, 'immutable-change-marker');
   writeFileSync(log, '');
-  writeFileSync(uploadCounter, '0');
   writeFileSync(downloadFailureCounter, '0');
   if (missingRolling) {
     rmSync(join(rolling, 'old-asset'));
@@ -132,17 +132,11 @@ not_found() {
   exit 1
 }
 
-# Assets transfer at the same time, so each call takes its number under a lock.
-next_count() {
-  until mkdir "$1.lock" 2>/dev/null; do :; done
-  count=$(($(cat "$1") + 1))
-  printf '%s' "$count" > "$1"
-  rmdir "$1.lock"
-}
-
 fail_download_if_requested() {
   if [ "\${HAPPIER_TEST_DOWNLOAD_FAILURE_PHASE:-}" != "$1" ]; then return; fi
-  next_count ${JSON.stringify(downloadFailureCounter)}
+  # The fixture injects failures for only one asset per download phase.
+  count=$(($(cat ${JSON.stringify(downloadFailureCounter)}) + 1))
+  printf '%s' "$count" > ${JSON.stringify(downloadFailureCounter)}
   if [ "$count" -le "\${HAPPIER_TEST_DOWNLOAD_FAILURES:-1}" ]; then
     printf 'partial-bytes'
     echo "\${HAPPIER_TEST_DOWNLOAD_ERROR:-unexpected end of JSON input}" >&2
@@ -181,11 +175,6 @@ if [ "$1" = "release" ] && [ "$2" = "download" ]; then
 fi
 
 if [ "$1" = "release" ] && [ "$2" = "upload" ]; then
-  next_count ${JSON.stringify(uploadCounter)}
-  if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-0}" = "$count" ]; then
-    echo "injected upload failure" >&2
-    exit 1
-  fi
   cp "$4" ${JSON.stringify(rolling)}/"$(basename "$4")"
   exit 0
 fi
@@ -208,16 +197,6 @@ if [ "$1" = "api" ]; then
   fi
   case "$*" in
     *uploads.github.com*releases/77/assets*)
-      next_count ${JSON.stringify(uploadCounter)}
-      if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-0}" = "$count" ]; then
-        echo "injected upload failure" >&2
-        exit 1
-      fi
-      if [ "\${HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER:-0}" = "$count" ]; then
-        echo "\${HAPPIER_TEST_TRANSIENT_UPLOAD_ERROR:-error connecting to api.uploads.github.com}" >&2
-        echo "check your internet connection or https://githubstatus.com" >&2
-        exit 1
-      fi
       endpoint=""
       input=""
       while [ "$#" -gt 0 ]; do
@@ -228,6 +207,18 @@ if [ "$1" = "api" ]; then
         shift
       done
       name="\${endpoint##*name=}"
+      if [ "$name" = ${JSON.stringify(aliasName)} ]; then
+        if [ "\${HAPPIER_TEST_FAIL_ALIAS_UPLOAD:-0}" = "1" ]; then
+          echo "injected upload failure" >&2
+          exit 1
+        fi
+        if [ "\${HAPPIER_TEST_TRANSIENT_ALIAS_UPLOAD:-0}" = "1" ] && [ ! -f ${JSON.stringify(transientUploadMarker)} ]; then
+          : > ${JSON.stringify(transientUploadMarker)}
+          echo "\${HAPPIER_TEST_TRANSIENT_UPLOAD_ERROR:-error connecting to api.uploads.github.com}" >&2
+          echo "check your internet connection or https://githubstatus.com" >&2
+          exit 1
+        fi
+      fi
       cp "$input" ${JSON.stringify(staging)}/"$name"
       if [ "\${HAPPIER_TEST_CORRUPT_ALIAS:-0}" = "1" ] && [ "$name" = ${JSON.stringify(aliasName)} ]; then
         printf 'corrupt\n' >> ${JSON.stringify(staging)}/"$name"
@@ -327,6 +318,16 @@ if [ "$1" = "api" ]; then
           echo "injected draft publish failure" >&2
           exit 1
         fi
+        response="\${HAPPIER_TEST_PUBLISH_RESPONSE:-}"
+        if [ "$response" = rejected ]; then
+          echo "gh: Validation Failed (HTTP 422)" >&2
+          exit 1
+        fi
+        if [ "$response" = absent ] && [ ! -f ${JSON.stringify(publishPatchMarker)} ]; then
+          : > ${JSON.stringify(publishPatchMarker)}
+          echo "unexpected end of JSON input" >&2
+          exit 1
+        fi
         tag_name=""
         draft_value=""
         while [ "$#" -gt 0 ]; do
@@ -339,6 +340,10 @@ if [ "$1" = "api" ]; then
         [ -n "$tag_name" ] && printf '%s' "$tag_name" > ${JSON.stringify(release77Tag)}
         if [ "$draft_value" = "false" ]; then : > ${JSON.stringify(publishedState)}; rm -f ${JSON.stringify(draftState)}; fi
         if [ "$draft_value" = "true" ]; then : > ${JSON.stringify(draftState)}; fi
+        if [ "$response" = applied ]; then
+          echo "unexpected end of JSON input" >&2
+          exit 1
+        fi
       else
         case "$*" in
           *"@tsv"*) for file in ${JSON.stringify(staging)}/*; do [ -e "$file" ] || continue; name="$(basename "$file")"; printf '77-%s\\t%s\\n' "$name" "$name"; done ;;
@@ -427,7 +432,6 @@ exit 2
     log,
     rolling,
     staging,
-    uploadCounter,
     downloadFailureCounter,
     draftState,
     staleOtherDraftState,
@@ -600,7 +604,7 @@ test('existing rolling replacement stages privately, restores after publish fail
     const env = {
       ...process.env,
       PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
-      HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '2',
+      HAPPIER_TEST_FAIL_ALIAS_UPLOAD: '1',
     };
     const failed = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
@@ -617,13 +621,12 @@ test('existing rolling replacement stages privately, restores after publish fail
       'a failed replacement must leave the published predecessor asset set untouched',
     );
 
-    writeFileSync(testFixture.uploadCounter, '0');
     writeFileSync(testFixture.log, '');
     const failedSwitch = spawnSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...env,
-        HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '0',
+        HAPPIER_TEST_FAIL_ALIAS_UPLOAD: '0',
         HAPPIER_TEST_FAIL_DRAFT_PUBLISH: '1',
       },
       encoding: 'utf8',
@@ -637,11 +640,10 @@ test('existing rolling replacement stages privately, restores after publish fail
     assert.match(failedSwitchLog, /releases\/1 .*tag_name=cli-preview/);
     assert.doesNotMatch(failedSwitchLog, /DELETE repos\/test\/test\/releases\/assets\/1-/);
 
-    writeFileSync(testFixture.uploadCounter, '0');
     writeFileSync(testFixture.log, '');
     execFileSync(process.execPath, args(), {
       cwd: repoRoot,
-      env: { ...env, HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '0' },
+      env: { ...env, HAPPIER_TEST_FAIL_ALIAS_UPLOAD: '0' },
       encoding: 'utf8',
     });
 
@@ -678,7 +680,7 @@ test('existing rolling replacement stages privately, restores after publish fail
     writeFileSync(testFixture.log, '');
     execFileSync(process.execPath, args(), {
       cwd: repoRoot,
-      env: { ...env, HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '0' },
+      env: { ...env, HAPPIER_TEST_FAIL_ALIAS_UPLOAD: '0' },
       encoding: 'utf8',
     });
     const idempotentLog = readFileSync(testFixture.log, 'utf8');
@@ -808,7 +810,7 @@ test('retry restores a predecessor stranded under the deterministic backup tag b
       env: {
         ...process.env,
         PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
-        HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '1',
+        HAPPIER_TEST_FAIL_ALIAS_UPLOAD: '1',
       },
       encoding: 'utf8',
     });
@@ -830,7 +832,7 @@ test('an initially missing rolling release retries one private draft before publ
       env: {
         ...process.env,
         PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
-        HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '2',
+        HAPPIER_TEST_FAIL_ALIAS_UPLOAD: '1',
       },
       encoding: 'utf8',
     });
@@ -844,14 +846,13 @@ test('an initially missing rolling release retries one private draft before publ
     assert.equal(existsSync(testFixture.draftState), true);
     assert.equal(existsSync(testFixture.publishedState), false);
 
-    writeFileSync(testFixture.uploadCounter, '0');
     writeFileSync(testFixture.log, '');
     execFileSync(process.execPath, args(), {
       cwd: repoRoot,
       env: {
         ...process.env,
         PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
-        HAPPIER_TEST_FAIL_UPLOAD_NUMBER: '0',
+        HAPPIER_TEST_FAIL_ALIAS_UPLOAD: '0',
       },
       encoding: 'utf8',
     });
@@ -879,7 +880,7 @@ test('rolling promotion retries a transient GitHub asset upload connectivity fai
       env: {
         ...process.env,
         PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
-        HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER: '1',
+        HAPPIER_TEST_TRANSIENT_ALIAS_UPLOAD: '1',
         HAPPIER_PIPELINE_GH_ROLLING_UPLOAD_RETRY_DELAY_MS: '1',
       },
       encoding: 'utf8',
@@ -887,7 +888,7 @@ test('rolling promotion retries a transient GitHub asset upload connectivity fai
     assert.equal(result.status, 0, String(result.stderr));
     const uploadCalls = readFileSync(testFixture.log, 'utf8').split('\n').filter((line) => line.includes('uploads.github.com'));
     const uploadedNames = new Set(uploadCalls.map((line) => line.match(/assets\?name=([^ ]+)/)?.[1]));
-    assert.equal(uploadCalls.length, uploadedNames.size + 1, 'only the first asset upload retries, once');
+    assert.equal(uploadCalls.length, uploadedNames.size + 1, 'only the injected asset upload retries, once');
     // gh maps `--hostname uploads.github.com` to api.uploads.github.com; uploads use the absolute endpoint.
     for (const line of uploadCalls) assert.match(line, /https:\/\/uploads\.github\.com\/repos\/test\/test\/releases\/77\/assets\?name=/);
   } finally {
@@ -904,7 +905,7 @@ test('rolling promotion retries an upload whose HTTP/2 stream GitHub refused', (
       env: {
         ...process.env,
         PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
-        HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER: '1',
+        HAPPIER_TEST_TRANSIENT_ALIAS_UPLOAD: '1',
         HAPPIER_TEST_TRANSIENT_UPLOAD_ERROR: 'http2: Transport: cannot retry err [stream error: stream ID 1; REFUSED_STREAM; received from peer] after Request.Body was written',
         HAPPIER_PIPELINE_GH_ROLLING_UPLOAD_RETRY_DELAY_MS: '1',
       },
@@ -913,7 +914,7 @@ test('rolling promotion retries an upload whose HTTP/2 stream GitHub refused', (
     assert.equal(result.status, 0, String(result.stderr));
     const uploadCalls = readFileSync(testFixture.log, 'utf8').split('\n').filter((line) => line.includes('uploads.github.com'));
     const uploadedNames = new Set(uploadCalls.map((line) => line.match(/assets\?name=([^ ]+)/)?.[1]));
-    assert.equal(uploadCalls.length, uploadedNames.size + 1, 'only the first asset upload retries, once');
+    assert.equal(uploadCalls.length, uploadedNames.size + 1, 'only the injected asset upload retries, once');
     // gh maps `--hostname uploads.github.com` to api.uploads.github.com; uploads use the absolute endpoint.
     for (const line of uploadCalls) assert.match(line, /https:\/\/uploads\.github\.com\/repos\/test\/test\/releases\/77\/assets\?name=/);
   } finally {
@@ -936,3 +937,42 @@ test('draft creation uses the mutation response while GitHub release listings ar
     rmSync(testFixture.root, { recursive: true, force: true });
   }
 });
+
+for (const response of ['absent', 'applied', 'rejected']) {
+  test('rolling promotion reconciles publication PATCH with ' + response + ' response', () => {
+    const testFixture = fixture();
+    try {
+      const result = spawnSync(process.execPath, args(), {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
+          HAPPIER_TEST_PUBLISH_RESPONSE: response,
+          HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_RETRY_DELAY_MS: '0',
+        },
+        encoding: 'utf8',
+      });
+      const lines = readFileSync(testFixture.log, 'utf8').trim().split('\n');
+      const attempts = lines.filter((line) => line.includes('api -X PATCH repos/test/test/releases/77 '));
+      if (response === 'rejected') {
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /HTTP 422/);
+        const beforeRollback = lines.slice(lines.indexOf(attempts[0]) + 1);
+        const firstRollbackMutation = beforeRollback.findIndex((line) => line.includes('api -X PATCH '));
+        assert.ok(firstRollbackMutation >= 0);
+        assert.doesNotMatch(
+          beforeRollback.slice(0, firstRollbackMutation).join('\n'),
+          /api repos\/test\/test\/releases\/tags\/cli-preview/,
+        );
+        assert.equal(readFileSync(testFixture.release1Tag, 'utf8'), 'cli-preview');
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(attempts[0], attempts.at(-1), 'only the exact admitted PATCH may be replayed');
+        assert.equal(existsSync(testFixture.publishedState), true);
+      }
+      assert.equal(attempts.length, response === 'absent' ? 2 : 1);
+    } finally {
+      rmSync(testFixture.root, { recursive: true, force: true });
+    }
+  });
+}
