@@ -457,7 +457,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} onSaveAsNew={hasDecision ? async () => {
                 if (hasLivePlanRequest()) await taskSave.saveAsNew(undefined, draftTasks, assignments);
             } : null} /> : null,
-        savedJob: approval?.savedJob,
+        savedJob: approval?.savedJob && (sourceInteraction.canSendMessages && interaction?.canSendMessages !== false
+            ? approval.savedJob : { ...approval.savedJob, issueRead: undefined }),
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent {...approval.retryTaskLinks} /> : null,
         supplement: <>

@@ -1,3 +1,4 @@
+import type { BoardTaskItems } from '@/components/boards/model/boardTaskItems';
 import * as React from 'react';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
@@ -38,14 +39,16 @@ export function useSavedPlanJob({ sessionId, account, jobTaskId, trackerDestinat
         const members = readSavedJobTaskKeys(work, job.task.address);
         const parts = rows.filter(row => row !== job && !row.task.group && members.has(buildTaskAddressKeyV1(row.task.address)));
         const projectTask = ({ ref, task, item }: (typeof rows)[number]) => {
-            const source = task.sourceItemId === undefined ? undefined : items.get(buildWorkBoardItemKeyV1({
+            const sourceRef = task.sourceItemId === undefined ? undefined : {
                 ...ref, qualifiedId: { ...ref.qualifiedId, id: task.sourceItemId },
-            }))?.source;
+            };
+            const sourceKey = sourceRef && buildWorkBoardItemKeyV1(sourceRef);
+            const source = sourceKey === undefined ? undefined : items.get(sourceKey)?.source;
             return {
                 taskId: task.address.taskId, title: item.title,
                 about: task.sourceItemId === undefined ? undefined : readTriageEntryRouteSegmentV1(task.sourceItemId) ?? undefined,
                 designation: source?.designation, url: source?.url, trackerCopyAttempt: task.trackerCopyAttempt, creationIntent: task.creationIntent,
-                trackerLabel: source?.tracker, savedPlanJobTaskId: task.savedPlanJobTaskId,
+                trackerLabel: source?.tracker, savedPlanJobTaskId: task.savedPlanJobTaskId, sourceRef, sourceKey, source,
                 workState: resolvePieceGroup(projectSessionWorkTaskPiece({
                     ...task, title: item.title, state: task.state ?? item.category ?? undefined,
                 }, sessionId, work.scope.accountId).classification),
@@ -64,15 +67,29 @@ export function useSavedPlanJob({ sessionId, account, jobTaskId, trackerDestinat
             ? trackerDestination : undefined;
         const retryDestination = currentPress?.destination ?? offered;
         const trackerSource = ownsJob ? retryDestination ?? trackerDestination ?? saved.source : undefined;
-        const tracker = trackerSource && account ? projectSavedJobTrackerCopy({
+        const projectTracker = (tasks: typeof facts) => trackerSource && account ? projectSavedJobTrackerCopy({
             destination: trackerSource, job: job.item.title,
-            place: trackerPlace ?? facts.find(task => task.trackerLabel !== undefined)?.trackerLabel ?? '',
-            tasks: facts, press: currentPress?.state,
+            place: trackerPlace ?? tasks.find(task => task.trackerLabel !== undefined)?.trackerLabel ?? '',
+            tasks, press: currentPress?.state,
             ...(retryDestination ? { send: taskIds => send(account, jobTaskId, retryDestination, { taskIds }) } : {}),
         }) : undefined;
-        const projectRow = ({ taskId, title, workState, statusLine, href }: typeof jobFacts) => ({
-            taskId, title, workState, statusLine, href, issue: tracker?.issues.get(taskId),
-        });
-        return { jobTaskId, job: projectRow(jobFacts), parts: partFacts.map(projectRow), tracker: tracker?.copy, complete: work.items.complete };
+        const project = (tracker: ReturnType<typeof projectTracker>) => {
+            const projectRow = ({ taskId, title, workState, statusLine, href }: typeof jobFacts) => ({
+                taskId, title, workState, statusLine, href, issue: tracker?.issues.get(taskId),
+            });
+            return { jobTaskId, job: projectRow(jobFacts), parts: partFacts.map(projectRow), tracker: tracker?.copy, complete: work.items.complete };
+        };
+        const tracker = projectTracker(facts);
+        const making = currentPress?.state.kind === 'making' || currentPress?.state.kind === 'waiting';
+        const issueRead = tracker && account ? {
+            account, jobTaskId, sessionId,
+            refs: making ? [] : facts.flatMap(task => task.about && task.sourceRef && !task.source
+                && tracker.issues.get(task.taskId)?.kind !== 'made' ? [task.sourceRef] : []),
+            project: (answers: BoardTaskItems['items']) => project(projectTracker(facts.map(task => {
+                const source = task.source ?? (task.sourceKey === undefined ? undefined : answers.get(task.sourceKey)?.source);
+                return source ? { ...task, designation: source.designation, url: source.url, trackerLabel: source.tracker } : task;
+            }))),
+        } : undefined;
+        return { ...project(tracker), issueRead };
     }, [account, jobTaskId, press, send, sessionId, trackerDestination, trackerPlace, work]);
 }

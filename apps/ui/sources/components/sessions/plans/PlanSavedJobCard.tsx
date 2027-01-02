@@ -3,6 +3,12 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, PieceMark } from '@happier-dev/plugin-ui/presentation';
 
+import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { BoardTaskItems } from '@/components/boards/model/boardTaskItems';
+import { useBoardTaskItems } from '@/components/boards/model/useBoardTaskItems';
+import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
@@ -10,13 +16,64 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import type { PlanSavedJob, PlanSavedPart, PlanTrackerIssue } from './planCardModel';
+import type { PlanSavedJob, PlanSavedJobIssueRead, PlanSavedPart, PlanTrackerIssue } from './planCardModel';
 import { PlanTrackerNotice, PlanWorkingMark } from './PlanTrackerCopy';
 
 const MARK_PX = 16;
 
 /** The Tasks that came out of a started plan, and their issues where the job goes to a tracker. */
 export function PlanSavedJobCard({ job, testID }: Readonly<{ job: PlanSavedJob; testID: string }>) {
+    return job.issueRead ? <PlanSavedJobWithIssues read={job.issueRead} job={job} testID={testID} />
+        : <SavedJobRows job={job} testID={testID} />;
+}
+
+const noPresenceSubscription = () => () => {};
+
+function PlanSavedJobWithIssues({ read, job, testID }: Readonly<{ read: PlanSavedJobIssueRead; job: PlanSavedJob; testID: string }>) {
+    const presence = useOptionalSessionSurfacePresenceSignal();
+    const isPresented = () => presence?.get().presented === true;
+    const presented = React.useSyncExternalStore(presence?.subscribe ?? noPresenceSubscription, isPresented, isPresented);
+    const layoutActive = useLayoutPresentationActive();
+    const enabled = presented && layoutActive && read.refs.length > 0 && read.account.isCurrent();
+    const owner = readServerAccountScopeOwnerLifetime(read.account);
+    const scope = React.useMemo(() => ({}), [owner, read.jobTaskId]);
+    const [state, setState] = React.useState<{
+        scope: object; batch: readonly BoardItemRefV1[]; answers: BoardTaskItems['items'];
+    }>(() => ({ scope, batch: [], answers: new Map() }));
+    if (state.scope !== scope) setState({ scope, batch: [], answers: new Map() });
+    const batch = state.scope === scope ? state.batch : [];
+    const items = useBoardTaskItems(owner.scope.serverId, batch, undefined, enabled, true, read.sessionId, owner);
+    React.useEffect(() => {
+        if (state.scope !== scope) return;
+        if (!enabled) {
+            if (batch.length > 0) setState({ ...state, batch: [] });
+            return;
+        }
+        if (batch.length > 0) {
+            if (items.settled) {
+                const answers = new Map(state.answers);
+                for (const ref of batch) {
+                    const key = buildWorkBoardItemKeyV1(ref);
+                    answers.set(key, items.items.get(key) ?? null);
+                }
+                setState({ scope, batch: [], answers });
+            }
+            return;
+        }
+        // Finish the in-flight batch before adding newly drawn addresses.
+        const missing = new Map<string, BoardItemRefV1>();
+        for (const ref of read.refs) {
+            const key = buildWorkBoardItemKeyV1(ref);
+            if (!state.answers.has(key)) missing.set(key, ref);
+        }
+        if (missing.size > 0) setState({ ...state, batch: [...missing.values()] });
+    }, [batch, enabled, items, read.refs, scope, state]);
+    const currentJob = state.scope === scope && owner.isCurrent() && state.answers.size > 0
+        ? read.project(state.answers) : job;
+    return <SavedJobRows job={currentJob} testID={testID} />;
+}
+
+function SavedJobRows({ job, testID }: Readonly<{ job: PlanSavedJob; testID: string }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const { parts, tracker, onOpen } = job;

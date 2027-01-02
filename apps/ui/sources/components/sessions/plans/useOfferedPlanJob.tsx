@@ -11,6 +11,7 @@ import { useSavedPlanJob } from './useSavedPlanJob';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
 const MARK_PX = 16;
+type SavedPlanJob = NonNullable<ReturnType<typeof useSavedPlanJob>>;
 
 /** A tracker as the card names it, with its own mark. */
 function trackerPlace(pluginId: string): Pick<PlanTrackerCopy, 'place' | 'mark'> {
@@ -37,7 +38,8 @@ export function usePlannedTracker({ sessionId, serverId, destination, tasks, par
 }
 
 /** The job a plan was saved as, for the cards in its chat. Undefined until the chat's own Tasks hold it. */
-export function useOfferedPlanJob(sessionId: string, save: ReturnType<typeof usePlanTaskSave>): PlanSavedJob | undefined {
+export function useOfferedPlanJob(sessionId: string, save: Pick<ReturnType<typeof usePlanTaskSave>,
+    'account' | 'openHref' | 'saved' | 'state' | 'trackerDestination' | 'trackerPress'>): PlanSavedJob | undefined {
     const navigate = usePlanPageNavigation();
     const { account, openHref, saved, state, trackerDestination, trackerPress } = save;
     const job = useSavedPlanJob({
@@ -47,7 +49,7 @@ export function useOfferedPlanJob(sessionId: string, save: ReturnType<typeof use
     return React.useMemo(() => {
         if (!job) return undefined;
         const opens = (href: string | null | undefined) => href && navigate ? () => navigate(href) : undefined;
-        return {
+        const project = (job: Omit<SavedPlanJob, 'issueRead'>): PlanSavedJob => ({
             title: job.job.title, issue: job.job.issue, onOpen: opens(openHref),
             tracker: job.tracker && { ...job.tracker, ...trackerPlace(job.tracker.pluginId),
                 news: job.tracker.news?.map(news => {
@@ -57,6 +59,8 @@ export function useOfferedPlanJob(sessionId: string, save: ReturnType<typeof use
             parts: job.parts.map(({ taskId, title, issue, workState, statusLine, href }) => ({
                 taskId, title, issue, state: workState ?? undefined, line: statusLine, onOpen: opens(href),
             })),
-        };
+        });
+        const issueRead = job.issueRead;
+        return { ...project(job), issueRead: issueRead && { ...issueRead, project: answers => project(issueRead.project(answers)) } };
     }, [job, navigate, openHref]);
 }

@@ -1,3 +1,13 @@
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../../scm-github/src/observations/githubProviderContracts.js';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../scm-github/src/triage/contribution.js';
+import { buildGithubTriageAccountDraft } from '../../../scm-github/src/triage/configuration.js';
+import { getGithubTriageEntry } from '../../../scm-github/src/triage/operations.js';
+import { createStubGithubTransport, GITHUB_TEST_ACCOUNT } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
+import {
+    GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID,
+    GITHUB_ISSUE_RESPONSE, GITHUB_REPOSITORY_RESPONSE,
+} from '../../../scm-github/src/triage/__fixtures__/githubResponses.js';
+
 import { randomBytes } from 'node:crypto';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -17,7 +27,7 @@ import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollecti
 import { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
 import { createTestkitEntrySessionLinkWriter, testkitConfiguredInstance, testkitReadOnlySourceSnapshot } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { internalTaskRef } from '../internalTasks/source.js';
-import { removeConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
+import { administerConfiguredSourceInstance, removeConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import { findLinkedTriageWorkItems, resolveTriageWorkItems, TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './runtime.js';
 
@@ -583,3 +593,79 @@ async function createWorkItemsTestkit(
         },
     };
 }
+
+it.each([20, 100])('bounds GitHub summary reads for a job with %i parts', async parts => {
+    const { collections } = createTestkitCorpusCollections();
+    const source = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+    const draft = buildGithubTriageAccountDraft(
+        { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+        { v: 1, displayLabel: 'GitHub' },
+    );
+    if (!draft) throw new Error('Expected GitHub test configuration');
+    expect(await administerConfiguredSourceInstance({
+        collections, source, declaredPurpose: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.purpose,
+        mintSourceInstanceId: () => testkitConfiguredInstance().instance.sourceInstanceId, nowMs: 1,
+        request: { kind: 'create', draft },
+    })).toMatchObject({ kind: 'active' });
+
+    let simultaneous = 0;
+    let peak = 0;
+    const repository = `${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`;
+    const http = createStubGithubTransport({ respond: async request => {
+        simultaneous++;
+        peak = Math.max(peak, simultaneous);
+        // Keep each wave open for a turn so the actual concurrent requests overlap.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        simultaneous--;
+        const { pathname } = new URL(request.url);
+        if (pathname === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}` || pathname === `/repos/${repository}`) {
+            return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
+        }
+        const number = Number(pathname.split('/').at(-1));
+        if (pathname === `/repos/${repository}/issues/${number}` && number > 0) {
+            return { status: 200, body: { ...GITHUB_ISSUE_RESPONSE, number,
+                url: `https://api.github.com${pathname}`, repository_url: `https://api.github.com/repos/${repository}`,
+                html_url: `https://github.com/${repository}/issues/${number}` } };
+        }
+        throw new Error(`Unexpected GitHub summary request ${pathname}`);
+    } });
+    const get = { role: 'get' };
+    const actions = {} as PluginServices['actions'];
+    const { kit, onInvoke, invoke } = await createWorkItemsTestkit(actions, collections, {
+        source: { contributor: { pluginId: source.pluginId, contributionId: source.localId },
+            descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1, operations: { get } },
+        // The admitted-operation transport dispatches to the real GitHub source.
+        executeGet: (async (operation: unknown, input: unknown) => {
+            if (operation !== get) throw new Error('Unexpected GitHub operation');
+            return getGithubTriageEntry(input, http.context);
+        }) as PluginServices['actions']['executeAdmittedTargetedOperation'],
+    });
+    const address = (number: number) => buildTriageEntryRouteSegmentV1({
+        source, kindId: 'issue', collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId: String(number),
+    });
+    try {
+        onInvoke(async context => {
+            const resolve = (itemIds: string[]) => resolveTriageWorkItems({
+                serverId: 'home', sessionIds: [], includeNativeTaskFacts: true, itemIds,
+            }, context);
+            const ids = Array.from({ length: parts + 1 }, (_, index) => address(index + 1));
+            const initial = await resolve(ids);
+            expect(ids.map(id => initial[id]?.source?.designation)).toEqual(ids.map((_, index) => `#${index + 1}`));
+            const totals = { calls: http.requests.length, peak };
+            const next = address(parts + 2);
+            peak = 0;
+            const added = await resolve([next]);
+            expect(added[next]?.source?.designation).toBe(`#${parts + 2}`);
+            const additional = { calls: http.requests.length - totals.calls, peak };
+            console.info('GitHub summary calls', { parts, initial: totals, added: additional });
+            const issuePath = `/repos/${repository}/issues/`;
+            const requestedIssuePaths = http.requests.slice(0, totals.calls)
+                .map(request => new URL(request.url).pathname)
+                .filter(path => path.startsWith(issuePath));
+            expect(requestedIssuePaths.sort()).toEqual(ids.map((_, index) => `${issuePath}${index + 1}`).sort());
+            expect(totals.peak).toBe(6);
+            expect(additional).toEqual({ calls: 2, peak: 1 });
+        });
+        await invoke();
+    } finally { await kit.dispose(); }
+});

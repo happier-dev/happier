@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/plugin-sdk/errors';
 import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
@@ -29,6 +30,9 @@ function isWorkSourcePiece(entryRef: TriageEntryRefV1, kind: Readonly<{ workflow
     return includeWork === true && !isInternalTaskReferenceV1(entryRef)
         && (kind?.workflowSubject === 'issue' || kind?.workflowSubject === 'pullRequest');
 }
+
+// Matches the parallel source-read budget used by Linear hydration and GitHub issue observation.
+const WORK_SOURCE_READ_CONCURRENCY = 6;
 
 type WorkSourceUnavailableReason = NonNullable<NonNullable<PluginWorkItemV1['source']>['reason']>;
 
@@ -195,21 +199,36 @@ async function readWorkItems(
     ]);
     const native = new Map(nativeResults.map((result, index) => [internal[index]!.task, result]));
     const linked = new Map(external.map((task, index) => [task, externalLinks[index]?.result]));
+    const read = ({ task, sourceInstanceId }: { task: (typeof tasks)[number]; sourceInstanceId: string }) => reobserveTriageEntry({
+        entryRef: task.entryRef, sourceInstanceId,
+        ...(task.sourcePiece ? { summaryOnly: true } : {}),
+    }, {
+        readConfiguredInstance: async id => view.configured.rows.find(row => row.configured.instance.sourceInstanceId === id)?.configured ?? null,
+        readSourceSnapshot: async () => ({ contributions: [...view.sources.values()] }),
+        executeGet: async (operation, input, options) => native.get(task)?.observation
+            ?? admitSourceFacts(await context.services.actions.executeAdmittedTargetedOperation(operation, input, options)),
+        nowMs: () => context.invokedAtMs, signal: context.signal,
+    }).catch((error: unknown) => {
+        if (!task.sourcePiece) throw error;
+        context.signal.throwIfAborted();
+        return { kind: 'unavailable', failure: projectTriageSourceInvocationFailureV1(error, 'workSourceReadFailed') } satisfies TriageReobserveEntryResultV1;
+    });
+    const operations = demands.flatMap(({ task, instances }) => instances.map(row => ({
+        task, sourceInstanceId: row.configured.instance.sourceInstanceId,
+    })));
+    const [internalReads, externalReads] = await Promise.all([
+        Promise.all(operations.filter(({ task }) => internalTasks.has(task)).map(async operation => ({ ...operation, result: await read(operation) }))),
+        mapWithConcurrency(operations.filter(({ task }) => !internalTasks.has(task)), WORK_SOURCE_READ_CONCURRENCY,
+            async operation => ({ ...operation, result: await read(operation) }), { signal: context.signal }),
+    ]);
+    const readsByTask = new Map<(typeof tasks)[number], TriageReobserveEntryResultV1[]>();
+    for (const { task, result } of [...internalReads, ...externalReads]) {
+        const reads = readsByTask.get(task);
+        if (reads) reads.push(result);
+        else readsByTask.set(task, [result]);
+    }
     await Promise.all(demands.map(async ({ task, instances }) => {
-        const reads = await Promise.all(instances.map(row => reobserveTriageEntry({
-            entryRef: task.entryRef, sourceInstanceId: row.configured.instance.sourceInstanceId,
-            ...(task.sourcePiece ? { summaryOnly: true } : {}),
-        }, {
-            readConfiguredInstance: async id => view.configured.rows.find(row => row.configured.instance.sourceInstanceId === id)?.configured ?? null,
-            readSourceSnapshot: async () => ({ contributions: [...view.sources.values()] }),
-            executeGet: async (operation, input, options) => native.get(task)?.observation
-                ?? admitSourceFacts(await context.services.actions.executeAdmittedTargetedOperation(operation, input, options)),
-            nowMs: () => context.invokedAtMs, signal: context.signal,
-        }).catch((error: unknown) => {
-            if (!task.sourcePiece) throw error;
-            context.signal.throwIfAborted();
-            return { kind: 'unavailable', failure: projectTriageSourceInvocationFailureV1(error, 'workSourceReadFailed') } satisfies TriageReobserveEntryResultV1;
-        })));
+        const reads = readsByTask.get(task) ?? [];
         const row = foldTriageListWindow({
             observations: reads.flatMap(read => read.kind === 'observed' ? [read.observation] : []),
             lanes: [], configuredSourcesStatus: 'complete',

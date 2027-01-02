@@ -8,7 +8,8 @@ import {
 } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
-import { subscribeBoardTaskItems, type BoardTaskItems, type BoardTaskSource } from './boardTaskItems';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readBoardTaskItems, subscribeBoardTaskItems, type BoardTaskItems, type BoardTaskSource } from './boardTaskItems';
 
 const EMPTY: BoardTaskItems = Object.freeze({ refs: [], linkedRefs: [], items: new Map(), complete: true, settled: true });
 const NO_SOURCES: Readonly<Record<string, BoardTaskSource>> = Object.freeze({});
@@ -16,7 +17,8 @@ export const BoardTaskRefreshContext = React.createContext<(() => void) | undefi
 
 /** Visit-local reads of the plugin's live owner, retired with the Account and exact registrations. */
 export function useBoardTaskItems(serverId: string | null, refs: readonly BoardItemRefV1[],
-    filtered: readonly BoardItemRefV1[] | null | undefined, enabled = true, includeNativeTaskFacts?: true, sessionId?: string): BoardTaskItems {
+    filtered: readonly BoardItemRefV1[] | null | undefined, enabled = true, includeNativeTaskFacts?: true, sessionId?: string,
+    snapshotAccount?: ServerAccountScopeLifetime): BoardTaskItems {
     const refreshCurrent = React.useRef<(() => Promise<void>) | null>(null);
     const refreshItems = React.useCallback(() => { void refreshCurrent.current?.(); }, []);
     const projection = useAppShellPluginUiProjection(view => ({ accountLifetime: view.accountLifetime,
@@ -48,7 +50,9 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
     const selectionKey = JSON.stringify([refs.filter(ref => ref.kind === 'task').map(buildWorkBoardItemKeyV1),
         (filtered ?? []).filter(ref => ref.kind === 'session').map(buildWorkBoardItemKeyV1)]);
     const accountLifetime = projection.accountLifetime;
-    const unavailable = !projection.interactionEnabled || !accountLifetime?.isCurrent();
+    const unavailable = !projection.interactionEnabled || !accountLifetime?.isCurrent()
+        || (snapshotAccount !== undefined && (!snapshotAccount.isCurrent()
+            || !areServerAccountScopesEqual(accountLifetime.scope, snapshotAccount.scope)));
     const scope = React.useMemo(() => ({}), [accountLifetime, demanded, includeNativeTaskFacts, sessionId,
         platform, registrations, serverId, sources, unavailable]);
     const sessions = React.useMemo(() => (filtered ?? []).flatMap(ref => ref.kind === 'session' && serverId !== null
@@ -57,9 +61,9 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
     const unanswered = React.useMemo((): BoardTaskItems => {
         const picked = refs.filter(ref => ref.kind === 'task');
         return { refs: picked, linkedRefs: [], items: unavailable ? new Map(picked.map(ref => [buildWorkBoardItemKeyV1(ref), null])) : EMPTY.items,
-            complete: false, settled: unavailable,
+            complete: false, settled: unavailable && snapshotAccount === undefined,
             ...(includeNativeTaskFacts ? { nativeTasksRead: unavailable ? 'failed' : 'loading' } : {}) };
-    }, [selectionKey, unavailable, includeNativeTaskFacts]);
+    }, [selectionKey, unavailable, includeNativeTaskFacts, snapshotAccount]);
     const [state, setState] = React.useState({ scope, selectionKey, sessions, value: unanswered, replacing: false });
     const selectionChanged = state.selectionKey !== selectionKey;
     if (state.scope !== scope || selectionChanged) {
@@ -84,15 +88,24 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
         setState({ scope, selectionKey, sessions, value, replacing });
     }
     React.useEffect(() => {
-        if (!demanded || !serverId || !accountLifetime?.isCurrent() || !projection.interactionEnabled) return;
+        if (!demanded || !serverId || !accountLifetime || unavailable) return;
+        if (snapshotAccount && !Object.values(sources).some((source, index) =>
+            registrations[index] && refs.some(ref => ref.kind === 'task' && ref.pluginId === source.pluginId))) return;
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
-        const subscription = subscribeBoardTaskItems({ serverId, refs, sessions, sources: Object.values(sources),
-            platform, signal: controller.signal, accountLifetime, includeNativeTaskFacts, sessionId }, value => {
+        const input = { serverId, refs, sessions, sources: Object.values(sources),
+            platform, signal: controller.signal, accountLifetime, includeNativeTaskFacts, sessionId };
+        const publish = (value: BoardTaskItems) => {
             if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
             setState(current => current.scope !== scope || current.selectionKey !== selectionKey
                 || (current.replacing && !value.settled) ? current : { ...current, value, replacing: false });
-        });
+        };
+        if (snapshotAccount) {
+            const ownerRetirement = snapshotAccount.onRetire(() => controller.abort());
+            void readBoardTaskItems(input).then(publish, () => publish({ ...unanswered, settled: true }));
+            return () => { controller.abort(); retirement.dispose(); ownerRetirement.dispose(); };
+        }
+        const subscription = subscribeBoardTaskItems(input, publish);
         refreshCurrent.current = subscription.refresh;
         return () => {
             if (refreshCurrent.current === subscription.refresh) refreshCurrent.current = null;
@@ -100,7 +113,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
             retirement.dispose();
             subscription.stop();
         };
-    }, [accountLifetime, demanded, includeNativeTaskFacts, projection.interactionEnabled, platform, scope, selectionKey, serverId, sessionId, sessions, sources]);
+    }, [accountLifetime, demanded, includeNativeTaskFacts, platform, registrations, scope, selectionKey, serverId, sessionId, sessions, snapshotAccount, sources, unanswered, unavailable]);
     const value = !demanded ? EMPTY : state.scope === scope && !selectionChanged && !unavailable ? state.value : unanswered;
     return React.useMemo(() => demanded ? { ...value, refresh: refreshItems } : value, [demanded, refreshItems, value]);
 }
