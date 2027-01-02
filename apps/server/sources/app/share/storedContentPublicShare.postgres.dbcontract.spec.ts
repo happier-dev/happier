@@ -1,9 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { LightMyRequestResponse } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, createPlainSessionOwnerMetadataEnvelopeV1, encodePlainArtifactStoredContent,
-    sealPublicShareDataKeyV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+    sealEncryptedDataKeyEnvelopeV1, sealPublicShareDataKeyV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { deriveArtifactPublicPageIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
+import { deriveArtifactStoredKindV1, PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { projectArtifactPublicPageV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { db, initDbPostgres, getDbProviderFromEnv } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { acrossAccountCursorCommit, databaseLatch } from '@/testkit/postgresAccountCursorContention';
@@ -60,6 +63,33 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         return db.artifact.create({ data: { id: randomUUID(), accountId, headerVersion: 1, bodyVersion: 1,
             header: bytes({ title: 'Shareable' }), body: bytes({ body: 'Public text' }),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+    }
+
+    async function encryptedPublicCopy(account: Awaited<ReturnType<typeof owner>>, copyKey: Uint8Array) {
+        const recipientPublicKey = account.contentPublicKey;
+        if (!recipientPublicKey) throw new Error('Expected the encrypted Account content binding');
+        const store = async (artifactId: string, header: Record<string, unknown>, body: string, dataKey: Uint8Array) =>
+            db.artifact.create({ data: {
+                id: artifactId, accountId: account.id, kind: deriveArtifactStoredKindV1(header),
+                headerVersion: 1, bodyVersion: 1,
+                header: await sealSessionDataKeyBundleV0(header, dataKey),
+                body: await sealSessionDataKeyBundleV0({ body }, dataKey),
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
+                    suite: 'legacy', purpose: 'artifact', recipientPublicKey, dataKey, randomBytes,
+                }),
+            } });
+        const source = {
+            artifactId: randomUUID(),
+            header: { kind: 'ordinary.v1', title: 'Shareable notes', mime: 'text/plain' },
+            body: 'Private text selected for publication',
+        };
+        const page = projectArtifactPublicPageV1(source, Date.now());
+        if (!page) throw new Error('Expected a public page for the encrypted notes');
+        await store(source.artifactId, source.header, source.body, randomBytes(32));
+        const copy = deriveArtifactPublicPageIdentityV1(account.id, source.artifactId);
+        await store(copy.artifactId, { kind: PUBLIC_PAGE_ARTIFACT_KIND_V1, v: page.v, title: page.title },
+            JSON.stringify(page), copyKey);
+        return { artifactId: copy.artifactId, workflowSourceArtifactId: source.artifactId };
     }
 
     it.each(['session_write', 'session_delete', 'artifact_write', 'artifact_delete'] as const)('commits %s across a hot cursor without transaction recovery', async operation => {
@@ -126,20 +156,23 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
     it.each(['artifact', 'session'] as const)('retains the committed rotated %s key when a competing options write waits for its resource owner', async kind => {
         const account = await owner('e2ee');
         const key = new Uint8Array(32).fill(17);
-        const content = new Uint8Array(await sealSessionDataKeyBundleV0({ body: 'Private text' }, key));
-        const row = kind === 'artifact'
-            ? await db.artifact.create({ data: { id: randomUUID(), accountId: account.id, headerVersion: 1, bodyVersion: 1,
-                header: content, body: content, dataEncryptionKey: new Uint8Array([31]) } })
-            : await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee',
-                metadata: privacyKit.encodeBase64(content), metadataLayoutVersion: 1,
-                ownerMetadata: JSON.stringify({ t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' }) } });
-        const subjectWhere = kind === 'artifact' ? { artifactId: row.id } : { sessionId: row.id };
-        const write = (material: { lookupId?: string; keyDerivation?: 'fragment_v1'; encryptedDataKey?: string; networkOff?: boolean }) => kind === 'artifact'
-            ? writeArtifactPublicShare({ userId: account.id, artifactId: row.id, authentication, ...material })
-            : writeSessionPublicShare({ userId: account.id, sessionId: row.id, authentication, ...material });
+        const subject = kind === 'artifact'
+            ? await encryptedPublicCopy(account, key)
+            : await db.session.create({
+                data: {
+                    accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+                    metadata: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ body: 'Private text' }, key)),
+                    ownerMetadata: JSON.stringify({ t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' }),
+                },
+                select: { id: true },
+            }).then(({ id }) => ({ sessionId: id }));
+        const write = (material: { lookupId?: string; keyDerivation?: 'fragment_v1'; encryptedDataKey?: string; networkOff?: boolean }) =>
+            'artifactId' in subject
+                ? writeArtifactPublicShare({ userId: account.id, authentication, ...subject, ...material })
+                : writeSessionPublicShare({ userId: account.id, authentication, ...subject, ...material });
         const envelope = (secret: string, fill: number) => sealPublicShareDataKeyV1({ dataKey: key, secret,
             randomBytes: length => new Uint8Array(length).fill(fill) });
-        const initial = await db.publicSessionShare.create({ data: { ...subjectWhere, createdByUserId: account.id,
+        const initial = await db.publicSessionShare.create({ data: { ...subject, createdByUserId: account.id,
             tokenHash: createHash('sha256').update(randomUUID()).digest(), keyDerivation: 'fragment_v1',
             encryptedDataKey: privacyKit.decodeBase64(envelope('old-secret', 3)), useCount: 7 } });
         const nextLookup = randomUUID(), nextKey = envelope('new-secret', 4);
@@ -157,7 +190,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                         if (method !== 'findUnique') return Reflect.get(model, method, modelReceiver);
                         return async (...queryArgs: Parameters<typeof model.findUnique>) => {
                             const result = await model.findUnique(...queryArgs);
-                            if (!paused && (kind === 'artifact' ? queryArgs[0].where.artifactId : queryArgs[0].where.sessionId) === row.id) {
+                            const matchesSubject = 'artifactId' in subject
+                                ? queryArgs[0].where.artifactId === subject.artifactId
+                                : queryArgs[0].where.sessionId === subject.sessionId;
+                            if (!paused && matchesSubject) {
                                 paused = true;
                                 read.release();
                                 await resume.promise;
@@ -172,7 +208,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const rotating = Promise.allSettled([rotation]);
         let updating: Promise<PromiseSettledResult<Awaited<ReturnType<typeof write>>>[]> | undefined;
         try {
-            await Promise.race([read.promise, rotation.then(() => { throw new Error('Rotation bypassed share read'); })]);
+            await Promise.race([read.promise, rotation.then(result => {
+                const outcome = 'error' in result ? result.error : result.type;
+                throw new Error(`Rotation settled before the share read (${outcome})`);
+            })]);
             db.$transaction = original;
             updating = Promise.allSettled([write({ networkOff: true })]);
             await expect.poll(async () => {
