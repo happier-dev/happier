@@ -110,4 +110,6 @@ GitHub runs four journeys for every product change: sign in, connect a computer,
 
 Test what a person or caller gets, not how the code is built. Replace only what is outside the process. Leave no skipped tests behind. A test in `apps/server` that imports App sources, and its helpers, have `.composed.` in the name; the test also stands in `apps/server/vitestAppHarnessSpecs.ts`. In `apps/cli` such a test stands in `tsconfig.test-ui.json` instead of `tsconfig.test.json`. Otherwise the App's global types show up as errors in hundreds of other tests. In browser tests, find controls by `testID` and wait until they are enabled.
 
+Every browser that opens a Home, an App or any outside page runs with its sandbox, on nl1 or nl3. Automatic tests whose headless browser opens only our own local test pages (localhost) are exempt and run anywhere.
+
 Phones, voice and native modules: [Checks on real devices and media](device-checks.md).
