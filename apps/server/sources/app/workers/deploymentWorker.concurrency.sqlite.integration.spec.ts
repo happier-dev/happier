@@ -1197,7 +1197,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 await worker.settled();
                 await expect(db.deployment.findUniqueOrThrow({ where: { id: depForbidden } })).resolves.toMatchObject({
                     state: 'failed',
-                    acceptedHostedOperation: { outcome: { error: 'deployment_access_denied' } },
+                    acceptedHostedOperation: { outcome: { error: 'deployment_platform_key_refused' } },
                 });
 
                 const depNeedsGit = await envNeedsGit.deploy();
@@ -1387,7 +1387,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                         state: 'outcome_unknown',
                         settledAt: null,
                         acceptedHostedOperation: {
-                            outcome: { error: 'deployment_access_denied', failureCause: { httpStatus: 403 } },
+                            outcome: { error: 'deployment_platform_key_refused', failureCause: { httpStatus: 403 } },
                         },
                     });
                 }, { timeout: 5_000 });
@@ -1439,12 +1439,12 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     }
                     return Response.json({
                         ok: false,
-                        errorCode: 'deployment_access_denied',
-                        error: 'deployment_access_denied',
+                        errorCode: 'deployment_platform_key_refused',
+                        error: 'deployment_platform_key_refused',
                         failureCause: {
                             phase: 'deployment.vercel.broker',
                             errorClass: 'Error',
-                            errorCode: 'deployment_access_denied',
+                            errorCode: 'forbidden',
                             httpStatus: 403,
                         },
                     });
@@ -1472,7 +1472,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                         state: 'outcome_unknown',
                         settledAt: null,
                         acceptedHostedOperation: {
-                            outcome: { error: 'deployment_access_denied', failureCause: { httpStatus: 403 } },
+                            outcome: { error: 'deployment_platform_key_refused', failureCause: { httpStatus: 403 } },
                         },
                     });
                 }, { timeout: 5_000 });
