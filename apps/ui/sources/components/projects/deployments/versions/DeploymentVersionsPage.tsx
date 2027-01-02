@@ -73,7 +73,7 @@ function useSettledActions(actions: DeploymentVersionActions, refresh: () => Pro
             return result;
         };
         return { save: settled(actions.save), saveDraft: settled(actions.saveDraft), start: settled(actions.start), pause: settled(actions.pause), stop: settled(actions.stop), keep: settled(actions.keep),
-            turnOff: settled(actions.turnOff), setAudience: settled(actions.setAudience), keepOnPurpose: settled(actions.keepOnPurpose), ask: settled(actions.ask) };
+            moveStep: settled(actions.moveStep), turnOff: settled(actions.turnOff), setAudience: settled(actions.setAudience), keepOnPurpose: settled(actions.keepOnPurpose), ask: settled(actions.ask) };
     }, [actions, refresh, requestApproval]);
 }
 
