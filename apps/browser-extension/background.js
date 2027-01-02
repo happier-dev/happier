@@ -432,7 +432,13 @@ export function createExtensionController(chromeApi) {
     return removed;
   }
 
-  /** A group without a tab of Happier's has ended: its name waits for the Session's next page, nothing else uses it. */
+  function findSessionGroupById(groupId) {
+    for (const [browserSessionId, group] of sessionGroups) {
+      if (group.groupId === groupId) return { browserSessionId, group };
+    }
+  }
+
+  /** Only groups with registered members appear in the popup or native status. */
   function listOpenGroups() {
     return [...sessionGroups].flatMap(([browserSessionId, group]) => {
       const inGroup = (record) => record.ownerSessionId === browserSessionId && record.groupId === group.groupId;
@@ -971,13 +977,10 @@ export function createExtensionController(chromeApi) {
           .catch(() => {
             // Non-fatal if browser version does not support Runtime.enable.
           }),
-        // Arm beforeunload events while attaching. Enabling Page during Close can
-        // get queued behind a navigation that Close needs to interrupt.
-        ...(record.mine ? [
-          chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {
-            // Non-fatal if the Page domain is unavailable.
-          }),
-        ] : []),
+        // Track document commits on all attached tabs. For owned tabs, also arm beforeunload before Close needs it.
+        chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {
+          // Non-fatal if the Page domain is unavailable.
+        }),
         persistAttachedTabs(),
       ]);
       await assertAttachmentMembership(tabId, groupId, attachment);
@@ -1884,9 +1887,6 @@ export function createExtensionController(chromeApi) {
 
     if (chromeApi.tabs?.onUpdated) {
       chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
-        if (changeInfo.status === 'loading') {
-          clearNavigationConsoleErrors(tabId);
-        }
         if (!('url' in changeInfo) && !('groupId' in changeInfo)) return;
         const newGroupId = 'groupId' in changeInfo ? changeInfo.groupId : tab?.groupId;
         const attachment = tabsBeingAttached.get(tabId)?.[0];
@@ -1894,9 +1894,9 @@ export function createExtensionController(chromeApi) {
         if (attachment && 'groupId' in changeInfo && attachment.groupId !== undefined && newGroupId !== attachment.groupId) {
           attachment.controller.abort(new EndedTabAttachment('group_exit'));
         }
-        // A skipped tab may be its group's only member.
+        // Chrome may keep the group open with tabs that Happier has never attached.
         const target = newGroupId >= 0 && !attachment
-          ? listOpenGroups().find(({ group }) => group.groupId === newGroupId)
+          ? findSessionGroupById(newGroupId)
           : undefined;
         if (!('groupId' in changeInfo) && target?.group.skippedTabs.get(tabId)?.reason === 'daemon_unavailable') return;
         const wasSkipped = unskipTab(tabId);
@@ -1930,7 +1930,7 @@ export function createExtensionController(chromeApi) {
               await detachTabRecord(tabId, { reason: current ? 'group_exit' : 'tab_closed' });
               // A return can arrive while the old attachment still owns the tab.
               const returned = current?.groupId >= 0
-                ? listOpenGroups().find(({ group }) => group.groupId === current.groupId)
+                ? findSessionGroupById(current.groupId)
                 : undefined;
               if (returned && !attachedTabs.has(tabId) && !tabsBeingAttached.has(tabId)) joinDraggedTab(tabId, returned, current);
             });

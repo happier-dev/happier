@@ -691,7 +691,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         case 'DOM.describeNode':
           return { node: { backendNodeId: 41 } };
         case 'Runtime.callFunctionOn':
-          return { result: { value: String(params?.functionDeclaration).includes('const names') ? '#login' : fieldIsCurrent } };
+          return { result: { value: String(params?.functionDeclaration).includes('this.ownerDocument') ? fieldIsCurrent : '#login' } };
         case 'DOMSnapshot.captureSnapshot':
           captureCount++;
           return createSnapshotMaskingFixture();
@@ -1394,8 +1394,16 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
   it('collects Runtime.consoleAPICalled (error) and Runtime.exceptionThrown per attached tab (capped at 50, cleared on nav/detach) for console_errors capture', async () => {
     const mock = createMockChrome();
-    mock.tabs.set(30, { id: 30, url: 'https://app.example.com', title: 'App', groupId: -1, windowId: 1 });
-    mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(30)!]);
+    const tab = { id: 30, url: 'https://app.example.com', title: 'App', groupId: -1, windowId: 1 };
+    mock.tabs.set(tab.id, tab);
+    mock.chrome.tabs.query.mockResolvedValue([tab]);
+    const emitPageEvent = (method: string, params: unknown) => {
+      // Chrome delivers Page events only after enabling the domain on this debugger target.
+      if (mock.chrome.debugger.sendCommand.mock.calls.some(([target, command]) =>
+        target.tabId === tab.id && command === 'Page.enable')) {
+        mock.emitDebuggerEvent(tab.id, method, params);
+      }
+    };
     mock.chrome.scripting.executeScript
       .mockResolvedValue([{ result: { kind: 'console', errors: [] } }]);
 
@@ -1431,8 +1439,12 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       },
     });
 
-    mock.emitTabUpdated(30, { url: 'https://app.example.com#details' });
-    mock.emitDebuggerEvent(30, 'Page.frameNavigated', { frame: { id: 'child', parentId: 'root' } });
+    tab.url = 'https://app.example.com#details';
+    // Chrome reports loading even though the document and its console are still live.
+    mock.emitTabUpdated(tab.id, { status: 'loading', url: tab.url });
+    emitPageEvent('Page.navigatedWithinDocument', { frameId: 'root', url: tab.url });
+    mock.emitTabUpdated(tab.id, { status: 'complete' });
+    emitPageEvent('Page.frameNavigated', { frame: { id: 'child', parentId: 'root' } });
     mock.postedNativeMessages.length = 0;
     const res = await controller.triggerActiveTabCapture({
       mode: 'console_errors',
@@ -1449,8 +1461,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(payload.errors[0]?.text).toContain('ReferenceError: boom');
     expect(payload.errors.some((e) => e.text.includes('ignored info log'))).toBe(false);
 
-    // Navigation clears stored errors, but capture can still find a failed request in the page.
+    // Reloading the same address commits a new document before Chrome reports loading and complete.
+    emitPageEvent('Page.frameNavigated', { frame: { id: 'root', url: 'https://app.example.com' } });
     mock.emitTabUpdated(30, { status: 'loading' });
+    mock.emitTabUpdated(30, { status: 'complete' });
     mock.postedNativeMessages.length = 0;
     await controller.triggerActiveTabCapture({
       mode: 'console_errors',
@@ -2535,6 +2549,68 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const restarted = createExtensionController(mock.chrome);
     await restarted.init();
     expect(restarted.getAttachedTabs().get(tabId)).toMatchObject({ mine: false, groupId });
+  });
+
+  it('readmits the only attached tab when Chrome moves it out and back into a group with an unregistered member', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    const tabId = 70;
+    const url = 'https://example.com/returning';
+    const tab = { id: tabId, url, title: 'Returning', groupId: -1, windowId: 1 };
+    mock.tabs.set(tabId, tab);
+    mock.tabs.set(72, { id: 72, url, title: 'Another Session', groupId: -1, windowId: 2 });
+    for (const [id, sessionId] of [[tabId, 'return-test'], [72, 'other-session']] as const) {
+      await controller.handleNativeMessage({
+        kind: 'attach_tab', requestId: sessionId, tabId: id, sessionId, sessionLabel: 'session',
+      });
+    }
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    const original = controller.getAttachedTabs().get(tabId)!;
+    const groupId = original.groupId;
+
+    // Chrome's Duplicate creates an already-grouped tab. It emits URL/loading then complete, with no groupId change.
+    mock.emitTabCreated({ ...tab, id: 71 });
+    mock.emitTabUpdated(71, { status: 'loading', url });
+    mock.emitTabUpdated(71, { status: 'complete' });
+    expect(controller.getAttachedTabs().has(71)).toBe(false);
+
+    mock.postedNativeMessages.length = 0;
+    // Move tab to new window: Chrome reports ungrouping before its detach/attach window notifications.
+    tab.groupId = -1;
+    mock.emitTabUpdated(tabId, { groupId: -1 });
+    tab.windowId = 2;
+    await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(
+      expect.objectContaining({ kind: 'tab_lifecycle', event: 'detached', attachmentId: original.attachmentId, reason: 'group_exit' }),
+    ));
+    const insertText = (attachmentId: string | undefined, requestId: string) => controller.handleNativeMessage({
+      kind: 'cdp_command', method: 'Input.insertText', params: { text: 'returned' },
+      requestId, targetId: original.targetId, attachmentId,
+    });
+    await insertText(original.attachmentId, 'while-out');
+    expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+      kind: 'bridge_reply', requestId: 'while-out', ok: false,
+    }));
+    expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'drag_in_authorize' }));
+
+    // Add tab to group: Chrome moves windows first, then reports the original group ID.
+    tab.windowId = 1;
+    tab.groupId = groupId;
+    mock.emitTabUpdated(tabId, { groupId });
+    await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(
+      expect.objectContaining({ kind: 'tab_lifecycle', event: 'attached', browserSessionId: 'return-test', targetId: original.targetId }),
+    ));
+    expect(mock.postedNativeMessages.filter(msg => (msg as { kind?: string }).kind === 'drag_in_authorize')).toEqual([
+      expect.objectContaining({ tabId, browserSessionId: 'return-test' }),
+    ]);
+    const returned = controller.getAttachedTabs().get(tabId)!;
+    expect(returned.viewId).not.toBe(original.viewId);
+    await insertText(original.attachmentId, 'old');
+    await insertText(returned.attachmentId, 'returned');
+    expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({ requestId: 'old', ok: false }));
+    expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({ requestId: 'returned', ok: true }));
   });
 
   it('aborts drag-in attach cleanly if tab is dragged back out while drag_in_authorize is pending (AUDIT-W6A)', async () => {

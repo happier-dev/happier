@@ -11,6 +11,9 @@ export function createExtensionController(chromeApi: unknown): {
         ok: boolean; cancelled?: boolean; errorCode?: string; error?: string;
     }>;
     disconnect(): void;
-    getAttachedTabs(): Map<number, unknown>;
+    getAttachedTabs(): Map<number, {
+        tabId: number; targetId: string; sessionId: string; ownerSessionId: string; attachmentId?: string; viewId: string;
+        captureSessionId?: string; groupId: number; mine: boolean; suspended?: 'setup' | 'move' | 'departure';
+    }>;
     isConnected(): boolean;
 };
