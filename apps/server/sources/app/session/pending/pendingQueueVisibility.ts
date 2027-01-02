@@ -102,14 +102,29 @@ export function activePendingMessageSql(row: string, provider = getDbProviderFro
         OR COALESCE(${row}.${quote}deliveryBlockedReason${quote}, '') <> '${TEAM_ACCESS_REMOVED}')`;
 }
 
+export const autonomousCheckInPendingWhere = {
+    deliveryState: 'blocked',
+    deliveryBlockedReason: 'autonomous_check_in',
+} as const;
+
+/** Run check-ins also need the parent Session's attention. */
+export function sessionPendingMessageCountPostgresSql(row: string): string {
+    return `${row}."status" = 'queued' AND ${activePendingMessageSql(row, 'postgres')}
+        AND (${row}."targetExecutionRunId" IS NULL
+            OR (${row}."deliveryState" = '${autonomousCheckInPendingWhere.deliveryState}'
+                AND ${row}."deliveryBlockedReason" = '${autonomousCheckInPendingWhere.deliveryBlockedReason}'))`;
+}
+
 export function pendingQueueCountChange(
     targetExecutionRunId: string | null | undefined,
     before: PendingDeliveryStatusV1,
     after: PendingDeliveryStatusV1,
 ) {
-    if (targetExecutionRunId != null) return {};
-    const counts = (status: PendingDeliveryStatusV1) => status.status !== 'discarded'
-        && !isPendingTerminalTeamRefusal(status.status, status.status === 'blocked' ? status.reason : null);
+    const counts = (status: PendingDeliveryStatusV1) => targetExecutionRunId != null
+        ? status.status === autonomousCheckInPendingWhere.deliveryState
+            && status.reason === autonomousCheckInPendingWhere.deliveryBlockedReason
+        : status.status !== 'discarded'
+            && !isPendingTerminalTeamRefusal(status.status, status.status === 'blocked' ? status.reason : null);
     const countedBefore = counts(before);
     const countedAfter = counts(after);
     return {
@@ -133,8 +148,10 @@ export async function readPendingQueueCountsInTx(
         by: ["deliveryState"],
         where: {
             sessionId: params.sessionId,
-            targetExecutionRunId: params.targetExecutionRunId,
             ...activePendingMessageWhere(),
+            ...(params.targetExecutionRunId === null
+                ? { OR: [{ targetExecutionRunId: null }, autonomousCheckInPendingWhere] }
+                : { targetExecutionRunId: params.targetExecutionRunId }),
         },
         _count: { _all: true },
     });

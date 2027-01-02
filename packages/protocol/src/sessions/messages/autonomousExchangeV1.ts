@@ -2,7 +2,7 @@ import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { SessionIdSchema } from '../idsV1.js';
+import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 
@@ -31,10 +31,17 @@ export const AutonomousExchangeControlRequestV1Schema = lazyZodSchema(() => z.st
   observedRevision: AutonomousExchangeObservedRevisionV1Schema,
 }));
 export type AutonomousExchangeControlRequestV1 = Readonly<z.infer<typeof AutonomousExchangeControlRequestV1Schema>>;
+const AutonomousExchangeParticipantV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: asProtocolZod<unknown, string>(SessionIdSchema),
+  executionRunId: z.optional(ExecutionRunIdSchema),
+}));
+
 export const AutonomousExchangeStatusV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   state: AutonomousExchangeStateV1Schema,
   observedRevision: AutonomousExchangeObservedRevisionV1Schema,
+  participants: z.optional(z.tuple([AutonomousExchangeParticipantV1Schema, AutonomousExchangeParticipantV1Schema])),
 })));
+export type AutonomousExchangeStatusV1 = z.infer<typeof AutonomousExchangeStatusV1Schema>;
 
 /** The Account preference's default, and the check-in of an exchange whose receiver's choice can't be read. */
 export const DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS = 5;

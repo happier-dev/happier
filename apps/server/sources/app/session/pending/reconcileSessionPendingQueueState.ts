@@ -1,7 +1,7 @@
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { activePendingMessageSql, readPendingQueueCountsInTx } from './pendingQueueVisibility';
+import { readPendingQueueCountsInTx, sessionPendingMessageCountPostgresSql } from './pendingQueueVisibility';
 
 export type ReconciledSessionPendingQueueState = Readonly<{
     pendingCount: number;
@@ -30,9 +30,7 @@ const POSTGRES_RECONCILE_PENDING_QUEUE_STATE_SQL = `WITH counts AS (
         COUNT(*) FILTER (WHERE "deliveryState" = 'blocked')::int AS "pendingBlockedCount"
     FROM "SessionPendingMessage" pm
     WHERE "sessionId" = $1
-      AND "targetExecutionRunId" IS NULL
-      AND "status" = 'queued'
-      AND ${activePendingMessageSql('pm', 'postgres')}
+      AND ${sessionPendingMessageCountPostgresSql('pm')}
 ),
 current_session AS (
     SELECT s."id", s."pendingCount", s."pendingBlockedCount", s."pendingVersion"

@@ -1,4 +1,4 @@
-import { ordinaryPendingMessageWhere, pendingNextTurnFollowWhere } from '@/app/session/pending/pendingQueueVisibility';
+import { autonomousCheckInPendingWhere, ordinaryPendingMessageWhere, pendingNextTurnFollowWhere } from '@/app/session/pending/pendingQueueVisibility';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -29,7 +29,7 @@ export async function readSessionMessagePageActivity(tx: Tx, input: Readonly<{
             _count: { select: { pendingMessages: { where: {
                 // Prisma may aggregate before joining Session; scope that work to this key too.
                 sessionId: input.sessionId,
-                targetExecutionRunId: null,
+                OR: [{ targetExecutionRunId: null }, autonomousCheckInPendingWhere],
                 status: 'queued',
                 deliveryState: 'blocked',
                 deliveryBlockedReason: { in: PENDING_DELIVERY_BLOCKED_NO_EFFECT_REASONS },

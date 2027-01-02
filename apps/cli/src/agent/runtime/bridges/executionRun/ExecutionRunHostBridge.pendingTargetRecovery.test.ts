@@ -5040,6 +5040,48 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     harness.runs.clear();
   });
 
+  it.each(['missing', 'ended', 'retained'] as const)('reconciles an autonomous check-in for a %s Run', async (lifecycle) => {
+    const harness = createHarness();
+    if (lifecycle === 'ended') {
+      harness.runs.set('run-1', runState({ status: 'failed',
+        error: { code: 'execution_run_provider_state_missing', message: 'Native provider state is missing' } }));
+    }
+    if (lifecycle === 'retained') harness.runs.set('run-1', runState({ status: 'succeeded' }));
+    harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValue([
+      { localId: 'held-1', status: 'blocked', deliveryStatus: { status: 'blocked', reason: 'autonomous_check_in' } },
+      { localId: 'blocked-1', status: 'blocked', deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' } },
+    ]);
+    const ensure = vi.spyOn(harness.manager, 'ensure');
+
+    await harness.manager.reconcilePendingExecutionRunTarget('run-1');
+
+    expect(ensure).not.toHaveBeenCalled();
+    const expected = lifecycle === 'retained' ? [] : lifecycle === 'missing'
+      ? [['run-1', 'held-1', expect.objectContaining({ code: 'execution_run_not_found' })]]
+      : [['run-1', 'held-1']];
+    expect(harness.blockExecutionRunPendingDelivery.mock.calls).toEqual(expected);
+  });
+
+  it.each([
+    ['keeps a held message that wakes a finished one-shot Run', { v: 2, kind: 'recover_execution_run' }, 'succeeded', false, true],
+    ['keeps it while the process of a failed one-shot Run is still exiting', { v: 2, kind: 'recover_execution_run' }, 'failed', true, true],
+    ['keeps it while the exit of a stopped one-shot Run is unconfirmed', { v: 2, kind: 'recover_execution_run' }, 'cancelled', true, true],
+    ['ends a held message that a finished one-shot Run can no longer take', { v: 1, kind: 'enqueue' }, 'succeeded', false, false],
+  ] as const)('%s', async (_name, requestedAction, status, exiting, kept) => {
+    const harness = createHarness();
+    harness.runs.set('run-1', runState({ runClass: 'bounded', ioMode: 'request_response', status, finishedAtMs: 2, terminalOccurrenceId: 'run-1:1' }));
+    if (exiting) harness.controllers.set('run-1', { kind: 'backend', cancelled: false, runtimeId: null, backend: {} });
+    expect(harness.manager.getPublic('run-1')).toMatchObject({ lifecycle: { state: exiting ? 'recovering' : 'recoverable_with_input' } });
+    harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValue([
+      { localId: 'held-1', status: 'blocked', deliveryStatus: { status: 'blocked', reason: 'autonomous_check_in' }, requestedAction },
+    ]);
+
+    await harness.manager.reconcilePendingExecutionRunTarget('run-1');
+
+    expect(harness.blockExecutionRunPendingDelivery.mock.calls).toEqual(kept ? [] : [['run-1', 'held-1']]);
+    harness.controllers.clear();
+  });
+
   it('blocks a Voice target whose canonical lifecycle has no retained Voice configuration', async () => {
     const harness = createHarness();
     harness.runs.set('run-1', runState({ intent: 'voice_agent' }));

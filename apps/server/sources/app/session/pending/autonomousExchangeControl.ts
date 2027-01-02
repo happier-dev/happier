@@ -1,7 +1,9 @@
 import { AutonomousExchangeStateV1Schema, applyAutonomousExchangeControlV1,
     readAutonomousExchangeAdmissionV1, type AutonomousExchangeControlRequestV1,
-    type AutonomousExchangeStateV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
+    type AutonomousExchangeStateV1, type AutonomousExchangeStatusV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { isAutonomousExchangeRootReceiptForAccount } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+import { normalizePendingDeliveryStatusV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { autonomousCheckInPendingWhere, pendingQueueCountChange } from './pendingQueueVisibility';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
@@ -10,9 +12,9 @@ import { applyPendingSessionStateChange } from '@/app/session/pending/applyPendi
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { resolveSessionAccountChangePublications } from '@/app/session/changeTracking/markAccountChangesForSessionAccounts';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
-import { db } from '@/storage/db';
-import { inTx, transactionResult, TransactionReplayRequiredError } from '@/storage/inTx';
+import { inReadSnapshot, inTx, transactionResult, TransactionReplayRequiredError } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readAutonomousExchangeParticipantsInTx } from './readAutonomousExchangeParticipants';
 
 let resolvedStoredAutonomousExchangeStateSchema: typeof AutonomousExchangeStateV1Schema | null = null;
 function getStoredAutonomousExchangeStateSchema(): typeof AutonomousExchangeStateV1Schema {
@@ -27,7 +29,7 @@ function getStoredAutonomousExchangeStateSchema(): typeof AutonomousExchangeStat
 }
 
 type ExchangeResult =
-    | Readonly<{ ok: true; state: AutonomousExchangeStateV1; observedRevision: string }>
+    | Readonly<{ ok: true } & AutonomousExchangeStatusV1>
     | Readonly<{ ok: false; error: 'not-found' | 'forbidden' | 'conflict' }>;
 type PendingPublication = Readonly<{
     sessionId: string;
@@ -46,20 +48,27 @@ function revision(value: bigint): string {
 export async function readAutonomousExchangeControl(params: Readonly<{
     actorUserId: string; sessionId: string; originInputLocalId: string;
 }>): Promise<ExchangeResult> {
-    const row = await db.sessionMessage.findUnique({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.originInputLocalId } },
-        select: { rowRevision: true, autonomousExchangeState: true, inputAdmissionReceipt: true,
-            autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true,
-            session: { select: { accountId: true, archivedAt: true } } },
-    });
-    if (!row) return { ok: false, error: 'not-found' };
-    if (row.session.accountId !== params.actorUserId || row.session.archivedAt !== null) return { ok: false, error: 'forbidden' };
-    const state = getStoredAutonomousExchangeStateSchema().safeParse(row.autonomousExchangeState);
-    if (!isAutonomousExchangeRootReceiptForAccount(row.inputAdmissionReceipt, params.actorUserId, params.sessionId)
-        || !state.success || row.autonomousExchangeRootSessionId !== null
-            && (row.autonomousExchangeRootSessionId !== params.sessionId || row.autonomousExchangeRootLocalId !== params.originInputLocalId))
-        return { ok: false, error: 'conflict' };
-    return { ok: true, state: state.data, observedRevision: revision(row.rowRevision) };
+    return inReadSnapshot(async tx => {
+        const row = await tx.sessionMessage.findUnique({
+            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.originInputLocalId } },
+            select: { rowRevision: true, autonomousExchangeState: true, inputAdmissionReceipt: true,
+                autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true,
+                session: { select: { accountId: true, archivedAt: true } } },
+        });
+        if (!row) return { ok: false, error: 'not-found' };
+        if (row.session.accountId !== params.actorUserId || row.session.archivedAt !== null) return { ok: false, error: 'forbidden' };
+        const state = getStoredAutonomousExchangeStateSchema().safeParse(row.autonomousExchangeState);
+        if (!isAutonomousExchangeRootReceiptForAccount(row.inputAdmissionReceipt, params.actorUserId, params.sessionId)
+            || !state.success || row.autonomousExchangeRootSessionId !== null
+                && (row.autonomousExchangeRootSessionId !== params.sessionId || row.autonomousExchangeRootLocalId !== params.originInputLocalId))
+            return { ok: false, error: 'conflict' };
+        const participants = readAutonomousExchangeAdmissionV1(state.data) === 'check_in'
+            ? await readAutonomousExchangeParticipantsInTx(tx, params.actorUserId,
+                { sessionId: params.sessionId, localId: params.originInputLocalId }, state.data.observedStarts)
+            : undefined;
+        return { ok: true, state: state.data, observedRevision: revision(row.rowRevision),
+            ...(participants ? { participants } : {}) };
+    }, { transactionClass: 'session-exchange-status' });
 }
 
 /** CAS on the original input makes a retried control occurrence unable to grant a later window. */
@@ -85,10 +94,10 @@ export async function controlAutonomousExchange(params: Readonly<{
                 autonomousExchangeRootLocalId: params.originInputLocalId,
                 autonomousExchangeCause: 'agent_session',
                 status: 'queued', OR: params.request.control === 'stop'
-                    ? [{ deliveryState: null }, { deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in' }]
-                    : [{ deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in' }] },
+                    ? [{ deliveryState: null }, autonomousCheckInPendingWhere]
+                    : [autonomousCheckInPendingWhere] },
             select: { id: true, sessionId: true, localId: true, targetExecutionRunId: true,
-                deliveryState: true },
+                status: true, deliveryState: true, deliveryBlockedReason: true },
         });
         const captured = await readUnstarted();
         const sessionIds = [...new Set([params.sessionId, ...captured.map(pending => pending.sessionId)])];
@@ -123,12 +132,12 @@ export async function controlAutonomousExchange(params: Readonly<{
         });
         if (updated.count !== 1) return { result: { ok: false, error: 'conflict' } as const, publications: [] };
 
-        const target = params.request.control === 'stop'
-            ? pendingDeliveryStatusToPersistence({ status: 'discarded', reason: 'autonomous_exchange_stopped' })
-            : pendingDeliveryStatusToPersistence({ status: 'queued' });
+        const target: PendingDeliveryStatusV1 = params.request.control === 'stop'
+            ? { status: 'discarded', reason: 'autonomous_exchange_stopped' }
+            : { status: 'queued' };
         if (unstarted.length > 0) {
             const updateData = {
-                ...target,
+                ...pendingDeliveryStatusToPersistence(target),
                 ...(params.request.control === 'stop'
                     ? { discardedAt: new Date() }
                     : { providerAction: null }),
@@ -140,30 +149,31 @@ export async function controlAutonomousExchange(params: Readonly<{
                 });
             }
         }
-        const bySession = new Map<string, { total: number; blocked: number }>();
-        const byRun = new Map<string, { sessionId: string; runId: string }>();
+        const bySession = new Map<string, {
+            targets: Set<string | null>;
+            pendingCountDelta: number;
+            pendingBlockedCountDelta: number;
+        }>();
         for (const pending of unstarted) {
-            if (pending.targetExecutionRunId !== null) {
-                byRun.set(JSON.stringify([pending.sessionId, pending.targetExecutionRunId]), {
-                    sessionId: pending.sessionId, runId: pending.targetExecutionRunId });
-                continue;
+            const { sessionId, targetExecutionRunId: runId } = pending;
+            const change = pendingQueueCountChange(runId, normalizePendingDeliveryStatusV1(pending), target);
+            const counts = bySession.get(sessionId);
+            if (counts) {
+                counts.targets.add(runId);
+                counts.pendingCountDelta += change.pendingCountDelta;
+                counts.pendingBlockedCountDelta += change.pendingBlockedCountDelta;
+            } else {
+                bySession.set(sessionId, { targets: new Set([runId]), ...change });
             }
-            const counts = bySession.get(pending.sessionId) ?? { total: 0, blocked: 0 };
-            bySession.set(pending.sessionId, { total: counts.total + 1,
-                blocked: counts.blocked + (pending.deliveryState === 'blocked' ? 1 : 0) });
         }
         const publications: PendingPublication[] = [];
-        for (const [sessionId, counts] of [...bySession].sort(([left], [right]) => left.localeCompare(right))) {
-            const pendingState = await applyPendingSessionStateChange({ tx, sessionId,
-                pendingBlockedCountDelta: -counts.blocked,
-                ...(params.request.control === 'stop' ? { pendingCountDelta: -counts.total } : {}) });
-            publications.push({ sessionId, ...pendingState });
-        }
-        for (const { sessionId, runId } of [...byRun.values()].sort((left, right) =>
-            left.sessionId.localeCompare(right.sessionId) || left.runId.localeCompare(right.runId))) {
-            const pendingState = await applyPendingSessionStateChange({ tx, sessionId });
-            publications.push({ sessionId, ...pendingState,
-                recipient: { kind: 'execution_run' as const, runId } });
+        for (const [sessionId, { targets, ...change }] of bySession) {
+            // Recipient refreshes all carry the committed Session total, even if they arrive out of order.
+            const pendingState = await applyPendingSessionStateChange({ tx, sessionId, ...change });
+            for (const runId of targets) {
+                publications.push({ sessionId, ...pendingState,
+                    ...(runId !== null ? { recipient: { kind: 'execution_run' as const, runId } } : {}) });
+            }
         }
         return transactionResult(() => ({
             result: { ok: true, state: next,

@@ -507,7 +507,8 @@ export function sessionPendingRoutes(app: Fastify) {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
     }, async (request, reply) => {
         const result = await readAutonomousExchangeControl({ actorUserId: request.userId, ...request.params });
-        return result.ok ? reply.send({ state: result.state, observedRevision: result.observedRevision })
+        return result.ok ? reply.send({ state: result.state, observedRevision: result.observedRevision,
+            ...(result.participants ? { participants: result.participants } : {}) })
             : reply.code(result.error === 'not-found' ? 404 : result.error === 'forbidden' ? 403 : 409).send({ error: result.error });
     });
     app.post(exchangePath, {

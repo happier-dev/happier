@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  AutonomousExchangeStatusV1Schema,
   applyAutonomousExchangeAcceptedTurnV1,
   applyAutonomousExchangeControlV1,
   createAutonomousExchangeStateV1,
@@ -82,5 +83,18 @@ describe('autonomous exchange from the original input', () => {
     expect(stopped).toMatchObject({ stopped: true, observedStarts: 5 });
     expect(readAutonomousExchangeAdmissionV1(stopped)).toBe('stopped');
     expect(applyAutonomousExchangeControlV1(stopped, { kind: 'continue_more_10' })).toEqual(stopped);
+  });
+});
+
+describe('autonomous exchange status answer', () => {
+  const status = { state: initial, observedRevision: 'session-message-row-revision:v1:0' };
+
+  it('keeps an optional pair of Session or Run identities and accepts an older answer', () => {
+    const participants = [{ sessionId: 'session-a' }, { sessionId: 'session-a', executionRunId: 'run-b' }];
+    expect(AutonomousExchangeStatusV1Schema.parse(status)).toEqual(status);
+    expect(AutonomousExchangeStatusV1Schema.parse({ ...status, participants })).toEqual({ ...status, participants });
+    for (const invalid of [participants.slice(0, 1), [...participants, { sessionId: 'session-c' }]]) {
+      expect(AutonomousExchangeStatusV1Schema.safeParse({ ...status, participants: invalid }).success).toBe(false);
+    }
   });
 });

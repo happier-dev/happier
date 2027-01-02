@@ -90,6 +90,9 @@ import { freshHomeCloudPendingClaim } from "./materializeNextPendingMessage";
 import { homeCloudPendingRequester } from './homeCloudPendingRequester';
 import { enqueueAdmittedHomeCloudInput } from "@/app/session/cloud/enqueueAdmittedHomeCloudInput";
 import { reconcileSessionPendingQueueStateInTx } from "./reconcileSessionPendingQueueState";
+import { readPendingQueueCountsInTx } from "./pendingQueueVisibility";
+import { V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionMessagePageActivity } from '@/app/api/routes/session/readSessionMessagePageActivity';
 import { inTx } from "@/storage/inTx";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -5152,12 +5155,13 @@ describe("pendingMessageService (shared sessions)", () => {
     it.each([
         { topology: 'sessions', afterTurns: 2, starterRoot: 'carries the lead root' },
         { topology: 'runs', afterTurns: 2, starterRoot: 'carries the lead root' },
-        { topology: 'runs', afterTurns: 5, starterRoot: 'carries the lead root', rejoin: true },
+        { topology: 'runs', afterTurns: 5, starterRoot: 'carries the lead root', action: 'rejoin' },
+        { topology: 'runs', afterTurns: 2, starterRoot: 'carries the lead root', action: 'stop' },
         { topology: 'runs', afterTurns: null, starterRoot: 'carries the lead root' },
         { topology: 'mixed', afterTurns: 2, starterRoot: 'carries the lead root' },
         { topology: 'sessions', afterTurns: 2, starterRoot: 'has no root' },
         { topology: 'runs', afterTurns: 2, starterRoot: 'has no root' },
-    ] as const)('A/B and a later C→D send ($topology, $afterTurns, start $starterRoot)', async (scenario) => {
+    ] as const)('A/B and a later C→D send ($topology, $afterTurns, start $starterRoot, $action)', async (scenario) => {
         const { topology, afterTurns, starterRoot } = scenario;
         const startsCarryLeadRoot = starterRoot === 'carries the lead root';
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
@@ -5274,7 +5278,7 @@ describe("pendingMessageService (shared sessions)", () => {
         let source = a;
         let receiver = b;
         const hopCount = afterTurns ?? 6;
-        const prepared = 'rejoin' in scenario ? await send(c, d) : null;
+        const prepared = 'action' in scenario && scenario.action === 'rejoin' ? await send(c, d) : null;
         if (prepared) expect(prepared.settled).toMatchObject({ ok: true, result: { status: 'accepted' } });
         for (let hop = 0; hop < hopCount; hop++) {
             const started = await accept(receiver, await send(source, receiver));
@@ -5283,8 +5287,8 @@ describe("pendingMessageService (shared sessions)", () => {
         }
         const readRoot = () => db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: root } });
         expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount, afterTurns } });
-        if (afterTurns !== null) {
-            const nextFromAOrB = await send(source, receiver);
+        const nextFromAOrB = afterTurns === null ? null : await send(source, receiver);
+        if (nextFromAOrB) {
             expect(nextFromAOrB.settled).toMatchObject({ ok: true, result: { status: 'held', code: 'autonomous_check_in' } });
         }
         if (prepared) {
@@ -5326,6 +5330,37 @@ describe("pendingMessageService (shared sessions)", () => {
             })]) });
         expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount, afterTurns } });
         if (topology !== 'runs') return;
+        const expectParentPendingAttention = async (count: number, waiting = 0) => {
+            const counts = { pendingCount: count + waiting, pendingBlockedCount: count };
+            await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+                const response = await app.inject({
+                    method: 'GET', url: '/v2/sessions?includeAttention=true',
+                    headers: { 'x-test-user-id': owner.id },
+                });
+                expect(response.statusCode).toBe(200);
+                const row = V2SessionListRowSchema.parse(response.json().sessions.find((session: { id: string }) => session.id === lead.id));
+                expect(row).toMatchObject(counts);
+                expect(row.viewer?.attention.reasons.includes('pending_blocked')).toBe(count > 0);
+            });
+            // A hold blocks no turn of the chat, so "wait until idle" reads it like the chat's own hold.
+            expect((await inTx(tx => readSessionMessagePageActivity(tx, { sessionId: lead.id, includeActivity: true, messages: [] }))).activity)
+                .toMatchObject({ ...counts, pendingBlockedNoEffectCount: count });
+            expect(await inTx(tx => reconcileSessionPendingQueueStateInTx(tx, lead.id)))
+                .toMatchObject({ ...counts, didRepair: false });
+        };
+        await expectParentPendingAttention(2);
+        expect(await fromCToD.settle()).toMatchObject({ ok: false, error: 'conflict' });
+        await expectParentPendingAttention(2);
+        expect(await inTx(tx => readPendingQueueCountsInTx(tx, { sessionId: lead.id, targetExecutionRunId: 'run-d' })))
+            .toEqual({ pendingCount: 1, pendingBlockedCount: 1 });
+        const ordinary = { actorUserId: owner.id, sessionId: lead.id, publisherAuthority: leadPublisher, localId: 'main-while-runs-paused' };
+        expect(await enqueuePendingMessage({ ...ordinary, targetMachineId: leadPublisher.machineId,
+            messageRole: 'user', ciphertext: 'ordinary-request' })).toMatchObject({ ok: true, didWrite: true });
+        await expectParentPendingAttention(2, 1);
+        expect(await materializeNextPendingMessage(ordinary))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId: ordinary.localId } });
+        expect(await resolveAcceptedPendingDelivery(ordinary)).toMatchObject({ ok: true, didResolve: true });
+        await expectParentPendingAttention(2);
         const human = { ...fromCToD.request, localId: 'person-while-paused' };
         expect(await enqueuePendingMessage({ ...human, ...fromCToD.target, targetMachineId: human.publisherAuthority.machineId,
             messageRole: 'user', ciphertext: 'person-request' })).toMatchObject({ ok: true, didWrite: true });
@@ -5340,8 +5375,58 @@ describe("pendingMessageService (shared sessions)", () => {
             acceptedDelivery: { t: 'encrypted', c: 'person-acceptance' }, acceptedTurn: { kind: 'newTurn', turnId: 'person-turn' },
         })).toMatchObject({ ok: true, didResolve: true });
         expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount } });
+        await expectParentPendingAttention(2);
 
+        if (!nextFromAOrB) throw new Error('Expected the other Run check-in');
         const controlOwner = { actorUserId: owner.id, sessionId: root.sessionId, originInputLocalId: root.localId };
+        if ('action' in scenario && scenario.action === 'stop') {
+            const beforeStop = await readAutonomousExchangeControl(controlOwner);
+            if (!beforeStop.ok) throw new Error('Expected the held exchange control');
+            const events = vi.spyOn(eventRouter, 'emitUpdate');
+            try {
+                expect(await controlAutonomousExchange({ ...controlOwner,
+                    request: { control: 'stop', observedRevision: beforeStop.observedRevision } }))
+                    .toMatchObject({ ok: true, state: { stopped: true } });
+                const updates = events.mock.calls.flatMap(([event]) => {
+                    const body = event.payload.body;
+                    return event.userId === owner.id && body.t === 'pending-changed' && body.sid === lead.id
+                        ? [body] : [];
+                });
+                expect(updates).toHaveLength(2);
+                for (const target of [nextFromAOrB.target, fromCToD.target]) {
+                    expect(updates).toContainEqual(expect.objectContaining({
+                        recipient: { kind: 'execution_run', runId: target.targetExecutionRunId },
+                        pendingCount: 0, pendingBlockedCount: 0,
+                    }));
+                }
+            } finally {
+                events.mockRestore();
+            }
+            await expectParentPendingAttention(0);
+            expect(await send(c, d)).toMatchObject({ settled: { ok: true,
+                result: { status: 'rejected', code: 'session_input_cancelled' } } });
+            return;
+        }
+        if ('action' in scenario && scenario.action === 'rejoin') {
+            expect(await leadPublisher.presence.closePublisher({ socket: leadPublisher.socket })).toMatchObject({ status: 'closed' });
+            await expectParentPendingAttention(2);
+            const binding = { accountId: owner.id, sessionId: lead.id, machineId: leadPublisher.machineId };
+            const reopened = await leadPublisher.presence.registerPublisher({ socket: {}, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (reopened.status !== 'registered') throw new Error('Expected the reopened Session publisher');
+            const publisherAuthority = { ...binding, committedFence: reopened.committedFence };
+            Object.assign(leadPublisher, publisherAuthority);
+            await expectParentPendingAttention(2);
+            expect(await blockPendingDelivery({ ...nextFromAOrB.request, ...nextFromAOrB.target,
+                reason: 'session_input_target_unavailable' })).toMatchObject({ ok: true, didUpdate: true });
+        } else {
+            expect(await deletePendingMessage({ ...nextFromAOrB.request, ...nextFromAOrB.target }))
+                .toMatchObject({ ok: true });
+            expect(await inTx(tx => readPendingQueueCountsInTx(tx, { sessionId: lead.id,
+                targetExecutionRunId: receiver.targetExecutionRunId })))
+                .toEqual({ pendingCount: 0, pendingBlockedCount: 0 });
+        }
+        await expectParentPendingAttention(1);
         const beforeControl = await readAutonomousExchangeControl(controlOwner);
         if (!beforeControl.ok) throw new Error('Expected the original exchange control');
         const control = afterTurns === 2 ? 'continue' : 'continue_more_10';
@@ -5349,6 +5434,7 @@ describe("pendingMessageService (shared sessions)", () => {
             observedRevision: beforeControl.observedRevision } })).toMatchObject({
             ok: true, state: { pauseAtStarts: hopCount + (control === 'continue' ? afterTurns : 10) },
         });
+        await expectParentPendingAttention(0);
         expect(await materializeNextPendingMessage({ ...fromCToD.request, ...fromCToD.target }))
             .toMatchObject({ ok: true, didMaterialize: true, message: { localId: fromCToD.request.localId } });
         await accept(d, { ...fromCToD, settled: await fromCToD.settle() });

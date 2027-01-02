@@ -12,7 +12,7 @@ import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import type { SessionRecipientCursor, SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
-import { activePendingMessageWhere, ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx, readPendingQueueCountsInTx } from "./pendingQueueVisibility";
+import { ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx, readPendingQueueCountsInTx } from "./pendingQueueVisibility";
 import { parseStoredSessionRuntimeIssue } from '@/app/session/turns/parseSessionTurnState';
 import type { PendingClaimCustody, PendingTogetherClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -305,12 +305,10 @@ async function holdWithdrawnPublisherPendingInputInTx(params: {
     for (const { localId } of held) {
         await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx: params.tx, sessionId: params.sessionId, requestId: localId });
     }
-    const pendingBlockedCount = await params.tx.sessionPendingMessage.count({
-        where: { sessionId: params.sessionId, targetExecutionRunId: null, ...activePendingMessageWhere(), deliveryState: "blocked" },
-    });
+    const counts = await readPendingQueueCountsInTx(params.tx, { sessionId: params.sessionId, targetExecutionRunId: null });
     const publisherFence = await params.tx.session.updateMany({
         where: { id: params.sessionId, active: true, archivedAt: null, lastActiveAt: params.authority.committedFence },
-        data: { pendingBlockedCount, pendingVersion: { increment: 1 } },
+        data: { ...counts, pendingVersion: { increment: 1 } },
     });
     if (publisherFence.count !== 1) throw new PublisherAuthorityLostError();
     const session = await params.tx.session.findUniqueOrThrow({
@@ -379,9 +377,7 @@ async function resolvePendingProviderRejoinInTx(params: {
                 deliveryBlockedReason: blocked.deliveryBlockedReason,
             },
         });
-        const pendingBlockedCount = await params.tx.sessionPendingMessage.count({
-            where: { sessionId: params.sessionId, targetExecutionRunId: null, ...activePendingMessageWhere(), deliveryState: "blocked" },
-        });
+        const counts = await readPendingQueueCountsInTx(params.tx, { sessionId: params.sessionId, targetExecutionRunId: null });
         const publisherFence = await params.tx.session.updateMany({
             where: {
                 id: params.sessionId,
@@ -389,7 +385,7 @@ async function resolvePendingProviderRejoinInTx(params: {
                 archivedAt: null,
                 lastActiveAt: params.committedFence,
             },
-            data: { pendingBlockedCount, pendingVersion: { increment: 1 } },
+            data: { ...counts, pendingVersion: { increment: 1 } },
         });
         if (publisherFence.count !== 1) throw new PublisherAuthorityLostError();
         const updated = await params.tx.session.findUniqueOrThrow({

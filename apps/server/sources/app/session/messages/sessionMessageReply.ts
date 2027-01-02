@@ -77,6 +77,10 @@ function parseProgress(value: unknown): SessionMessageReplyProgressV1 | null {
 type ReplyKey = Readonly<{ sessionId: string; localId: string }>;
 const replyKey = (key: ReplyKey) => JSON.stringify([key.sessionId, key.localId]);
 const storedReplyProgress = createStoredReadSchema(SessionMessageReplyProgressV1Schema);
+
+export function readStoredSessionMessageReplyProgress(value: unknown): SessionMessageReplyProgressV1 | undefined {
+    return storedReplyProgress.safeParse(value).data;
+}
 const pendingOriginalSelection = { ...selection, sessionId: true, localId: true } as const;
 const pendingDeliverySelection = { status: true, deliveryState: true, deliveryBlockedReason: true } as const;
 const messageOriginalSelection = { ...selection, sessionId: true, localId: true, sidechainId: true, seq: true } as const;
@@ -834,9 +838,11 @@ type SourceTurnCurrentnessRow = Readonly<{
     session: Readonly<{ accountId: string; archivedAt: Date | null; account: Readonly<{ status: string }> }>;
 }>;
 
+type SessionInputSourceTurn = Pick<SessionInputSourceSessionV1, 'sourceSessionId' | 'sourceTurnId' | 'sourceInputId'>;
+
 function evaluateSessionInputSourceCurrent(
     accountId: string,
-    sourceSession: SessionInputSourceSessionV1,
+    sourceSession: SessionInputSourceTurn,
     sourceInput: SourceInputCurrentnessRow | null | undefined,
     sourceTurn: SourceTurnCurrentnessRow | null | undefined,
 ): boolean {
@@ -890,7 +896,7 @@ const sourceTurnBatchSelect = {
     session: { select: { accountId: true, archivedAt: true, account: { select: { status: true } } } },
 } as const;
 
-async function preloadSessionInputSourcesInTx(tx: Tx, sources: readonly SessionInputSourceSessionV1[]): Promise<Readonly<{
+async function preloadSessionInputSourcesInTx(tx: Tx, sources: readonly SessionInputSourceTurn[]): Promise<Readonly<{
     inputsByKey: ReadonlyMap<string, SourceInputCurrentnessRow>;
     turnsByKey: ReadonlyMap<string, SourceTurnCurrentnessRow>;
 }>> {
@@ -931,6 +937,24 @@ async function preloadSessionInputSourcesInTx(tx: Tx, sources: readonly SessionI
         }
     }
     return { inputsByKey, turnsByKey };
+}
+
+/** Resolve the provider identity behind each retained source, using the same exact input and Turn custody as replies. */
+export async function readSessionInputSourceExecutionRunIdsInTx(
+    tx: Tx, accountId: string, sources: readonly SessionInputSourceTurn[],
+): Promise<ReadonlyMap<SessionInputSourceTurn, string | null>> {
+    const { inputsByKey, turnsByKey } = await preloadSessionInputSourcesInTx(tx, sources);
+    const runIds = new Map<SessionInputSourceTurn, string | null>();
+    for (const source of sources) {
+        const input = source.sourceInputId
+            ? inputsByKey.get(replyKey({ sessionId: source.sourceSessionId, localId: source.sourceInputId }))
+            : undefined;
+        const turn = turnsByKey.get(JSON.stringify([source.sourceSessionId, source.sourceTurnId]));
+        if (!evaluateSessionInputSourceCurrent(accountId, source, input, turn)) continue;
+        if (input && (input.session.accountId !== accountId || (turn && input.targetExecutionRunId !== null))) continue;
+        runIds.set(source, input?.targetExecutionRunId ?? null);
+    }
+    return runIds;
 }
 
 type SingleReplyReadParams = Readonly<{

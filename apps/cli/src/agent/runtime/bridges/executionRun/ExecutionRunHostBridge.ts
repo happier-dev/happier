@@ -6920,7 +6920,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const queued = statuses.filter((entry) => entry.status === 'queued'
       || (returnLostClaims === true || stoppedClaims !== undefined) && entry.status === 'delivering'
         && host.hasPendingProviderInput?.(entry.localId) === false);
-    if (queued.length === 0) {
+    const checkInHolds = statuses.filter((entry) => entry.deliveryStatus.status === 'blocked'
+      && entry.deliveryStatus.reason === 'autonomous_check_in');
+    if (queued.length === 0 && checkInHolds.length === 0) {
       releasePreparationBinding?.();
       return;
     }
@@ -6931,7 +6933,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
         code: 'execution_run_not_found', occurredAt: this.getNowMs(),
       } satisfies SessionRuntimeIssueV1;
-      for (const entry of queued) await host.blockExecutionRunPendingDelivery(runId, entry.localId, cause);
+      for (const entry of [...queued, ...checkInHolds]) await host.blockExecutionRunPendingDelivery(runId, entry.localId, cause);
       return;
     }
     const block = async (localId: string): Promise<void> => {
@@ -6954,6 +6956,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       && entry.requestedAction?.kind === 'recover_execution_run';
     const pendingRun = this.runs.get(runId);
     let waitingForNativeExit = false;
+    let canWakeLater = false;
     let reportsHeld = false;
     if (pendingRun?.sessionId === host.sessionId && pendingRun.runClass === 'bounded') {
       const controller = this.controllers.get(runId) ?? null;
@@ -6986,11 +6989,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if ((releasePreparationBinding && !releasePreparationBinding()) || this.boundedRecoveryInputs.has(runId)) return;
       // An unconfirmed exit keeps the previous controller registered and only its recoveries waiting.
       waitingForNativeExit = returnAction.kind === 'recovering';
+      // Asked without the controller that is leaving: after its exit, a failed or stopped Run can be woken too.
+      canWakeLater = resolveExecutionRunLifecycle(pendingRun, null).projection.state === 'recoverable_with_input';
     }
     let shouldBlock = isPositivelyUnavailable();
     const run = this.runs.get(runId);
     if (
       !shouldBlock
+      && queued.length > 0
       && !returningWaitingInputs
       && run
       && run.sessionId === host.sessionId
@@ -7018,9 +7024,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
 
     if (!shouldBlock) return;
-    for (const entry of queued) {
+    for (const entry of [...queued, ...checkInHolds]) {
       if ((waitingForNativeExit && (isExplicitRecovery(entry) || isLateReturn(entry)))
-        || (reportsHeld && (isQueuedRunPersonMessage(entry) || isLateReturn(entry)))) continue;
+        || (reportsHeld && (isQueuedRunPersonMessage(entry) || isLateReturn(entry)))
+        // A hold waits for the person. Their Continue can still wake this Run with it.
+        || (canWakeLater && entry.deliveryStatus.status === 'blocked' && entry.requestedAction?.kind === 'recover_execution_run')) continue;
       if (stoppedClaims && entry.status === 'delivering' && entry.localId !== stoppedClaims.reopenedLocalId) {
         await host.blockExecutionRunPendingDelivery(runId, entry.localId, undefined, 'delivery_outcome_uncertain');
       } else {
