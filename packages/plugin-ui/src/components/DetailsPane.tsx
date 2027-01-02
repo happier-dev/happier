@@ -424,6 +424,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   const publishBack = collectionBack || placement === 'story' || inlineSplit ? undefined : chrome?.publishBack;
   const latestClose = useRef(props.onClose);
   latestClose.current = props.onClose;
+  const registerDetailBack = placement === 'inlineSplit' || (!hostBack && (placement === 'band' || placement === 'backOnly'))
+    ? chrome?.registerDetailBack : undefined;
+  useEffect(() => registerDetailBack?.(() => { latestClose.current(); }), [registerDetailBack]);
   const backLabel = props.backLabel;
   const columnEdgePx = useHappierColumnEdgePx();
   useEffect(() => {

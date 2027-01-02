@@ -4013,6 +4013,96 @@ describe('PluginSurfacePlacementHost', () => {
             expect(tabTitle()).toBe('Notes');
         } finally { await screen.unmount(); }
     });
+
+    it.each([{ width: 402, device: 'phone' }, { width: 1280, device: 'tablet' }])('dismisses the overlay, detail and page in order on an Android $device', async ({ width, device }) => {
+        const { BackHandler, View } = await import('react-native');
+        const { Collection, useHappierCollection } = await import('@happier-dev/plugin-ui');
+        const { PluginPageContent } = await import('../pages/PluginPageContent');
+        const { resolvePluginPages } = await import('../pages/pluginPages');
+        const { NativeBackLayerBoundary } = await import('@/components/ui/overlays/NativeBackLayerBoundary');
+        type BackHandlerCallback = Parameters<typeof BackHandler.addEventListener>[1];
+        const listeners: BackHandlerCallback[] = [];
+        const nativeBack = vi.spyOn(BackHandler, 'addEventListener').mockImplementation((_event, listener) => {
+            listeners.push(listener);
+            return { remove: () => { const index = listeners.indexOf(listener); if (index >= 0) listeners.splice(index, 1); } };
+        });
+        onTestFinished(() => nativeBack.mockRestore());
+        const leavePage = vi.fn(() => true);
+        BackHandler.addEventListener('hardwareBackPress', leavePage);
+        const back = async () => {
+            await act(async () => { [...listeners].reverse().some(listener => listener({ type: 'hardwareBackPress', timeStamp: 0 })); });
+        };
+        await surfaceConnection?.dispose();
+        surfaceConnection = null;
+        surfaceEnvironment.platform = 'android';
+        const previousViewport = pluginSurfaceViewport.value;
+        pluginSurfaceViewport.publish(width, 800);
+        onTestFinished(() => { pluginSurfaceViewport.value = previousViewport; });
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+        function StatementDetail() {
+            const [menu, setMenu] = React.useState(false);
+            return <>
+                <Button testID="statement-menu" title="Menu" onPress={() => setMenu(true)} />
+                <NativeBackLayerBoundary active={menu} onRequestClose={() => setMenu(false)}>
+                    {menu ? <Button testID="statement-menu-item" title="Copy" onPress={() => setMenu(false)} /> : null}
+                </NativeBackLayerBoundary>
+            </>;
+        }
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(function Statements() {
+            const [open, setOpen] = React.useState<string | null>(null);
+            const model = useHappierCollection({ items: ['select'], keyOf: item => item, openKey: open, onOpenChange: setOpen });
+            return <Collection model={model} presentation="list" detail="auto" detailOpenIntent="explicit" minListWidth={420} minDetailWidth={340} preferredListRatio={0.62}
+                testID="statement-list" detailTestID="statement-detail" accessibilityLabel="Statements"
+                anatomy={{ glyph: () => null, title: () => 'Statement', accessibilityLabel: () => 'Statement', testID: () => 'statement-row', columnTitles: { title: 'Statement' } }}
+                detailHeader={() => ({ title: 'Statement' })} renderDetail={(_key, { pushed }) => (
+                    <View testID={pushed ? 'statement-pushed' : 'statement-inline'}><StatementDetail /></View>
+                )} />;
+        }) };
+        const placement = surfacePlacementFixture({
+            binding: { pluginId: 'acme.browser', destinationId: 'notes', rendererId: 'native-panel', container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel' }, display: { label: 'Notes' },
+        });
+        const page = resolvePluginPages({ target: { kind: 'app' }, placements: [placement] })[0];
+        if (!page) throw new Error('Expected admitted plugin page');
+        const target = primeExactTargetedContributions({ pluginId: 'acme.browser', occurrenceId: placement.occurrenceId! });
+        const model = withMountedTargetPackage(generatedReactNativeProjection, target, { displayName: 'Notes', version: '3.2.1' });
+        const screen = await renderScreen(
+            <PluginPageContent pluginId="acme.browser" localId="notes" page={page} routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath=""
+                projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                    machineId: 'machine_1', serverId: 'server-a', platform: 'android', accountLifetime: pluginSurfaceAccountLifetime.value }} />,
+        );
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('statement-row'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
+            const stage = screen.findByTestId('statement-list:stage');
+            expect(stage).not.toBeNull();
+            await act(async () => { stage?.props.onLayout({ nativeEvent: { layout: { width, height: 800 } } }); });
+            const openStatement = async () => {
+                await act(async () => { screen.pressByTestId('statement-row'); });
+                expect(screen.findByTestId(device === 'phone' ? 'statement-pushed' : 'statement-inline')).not.toBeNull();
+            };
+            await openStatement();
+            const visibleClose = () => device === 'phone' ? screen.findByTestId('statement-detail:back')
+                : screen.findAll(node => node.props.accessibilityLabel === 'common.close' && typeof node.props.onPress === 'function').at(-1);
+            await vi.waitFor(() => expect(visibleClose()).toBeTruthy());
+            await act(async () => { screen.pressByTestId('statement-menu'); });
+            await vi.waitFor(() => expect(screen.findByTestId('statement-menu-item')).not.toBeNull());
+            await back();
+            expect(screen.findByTestId('statement-menu-item')).toBeNull();
+            expect(screen.findByTestId('statement-menu')).not.toBeNull();
+            expect(leavePage).not.toHaveBeenCalled();
+            await back();
+            expect(screen.findByTestId('statement-menu')).toBeNull();
+            expect(screen.findByTestId('statement-row')).not.toBeNull();
+            expect(leavePage).not.toHaveBeenCalled();
+            await openStatement();
+            await act(async () => { visibleClose()?.props.onPress(); });
+            expect(screen.findByTestId('statement-menu')).toBeNull();
+            await back();
+            expect(leavePage).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
     it('protects a real plugin page on Back, close and target-location replacement with the host dirty decision', async () => {
         const { PluginPageContent } = await import('../pages/PluginPageContent');
         const { resolvePluginPages } = await import('../pages/pluginPages');

@@ -362,9 +362,19 @@ export function PluginPageContent(props: Readonly<{
         router.back();
         return true;
     }, [dirtyFact, locationOwner, router]);
+    const closeDetailRef = React.useRef<(() => void) | null>(null);
+    const registerDetailBack = React.useCallback((close: () => void) => {
+        closeDetailRef.current = close;
+        return () => { if (closeDetailRef.current === close) closeDetailRef.current = null; };
+    }, []);
     useNativeBackLayerBackHandler(
-        Platform.OS === 'android' && isFocused && pageIsLive,
-        consumePageBack,
+        Platform.OS === 'android' && isFocused && isVisible && pageIsLive,
+        () => {
+            const closeDetail = closeDetailRef.current;
+            if (closeDetail === null) return consumePageBack();
+            closeDetail();
+            return true;
+        },
     );
     // Escape is the desktop and web keyboard's Back, and it is NOT navigation:
     // it has to be ordered against the overlays, popovers, palettes and modals
@@ -731,7 +741,7 @@ export function PluginPageContent(props: Readonly<{
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges canvas={canvasPage}>
                     {renderAccountReleaseChoice()}
-                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation} publishPlace={phoneEntry ? publishEntryPlace : undefined}>
+                    <PluginPageBackStepProvider owner={locationOwner} registerDetailBack={Platform.OS === 'android' ? registerDetailBack : undefined} readBackLocation={props.readBackLocation} publishPlace={phoneEntry ? publishEntryPlace : undefined}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
                         largeTitle={largeTitle} entryDismissHref={props.entryDismissHref}

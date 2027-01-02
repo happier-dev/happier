@@ -124,6 +124,8 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    * own controls, so a pushed detail has one band over it rather than a second row. `null` withdraws it.
    */
   publishBack?: (press: (() => void) | null, label?: string) => void;
+  /** Gives native navigation the visible local detail’s close action for the lifetime of its header. */
+  registerDetailBack?: (close: () => void) => () => void;
   /** What the pushed detail stands inside, drawn after the published Back's own words. `null` withdraws it. */
   publishPlace?: (place: readonly HappierDetailPlaceItem[] | null) => void;
   /**
