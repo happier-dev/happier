@@ -2672,6 +2672,27 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says a waiting message needs the old terminal window closed until a 0.3 host has the Session', async () => {
+        const metadata = { path: '/repo', host: 'studio', ...currentSession().metadata, version: '0.2.30',
+            startedBy: 'terminal' as const, startedFromDaemon: false, hostPid: 998,
+            hostProcessInstanceFingerprint: 'linux-proc:81234567' };
+        setMachineOnline(true, { metadata: { ...createMachineFixture().metadata!, happyCliVersion: '0.3.0' } });
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online', metadata,
+            latestTurnStatus: 'completed', latestTurnStatusObservedAt: 50 });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const line = 'session.pendingActivation.open_in_older_terminal';
+        try {
+            expect(queueLine(screen)?.text).not.toBe(line);
+            await act(async () => { storage.getState().applyPendingSnapshot('s1', { messages: [durablePendingRow('waits', 'enqueue')], discarded: [] }); });
+            expect(queueLine(screen)).toMatchObject({ text: line, wrapText: true });
+            expect(queueLine(screen)?.action).toBeUndefined();
+            await act(async () => { updateSession({ metadataVersion: currentSession().metadataVersion + 1,
+                ownerMetadataView: { ...readSessionOwnerMetadataView(currentSession())!, startedBy: 'daemon', startedFromDaemon: true,
+                    hostPid: 1912, hostProcessStartTimeMs: 1_767_358_000_000 } }); });
+            expect(queueLine(screen)?.text).toContain('session.pendingMessages.indicator');
+        } finally { await screen.unmount(); }
+    });
+
     it('says that the Machine sleeps, not that its Provider has a problem, and still names a real one', async () => {
         const connectionId = ProviderConnectionIdSchema.parse('pc_sleep');
         const metadata = { path: '/repo', host: 'host', ...currentSession().metadata,

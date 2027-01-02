@@ -47,6 +47,12 @@ describe('pendingActivationLineCopy', () => {
     },
   );
 
+  it('says which computer’s old terminal window to close', () => {
+    expect(pendingActivationLineCopy('open_in_older_terminal', 'Studio Mac').text).toBe(
+      'This session is still open in a terminal with an older Happier on Studio Mac. Close that window and your message is sent.',
+    );
+  });
+
   it('names the owner a guest’s message waits for, and says so plainly without a name', () => {
     expect(pendingActivationLineCopy('waiting_for_owner', 'Studio Mac', undefined, 'Alice Martin').text).toBe(
       'Waits until Alice Martin resumes this session',

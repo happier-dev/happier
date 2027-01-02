@@ -8911,6 +8911,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             queued: { title: '訊息已加入佇列', body: "恢復此工作階段後訊息就會傳送。" },
             beforeSend: { running: '執行中', wakes: '未在執行。你的訊息會喚醒它', wakesUnlessStopped: '未在執行。你的訊息會喚醒它，除非有人停止了它', waitsForOwner: ({ owner }: { owner: string | null }) => owner ? `未在執行。你的訊息會等到 ${owner} 恢復它` : '未在執行。你的訊息會等到擁有者恢復它', wakesIfComputerOn: '未在執行。如果它的電腦開著且沒有人停止它，你的訊息會喚醒它', held: ({ owner }: { owner: string | null }) => owner ? `已停止。你的訊息會等到 ${owner} 恢復它` : '已停止。你的訊息會等到擁有者恢復它', paidByTeam: '由團隊連線付費' },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `等待 ${owner} 恢復此工作階段` : '等待擁有者恢復此工作階段', body: '你的訊息已在佇列中，恢復後就會傳送。' },
+            open_in_older_terminal: ({ machine }: { machine: string }) => `此工作階段仍在 ${machine} 上的一個終端機中由舊版 Happier 開啟。關閉那個視窗後，你的訊息就會傳送。`,
             waking: { title: ({ machine }: { machine: string }) => `正在喚醒 ${machine}…`, body: "就緒後會傳送你的訊息。" },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} 已離線`, body: "訊息不會自動傳送。" },
             actions: { retry: '重試', resume: '恢復', process_when_online: "上線後傳送", chooseAccount: '選擇其他帳戶', keepQueued: '保留在佇列中', autoResumeOptions: '自動恢復選項' },

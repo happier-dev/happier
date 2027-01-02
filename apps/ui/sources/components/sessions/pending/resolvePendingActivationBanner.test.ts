@@ -195,6 +195,18 @@ describe('resolvePendingActivationBanner', () => {
         expect(resolvePendingActivationBanner({ authorization: failed, activeAt: 100, active: true, machineReachable: true, canWrite: true, pendingMessages: rows })).toBeNull();
     });
 
+    it('says a waiting message needs the old terminal window closed, only while that window holds the Session', () => {
+        const open = { authorization: null, activeAt: 100, active: true, machineReachable: true, canWrite: true,
+            pendingMessages: rows, openInOlderTerminal: true };
+        expect(resolvePendingActivationBanner(open)).toMatchObject({ kind: 'open_in_older_terminal', row: { localId: 'p1' },
+            primaryAction: null, secondaryAction: null });
+        expect(resolvePendingActivationBanner({ ...open, pendingMessages: [] })).toBeNull();
+        expect(resolvePendingActivationBanner({ ...open, openInOlderTerminal: false })).toBeNull();
+        // The window is gone, or its computer is away: the ordinary causes speak again.
+        expect(resolvePendingActivationBanner({ ...open, active: false })).toMatchObject({ kind: 'queued', primaryAction: 'resume' });
+        expect(resolvePendingActivationBanner({ ...open, machineReachable: false })).toMatchObject({ kind: 'queued_offline' });
+    });
+
     it('retains waiting authorization while active but unreachable', () => {
         expect(resolvePendingActivationBanner({ authorization: waiting, activeAt: 100, active: true, machineReachable: false, canWrite: true, pendingMessages: rows })).toMatchObject({ kind: 'waiting_offline', row: { localId: 'p2' } });
     });

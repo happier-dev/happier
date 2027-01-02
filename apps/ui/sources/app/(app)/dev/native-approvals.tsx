@@ -9,6 +9,7 @@ import {
   NativeApprovalSpecimen,
   type NativeApprovalSpecimenState,
 } from '@/components/dev/approvals/NativeApprovalSpecimen';
+import { ComposerStartFailureSpecimen } from '@/components/dev/sessions/ComposerStartFailureSpecimen';
 
 const STATES: readonly NativeApprovalSpecimenState[] = [
   'two',
@@ -35,6 +36,8 @@ const STATES: readonly NativeApprovalSpecimenState[] = [
  */
 export default function NativeApprovalsDevScreen() {
   const params = useLocalSearchParams<{ state?: string; surface?: string }>();
+  // A waiting message instead of a waiting answer: this route needs no account, the start failures' route does.
+  if (params.state === 'olderTerminal') return <ComposerStartFailureSpecimen cause="olderTerminal" />;
   const state =
     STATES.find((candidate) => candidate === params.state) ?? 'four';
   const surface = params.surface === 'composer' ? 'composer' : 'card';

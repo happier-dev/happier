@@ -468,7 +468,7 @@ import { type SessionPresentationIntentApplier } from "@/components/sessions/com
 import { ComposerAuxiliaryFrame } from "@/components/sessions/shell/view/ComposerAuxiliaryFrame";
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from "@/components/sessions/agentInput/composerContentInset";
 import { WarningActionBanner } from "@/components/sessions/shell/view/WarningActionBanner";
-import { resolveSessionCliVersionNotice } from "@/components/sessions/sessionRunner/sessionCliVersionNotice";
+import { isSessionOpenInOlderTerminal, resolveSessionCliVersionNotice } from "@/components/sessions/sessionRunner/sessionCliVersionNotice";
 import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import { useComposerBannerCollapse } from "@/components/sessions/composerBanners/ComposerBannerCollapseProvider";
 import { useClipboardWrite } from "@/hooks/ui/useClipboardWrite";
@@ -1919,6 +1919,7 @@ export function useSessionComposerController({
         suppressed: isComposerSending,
         startingInput: sessionStatus.awareness.startingInput,
         machineAccessRemoved: sessionMachineAccessRemoved,
+        openInOlderTerminal: isSessionOpenInOlderTerminal(ownerMetadata, sessionMachineRecord?.metadata?.happyCliVersion),
     });
     const waitsForResume = usePlainSessionWaitsForResume(sessionId,
         pendingActivationPresentation?.kind === 'queued' && pendingActivationPresentation.primaryAction === 'resume'
@@ -6964,7 +6965,7 @@ export function useSessionComposerController({
             return {
                 text: presentation.titleKey ? t(presentation.titleKey) : copy.text,
                 // It says why nothing was sent, so it is never cut.
-                ...(presentation.detailKey ? { wrapText: true } : {}),
+                ...(presentation.detailKey || presentation.kind === 'open_in_older_terminal' ? { wrapText: true } : {}),
                 detail: presentation.detailKey ? t(presentation.detailKey) : copy.detail,
                 action,
                 ...(presentation.titleKey === 'managedWake.ownRentalWakeRequired' && !isEmbedWindowContext()

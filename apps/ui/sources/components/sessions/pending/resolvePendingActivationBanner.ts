@@ -10,7 +10,9 @@ import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakePr
 export type PendingActivationBannerPresentation = Readonly<{
     kind: 'waiting_offline' | 'waiting' | 'waking' | 'failed' | 'queued' | 'queued_offline' | 'held' | 'held_offline'
         /** The viewer may write but not start this Session, and no start is on its way: the message waits until its owner resumes it. */
-        | 'waiting_for_owner';
+        | 'waiting_for_owner'
+        /** A terminal window from before 0.3 still holds the running Session: the message waits until somebody closes it. */
+        | 'open_in_older_terminal';
     row: PendingMessage | null;
     primaryAction: 'retry' | 'resume' | 'process_when_online' | null;
     secondaryAction: 'keep_queued' | null;
@@ -81,6 +83,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
     managedWakeProjection?: ManagedWakeProjection | null;
     autoResumeAdmission?: SessionAutoResumeAdmissionV1;
     holdCause?: SessionInputHeldCauseV1 | null;
+    /** `isSessionOpenInOlderTerminal`. */
+    openInOlderTerminal?: boolean;
 }>): PendingActivationBannerPresentation | null {
     if (!input.canWrite) return null;
     if (input.startingInput) {
@@ -144,7 +148,9 @@ export function resolvePendingActivationBanner(input: Readonly<{
         };
     }
     if (input.resumingAt != null) return null;
-    if (input.active && input.machineReachable) return null;
+    if (input.active && input.machineReachable) return input.openInOlderTerminal && rows.length > 0
+        ? { kind: 'open_in_older_terminal', row: rows[0], primaryAction: null, secondaryAction: null, settingsAction: 'settings' }
+        : null;
     const authorization = input.authorization && input.authorization.requestedAt > input.activeAt
         ? input.authorization
         : null;

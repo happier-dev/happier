@@ -10133,6 +10133,7 @@ export const zhHans: TranslationStructure = {
             queued: { title: '消息已加入队列', body: "恢复此会话后消息就会发送。" },
             beforeSend: { running: '运行中', wakes: '未在运行。你的消息会唤醒它', wakesUnlessStopped: '未在运行。你的消息会唤醒它，除非有人停止了它', waitsForOwner: ({ owner }: { owner: string | null }) => owner ? `未在运行。你的消息会等到 ${owner} 恢复它` : '未在运行。你的消息会等到所有者恢复它', wakesIfComputerOn: '未在运行。如果它的电脑开着且没有人停止它，你的消息会唤醒它', held: ({ owner }: { owner: string | null }) => owner ? `已停止。你的消息会等到 ${owner} 恢复它` : '已停止。你的消息会等到所有者恢复它', paidByTeam: '由团队连接付费' },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `等待 ${owner} 恢复此会话` : '等待所有者恢复此会话', body: '你的消息已在队列中，恢复后就会发送。' },
+            open_in_older_terminal: ({ machine }: { machine: string }) => `此会话仍在 ${machine} 上的一个终端中由旧版 Happier 打开。关闭那个窗口后，你的消息就会发送。`,
             waking: { title: ({ machine }: { machine: string }) => `正在唤醒 ${machine}…`, body: "就绪后会发送你的消息。" },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} 已离线`, body: "消息不会自动发送。" },
             actions: { retry: '重试', resume: '恢复', process_when_online: "上线后发送", chooseAccount: '选择其他账户', keepQueued: '保留在队列中', autoResumeOptions: '自动恢复选项' },

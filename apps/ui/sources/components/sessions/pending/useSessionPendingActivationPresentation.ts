@@ -34,6 +34,7 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     suppressed?: boolean;
     startingInput?: boolean;
     machineAccessRemoved?: boolean;
+    openInOlderTerminal?: boolean;
 }>) {
     const resumingScope = React.useMemo(
         () => (input.sessionId ? { sessions: [input.sessionId] as const } : EMPTY_STORAGE_SCOPE),
@@ -61,7 +62,8 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
         authorization, activeAt: session.activeAt, active: session.active, startingInput: input.startingInput,
         ownerAccountId: session.ownerAccountId,
         machineReachable, canWrite, canStart, viewerRentsMachine, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
+        openInOlderTerminal: input.openInOlderTerminal,
     }), [autoResumeAdmission, holdCause, canWrite, canStart, viewerRentsMachine, continuesInNewSession, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
-        session.active, session.activeAt, session.ownerAccountId, authorization, suppressed, input.startingInput]);
+        session.active, session.activeAt, session.ownerAccountId, authorization, suppressed, input.startingInput, input.openInOlderTerminal]);
     return { presentation, deliveryFailure, deliveryFailureMessage, managedWakeProjection, autoResumeAdmission, resumingAt };
 }

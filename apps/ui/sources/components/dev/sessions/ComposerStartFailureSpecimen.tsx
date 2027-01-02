@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { presentAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
+import { pendingActivationLineCopy } from '@/components/sessions/pending/pendingActivationLineCopy';
 import { buildConnectedAccountDefaultsBlockLine } from '@/components/sessions/new/modules/useNewSessionConnectedServices';
 import { buildNewSessionTeamModelBlockLine } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -18,7 +19,7 @@ const noKinds = [] as const;
 const UNREADABLE_KEY = 'provider_secret_unavailable';
 const CONNECTION = 'Work gateway';
 /** Real composer and refusal presenter; local fixture recovery issues no RPC or account writes. */
-export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catalog' | 'launch' | 'workspace' | 'teamModel' | 'unreadableKey' | 'sharedUnreadableKey' }>) {
+export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catalog' | 'launch' | 'workspace' | 'teamModel' | 'unreadableKey' | 'sharedUnreadableKey' | 'olderTerminal' }>) {
     const { theme } = useUnistyles();
     const [blocked, setBlocked] = React.useState(true);
     const retry = React.useCallback(() => setBlocked(false), []);
@@ -29,6 +30,7 @@ export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catal
         { connectionName: CONNECTION, sharedBy: 'Ada' }), wrapText: true, action: { label: t('common.retry'), onPress: retry },
         secondaryAction: { label: t('approvals.technicalDetails'), onPress: noop } } : null;
     const alerts = cause === 'launch' || cause === 'workspace';
+    const waits = cause === 'olderTerminal' ? pendingActivationLineCopy('open_in_older_terminal', 'Studio Mac') : null;
     const showFailure = React.useCallback(() => {
         const failureCause = cause === 'workspace'
             ? { code: 'workspace_access_denied', phase: 'workspace', failureReason: 'workspace_preparation_failed' } as const
@@ -44,7 +46,7 @@ export function ComposerStartFailureSpecimen({ cause }: Readonly<{ cause: 'catal
         <AgentInput autocompleteKinds={noKinds} autocompleteSuggestions={noSuggestions} voiceAffordance="none" engineControls="none" value="Help me finish the storefront" placeholder={t('newSession.title')} onChangeText={noop}
             onSend={alerts ? showFailure : noop} disabled={Boolean(line)}
             submitAccessibilityLabel={t('common.start')}
-            connectionStatus={line ? presentAgentSessionStartBlockLine(line, theme.colors.state.warning) : undefined} />
+            connectionStatus={waits ? { ...waits, wrapText: true, color: theme.colors.text.secondary, dotColor: theme.colors.text.secondary, isPulsing: false } : line ? presentAgentSessionStartBlockLine(line, theme.colors.state.warning) : undefined} />
     </View></View>;
 }
 const styles = StyleSheet.create(theme => ({

@@ -11063,6 +11063,8 @@ const enSession = {
       title: ({ owner }: { owner: string | null }) => owner ? `Waits until ${owner} resumes this session` : 'Waits until its owner resumes this session',
       body: 'Your message is queued and sends then.',
     },
+    // The Session still runs in a terminal window opened before the computer's Happier was updated.
+    open_in_older_terminal: ({ machine }: { machine: string }) => `This session is still open in a terminal with an older Happier on ${machine}. Close that window and your message is sent.`,
     waking: { title: ({ machine }: { machine: string }) => `Waking ${machine}…`, body: 'Your message sends as soon as it’s ready.' },
     queued_offline: {
       title: ({ machine }: { machine: string }) => `${machine} is offline`,

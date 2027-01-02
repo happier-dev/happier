@@ -21,7 +21,7 @@ export function pendingActivationLineCopy(
   holdCause: SessionInputHeldCauseV1 = 'held_by_person',
   /** The Session owner's name, or null while this device has none. */
   owner: string | null = null,
-): Readonly<{ text: string; detail: string }> {
+): Readonly<{ text: string; detail?: string }> {
   switch (kind) {
     case 'queued_offline':
       return {
@@ -58,6 +58,8 @@ export function pendingActivationLineCopy(
         text: t('session.pendingActivation.waiting_for_owner.title', { owner }),
         detail: t('session.pendingActivation.waiting_for_owner.body'),
       };
+    case 'open_in_older_terminal':
+      return { text: t('session.pendingActivation.open_in_older_terminal', { machine }) };
     case 'waiting':
       return {
         text: t('session.pendingActivation.waiting.title'),

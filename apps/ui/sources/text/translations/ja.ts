@@ -10755,6 +10755,7 @@ localTailscale: {
             queued: { title: 'メッセージをキューへ保存しました', body: "このセッションを再開すると送信されます。" },
             beforeSend: { running: '実行中', wakes: '停止中です。メッセージで起動します', wakesUnlessStopped: '停止中です。誰かが止めたのでなければ、メッセージで起動します', waitsForOwner: ({ owner }: { owner: string | null }) => owner ? `停止中です。メッセージは ${owner} が再開するまで待機します` : '停止中です。メッセージは所有者が再開するまで待機します', wakesIfComputerOn: '停止中です。コンピューターがオンで、誰も止めていなければ、メッセージで起動します', held: ({ owner }: { owner: string | null }) => owner ? `停止されています。メッセージは ${owner} が再開するまで待機します` : '停止されています。メッセージは所有者が再開するまで待機します', paidByTeam: 'チームの接続で支払われます' },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `${owner} がこのセッションを再開するまで待っています` : '所有者がこのセッションを再開するまで待っています', body: 'メッセージはキューにあり、再開されると送信されます。' },
+            open_in_older_terminal: ({ machine }: { machine: string }) => `このセッションは ${machine} のターミナルで、古いバージョンの Happier によってまだ開かれています。そのウィンドウを閉じると、メッセージが送信されます。`,
             waking: { title: ({ machine }: { machine: string }) => `${machine} を起動中…`, body: "準備ができ次第、メッセージを送信します。" },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} はオフラインです`, body: "メッセージは自動では送信されません。" },
             actions: { retry: '再試行', resume: '再開', process_when_online: "オンライン時に送信", chooseAccount: '別のアカウントを選ぶ', keepQueued: 'キューに残す', autoResumeOptions: '自動再開オプション' },
