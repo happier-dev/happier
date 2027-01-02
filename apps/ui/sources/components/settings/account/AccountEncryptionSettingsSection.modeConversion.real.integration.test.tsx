@@ -1724,7 +1724,7 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
     if (!isLegacyAuthCredentials(credentials)) throw new Error('Session birth requires the fixture Recovery Key');
     const secret = decodeBase64(credentials.secret, 'base64url');
     const recoveryLocator = credentials.recoveryLocator ? decodeBase64(credentials.recoveryLocator, 'base64url') : undefined;
-    const writerCredentials = { token: credentials.token, encryption: {
+    const writerCredentials = { token: credentials.token, encryptionUnavailable: undefined, encryption: {
         type: 'legacy' as const, secret, ...(recoveryLocator ? { recoveryLocator } : {}),
     } };
     const currentness = await fetchAccountEncryptionCurrentness(credentials, { request });
@@ -4544,6 +4544,7 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
         const runId = randomUUID();
         const [rootId, stepId] = [randomUUID(), randomUUID()];
         const key = mode === 'plain' ? null : await createResourceDataKey({ credentials: {
+            encryptionUnavailable: undefined,
             encryption: { type: 'legacy' as const, secret } }, mode, suite: 'self', purpose: 'workflow-run' });
         const sealing = key?.mode === 'e2ee' ? { mode: 'e2ee' as const, runDataKey: key.dataKey, randomBytes: nacl.randomBytes }
             : { mode: 'plain' as const };

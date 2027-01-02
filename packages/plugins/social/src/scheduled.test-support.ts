@@ -1,6 +1,9 @@
 import { vi } from 'vitest';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, getActionSpec, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import {
+    AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, SOCIAL_SCHEDULED_POST_ACTION_V1, parsePluginHostActionInvocation,
+    type ActionExecutionOptions, type PluginAccountActionContext, type PluginActionInputById, type PluginInvocableActionId,
+} from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -14,6 +17,20 @@ export const project = { machineId: 'machine-1', directory: '/repo' };
 export const photo = { path: 'media/photo.png', sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' };
 export const scheduledCause = { kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-trigger', triggerRevision: 0,
     occurredAt: 2000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2000 } } as const;
+
+// The fixture dispatches Account Actions and simulates their Computer hops through the same host services.
+type SocialActionFixtureContext = Omit<PluginInvocationContext & PluginAccountActionContext, 'ui'>;
+type SocialPostActionId = typeof SOCIAL_SCHEDULED_POST_ACTION_V1[keyof typeof SOCIAL_SCHEDULED_POST_ACTION_V1];
+const socialPostActionIds = Object.values(SOCIAL_SCHEDULED_POST_ACTION_V1);
+
+function isSocialPostActionId(id: string): id is SocialPostActionId {
+    return socialPostActionIds.some(actionId => actionId === id);
+}
+
+function parseActionInput<Id extends PluginInvocableActionId>(id: Id, raw: unknown): PluginActionInputById[Id] {
+    // The host parser selects the same Action ID's schema. Its dynamic return type unions all inputs.
+    return parsePluginHostActionInvocation(id, raw).input as PluginActionInputById[Id];
+}
 
 export function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } }),
     status: (request: HttpRequest) => number = () => 201) {
@@ -37,7 +54,7 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
     let activeCloudRun = false;
     let admittedMachineRun: { automationId: string; state: 'running' | 'queued' | 'claimed' } | undefined;
     const artifactRevision = { headerVersion: 1, bodyVersion: 1 };
-    const trigger = vi.fn(async (id: typeof AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.run.list' | 'workflow.trigger.update' | 'workflow.trigger.run_now' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
+    const trigger = vi.fn(async (id: SocialPostActionId | typeof AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.run.list' | 'workflow.trigger.update' | 'workflow.trigger.run_now' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
         if (typeof id !== 'string') {
             if (id.localId === SOCIAL_ACTIONS.publish) return {
                 kind: 'approval_request_created', artifactId: 'approved-draft', actionId: 'happier.social/actions/post-publish',
@@ -45,28 +62,31 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
             if (id.localId === SOCIAL_ACTIONS.metrics) return { status: 'available', asOf: Date.now(), counts: { likes: 0 } };
             throw new PluginError({ code: 'action_unavailable' });
         }
-        if (id.startsWith('growth.social.post.')) {
-            const input = getActionSpec(id).inputSchema.parse(raw) as { scheduledPostId?: string; expectedRevision?: number };
-            if (id === 'growth.social.post.list') {
+        if (isSocialPostActionId(id)) {
+            if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
+                parseActionInput(id, raw);
                 const rows = requester === 'owner' ? [...cloudPosts.values()] : [];
                 _options?.cloudSocialPost?.openedPage?.({ rows });
                 return { count: rows.length };
             }
-            const scheduledPostId = input.scheduledPostId!;
+            const input = parseActionInput(id, raw);
+            const { scheduledPostId } = input;
             const current = requester === 'owner' ? cloudPosts.get(scheduledPostId) : undefined;
-            if (id === 'growth.social.post.get') {
+            if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
                 _options?.cloudSocialPost?.opened?.(current ?? null);
                 return current ? { found: true, revision: current.revision } : { found: false };
             }
-            if (id === 'growth.social.post.create') {
+            if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.create) {
                 if (current) throw new PluginError({ code: 'plugin_collection_conflict' });
                 const value = scheduledPosts.schema.parse(_options?.cloudSocialPost?.value);
                 cloudPosts.set(scheduledPostId, { value, revision: 1 });
                 return { scheduledPostId, revision: 1 };
             }
             if (!current) throw new PluginError({ code: 'scheduled_post_not_found' });
-            if (current.revision !== input.expectedRevision) throw new PluginError({ code: 'plugin_collection_conflict' });
-            if (id === 'growth.social.post.delete') {
+            if (!('expectedRevision' in input) || current.revision !== input.expectedRevision) {
+                throw new PluginError({ code: 'plugin_collection_conflict' });
+            }
+            if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.delete) {
                 cloudPosts.delete(scheduledPostId);
                 return { ok: true };
             }
@@ -77,7 +97,7 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
             return { scheduledPostId, revision: current.revision + 1 };
         }
         if (id === 'artifact.create') {
-            getActionSpec(id).inputSchema.parse(raw);
+            parseActionInput(id, raw);
             return { artifactId: 'learning-artifact' };
         }
         if (id === 'artifact.publish_from_file' || id === 'artifact.get') {
@@ -94,24 +114,24 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
             return { artifact: { revision: artifactRevision, body: { sha256: photo.sha256 } } };
         }
         if (id === 'workflow.run.list') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
+            const input = parseActionInput(id, raw);
             const runs = admittedMachineRun && input.automationId === admittedMachineRun.automationId
                 && (!input.states || input.states.includes(admittedMachineRun.state)) ? [admittedMachineRun] : [];
             return { runs, nextCursor: null };
         }
         if (id === 'workflow.trigger.list') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
+            const input = parseActionInput(id, raw);
             return { sets: [...automations.values()].filter(set => !('automationId' in input) || set.automationId === input.automationId) };
         }
         if (id === AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1) {
-            const input = getActionSpec(id).inputSchema.parse(raw);
+            const input = parseActionInput(id, raw);
             const fixtureTimes = input.preferredTimes.includes('09:00')
                 ? ['2026-03-07T14:00:00Z', '2026-03-08T13:00:00Z']
                 : ['2026-03-07T15:00:00Z', '2026-03-08T14:00:00Z'];
             return { status: 'ready', nextRunAt: fixtureTimes.map(time => Date.parse(time)).find(time => !input.occupied.includes(time)) };
         }
         if (id === 'workflow.trigger.update') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
+            const input = parseActionInput(id, raw);
             const current = automations.get(input.automationId);
             if (!current || current.revision !== input.expectedRevision) throw new PluginError({ code: 'automation_revision_conflict' });
             const set = { ...current, revision: current.revision + 1, enabled: input.patch.enabled ?? current.enabled,
@@ -131,10 +151,10 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
             return { set, triggerRevision: set.triggers.find(item => item.id === input.triggerId)?.revision };
         }
         if (id === 'workflow.trigger.run_now') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
+            const input = parseActionInput(id, raw);
             return { run: { id: 'manual-run', automationId: input.automationId } };
         }
-        const input = getActionSpec(id).inputSchema.parse(raw);
+        const input = parseActionInput(id, raw);
         const workflow = input.workflow ?? (input.target?.kind === 'workflow' ? input.target.ref : undefined);
         const automationId = (workflow && workflows.get(workflow)) || 'automation-' + (automations.size + 1);
         if (workflow) workflows.set(workflow, automationId);
@@ -209,7 +229,7 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
             requesterAccount: { accountId: requester }, invokedAtMs: at, signal: new AbortController().signal,
             ...(automated ? { caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1',
                 cause: { ...scheduledCause, triggerRevision, evidence: { scheduledFor } } } } : {}),
-        } as unknown as PluginInvocationContext;
+        } as unknown as SocialActionFixtureContext;
         return invocation;
     }
     async function actionHost(contributors: Parameters<typeof createPluginTestkit>[0]['targetedContributionContributors'] = []) {

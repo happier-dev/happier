@@ -9,6 +9,7 @@ import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -81,9 +82,9 @@ it.each([
     body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: 'api-key',
       content, metadata, expectedCredentialRevision: null })) });
   expect(credential.status).toBe(200);
-  const connectedServices = { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
+  const connectedServices: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
     source: 'connected', selection: 'profile', profileId: ref.accountId,
-  } } } as const;
+  } } };
   const marker = 'DAEMON_RUNTIME_CONTINUITY_HOLD_CAPACITY';
   const labels = ['first', 'second', 'third', 'fourth'];
   const runId = randomUUID();

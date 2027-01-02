@@ -1988,7 +1988,7 @@ describe('DocumentShareSheet', () => {
 
     it('republishes a checkout Design to its original listing when two listings have the same title', async () => {
         stubBrowserEventWindowForTests('https://document-share-focused.test');
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         const { DESIGN_ACTION_IDS } = await import('@happier-dev/plugins-design');
         const services = await import('@/components/plugins/surfaces/pluginSurfaceAccountActionServices');
         const createServices = services.createPluginSurfaceAccountActionServices;
@@ -2095,7 +2095,7 @@ describe('DocumentShareSheet', () => {
 
     it('opens Store review without writing and publishes edited Design Work to its original listing', async () => {
         stubBrowserEventWindowForTests('https://document-share-focused.test');
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         vi.useRealTimers();
         host.previewAssociationReads = 0;
         host.previewAssociationWrites = [];
@@ -2181,7 +2181,7 @@ describe('DocumentShareSheet', () => {
             body: { v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] } },
     ])('reviews a stored $kind from Share and cancels without writing', async ({ kind, registryKind, body }) => {
         stubBrowserEventWindowForTests('https://document-share-focused.test');
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         vi.useRealTimers();
         host.documentVersion = 3;
         host.document = { header: { kind, title: 'Garden' }, body: JSON.stringify(body) };

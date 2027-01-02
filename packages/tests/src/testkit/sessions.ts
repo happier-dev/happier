@@ -493,6 +493,7 @@ export type SessionV2 = {
 export type SessionV2ListRow = V2SessionListRow;
 
 export type SessionV2ById = SessionV2 & Readonly<{
+  latestTurnId?: string | null;
   pendingActivationAuthorization?: Readonly<{ requestId?: string }> | null;
   pendingActivationFailureDetails?: Readonly<{ reason?: string }> | null;
 }> & Record<string, unknown>;
@@ -617,9 +618,14 @@ export async function fetchSessionV2(baseUrl: string, token: string, sessionId: 
     throw new Error(`Failed to fetch session (status=${res.status})`);
   }
   if (!isRecord(s)) throw new Error(`Invalid v2 session row shape (${endpoint})`);
+  const latestTurnId = s.latestTurnId;
+  if (latestTurnId !== undefined && latestTurnId !== null && typeof latestTurnId !== 'string') {
+    throw new Error(`Invalid latestTurnId (${endpoint})`);
+  }
   return {
     ...s,
     ...parseSessionV2Common(s, endpoint),
+    ...(latestTurnId !== undefined ? { latestTurnId } : {}),
   };
 }
 

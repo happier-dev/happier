@@ -434,13 +434,14 @@ describe('Automations everywhere: composed ship journey', () => {
     await checkPlainAgentReply(a, ops.sessionId);
     expect(await a.execute('session.title.set', { sessionId: ops.sessionId, title: '#ops' }))
       .toMatchObject({ ok: true });
-    const aSourceResult = await a.executeReviewed('projects.sources.create', { serverId: fixture.serverId,
+    const { serverId } = fixture;
+    const aSourceResult = await a.executeReviewed('projects.sources.create', { serverId,
       name: 'A health project', requestKey: randomUUID() });
     expect(aSourceResult.ok).toBe(true);
     if (!aSourceResult.ok) throw new Error(aSourceResult.errorCode);
     const aSource = ProjectSourcesReadOutputV1Schema.parse(aSourceResult.result);
     if (!aSource.ok) throw new Error(aSource.error);
-    const aEnvironment = await prepareAutomationsEverywhereDeployment({ serverId: fixture.serverId,
+    const aEnvironment = await prepareAutomationsEverywhereDeployment({ serverId,
       projectSourceId: aSource.source.id, name: 'A health environment', machine: aMachine, docker,
       invoke: async (actionId, input) => {
         const result = await a.executeReviewed(actionId, input, {
@@ -476,7 +477,7 @@ describe('Automations everywhere: composed ship journey', () => {
       watcherMaterializationRef: healthEvent.observationBinding.materializationRef };
     const watcher = await a.executeReviewed('workflow.trigger.add', { observationOnly: {
       kind: 'observationOnly',
-      deploymentEnvironment: { serverId: fixture.serverId, projectSourceId: aSource.source.id,
+      deploymentEnvironment: { serverId, projectSourceId: aSource.source.id,
         environmentId: aEnvironment.environmentId },
     },
       trigger: { kind: 'pluginEvent', enabled: true, eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
@@ -487,7 +488,7 @@ describe('Automations everywhere: composed ship journey', () => {
     const watcherId = WorkflowTriggerWriteResultV1Schema.parse(watcher.result).triggerId;
     if (!watcherId) throw new Error('The saved Environment Watcher did not return its trigger ID');
     const anyHealth = PluginEventAutomationSetupResultV1Schema.parse(await invokeHealth(healthEvent.setupAction.identity.localId,
-      { v: 1, serverId: fixture.serverId }));
+      { v: 1, serverId }));
     const notification = 'A saved health check failed; investigate in #ops.';
     const notify = await a.executeReviewed('workflow.trigger.add', {
       display: { name: 'Any health check fails → message #ops', description: null },
@@ -507,7 +508,7 @@ describe('Automations everywhere: composed ship journey', () => {
     const retainedHealth = async (status: 'up' | 'down', after = 0) => {
       const result = await a.executeAsPerson('action.invoke', {
         action: ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1,
-        input: { serverId: fixture.serverId, environmentId: aEnvironment.environmentId, triggerIds: [watcherId] },
+        input: { serverId, environmentId: aEnvironment.environmentId, triggerIds: [watcherId] },
       }, { externalActionTarget: { kind: 'machine', machineId: aMachine.target.machineId } });
       if (!result.ok) throw new Error('Read saved Environment Watcher: ' + result.errorCode);
       const results = savedEnvironmentHealthResultsSchema.parse(result.result);

@@ -3,7 +3,6 @@ import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/sys
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '@happier-dev/protocol/sessions/creation/installationKeyRefusalCodesV1';
-import { projectGuestInstallationRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { preloadTranslations, t } from '@/text';
 import { resolveSessionSpawnErrorDetailFailureMessage, presentSessionCredentialReconnectFailure, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
   resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
@@ -26,7 +25,7 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
 
   it.each(INSTALLATION_KEY_REFUSAL_CODES_V1)('explains recovery from %s before the Session start is sent', async code => {
     await preloadTranslations('en');
-    const refusal = projectGuestInstallationRefusalV1(code);
+    const refusal = { ok: false, errorCode: code, error: code, effectAttempted: false } as const;
     const recovery = t('deploymentRecovery.remedy.installation_key_unbound');
     expect(resolveSessionSpawnNewActionFailureMessage(refusal, 'details')).toBe(recovery);
     const { errorCode, error, effectAttempted } = refusal;
