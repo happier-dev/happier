@@ -151,15 +151,12 @@ async function searchHomeTranscript(
   return response.data.hits;
 }
 
-async function expectDiffSyntaxToggleChecked(page: Page, uiBaseUrl: string, checked: boolean): Promise<void> {
+async function expectDiffSyntaxToggleChecked(page: Page, uiBaseUrl: string, checked: boolean) {
   await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/features?happier_hmr=0`, 180_000);
-  const toggle = page.getByTestId(DIFF_SYNTAX_TOGGLE_ID);
+  const toggle = page.getByRole('switch').filter({ has: page.getByTestId(DIFF_SYNTAX_TOGGLE_ID) });
   await expect(toggle).toHaveCount(1, { timeout: 60_000 });
-  if (checked) {
-    await expect(toggle).toBeChecked({ timeout: 60_000 });
-  } else {
-    await expect(toggle).not.toBeChecked({ timeout: 60_000 });
-  }
+  await expect(toggle).toHaveAttribute('aria-checked', String(checked), { timeout: 60_000 });
+  return toggle;
 }
 
 test.describe('ui e2e: server/account scoped settings', () => {
@@ -240,12 +237,9 @@ test.describe('ui e2e: server/account scoped settings', () => {
     const primaryRowServerId = await resolveCanonicalServerIdForUi(primaryServer.baseUrl);
     const secondaryRowServerId = await resolveCanonicalServerIdForUi(secondaryServer.baseUrl);
 
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/features?happier_hmr=0`, 180_000);
-    const primaryToggle = page.getByTestId(DIFF_SYNTAX_TOGGLE_ID);
-    await expect(primaryToggle).toHaveCount(1, { timeout: 60_000 });
-    await expect(primaryToggle).toBeChecked({ timeout: 60_000 });
+    const primaryToggle = await expectDiffSyntaxToggleChecked(page, uiBaseUrl, true);
     await primaryToggle.click();
-    await expect(primaryToggle).not.toBeChecked({ timeout: 60_000 });
+    await expect(primaryToggle).toHaveAttribute('aria-checked', 'false', { timeout: 60_000 });
 
     await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/server`, '/server', 120_000);
     await page.getByTestId('server-settings-add-server-toggle').click();
@@ -382,10 +376,9 @@ test.describe('ui e2e: server/account scoped settings', () => {
     await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 180_000);
     await expect(page.getByTestId(sessionListRowTestId(primaryRowServerId, primarySession.sessionId))).toHaveCount(1, { timeout: 120_000 });
 
-    await expectDiffSyntaxToggleChecked(page, uiBaseUrl, false);
-    const primaryToggleWhileSecondaryOffline = page.getByTestId(DIFF_SYNTAX_TOGGLE_ID);
+    const primaryToggleWhileSecondaryOffline = await expectDiffSyntaxToggleChecked(page, uiBaseUrl, false);
     await primaryToggleWhileSecondaryOffline.click();
-    await expect(primaryToggleWhileSecondaryOffline).toBeChecked({ timeout: 60_000 });
+    await expect(primaryToggleWhileSecondaryOffline).toHaveAttribute('aria-checked', 'true', { timeout: 60_000 });
 
     secondaryServer = await startSecondaryHome('reuse-existing');
 
