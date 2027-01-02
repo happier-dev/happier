@@ -111,6 +111,18 @@ export type HomeDomainActionRow<
   executionPlacement: 'account';
 }>;
 
+// Preserve an explicit API exclusion for the public Action ID type as well as the runtime catalog.
+export function homeDomainActionRow<
+  const TActionId extends PreNormalizedActionSpec['id'],
+  const TInputSchema extends z.ZodMiniType,
+  const TOutputSchema extends z.ZodMiniType,
+>(spec: HomeDomainActionRowInput<TActionId, TInputSchema, TOutputSchema> & Readonly<{ api: false }>):
+  HomeDomainActionRow<TActionId, TInputSchema, TOutputSchema> & Readonly<{ surfaces: Readonly<{ api: false }> }>;
+export function homeDomainActionRow<
+  const TActionId extends PreNormalizedActionSpec['id'],
+  const TInputSchema extends z.ZodMiniType,
+  const TOutputSchema extends z.ZodMiniType,
+>(spec: HomeDomainActionRowInput<TActionId, TInputSchema, TOutputSchema>): HomeDomainActionRow<TActionId, TInputSchema, TOutputSchema>;
 export function homeDomainActionRow<
   const TActionId extends PreNormalizedActionSpec['id'],
   const TInputSchema extends z.ZodMiniType,
