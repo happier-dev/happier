@@ -2,6 +2,8 @@ import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext } fro
 import { loadHomeTeamCredentialModelCatalog } from '@/hooks/teams/homeTeamCredentialModelCatalog';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
+import { canKeepBackgroundRunFromWritingV1 } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
+import { t } from '@/text';
 import { listExecutableAgentUniverseIds } from '@/agents/catalog/agentUniverse';
 import { AgentsBackendsListOutputSchema, type AgentsBackendsListOutput } from '@happier-dev/protocol/actions/agentBackendInventory';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
@@ -295,6 +297,7 @@ type VoiceToolBackendCatalogItem = AgentsBackendsListOutput['items'][number];
 function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
   includeDisabled: boolean;
   sessionCreateOnly?: boolean;
+  backgroundRunWorkspaceWrites?: 'deny';
   acpCatalogSnapshot: AcpCatalogSnapshotV1;
   backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null;
   daemonMergedProjectionInputs: null | Readonly<{
@@ -319,7 +322,13 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
   })) {
     if (params.sessionCreateOnly && entry.agentCatalogEntry.capabilities?.sessions?.open.includes('create') !== true) continue;
     const effectiveTargetKey = entry.backendTargetKey;
-    const { enabled } = entry;
+    const { capabilities, projectionGeneration } = entry.agentCatalogEntry;
+    // The target Machine's declaration is authoritative. A bundled fallback describes this App.
+    const rolePolicyUnenforceable = params.backgroundRunWorkspaceWrites === 'deny' && projectionGeneration !== null
+      && !canKeepBackgroundRunFromWritingV1(capabilities);
+    const availability = rolePolicyUnenforceable
+      ? { enabled: false, description: t('errors.rolePolicyUnenforceable') }
+      : { enabled: entry.enabled };
 
     const executionTarget = entry.backendTarget.kind === 'agent'
       ? entry.backendTarget
@@ -332,7 +341,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
       items.push({
         targetKey: effectiveTargetKey,
         label: entry.title,
-        enabled,
+        ...availability,
         agentId: entry.builtInAgentId,
         ...(executionTarget ? { identity: executionTarget.identity } : {}),
         ...(executionTarget ? { agentTarget: executionTarget } : {}),
@@ -345,7 +354,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
       items.push({
         targetKey: effectiveTargetKey,
         label: entry.title,
-        enabled,
+        ...availability,
         ...(probeAgentId ? { agentId: probeAgentId } : {}),
         ...(executionTarget ? { identity: executionTarget.identity } : {}),
         ...(executionTarget ? { agentTarget: executionTarget } : {}),
@@ -356,10 +365,10 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     items.push({
       targetKey: effectiveTargetKey,
       label: entry.title,
-      enabled,
       backendId: entry.backendId,
       ...(executionTarget ? { agentTarget: executionTarget } : {}),
       ...(entry.subtitle ? { description: entry.subtitle } : {}),
+      ...availability,
     });
   }
 
@@ -374,7 +383,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     .map(({ item }) => item);
 }
 
-export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null; catalogOnly?: true }>): Promise<AgentsBackendsListOutput> {
+export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; backgroundRunWorkspaceWrites?: 'deny'; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null; catalogOnly?: true }>): Promise<AgentsBackendsListOutput> {
   const includeDisabled = params.includeDisabled === true;
   const limitRaw = Number(params.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.floor(limitRaw)) : null;
@@ -402,7 +411,7 @@ export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDi
     })()
     : null;
   const items = resolveBackendCatalogItemsForVoiceTool({ includeDisabled, sessionCreateOnly: params.sessionCreateOnly, daemonMergedProjectionInputs, acpCatalogSnapshot,
-    backendEnabledByTargetKey: params.backendEnabledByTargetKey });
+    backgroundRunWorkspaceWrites: params.backgroundRunWorkspaceWrites, backendEnabledByTargetKey: params.backendEnabledByTargetKey });
 
   if (params.cloudTargetKey) {
     return AgentsBackendsListOutputSchema.parse({

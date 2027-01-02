@@ -945,13 +945,30 @@ export async function resolveInputOptions(params: Readonly<{
     const directMachineId = optionsSourceId === EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID && !actionId
       ? machineId ?? (input.sessionId !== undefined && input.sessionId === ctx.defaultSessionId ? ctx.defaultSessionMachineId ?? undefined : undefined)
       : undefined;
-    const readsReadiness = runMachineDemand !== undefined || directMachineId !== undefined;
-    const optionsMachineId = runMachineDemand ? readRunOptionsMachineId(params.input, ctx, runMachineDemand) : directMachineId ?? machineId;
+    const wantsReadOnly = optionsSourceId === EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID && actionId === null
+      && input.backgroundRunWorkspaceWrites === 'deny';
+    const sessionId = readNonEmptyString(input.sessionId);
+    let scopedMachineId = directMachineId;
+    if (wantsReadOnly && sessionId && !scopedMachineId) {
+      // A placement we cannot read leaves the Agent's eligibility unknown.
+      const readOwner = params.executeOwnerAction
+        ?? (await import('../actions/actionExecutor.js')).createActionExecutor(deps).execute;
+      const status = await readOwner('session.status.get', { sessionId }, ctx);
+      ctx.signal?.throwIfAborted();
+      if (status.ok) {
+        const session = readRecord(readRecord(status.result).session);
+        if (session.id === sessionId) scopedMachineId = readNonEmptyString(session.machineId);
+      }
+    }
+    const backgroundRunWorkspaceWrites = wantsReadOnly && scopedMachineId !== undefined ? 'deny' as const : undefined;
+    const readsReadiness = runMachineDemand !== undefined || scopedMachineId !== undefined;
+    const optionsMachineId = runMachineDemand ? readRunOptionsMachineId(params.input, ctx, runMachineDemand) : scopedMachineId ?? machineId;
     const args = {
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : { includeDisabled: false }),
       ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
       ...(input.sessionCreateOnly === true || actionId && isSessionSpawnNewActionIdV1(actionId) ? { sessionCreateOnly: true } : {}),
       ...(optionsMachineId === undefined ? {} : { machineId: optionsMachineId }),
+      ...(backgroundRunWorkspaceWrites === undefined ? {} : { backgroundRunWorkspaceWrites }),
     };
     const result = readsReadiness
       ? await listAgentBackendsWithReadinessV1(deps, args, ctx, actionId === null)
@@ -965,6 +982,8 @@ export async function resolveInputOptions(params: Readonly<{
       result: normalizeResolvedOptions(result).flatMap<InputOption>(option => {
         const value = tryNormalizeExecutionBackendOptionValue(option.value);
         if (!value) return [];
+        // The inventory has already given the reason this Agent cannot perform the requested work.
+        if (backgroundRunWorkspaceWrites === 'deny' && option.disabled && option.description) return [{ ...option, value }];
         const readiness = readinessByTargetKey.get(option.value);
         if (isAgentStartReadinessBlockingV1(readiness)) {
           return [{ ...option, value, disabled: true,

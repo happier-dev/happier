@@ -7535,7 +7535,7 @@ describe('Studio tools on a brand-new Work', () => {
             if (id === 'action.options.resolve') return { actionId: null, fieldPath: null, optionsSourceId: 'execution.backends.enabled', options: [
                 { value: 'agent:happier.agent.claude/claude', label: 'Claude' }, { value: 'agent:happier.agent.codex/codex', label: 'Codex' },
                 { value: 'agent:happier.agent.pi/pi', label: 'Pi', description: 'Needs sign-in on this Machine' },
-                { value: 'agent:happier.agent.gemini/gemini', label: 'Gemini', disabled: true, description: 'Not installed on this Machine' }] };
+                { value: 'agent:happier.agent.gemini/gemini', label: 'Gemini', disabled: true, description: 'This Agent can’t be limited to reading files. Choose another Agent.' }] };
             return { runId: 'run' };
         });
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());
@@ -7555,6 +7555,10 @@ describe('Studio tools on a brand-new Work', () => {
             .toEqual(['true', 'true', 'false', 'false']);
         // An Agent that isn't ready says why, and is never picked for the person.
         expect(sheet.textContent).toContain('Needs sign-in on this Machine');
+        const gemini = [...sheet.querySelectorAll<HTMLButtonElement>('[role=group][aria-label=Models] [role=checkbox]')]
+            .find(item => item.textContent?.includes('Gemini'));
+        expect(gemini?.disabled).toBe(true);
+        expect(gemini?.textContent).toContain('This Agent can’t be limited to reading files. Choose another Agent.');
         await act(async () => type(sheet.querySelector('textarea'), 'A bolder hero'));
         await act(async () => sheet.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
         await studio.settle();
@@ -7577,7 +7581,7 @@ describe('Studio tools on a brand-new Work', () => {
             return;
         }
         expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([
-            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true, ...(sessionId ? { sessionId } : { machineId: project.machineId }) }],
+            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true, backgroundRunWorkspaceWrites: 'deny', ...(sessionId ? { sessionId } : { machineId: project.machineId }) }],
             [DESIGN_ACTION_IDS.panelStart, { runId: expect.stringMatching(/^[0-9a-f-]{36}$/u), ...(sessionId ? { sessionId } : {}), brief: 'A bolder hero', mode: 'approaches',
                 target: { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 4 },
                     frames: [{ frameId, frameRevision: pricing.frames[frameId]!.frameRevision }] },

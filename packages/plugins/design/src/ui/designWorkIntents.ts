@@ -465,7 +465,7 @@ export function isDesignPanelEngineReady(row: DesignPanelEngine): boolean {
 export function designPanelEnginesRequest(
   placement: Readonly<{ sessionId: string }> | Readonly<{ machineId: string }>,
 ): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {
-  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true, ...placement } };
+  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true, backgroundRunWorkspaceWrites: 'deny', ...placement } };
 }
 
 /** The frames a panel can start from, by the title the canvas shows. */

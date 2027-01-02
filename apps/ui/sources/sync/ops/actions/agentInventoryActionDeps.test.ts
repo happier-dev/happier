@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { PluginProjectionV2Schema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -21,6 +23,7 @@ import { renderHook, renderScreen, flushHookEffects, waitForTestEvent } from '@/
 import * as React from 'react';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { NewSessionEngineOptionDetailProps } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -111,6 +114,56 @@ afterEach(async () => {
 afterAll(async () => { await network.dispose(); });
 
 describe('defaultActionExecutor canonical agent inventory corridor', () => {
+  it('disables known write-capable Agents only for explicitly read-only background Run choices', async () => {
+    const identity = CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1;
+    const readerIdentity = { pluginId: 'example.agent.reader', localId: 'reader' };
+    const custom = buildBackendTargetKeyV2({ kind: 'agent', identity, definitionId: 'team-review' });
+    const native = buildBackendTargetKeyV2({ kind: 'agent', identity: readerIdentity });
+    homes.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1, content: { t: 'plain', v:
+      AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'team-review', name: 'team-review', title: 'Team review',
+        launch: { kind: 'command', command: 'native-acp', args: [] }, createdAt: 1, updatedAt: 1 }] }),
+    } } });
+    network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+      DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+        v: 2, generation: 1, agentsById: {
+          'custom-acp': { id: 'custom-acp', identity, channel: 'plugin', isBuiltIn: false, providerOwnedEnvironmentKeys: [],
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+          reader: { id: 'reader', identity: readerIdentity, channel: 'plugin',
+            isBuiltIn: false, title: 'Reader', providerOwnedEnvironmentKeys: [],
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } } },
+        },
+      } }));
+    network.respond(RPC_METHODS.CAPABILITIES_DETECT, { protocolVersion: 1, results: {} });
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', serverId } as const;
+    const request = { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true };
+    const readOnly = { ...request, backgroundRunWorkspaceWrites: 'deny' };
+    const session = createSessionFixture({ id: 's1' });
+    homes.answer(serverId, '/v2/sessions/s1', { body: createPlainSessionByIdResponseFixture({ ...session,
+      metadata: { ...session.metadata, machineId: 'machine-1' } as typeof session.metadata,
+    }) });
+    const configured = { value: custom, label: 'Team review' };
+    const reader = { value: native, label: 'Reader' };
+
+    const unplaced = await executor.execute('action.options.resolve', request, context);
+    expect(unplaced.ok).toBe(true);
+    expect(await executor.execute('action.options.resolve', readOnly, context)).toEqual(unplaced);
+
+    for (const [options, expected, scope] of [
+      [{ ...request, machineId: 'machine-1' }, [configured, reader], context],
+      ...([
+        [{ machineId: 'machine-1' }, context],
+        [{ sessionId: 's1' }, { ...context, defaultSessionId: 's1' }],
+      ] as const).map(([placement, scope]) => [{ ...readOnly, ...placement }, [{
+        ...configured, disabled: true, description: 'This Agent can’t be limited to reading files. Choose another Agent.',
+      }, reader], scope] as const),
+    ] as const) {
+      const result = await executor.execute('action.options.resolve', options, scope);
+      if (!result.ok) throw new Error(`Options could not be resolved: ${JSON.stringify(result)}`);
+      expect(result.result, JSON.stringify(options)).toEqual(expect.objectContaining({ options: expect.arrayContaining([...expected]) }));
+    }
+  });
+
   it.each([
     ['filesystem_identity_custody_unavailable', false, 'thrown'],
     ['agent_isolation_unavailable', false, 'returned'],
