@@ -1288,35 +1288,19 @@ describe('handleMachineCommand', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it('rejects specifying a port in --ssh with actionable guidance', async () => {
-    await handleMachineCommand(
-      ['enroll', '--ssh', 'dev@example.test:2222'],
-      {
-        createRunner: () => ({
-          start: vi.fn(async () => ({ taskId: 'task-1' })),
-          poll: vi.fn(async () => ({
-            events: [],
-            nextCursor: 0,
-            result: null,
-            pendingPrompt: null,
-          })),
-          respond: vi.fn(async () => undefined),
-        }),
-        readRelaySelection: () => ({
-          relayUrl: 'https://relay.example.test',
-          webappUrl: 'https://app.example.test',
-        }),
-        promptInput: async () => 'y',
-        promptSecret: async () => {
-          throw new Error('promptSecret should not be used');
-        },
-        isInteractiveTerminal: () => false,
-        sleep: async () => undefined,
-      },
-    );
-
-    expect(errorSpy.mock.calls.flat().join('\n')).toContain('port in --ssh');
-    expect(errorSpy.mock.calls.flat().join('\n')).toContain('--ssh-config-file');
+  it.each([
+    { input: 'dev@example.test:2222', target: 'dev@example.test', port: 2222, flags: [] },
+    { input: 'dev@[2001:db8::1]:2222', target: 'dev@2001:db8::1', port: 2222, flags: [] },
+    { input: 'dev@example.test:2222', target: 'dev@example.test', port: 2200, flags: ['--ssh-port', '2200'] },
+  ])('enrolls a machine over SSH at $input with port $port', async ({ input, target, port, flags }) => {
+    const boundary = createEnrollmentBoundary();
+    await handleMachineCommand(['enroll', '--ssh', input, ...flags, '--yes', '--json'], boundary.deps);
+    expect(JSON.parse(stdoutChunks.join(''))).toMatchObject({ ok: true });
+    expect(boundary.start).toHaveBeenCalledWith({
+      spec: expect.objectContaining({
+        params: expect.objectContaining({ ssh: expect.objectContaining({ target, port }) }),
+      }),
+    });
   });
 
   it('sets a non-zero exit code when the JSON result is not ok', async () => {

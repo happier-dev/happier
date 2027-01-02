@@ -160,12 +160,14 @@ async function buildMachineSetupSpec(params: Readonly<{
   }
   const { buildSshTarget, parseSshTarget } = await import('@happier-dev/cli-common/systemTasks');
   const parsedLegacyTarget = parseSshTarget(ssh.value ?? '');
+  const { splitSshHostPort } = await import('@happier-dev/protocol/ssh/sshTarget');
+  const writtenAddress = splitSshHostPort(parsedLegacyTarget.host);
   const parsedHostTarget = parseSshTarget(sshHost.value ?? '');
   const sshTargetUsername = ssh.value
     ? parsedLegacyTarget.username
     : (sshUser.value?.trim() || parsedHostTarget.username);
   const sshTargetHost = ssh.value
-    ? parsedLegacyTarget.host
+    ? writtenAddress.host
     : (parsedHostTarget.host || sshHost.value?.trim() || '');
   const normalizedSshTarget = buildSshTarget({
     username: sshTargetUsername,
@@ -174,19 +176,7 @@ async function buildMachineSetupSpec(params: Readonly<{
   if (!normalizedSshTarget) {
     throw new MachineUsageError('Missing required SSH host.');
   }
-  if (ssh.value) {
-    const sshTargetAfterUser = normalizedSshTarget.includes('@')
-      ? normalizedSshTarget.slice(normalizedSshTarget.lastIndexOf('@') + 1)
-      : normalizedSshTarget;
-    if (/\]:\d+$/.test(sshTargetAfterUser)) {
-      throw new MachineUsageError('SSH target does not support specifying a port in --ssh. Use --ssh-config-file to set Port.');
-    }
-    const sshTargetHostParts = sshTargetAfterUser.split(':');
-    if (sshTargetHostParts.length === 2 && /^\d+$/.test(sshTargetHostParts[1] ?? '')) {
-      throw new MachineUsageError('SSH target does not support specifying a port in --ssh. Use --ssh-config-file to set Port.');
-    }
-  }
-  const sshPortText = sshPort.value?.trim() ?? '';
+  const sshPortText = sshPort.value?.trim() || writtenAddress.port;
   let normalizedPort: number | undefined;
   if (sshPortText) {
     const parsedPort = Number.parseInt(sshPortText, 10);
