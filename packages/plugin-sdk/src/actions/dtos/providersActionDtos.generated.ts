@@ -118,9 +118,9 @@ export type ProvidersActionInputById = {
         scope: 'account' | 'machine';
         expectedRevision: number;
         action: 'setEndpointOverride';
-        baseUrl?: null | string | undefined;
         endpointTemplateId: string;
         connectionId: string;
+        baseUrl?: null | string | undefined;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };

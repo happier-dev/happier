@@ -109,8 +109,8 @@ export type ReviewReadsActionResultById = {
                 occurrence: number;
                 targetId: string;
                 attempt: number;
-                stepId: string;
                 scenarioId: string;
+                stepId: string;
                 row?: string | undefined;
             };
             before: ActionDtoShape_b2a8395e2919f74f | {

@@ -664,7 +664,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.analyticsViews.page.revision'
     | 'plugins.analyticsViews.page.schedule'
     | 'plugins.analyticsViews.page.scheduleFailed'
-    | 'plugins.analyticsViews.page.sideChatFailed'
     | 'plugins.analyticsViews.page.success'
     | 'plugins.analyticsViews.page.toDate'
     | 'plugins.analyticsViews.page.verifiedQuery'
@@ -1328,6 +1327,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.prBinding.approval.triggerCiFailed'
     | 'plugins.channels.prBinding.approval.triggerPrComment'
     | 'plugins.channels.prBinding.approval.url'
+    | 'plugins.channels.prWatch.approval.mode'
     | 'plugins.channels.prWatch.mode.address'
     | 'plugins.channels.prWatch.mode.addressDescription'
     | 'plugins.channels.prWatch.mode.analyse'
@@ -10982,6 +10982,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.prGlance.visitorText.run'
     | 'plugins.triage.prGlance.visitorText.title'
     | 'plugins.triage.prGlance.watch.exhausted'
+    | 'plugins.triage.prGlance.watch.exhaustedOne'
     | 'plugins.triage.prGlance.watch.fixing'
     | 'plugins.triage.prGlance.watch.fixingRound'
     | 'plugins.triage.prGlance.watch.off'
@@ -13669,7 +13670,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analyticsViews.page.revision",
   "plugins.analyticsViews.page.schedule",
   "plugins.analyticsViews.page.scheduleFailed",
-  "plugins.analyticsViews.page.sideChatFailed",
   "plugins.analyticsViews.page.success",
   "plugins.analyticsViews.page.toDate",
   "plugins.analyticsViews.page.verifiedQuery",
@@ -14333,6 +14333,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.prBinding.approval.triggerCiFailed",
   "plugins.channels.prBinding.approval.triggerPrComment",
   "plugins.channels.prBinding.approval.url",
+  "plugins.channels.prWatch.approval.mode",
   "plugins.channels.prWatch.mode.address",
   "plugins.channels.prWatch.mode.addressDescription",
   "plugins.channels.prWatch.mode.analyse",
@@ -23987,6 +23988,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.prGlance.visitorText.run",
   "plugins.triage.prGlance.visitorText.title",
   "plugins.triage.prGlance.watch.exhausted",
+  "plugins.triage.prGlance.watch.exhaustedOne",
   "plugins.triage.prGlance.watch.fixing",
   "plugins.triage.prGlance.watch.fixingRound",
   "plugins.triage.prGlance.watch.off",
