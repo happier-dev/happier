@@ -3,6 +3,7 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+import { readExternalSessionFollowPolicyV1, readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -343,9 +344,8 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
           sessionId,
           machineKeys: [auth.accountMachineKey],
         });
-        return isRecord(metadata.directSessionV1)
-          && isRecord(metadata.directSessionV1.followPolicyV1)
-          && metadata.directSessionV1.followPolicyV1.policy === 'background_follow';
+        const link = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+        return readExternalSessionFollowPolicyV1(link?.followPolicyV1, 'stored')?.policy === 'background_follow';
       },
       { timeoutMs: 30_000, context: 'background-follow policy persisted on linked direct session' },
     );
@@ -369,8 +369,8 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
           sessionId,
           machineKeys: [auth.accountMachineKey],
         });
-        const directSession = isRecord(metadata.directSessionV1) ? metadata.directSessionV1 : null;
-        const attention = isRecord(metadata.directSessionAttentionV1) ? metadata.directSessionAttentionV1 : null;
+        const directSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+        const attention = isRecord(metadata.externalSessionAttentionV1) ? metadata.externalSessionAttentionV1 : null;
         return Boolean(
           directSession
             && typeof directSession.lastKnownActivityAtMs === 'number'
@@ -390,9 +390,9 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       sessionId,
       machineKeys: [auth.accountMachineKey],
     });
-    expect(metadataAfter.directSessionV1).toEqual(expect.objectContaining({
+    expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadataAfter)).toEqual(expect.objectContaining({
       v: 1,
-      providerId: 'claude',
+      agentId: 'claude',
       remoteSessionId: 'sess-direct-background',
       followPolicyV1: expect.objectContaining({
         v: 1,
@@ -400,7 +400,7 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       }),
       lastKnownActivityAtMs: expect.any(Number),
     }));
-    expect(metadataAfter.directSessionAttentionV1).toEqual(expect.objectContaining({
+    expect(metadataAfter.externalSessionAttentionV1).toEqual(expect.objectContaining({
       v: 1,
       observedProgressToken: expect.any(String),
       observedAtMs: expect.any(Number),
@@ -512,9 +512,8 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
           sessionId,
           machineKeys: [auth.accountMachineKey],
         });
-        return isRecord(metadata.directSessionV1)
-          && isRecord(metadata.directSessionV1.followPolicyV1)
-          && metadata.directSessionV1.followPolicyV1.policy === 'background_follow';
+        const link = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+        return readExternalSessionFollowPolicyV1(link?.followPolicyV1, 'stored')?.policy === 'background_follow';
       },
       { timeoutMs: 30_000, context: 'attached-expiry background-follow policy persisted on linked direct session' },
     );
@@ -540,8 +539,8 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
           sessionId,
           machineKeys: [auth.accountMachineKey],
         });
-        const directSession = isRecord(metadata.directSessionV1) ? metadata.directSessionV1 : null;
-        const attention = isRecord(metadata.directSessionAttentionV1) ? metadata.directSessionAttentionV1 : null;
+        const directSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+        const attention = isRecord(metadata.externalSessionAttentionV1) ? metadata.externalSessionAttentionV1 : null;
         return Boolean(
           directSession
             && typeof directSession.lastKnownActivityAtMs === 'number'
