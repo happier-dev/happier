@@ -14,7 +14,8 @@ import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { parseActionCliInput, composeActionCliInput } from './parseCommandInput';
 import { readActionCliServerId } from './actionServerTarget';
 import { actionCliEnvelopeKind } from './commandPresentationMetadata';
-import { ACTION_CLI_JSON_OUTPUT_FLAG, ACTION_CLI_YES_FLAG, takesYesFlag } from './flags';
+import { ACTION_CLI_JSON_OUTPUT_FLAG, ACTION_CLI_YES_FLAG } from './flags';
+import { takesYesFlag } from './terminalConfirmationFlag';
 import { runCompiledActionCliCommand, stripTransportTokens, readTransportMachineId, type ActionCliExecutionDeps } from './executeCommand';
 
 /** Terminal bytes and names are prepared once, then every mutation runs through its compiled leaf. */

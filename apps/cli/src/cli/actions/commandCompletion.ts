@@ -5,7 +5,8 @@ import {
 import { actionCliCommandPattern, resolveActionCliCommandPathCompletionCandidates } from './commandPatterns';
 import type { ActionCliField } from './fieldCompiler';
 import { buildFlagIndex } from './fieldFlags';
-import { ACTION_CLI_YES_FLAG, takesYesFlag } from './flags';
+import { ACTION_CLI_YES_FLAG } from './flags';
+import { takesYesFlag } from './terminalConfirmationFlag';
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 import {
   ACTION_CLI_HELP_FLAGS,

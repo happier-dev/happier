@@ -73,7 +73,8 @@ import {
   hasFlagBeforeTerminator,
   readTransportMachineId,
 } from './executeCommand';
-import { ACTION_CLI_YES_FLAG, sessionPlacementRefusal, takesYesFlag } from './flags';
+import { ACTION_CLI_YES_FLAG, sessionPlacementRefusal } from './flags';
+import { takesYesFlag } from './terminalConfirmationFlag';
 import { answersOwnTerminalQuestion, readApprovalTargetName } from './ownTerminalAnswer';
 
 type Executor = Pick<

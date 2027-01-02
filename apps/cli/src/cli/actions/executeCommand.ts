@@ -7,7 +7,8 @@ import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { renderActionCliCommandHelp } from './singleCommandHelp';
 import { actionCliEnvelopeKind, loadActionCliPresentation } from './commandPresentation';
 import { secretCliArgumentError } from './privateInput';
-import { ACTION_CLI_YES_FLAG, takesYesFlag } from './flags';
+import { ACTION_CLI_YES_FLAG } from './flags';
+import { takesYesFlag } from './terminalConfirmationFlag';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
