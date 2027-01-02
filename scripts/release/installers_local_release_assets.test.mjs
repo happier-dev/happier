@@ -96,14 +96,14 @@ test('install.sh resolves the canonical unversioned rolling archive through its 
     channel: 'stable',
     assets: [
       'happier-linux-x64.tar.gz',
-      'checksums-happier-v1.2.3.txt',
-      'checksums-happier-v1.2.3.txt.minisig',
+      'checksums-happier-v0.2.3.txt',
+      'checksums-happier-v0.2.3.txt.minisig',
     ],
     findOrder: [0, 1, 2],
   });
   try {
     assert.equal(scenario.status, 0, scenario.stderr);
-    assert.match(scenario.stdout, /- version: 1\.2\.3/);
+    assert.match(scenario.stdout, /- version: 0\.2\.3/);
   } finally {
     rmSync(scenario.scratch, { recursive: true, force: true });
   }
@@ -111,7 +111,7 @@ test('install.sh resolves the canonical unversioned rolling archive through its 
 
 test('install.sh --version resolves release assets from HAPPIER_RELEASE_ASSETS_DIR without fetching release metadata', () => {
   const scenario = createLinuxInstallerVersionScenario({
-    assets: versionedCliAssetNames('1.2.3-preview.4'),
+    assets: versionedCliAssetNames('0.2.3-preview.4'),
     findOrder: [0, 1, 2],
   });
   try {
@@ -119,7 +119,7 @@ test('install.sh --version resolves release assets from HAPPIER_RELEASE_ASSETS_D
     assert.doesNotMatch(scenario.stderr, /curl should not be called/);
     assert.doesNotMatch(scenario.stdout, /Fetching .* release metadata/);
     assert.match(scenario.stdout, /Happier CLI installer version check/);
-    assert.match(scenario.stdout, /- version: 1\.2\.3-preview\.4/);
+    assert.match(scenario.stdout, /- version: 0\.2\.3-preview\.4/);
   } finally {
     rmSync(scenario.scratch, { recursive: true, force: true });
   }
@@ -129,16 +129,16 @@ test('install.sh --version semver-sorts local release assets instead of trusting
   const scenario = createLinuxInstallerVersionScenario({
     channel: 'preview',
     assets: [
-      ...versionedCliAssetNames('1.2.3-preview.42'),
-      ...versionedCliAssetNames('1.2.3-preview.7'),
+      ...versionedCliAssetNames('0.2.3-preview.42'),
+      ...versionedCliAssetNames('0.2.3-preview.7'),
     ],
     findOrder: [0, 3, 1, 4, 2, 5],
   });
 
   try {
     assert.equal(scenario.status, 0, `expected version check to succeed:\n${scenario.stdout}\n${scenario.stderr}`);
-    assert.match(scenario.stdout, /- version: 1\.2\.3-preview\.42/);
-    assert.doesNotMatch(scenario.stdout, /- version: 1\.2\.3-preview\.7/);
+    assert.match(scenario.stdout, /- version: 0\.2\.3-preview\.42/);
+    assert.doesNotMatch(scenario.stdout, /- version: 0\.2\.3-preview\.7/);
   } finally {
     rmSync(scenario.scratch, { recursive: true, force: true });
   }
@@ -163,16 +163,16 @@ test('install.sh --version keeps preview local asset lookup isolated from stable
   const scenario = createLinuxInstallerVersionScenario({
     channel: 'preview',
     assets: [
-      ...versionedCliAssetNames('9.9.9'),
-      ...versionedCliAssetNames('1.2.3-preview.42'),
+      ...versionedCliAssetNames('0.2.99'),
+      ...versionedCliAssetNames('0.2.3-preview.42'),
     ],
     findOrder: [3, 0, 4, 1, 5, 2],
   });
 
   try {
     assert.equal(scenario.status, 0, `expected version check to succeed:\n${scenario.stdout}\n${scenario.stderr}`);
-    assert.match(scenario.stdout, /- version: 1\.2\.3-preview\.42/);
-    assert.doesNotMatch(scenario.stdout, /- version: 9\.9\.9\b/);
+    assert.match(scenario.stdout, /- version: 0\.2\.3-preview\.42/);
+    assert.doesNotMatch(scenario.stdout, /- version: 0\.2\.99\b/);
   } finally {
     rmSync(scenario.scratch, { recursive: true, force: true });
   }
@@ -182,16 +182,16 @@ test('install.sh --version keeps stable local asset lookup isolated from prerele
   const scenario = createLinuxInstallerVersionScenario({
     channel: 'stable',
     assets: [
-      ...versionedCliAssetNames('9.9.9-preview.42'),
-      ...versionedCliAssetNames('1.2.3'),
+      ...versionedCliAssetNames('0.2.99-preview.42'),
+      ...versionedCliAssetNames('0.2.3'),
     ],
     findOrder: [3, 0, 4, 1, 5, 2],
   });
 
   try {
     assert.equal(scenario.status, 0, `expected version check to succeed:\n${scenario.stdout}\n${scenario.stderr}`);
-    assert.match(scenario.stdout, /- version: 1\.2\.3\b/);
-    assert.doesNotMatch(scenario.stdout, /- version: 9\.9\.9-preview\.42/);
+    assert.match(scenario.stdout, /- version: 0\.2\.3\b/);
+    assert.doesNotMatch(scenario.stdout, /- version: 0\.2\.99-preview\.42/);
   } finally {
     rmSync(scenario.scratch, { recursive: true, force: true });
   }
@@ -201,15 +201,15 @@ test('install.sh --version semver-sorts local build metadata assets without nume
   const scenario = createLinuxInstallerVersionScenario({
     channel: 'stable',
     assets: [
-      ...versionedCliAssetNames('1.2.10+build5'),
-      ...versionedCliAssetNames('1.2.9+build7'),
+      ...versionedCliAssetNames('0.2.10+build5'),
+      ...versionedCliAssetNames('0.2.9+build7'),
     ],
     findOrder: [0, 3, 1, 4, 2, 5],
   });
 
   try {
     assert.equal(scenario.status, 0, `expected version check to succeed:\n${scenario.stdout}\n${scenario.stderr}`);
-    assert.match(scenario.stdout, /- version: 1\.2\.10\+build5/);
+    assert.match(scenario.stdout, /- version: 0\.2\.10\+build5/);
     assert.doesNotMatch(scenario.stderr, /integer expression expected|syntax error/i);
   } finally {
     rmSync(scenario.scratch, { recursive: true, force: true });
@@ -220,16 +220,16 @@ test('install.sh --version orders strict-prefix prerelease identifiers for previ
   const scenario = createLinuxInstallerVersionScenario({
     channel: 'preview',
     assets: [
-      ...versionedCliAssetNames('1.0.0-preview.alpha.1'),
-      ...versionedCliAssetNames('1.0.0-preview.alpha'),
+      ...versionedCliAssetNames('0.2.0-preview.alpha.1'),
+      ...versionedCliAssetNames('0.2.0-preview.alpha'),
     ],
     findOrder: [0, 3, 1, 4, 2, 5],
   });
 
   try {
     assert.equal(scenario.status, 0, `expected version check to succeed:\n${scenario.stdout}\n${scenario.stderr}`);
-    assert.match(scenario.stdout, /- version: 1\.0\.0-preview\.alpha\.1/);
-    assert.doesNotMatch(scenario.stdout, /- version: 1\.0\.0-preview\.alpha$/m);
+    assert.match(scenario.stdout, /- version: 0\.2\.0-preview\.alpha\.1/);
+    assert.doesNotMatch(scenario.stdout, /- version: 0\.2\.0-preview\.alpha$/m);
   } finally {
     rmSync(scenario.scratch, { recursive: true, force: true });
   }

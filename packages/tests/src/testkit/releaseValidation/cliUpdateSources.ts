@@ -146,7 +146,7 @@ export function resolveCliUpdatePublishedReleasePlan(
         installRootName,
         archivePattern: `happier-v${versionPattern}-${releaseOs}-${arch}.tar.gz`,
         checksumsPattern: `checksums-happier-v${versionPattern}.txt`,
-        signaturePattern: `checksums-happier-v${versionPattern}.txt.minisig`,
+        signaturePattern: `checksums-happier-v${versionPattern}.txt.minisig*`,
     };
 }
 

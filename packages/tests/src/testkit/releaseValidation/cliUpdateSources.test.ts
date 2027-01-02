@@ -83,7 +83,7 @@ describe('cli update release-validation sources', () => {
             installRootName: 'cli-dev',
             archivePattern: 'happier-v*-linux-x64.tar.gz',
             checksumsPattern: 'checksums-happier-v*.txt',
-            signaturePattern: 'checksums-happier-v*.txt.minisig',
+            signaturePattern: 'checksums-happier-v*.txt.minisig*',
         });
         expect(resolveCliUpdatePublishedReleasePlan({ kind: 'published-tag', ref: 'cli-preview' }, 'darwin', 'arm64')).toEqual({
             tag: 'cli-preview',
@@ -92,7 +92,7 @@ describe('cli update release-validation sources', () => {
             installRootName: 'cli-preview',
             archivePattern: 'happier-v*-darwin-arm64.tar.gz',
             checksumsPattern: 'checksums-happier-v*.txt',
-            signaturePattern: 'checksums-happier-v*.txt.minisig',
+            signaturePattern: 'checksums-happier-v*.txt.minisig*',
         });
         expect(resolveCliUpdatePublishedReleasePlan({ kind: 'published-tag', ref: 'cli-v1.2.3-preview.4' }, 'win32', 'x64')).toEqual({
             tag: 'cli-v1.2.3-preview.4',
@@ -101,7 +101,7 @@ describe('cli update release-validation sources', () => {
             installRootName: 'cli-preview',
             archivePattern: 'happier-v1.2.3-preview.4-windows-x64.tar.gz',
             checksumsPattern: 'checksums-happier-v1.2.3-preview.4.txt',
-            signaturePattern: 'checksums-happier-v1.2.3-preview.4.txt.minisig',
+            signaturePattern: 'checksums-happier-v1.2.3-preview.4.txt.minisig*',
         });
     });
 

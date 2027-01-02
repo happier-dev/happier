@@ -17,19 +17,19 @@ function installOnMinimalServer(uid) {
   const installDir = join(root, 'install');
   const library = join(root, 'libatomic.so.1');
   const script = (path, body) => writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
-  const stem = 'happier-v1.2.3-linux-x64';
+  const stem = 'happier-v0.2.3-linux-x64';
   mkdirSync(bin);
   mkdirSync(join(assets, stem), { recursive: true });
   script(join(assets, stem, 'happier'), [
     `[[ -f '${library}' ]] || { echo 'happier: error while loading shared libraries: libatomic.so.1' >&2; exit 127; }`,
-    '[[ "$1" == "--version" ]] && echo 1.2.3',
+    '[[ "$1" == "--version" ]] && echo 0.2.3',
     '[[ "$1" == "self" ]] && { echo "Unknown self subcommand: __install-payload" >&2; exit 1; }',
     'exit 0',
   ].join('\n'));
   assert.equal(spawnSync('tar', ['-czf', join(assets, `${stem}.tar.gz`), '-C', assets, stem]).status, 0);
   const sha = createHash('sha256').update(readFileSync(join(assets, `${stem}.tar.gz`))).digest('hex');
-  writeFileSync(join(assets, 'checksums-happier-v1.2.3.txt'), `${sha}  ${stem}.tar.gz\n`);
-  writeFileSync(join(assets, 'checksums-happier-v1.2.3.txt.minisig'), 'stub\n');
+  writeFileSync(join(assets, 'checksums-happier-v0.2.3.txt'), `${sha}  ${stem}.tar.gz\n`);
+  writeFileSync(join(assets, 'checksums-happier-v0.2.3.txt.minisig'), 'stub\n');
   script(join(bin, 'uname'), '[[ "${1:-}" == "-m" ]] && echo x86_64 || echo Linux');
   script(join(bin, 'minisign'), 'exit 0');
   script(join(bin, 'id'), `echo ${uid}`);

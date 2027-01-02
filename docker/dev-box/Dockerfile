@@ -7,11 +7,13 @@ ARG HAPPIER_DEVBOX_CLI_RELEASE_TAG=""
 ARG HAPPIER_DEVBOX_CLI_VERSION=""
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl tar minisign nodejs \
+  && apt-get install -y --no-install-recommends ca-certificates curl tar nodejs \
   && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/pipeline/docker/fetch-verified-release-artifact.sh /usr/local/bin/fetch-verified-release-artifact
-COPY scripts/release/installers/happier-release.pub /tmp/happier-release.pub
+COPY .github/actions/bootstrap-minisign/bootstrap-minisign.sh /tmp/bootstrap-minisign.sh
+RUN install "$(bash /tmp/bootstrap-minisign.sh)/minisign" /usr/local/bin/minisign
+COPY scripts/release/installers/happier-release.pub scripts/release/installers/happier-release2.pub /tmp/
 COPY packages/cli-common/cliDistBuildManifest.cjs /tmp/cliDistBuildManifest.cjs
 RUN chmod +x /usr/local/bin/fetch-verified-release-artifact
 
@@ -29,7 +31,8 @@ RUN set -eux; \
     --os linux \
     --arch "$artifact_arch" \
     --dest /opt/happier/cli \
-    --pubkey /tmp/happier-release.pub; \
+    --pubkey /tmp/happier-release.pub \
+    --pubkey2 /tmp/happier-release2.pub; \
   tools=/opt/happier/cli/tools/unpacked; \
   mkdir -p "$tools"; \
   for product in happier-difftastic happier-cliproxyapi-managed; do \
@@ -46,7 +49,8 @@ RUN set -eux; \
       --os linux \
       --arch "$artifact_arch" \
       --dest /tmp/cli-tool \
-      --pubkey /tmp/happier-release.pub; \
+      --pubkey /tmp/happier-release.pub \
+      --pubkey2 /tmp/happier-release2.pub; \
     test -x "/tmp/cli-tool/$binary"; \
     cp /tmp/cli-tool/* "$tools/"; \
     if [ "$product" = happier-cliproxyapi-managed ]; then \

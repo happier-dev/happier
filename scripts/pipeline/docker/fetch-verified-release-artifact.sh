@@ -14,6 +14,7 @@ artifact_os=""
 artifact_arch=""
 dest=""
 pubkey=""
+pubkey2=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -49,6 +50,10 @@ while [ "$#" -gt 0 ]; do
       pubkey="${2:-}"
       shift 2
       ;;
+    --pubkey2)
+      pubkey2="${2:-}"
+      shift 2
+      ;;
     *)
       fail "unknown argument: $1"
       ;;
@@ -62,12 +67,29 @@ done
 [ -n "$artifact_os" ] || fail "--os is required"
 [ -n "$artifact_arch" ] || fail "--arch is required"
 [ -n "$dest" ] || fail "--dest is required"
-[ -n "$pubkey" ] || fail "--pubkey is required"
+# Happier 0.3 and later is signed with minisign 2 and its own key.
+case "$version" in
+  0.[0-2].*)
+    signature_extension="minisig"
+    [ -n "$pubkey" ] || fail "--pubkey is required"
+    ;;
+  *)
+    signature_extension="minisig2"
+    [ -n "$pubkey2" ] || fail "--pubkey2 is required"
+    pubkey="$pubkey2"
+    ;;
+esac
 [ -f "$pubkey" ] || fail "public key not found: $pubkey"
 
 command -v curl >/dev/null 2>&1 || fail "curl is required"
 command -v tar >/dev/null 2>&1 || fail "tar is required"
 command -v minisign >/dev/null 2>&1 || fail "minisign is required"
+if [ "$signature_extension" = "minisig2" ]; then
+  case "$(minisign -v 2>/dev/null || true)" in
+    "minisign "[2-9]* | "minisign "1[0-9]*) ;;
+    *) fail "minisign 2 or newer is required for ${product} ${version}" ;;
+  esac
+fi
 if command -v sha256sum >/dev/null 2>&1; then
   checksum_tool="sha256sum"
 elif command -v shasum >/dev/null 2>&1; then
@@ -93,12 +115,15 @@ download_asset() {
 
 download_asset "$archive_name"
 download_asset "$checksums_name"
-download_asset "${checksums_name}.minisig"
+refuse_signature() {
+  fail "The release signature of ${product} ${version} is missing or not valid, so nothing was installed."
+}
+download_asset "${checksums_name}.${signature_extension}" || refuse_signature
 
 checksums_path="${work_dir}/${checksums_name}"
 archive_path="${work_dir}/${archive_name}"
 
-minisign -Vm "$checksums_path" -x "${checksums_path}.minisig" -p "$pubkey"
+minisign -Vm "$checksums_path" -x "${checksums_path}.${signature_extension}" -p "$pubkey" || refuse_signature
 
 expected_sha="$(
   awk -v name="$archive_name" '

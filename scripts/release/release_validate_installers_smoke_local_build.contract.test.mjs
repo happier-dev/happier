@@ -16,7 +16,7 @@ test('installers-smoke exposes only consumer-private candidate assets after veri
   const sourceCandidate = {
     cli: { version: '1.2.3' },
     standaloneCli: {
-      signature: { filePath: '/candidate/native/checksums.txt.minisig' },
+      signature2: { filePath: '/candidate/native/checksums.txt.minisig2' },
       checksums: { filePath: '/candidate/native/checksums.txt' },
       archives: [{
         os: targetOs,
@@ -27,14 +27,13 @@ test('installers-smoke exposes only consumer-private candidate assets after veri
     installers: {
       shell: { filePath: '/candidate/installers/install-dev.sh' },
       powershell: { filePath: '/candidate/installers/install-dev.ps1' },
-      publicKey: { filePath: '/candidate/installers/happier-release.pub' },
     },
   };
   const privateCandidate = {
     ...sourceCandidate,
     standaloneCli: {
       ...sourceCandidate.standaloneCli,
-      signature: { filePath: '/private/native/checksums.txt.minisig' },
+      signature2: { filePath: '/private/native/checksums.txt.minisig2' },
       checksums: { filePath: '/private/native/checksums.txt' },
       archives: [{
         ...sourceCandidate.standaloneCli.archives[0],
@@ -44,7 +43,6 @@ test('installers-smoke exposes only consumer-private candidate assets after veri
     installers: {
       shell: { filePath: '/private/installers/install-dev.sh' },
       powershell: { filePath: '/private/installers/install-dev.ps1' },
-      publicKey: { filePath: '/private/installers/happier-release.pub' },
     },
   };
   const events = [];
@@ -68,17 +66,12 @@ test('installers-smoke exposes only consumer-private candidate assets after veri
       env: {},
       cleanup: async () => events.push('minisign-cleanup'),
     }),
-    readFileImpl: async (path) => {
-      assert.equal(path, privateCandidate.installers.publicKey.filePath);
-      return 'verified-public-key';
-    },
     removeCapturedRootImpl: async () => events.push('capture-cleanup'),
   });
 
   assert.equal(events[0], 'captured');
   assert.equal(prepared.assetsDir, '/private/native');
   assert.equal(prepared.installerPath, privateCandidate.installers[installerField].filePath);
-  assert.equal(prepared.publicKey, 'verified-public-key');
   await prepared.cleanup();
   assert.deepEqual(events, ['captured', 'minisign-cleanup', 'capture-cleanup']);
 });

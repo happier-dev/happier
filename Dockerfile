@@ -590,10 +590,12 @@ ARG HAPPIER_RELEASE_BASE_URL="https://github.com/happier-dev/happier/releases/do
 ARG HAPPIER_RELAY_SERVER_RELEASE_TAG=""
 ARG HAPPIER_RELAY_SERVER_VERSION=""
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tar minisign \
+    && apt-get install -y --no-install-recommends ca-certificates curl tar \
     && rm -rf /var/lib/apt/lists/*
 COPY scripts/pipeline/docker/fetch-verified-release-artifact.sh /usr/local/bin/fetch-verified-release-artifact
-COPY scripts/release/installers/happier-release.pub /tmp/happier-release.pub
+COPY .github/actions/bootstrap-minisign/bootstrap-minisign.sh /tmp/bootstrap-minisign.sh
+RUN install "$(bash /tmp/bootstrap-minisign.sh)/minisign" /usr/local/bin/minisign
+COPY scripts/release/installers/happier-release.pub scripts/release/installers/happier-release2.pub /tmp/
 RUN chmod +x /usr/local/bin/fetch-verified-release-artifact
 RUN set -eux; \
     case "$TARGETARCH" in \
@@ -609,7 +611,8 @@ RUN set -eux; \
       --os linux \
       --arch "$artifact_arch" \
       --dest /opt/happier/server \
-      --pubkey /tmp/happier-release.pub; \
+      --pubkey /tmp/happier-release.pub \
+      --pubkey2 /tmp/happier-release2.pub; \
     rm -rf /opt/happier/server/generated/mysql-client; \
     case "$TARGETARCH" in \
       amd64) \

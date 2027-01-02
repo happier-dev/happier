@@ -123,7 +123,7 @@ echo Linux
   );
   await chmod(unameStubPath, 0o755);
 
-  const version = '1.2.3';
+  const version = '0.2.3';
   const artifactStem = `happier-v${version}-linux-x64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);
@@ -233,7 +233,7 @@ printf '%s' '${releaseJson}'
 
   const versionRes = spawnSync(join(outBinDir, 'happier'), ['--version'], { env, encoding: 'utf8' });
   assert.equal(versionRes.status, 0, `installed binary failed: ${String(versionRes.stderr ?? '')}`);
-  assert.match(String(versionRes.stdout ?? ''), /1\.2\.3/);
+  assert.match(String(versionRes.stdout ?? ''), /0\.2\.3/);
   await assert.rejects(readFile(desktopOwnershipPath), { code: 'ENOENT' });
 
   await rm(root, { recursive: true, force: true });
@@ -253,8 +253,8 @@ test('install.sh --version value installs the requested CLI release from rolling
   await writeUnameStub(binDir);
   await writeMinisignStub(binDir);
 
-  const requestedVersion = '1.2.3';
-  const newerVersion = '9.9.9';
+  const requestedVersion = '0.2.3';
+  const newerVersion = '0.2.99';
   await writeLegacyCliArtifact(fixtureDir, newerVersion, 'newer');
   await writeLegacyCliArtifact(fixtureDir, requestedVersion, 'requested');
 
@@ -283,8 +283,8 @@ test('install.sh --version value installs the requested CLI release from rolling
 
   const versionRes = spawnSync(join(outBinDir, 'happier'), ['--version'], { env, encoding: 'utf8' });
   assert.equal(versionRes.status, 0, `installed binary failed: ${String(versionRes.stderr ?? '')}`);
-  assert.match(String(versionRes.stdout ?? ''), /1\.2\.3/);
-  assert.doesNotMatch(String(versionRes.stdout ?? ''), /9\.9\.9/);
+  assert.match(String(versionRes.stdout ?? ''), /0\.2\.3/);
+  assert.doesNotMatch(String(versionRes.stdout ?? ''), /0\.2\.99/);
 
   await rm(root, { recursive: true, force: true });
 });
@@ -303,8 +303,8 @@ test('install.sh installs preview CLI assets from a mixed local asset directory 
   await writeUnameStub(binDir);
   await writeMinisignStub(binDir);
 
-  const previewVersion = '1.2.3-preview.42';
-  const stableVersion = '9.9.9';
+  const previewVersion = '0.2.3-preview.42';
+  const stableVersion = '0.2.99';
   const preview = await writeLegacyCliArtifact(fixtureDir, previewVersion, 'preview');
   const stable = await writeLegacyCliArtifact(fixtureDir, stableVersion, 'stable');
 
@@ -350,8 +350,8 @@ printf '%s\\0' \
 
   const versionRes = spawnSync(join(outBinDir, 'hprev'), ['--version'], { env, encoding: 'utf8' });
   assert.equal(versionRes.status, 0, `installed binary failed: ${String(versionRes.stderr ?? '')}`);
-  assert.match(String(versionRes.stdout ?? ''), /1\.2\.3-preview\.42/);
-  assert.doesNotMatch(String(versionRes.stdout ?? ''), /9\.9\.9/);
+  assert.match(String(versionRes.stdout ?? ''), /0\.2\.3-preview\.42/);
+  assert.doesNotMatch(String(versionRes.stdout ?? ''), /0\.2\.99/);
 
   await rm(root, { recursive: true, force: true });
 });

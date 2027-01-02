@@ -150,6 +150,10 @@ $DefaultMinisignPubKey = @"
 untrusted comment: minisign public key 91AE28177BF6E43C
 RWQ85PZ7FyiukYbL3qv/bKnwgbT68wLVzotapeMFIb8n+c7pBQ7U8W2t
 "@
+$DefaultMinisign2PubKey = @"
+untrusted comment: minisign2 public key AEB46387DB035D2F
+U0wvXQPbh2O0rrkUVSBaLdQ50wXvr3Gf9noLcQY4dg3YpV2lyN+gCj6h
+"@
 $MinisignPubKey = if ($env:HAPPIER_MINISIGN_PUBKEY) { $env:HAPPIER_MINISIGN_PUBKEY } else { $DefaultMinisignPubKey.Trim() }
 $MinisignPubKeyUrl = if ($env:HAPPIER_MINISIGN_PUBKEY_URL) { $env:HAPPIER_MINISIGN_PUBKEY_URL } else { "https://happier.dev/happier-release.pub" }
 
@@ -1899,7 +1903,7 @@ function Get-ReleaseAssetVersionFromName {
     [Parameter(Mandatory = $true)] [string] $Name
   )
 
-  if ($Name -match '^checksums-.+-v(.+)\.txt\.minisig$') {
+  if ($Name -match '^checksums-.+-v(.+)\.txt\.minisig2?$') {
     return $matches[1]
   }
   if ($Name -match '^checksums-.+-v(.+)\.txt$') {
@@ -2035,6 +2039,9 @@ function Resolve-InstallerAsset {
     }
   }
 
+  if (-not $Release) {
+    return $null
+  }
   $asset = Get-AssetByPattern -Release $Release -Pattern $Pattern
   if (-not $asset) {
     return $null
@@ -2893,19 +2900,33 @@ finally {
   }
 }
 
+# Earlier versions can't check a .minisig2 file.
+function Test-Minisign2 {
+  param (
+    [Parameter(Mandatory = $true)] [string] $Path
+  )
+  $probe = Invoke-NativeCommandCapturingOutput { & $Path -v }
+  return $probe.ExitCode -eq 0 -and $probe.Output -match '^minisign (\d+)\.' -and [int]$matches[1] -ge 2
+}
+
 function Ensure-Minisign {
   param (
-    [Parameter(Mandatory = $true)] [string] $TempRoot
+    [Parameter(Mandatory = $true)] [string] $TempRoot,
+    [switch] $Minisign2
   )
   $existingMinisign = Resolve-MinisignExecutablePath
-  if ($existingMinisign) {
+  if ($existingMinisign -and (-not $Minisign2 -or (Test-Minisign2 -Path $existingMinisign))) {
     return $existingMinisign
   }
 
   # Self-contained fallback: download a known minisign release asset.
   $minisignVersion = "0.12"
-  $asset = "minisign-$minisignVersion-win64.zip"
   $expectedSha = "37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479"
+  if ($Minisign2) {
+    $minisignVersion = "2.0.1"
+    $expectedSha = "c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9"
+  }
+  $asset = "minisign-$minisignVersion-win64.zip"
   $zipPath = Join-Path $TempRoot $asset
   Invoke-InstallerWebRequestWithRetry -Uri "https://github.com/jedisct1/minisign/releases/download/$minisignVersion/$asset" -OutFile $zipPath
   $actualSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -2955,7 +2976,7 @@ function Ensure-Minisign {
         Write-Warning $wingetInstallResult.Output.Trim()
       }
       $wingetMinisign = Resolve-MinisignExecutablePath
-      if ($wingetMinisign) {
+      if ($wingetMinisign -and (-not $Minisign2 -or (Test-Minisign2 -Path $wingetMinisign))) {
         $wingetMinisignProbe = Invoke-NativeCommandCapturingOutput {
           & $wingetMinisign -v
         }
@@ -2968,6 +2989,9 @@ function Ensure-Minisign {
       }
     }
     catch {}
+    if ($Minisign2) {
+      throw "minisign 2 or newer is not available and could not be installed automatically. Please install it manually from https://github.com/jedisct1/minisign/releases and retry."
+    }
     throw "minisign is not available and could not be installed automatically. Please install minisign manually (for example, 'winget install jedisct1.minisign') and retry."
   }
 
@@ -3022,10 +3046,20 @@ $resolvedVersion = $checksumsName -replace '^checksums-happier-v', '' -replace '
 if (-not $resolvedVersion -or $resolvedVersion -eq $checksumsName) {
   throw "Failed to infer release version from checksum asset: $checksumsName"
 }
+# Happier 0.3 and later is signed with minisign 2 and its own key.
+$signedWithMinisign2 = $resolvedVersion -notmatch '^0\.[0-2]\.'
+$signatureExtension = if ($signedWithMinisign2) { "minisig2" } else { "minisig" }
+if ($signedWithMinisign2 -and -not $env:HAPPIER_MINISIGN_PUBKEY) {
+  $MinisignPubKey = $DefaultMinisign2PubKey.Trim()
+}
+$signatureRefusal = "The release signature of Happier CLI $resolvedVersion is missing or not valid, so nothing was installed."
 $resolvedVersionPattern = [Regex]::Escape($resolvedVersion)
-$signaturePattern = "^checksums-happier-v${resolvedVersionPattern}\.txt\.minisig$"
+$signaturePattern = "^checksums-happier-v${resolvedVersionPattern}\.txt\.$signatureExtension$"
 $signatureAsset = Resolve-InstallerAsset -Release $release -Pattern $signaturePattern
 if (-not $signatureAsset) {
+  if ($signedWithMinisign2) {
+    throw $signatureRefusal
+  }
   throw "Unable to locate minisign signature asset on release tag $tag."
 }
 
@@ -3049,7 +3083,7 @@ $tmpDir = New-InstallerStagingDirectory -InstallHomeDir $InstallDir
 try {
   $archivePath = Join-Path $tmpDir.FullName "happier.tar.gz"
   $checksumsPath = Join-Path $tmpDir.FullName "checksums.txt"
-  $signaturePath = Join-Path $tmpDir.FullName "checksums.txt.minisig"
+  $signaturePath = Join-Path $tmpDir.FullName "checksums.txt.$signatureExtension"
   $pubKeyPath = Join-Path $tmpDir.FullName "minisign.pub"
 
   Copy-OrDownloadInstallerAsset -Source $asset.Source -DestinationPath $archivePath
@@ -3074,12 +3108,15 @@ try {
   }
   Write-Host "Checksum verified."
 
-  $minisign = Ensure-Minisign -TempRoot $tmpDir.FullName
+  $minisign = Ensure-Minisign -TempRoot $tmpDir.FullName -Minisign2:$signedWithMinisign2
   Resolve-MinisignPublicKey -TargetPath $pubKeyPath
   $minisignVerifyResult = Invoke-NativeCommandCapturingOutput {
     & $minisign -Vm $checksumsPath -x $signaturePath -p $pubKeyPath
   }
   if ($minisignVerifyResult.ExitCode -ne 0) {
+    if ($signedWithMinisign2) {
+      throw $signatureRefusal
+    }
     if ($minisignVerifyResult.Output) {
       Write-Warning $minisignVerifyResult.Output.Trim()
     }

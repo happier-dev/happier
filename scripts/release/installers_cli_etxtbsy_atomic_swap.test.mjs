@@ -59,7 +59,7 @@ echo Linux
   await chmod(minisignStubPath, 0o755);
 
   // Build a minimal CLI tarball.
-  const version = channel === 'alpha' ? '9.9.9-alpha.1' : '9.9.9';
+  const version = channel === 'alpha' ? '0.2.99-alpha.1' : '0.2.99';
   const artifactStem = `happier-v${version}-linux-arm64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);

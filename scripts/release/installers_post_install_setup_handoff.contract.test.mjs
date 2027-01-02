@@ -53,7 +53,7 @@ echo Linux
   );
   await chmod(unameStubPath, 0o755);
 
-  const version = options.version ?? '9.9.9';
+  const version = options.version ?? '0.2.99';
   const artifactStem = `happier-v${version}-linux-x64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);
@@ -269,7 +269,7 @@ test('install.sh hands a fresh interactive install off to `happier setup`', asyn
   await rm(fixture.root, { recursive: true, force: true });
 });
 
-const ALPHA = { version: '9.9.9-alpha.1' };
+const ALPHA = { version: '0.2.99-alpha.1' };
 
 test('install.sh leaves the background service to guided setup, which chooses the Home first', async () => {
   const fixture = await prepareInstallFixture('happier-installer-service-after-home-', ALPHA);

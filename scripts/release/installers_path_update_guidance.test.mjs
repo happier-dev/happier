@@ -64,7 +64,7 @@ echo Linux
   await chmod(unameStubPath, 0o755);
 
   // Build a minimal CLI tarball.
-  const version = '9.9.9';
+  const version = '0.2.99';
   const artifactStem = `happier-v${version}-linux-x64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);
@@ -207,8 +207,8 @@ printf '%s' '${releaseJson}'
     stdout.indexOf('Happier CLI installed:') < stdout.search(/^PATH$/mu),
     'expected PATH guidance after the install summary',
   );
-  assert.equal((stdout.match(/^\s*version:\s*9\.9\.9\s*$/gmu) ?? []).length, 1, 'expected one labeled installed version');
-  assert.doesNotMatch(stdout, /^9\.9\.9\s*$/mu, 'the installer must not print a naked --version result');
+  assert.equal((stdout.match(/^\s*version:\s*0\.2\.99\s*$/gmu) ?? []).length, 1, 'expected one labeled installed version');
+  assert.doesNotMatch(stdout, /^0\.2\.99\s*$/mu, 'the installer must not print a naked --version result');
 
   await rm(root, { recursive: true, force: true });
 });
@@ -257,7 +257,7 @@ echo Linux
   );
   await chmod(unameStubPath, 0o755);
 
-  const version = '9.9.9';
+  const version = '0.2.99';
   const artifactStem = `happier-v${version}-linux-x64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);
@@ -418,7 +418,7 @@ echo Linux
   );
   await chmod(unameStubPath, 0o755);
 
-  const version = '9.9.9';
+  const version = '0.2.99';
   const artifactStem = `happier-v${version}-linux-x64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);

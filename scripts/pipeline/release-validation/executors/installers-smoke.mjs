@@ -456,7 +456,6 @@ export async function runInstallersSmokeValidation({
   };
   if (localBuildAssets) {
     env.HAPPIER_RELEASE_ASSETS_DIR = localBuildAssets.assetsDir;
-    env.HAPPIER_MINISIGN_PUBKEY = localBuildAssets.publicKey;
     if (localBuildAssets.installVersion) {
       env.HAPPIER_INSTALL_VERSION = localBuildAssets.installVersion;
     }

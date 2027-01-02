@@ -213,7 +213,7 @@ echo Darwin
   const checksumAssetName = `${prefix}-v${version}-darwin-arm64.tar.gz`;
   const assetName = scenario.alias ? `${prefix}-darwin-arm64.tar.gz` : checksumAssetName;
   const checksumsName = `checksums-${prefix}-v${version}.txt`;
-  const unrelatedSignatureName = `checksums-${prefix}-v${scenario.channel === 'preview' ? '9.9.9-preview.999' : '9.9.9'}.txt.minisig`;
+  const unrelatedSignatureName = `checksums-${prefix}-v${scenario.channel === 'preview' ? '0.2.99-preview.999' : '0.2.99'}.txt.minisig`;
   const requestLog = join(root, 'requests.log');
   const compactReleaseJson = JSON.stringify({
     assets: [
@@ -343,8 +343,8 @@ echo Linux
   );
   await chmod(unameStubPath, 0o755);
 
-  const newerVersion = '1.2.3-preview.42';
-  const olderVersion = '1.2.3-preview.7';
+  const newerVersion = '0.2.3-preview.42';
+  const olderVersion = '0.2.3-preview.7';
   const curlStubPath = join(binDir, 'curl');
   await writeFile(
     curlStubPath,
@@ -396,8 +396,8 @@ JSON
 
   assert.equal(res.status, 0, `expected remote-assets version check to succeed:\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}\n`);
   assert.match(stdout, /channel:\s+preview/i);
-  assert.match(stdout, /version:\s+1\.2\.3-preview\.42/i);
-  assert.doesNotMatch(stdout, /version:\s+1\.2\.3-preview\.7/i);
+  assert.match(stdout, /version:\s+0\.2\.3-preview\.42/i);
+  assert.doesNotMatch(stdout, /version:\s+0\.2\.3-preview\.7/i);
 
   await rm(root, { recursive: true, force: true });
 });
@@ -430,8 +430,8 @@ echo Linux
   );
   await chmod(unameStubPath, 0o755);
 
-  const newerVersion = '1.0.0-preview.alpha.1';
-  const olderVersion = '1.0.0-preview.alpha';
+  const newerVersion = '0.2.0-preview.alpha.1';
+  const olderVersion = '0.2.0-preview.alpha';
   const curlStubPath = join(binDir, 'curl');
   await writeFile(
     curlStubPath,
@@ -482,8 +482,8 @@ JSON
   const stderr = String(res.stderr ?? '');
 
   assert.equal(res.status, 0, `expected remote-assets version check to succeed:\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}\n`);
-  assert.match(stdout, /version:\s+1\.0\.0-preview\.alpha\.1/i);
-  assert.doesNotMatch(stdout, /version:\s+1\.0\.0-preview\.alpha$/im);
+  assert.match(stdout, /version:\s+0\.2\.0-preview\.alpha\.1/i);
+  assert.doesNotMatch(stdout, /version:\s+0\.2\.0-preview\.alpha$/im);
 
   await rm(root, { recursive: true, force: true });
 });
@@ -525,8 +525,8 @@ cat <<'JSON'
 {
   "assets": [
     {
-      "name": "checksums-happier-v1.2.3.txt",
-      "browser_download_url": "https://example.test/checksums-happier-v1.2.3.txt"
+      "name": "checksums-happier-v0.2.3.txt",
+      "browser_download_url": "https://example.test/checksums-happier-v0.2.3.txt"
     }
   ]
 }

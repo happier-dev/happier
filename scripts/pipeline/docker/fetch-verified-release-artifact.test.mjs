@@ -12,7 +12,7 @@ test('fetch-verified-release-artifact verifies signed checksums and extracts one
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
   const releaseDir = join(tmp, 'release', 'server-preview');
-  const payloadDir = join(tmp, 'payload', 'happier-server-v1.2.3-linux-x64');
+  const payloadDir = join(tmp, 'payload', 'happier-server-v0.2.3-linux-x64');
   const binDir = join(tmp, 'bin');
   const destDir = join(tmp, 'dest');
   mkdirSync(releaseDir, { recursive: true });
@@ -21,9 +21,9 @@ test('fetch-verified-release-artifact verifies signed checksums and extracts one
   writeFileSync(join(payloadDir, 'bin', 'happier-server'), 'ok\n');
   writeFileSync(join(payloadDir, 'bin', '._happier-server'), 'appledouble metadata\n');
 
-  const archiveName = 'happier-server-v1.2.3-linux-x64.tar.gz';
-  const checksumsName = 'checksums-happier-server-v1.2.3.txt';
-  execFileSync('tar', ['-czf', join(releaseDir, archiveName), '-C', join(tmp, 'payload'), 'happier-server-v1.2.3-linux-x64'], {
+  const archiveName = 'happier-server-v0.2.3-linux-x64.tar.gz';
+  const checksumsName = 'checksums-happier-server-v0.2.3.txt';
+  execFileSync('tar', ['-czf', join(releaseDir, archiveName), '-C', join(tmp, 'payload'), 'happier-server-v0.2.3-linux-x64'], {
     env: { ...process.env, COPYFILE_DISABLE: '1' },
   });
   const sha = execFileSync('shasum', ['-a', '256', join(releaseDir, archiveName)], { encoding: 'utf8' }).trim().split(/\s+/)[0];
@@ -54,7 +54,7 @@ exit 0
       '--product',
       'happier-server',
       '--version',
-      '1.2.3',
+      '0.2.3',
       '--os',
       'linux',
       '--arch',
@@ -74,6 +74,6 @@ exit 0
   assert.equal(existsSync(join(destDir, 'bin', '._happier-server')), false);
   const minisignArgs = readFileSync(minisignLog, 'utf8');
   assert.match(minisignArgs, /-Vm/);
-  assert.match(minisignArgs, /-x .*checksums-happier-server-v1\.2\.3\.txt\.minisig/);
+  assert.match(minisignArgs, /-x .*checksums-happier-server-v0\.2\.3\.txt\.minisig/);
   assert.match(minisignArgs, /-p .*pubkey/);
 });

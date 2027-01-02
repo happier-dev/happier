@@ -27,7 +27,7 @@ for (const powerShell of process.env.HAPPIER_TEST_POWERSHELL ? [process.env.HAPP
           const binDir = join(installDir, 'bin');
           const fixtureDir = join(root, 'assets');
           const toolsDir = join(root, 'tools');
-          const stem = 'happier-v1.2.3-windows-x64';
+          const stem = 'happier-v0.2.3-windows-x64';
           const payloadDir = join(fixtureDir, stem);
           const claimPath = join(installDir, 'cli-preview.desktop-ownership.json');
           const otherClaimPath = join(installDir, 'cli.desktop-ownership.json');
@@ -50,7 +50,7 @@ if [[ "$1" == self && "$2" == __install-payload ]]; then
   cp "$payload/happier.exe" "$HAPPIER_INSTALL_DIR/bin/hprev.exe"
   exit 0
 fi
-if [[ "$1" == --version ]]; then echo 1.2.3; fi
+if [[ "$1" == --version ]]; then echo 0.2.3; fi
 if [[ "$1" == --help && "$HAPPIER_TEST_INSTALL_SCENARIO" == run-action ]]; then echo '  happier auth  Account authentication'; fi
 exit 0
 `);
@@ -64,8 +64,8 @@ exit 0
           const archived = spawnSync('tar', ['-czf', archivePath, '-C', fixtureDir, stem], { encoding: 'utf8' });
           assert.equal(archived.status, 0, archived.stderr);
           const checksum = scenario === 'checksum-failure' ? '0'.repeat(64) : createHash('sha256').update(await readFile(archivePath)).digest('hex');
-          await writeFile(join(fixtureDir, 'checksums-happier-v1.2.3.txt'), `${checksum}  ${archiveName}\n`);
-          await writeFile(join(fixtureDir, 'checksums-happier-v1.2.3.txt.minisig'), 'signature fixture');
+          await writeFile(join(fixtureDir, 'checksums-happier-v0.2.3.txt'), `${checksum}  ${archiveName}\n`);
+          await writeFile(join(fixtureDir, 'checksums-happier-v0.2.3.txt.minisig'), 'signature fixture');
           if (scenario === 'run-action') {
             await writeFile(join(binDir, 'hprev.exe'), await readFile(binary));
             await chmod(join(binDir, 'hprev.exe'), 0o755);
@@ -91,7 +91,7 @@ exit 0
             'function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) }',
             'function Get-ScheduledTask { param($TaskPath, $ErrorAction) }',
             'function Start-Process { param($FilePath, $ArgumentList, [switch]$PassThru, $RedirectStandardOutput, $RedirectStandardError, $WindowStyle) $PSBoundParameters.Remove("WindowStyle") | Out-Null; Microsoft.PowerShell.Management\\Start-Process @PSBoundParameters }',
-            `& ${quote(installerPath)} -Channel preview -Version 1.2.3 -Yes -WithoutDaemon${scenario === 'run-action' ? ' -Run auth-login' : ''}`,
+            `& ${quote(installerPath)} -Channel preview -Version 0.2.3 -Yes -WithoutDaemon${scenario === 'run-action' ? ' -Run auth-login' : ''}`,
           ].join('\n'));
           const result = spawnSync(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], { encoding: 'utf8', maxBuffer: 2 ** 20 });
           const succeeded = ['promoted', 'legacy', 'run-action'].includes(scenario);

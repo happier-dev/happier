@@ -26,9 +26,15 @@ untrusted comment: minisign public key 91AE28177BF6E43C
 RWQ85PZ7FyiukYbL3qv/bKnwgbT68wLVzotapeMFIb8n+c7pBQ7U8W2t
 EOF
 )"
+DEFAULT_MINISIGN2_PUBKEY="$(cat <<'EOF'
+untrusted comment: minisign2 public key AEB46387DB035D2F
+U0wvXQPbh2O0rrkUVSBaLdQ50wXvr3Gf9noLcQY4dg3YpV2lyN+gCj6h
+EOF
+)"
 MINISIGN_PUBKEY="${HAPPIER_MINISIGN_PUBKEY:-${DEFAULT_MINISIGN_PUBKEY}}"
 MINISIGN_PUBKEY_URL="${HAPPIER_MINISIGN_PUBKEY_URL:-https://happier.dev/happier-release.pub}"
 MINISIGN_BIN="minisign"
+SIGNATURE_EXTENSION="minisig"
 
 INSTALLER_COLOR_MODE="${HAPPIER_INSTALLER_COLOR:-auto}" # auto|always|never
 
@@ -427,7 +433,7 @@ detect_arch() {
 release_asset_version_from_name() {
   local name="$1"
   local version=""
-  if [[ "${name}" =~ ^checksums-.+-v(.+)[.]txt[.]minisig$ ]]; then
+  if [[ "${name}" =~ ^checksums-.+-v(.+)[.]txt[.]minisig2?$ ]]; then
     version="${BASH_REMATCH[1]}"
   elif [[ "${name}" =~ ^checksums-.+-v(.+)[.]txt$ ]]; then
     version="${BASH_REMATCH[1]}"
@@ -2613,8 +2619,13 @@ sha256_file() {
   exit 1
 }
 
+# Earlier versions can't check a .minisig2 file.
+is_minisign_2() {
+  [[ "$("$1" -v 2>/dev/null || true)" =~ ^minisign[[:space:]]([0-9]+)[.] ]] && (( BASH_REMATCH[1] >= 2 ))
+}
+
 ensure_minisign() {
-  if command -v minisign >/dev/null 2>&1; then
+  if command -v minisign >/dev/null 2>&1 && { [[ "${SIGNATURE_EXTENSION}" == "minisig" ]] || is_minisign_2 minisign; }; then
     MINISIGN_BIN="minisign"
     return 0
   fi
@@ -2636,6 +2647,16 @@ ensure_minisign() {
     expected_sha="e7c410ae8b8960d7087392472b040bda9b2f307c76df0384ac37f9ad103fc893"
   else
     return 1
+  fi
+  if [[ "${SIGNATURE_EXTENSION}" == "minisig2" ]]; then
+    minisign_version="2.0.1"
+    if [[ "${os}" == "linux" ]]; then
+      asset="minisign-${minisign_version}-linux.tar.gz"
+      expected_sha="a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
+    else
+      asset="minisign-${minisign_version}-macos.zip"
+      expected_sha="ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6"
+    fi
   fi
 
   local url_base="https://github.com/jedisct1/minisign/releases/download/${minisign_version}"
@@ -2695,6 +2716,10 @@ ensure_minisign() {
     echo "Failed to locate minisign binary in bootstrap archive." >&2
     return 1
   fi
+  if [[ "${SIGNATURE_EXTENSION}" == "minisig2" ]] && ! is_minisign_2 "${bin_path}"; then
+    echo "The downloaded minisign doesn't run on this computer." >&2
+    return 1
+  fi
   MINISIGN_BIN="${bin_path}"
   return 0
 }
@@ -2735,15 +2760,30 @@ verify_archive_checksum() {
   fi
 }
 
+refuse_release_signature() {
+  echo "The release signature of ${INSTALL_NAME} ${VERSION} is missing or not valid, so nothing was installed." >&2
+}
+
 verify_release_signature() {
   if ! ensure_minisign; then
+    if [[ "${SIGNATURE_EXTENSION}" == "minisig2" ]]; then
+      echo "${INSTALL_NAME} ${VERSION} needs minisign 2 or newer to check its release signature. Install it and rerun." >&2
+      return 1
+    fi
     echo "minisign is required for installer signature verification." >&2
     echo "Install minisign manually and rerun, or set HAPPIER_MINISIGN_PUBKEY with a trusted key." >&2
     return 1
   fi
 
   write_minisign_public_key "${PUBKEY_PATH}"
-  "${MINISIGN_BIN}" -Vm "${CHECKSUMS_PATH}" -x "${SIG_PATH}" -p "${PUBKEY_PATH}" >/dev/null
+  if [[ "${SIGNATURE_EXTENSION}" == "minisig2" ]]; then
+    "${MINISIGN_BIN}" -Vm "${CHECKSUMS_PATH}" -x "${SIG_PATH}" -p "${PUBKEY_PATH}" >/dev/null 2>&1 || {
+      refuse_release_signature
+      return 1
+    }
+  else
+    "${MINISIGN_BIN}" -Vm "${CHECKSUMS_PATH}" -x "${SIG_PATH}" -p "${PUBKEY_PATH}" >/dev/null
+  fi
   say "minisign verification passed."
 }
 
@@ -2965,6 +3005,12 @@ if [[ -z "${VERSION}" || "${VERSION}" == "${CHECKSUMS_NAME}" ]]; then
   exit 1
 fi
 
+# Happier 0.3 and later is signed with minisign 2 and its own key.
+if [[ ! "${VERSION}" =~ ^0[.][0-2][.] ]]; then
+  SIGNATURE_EXTENSION="minisig2"
+  MINISIGN_PUBKEY="${HAPPIER_MINISIGN_PUBKEY:-${DEFAULT_MINISIGN2_PUBKEY}}"
+fi
+
 VERSION_REGEX="$(escape_regex_literal "${VERSION}")"
 CHECKSUM_ASSET_NAME="${VERSION_PREFIX}${VERSION}-${OS}-${ARCH}.tar.gz"
 VERSIONED_ASSET_REGEX="^${VERSION_PREFIX}${VERSION_REGEX}-${OS}-${ARCH}[.]tar[.]gz$"
@@ -2977,8 +3023,12 @@ fi
 if [[ -z "${ASSET_SOURCE}" ]]; then
   ASSET_SOURCE="$(resolve_release_asset_source "${RELEASE_JSON}" "${VERSIONED_ASSET_REGEX}" || true)"
 fi
-SIG_REGEX="^${CHECKSUMS_PREFIX}${VERSION_REGEX}[.]txt[.]minisig$"
+SIG_REGEX="^${CHECKSUMS_PREFIX}${VERSION_REGEX}[.]txt[.]${SIGNATURE_EXTENSION}$"
 SIG_SOURCE="$(resolve_release_asset_source "${RELEASE_JSON}" "${SIG_REGEX}" || true)"
+if [[ -n "${ASSET_SOURCE}" && -z "${SIG_SOURCE}" && "${SIGNATURE_EXTENSION}" == "minisig2" ]]; then
+  refuse_release_signature
+  exit 1
+fi
 if [[ -z "${ASSET_SOURCE}" || -z "${SIG_SOURCE}" ]]; then
   echo "Unable to locate release assets for ${OS}-${ARCH} on tag ${TAG}." >&2
   exit 1
@@ -2999,7 +3049,7 @@ stage_release_asset "Downloading release archive" "${ARCHIVE_PATH}" "${ASSET_SOU
 stage_release_asset "Downloading checksums" "${CHECKSUMS_PATH}" "${CHECKSUMS_SOURCE}"
 
 PUBKEY_PATH="${TMP_DIR}/minisign.pub"
-SIG_PATH="${TMP_DIR}/checksums.txt.minisig"
+SIG_PATH="${TMP_DIR}/checksums.txt.${SIGNATURE_EXTENSION}"
 stage_release_asset "Downloading minisign signature" "${SIG_PATH}" "${SIG_SOURCE}"
 
 section "Verify"

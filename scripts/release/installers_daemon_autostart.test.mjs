@@ -98,7 +98,7 @@ exec "$HAPPIER_TEST_REAL_AWK" "$@"
   // Build two tarballs to simulate a rolling release tag that contains multiple versions.
   // The installer should select a consistent set of assets (tarball + matching checksums/sig),
   // not mix checksums from a newer version with a tarball from an older one.
-  const artifactVersions = ['1.2.3', '1.2.4'];
+  const artifactVersions = ['0.2.3', '0.2.4'];
   const artifacts = [];
   for (const version of artifactVersions) {
     const artifactStem = `happier-v${version}-linux-x64`;
@@ -292,8 +292,8 @@ exit 0
   // Stub curl: return release JSON (no -o), or copy fixture files to -o destinations.
   const curlStubPath = join(binDir, 'curl');
   const [artifactV123, artifactV124] = artifacts;
-  assert.equal(artifactV123.version, '1.2.3');
-  assert.equal(artifactV124.version, '1.2.4');
+  assert.equal(artifactV123.version, '0.2.3');
+  assert.equal(artifactV124.version, '0.2.4');
   const releaseJson = `{
   "name": "CLI Preview",
   "assets": [
@@ -421,9 +421,9 @@ printf '%s' '${releaseJson}'
 
   const versionRes = spawnSync(join(outBinDir, 'happier'), ['--version'], { env, encoding: 'utf8' });
   assert.equal(versionRes.status, 0, `installed binary failed: ${String(versionRes.stderr ?? '')}`);
-  assert.match(String(versionRes.stdout ?? ''), /1\.2\.4/);
-  assert.equal(await readFile(join(installDir, 'cli', 'current', 'package-dist', 'index.mjs'), 'utf8'), 'export default "1.2.4";\n');
-  assert.match(await readFile(join(installDir, 'cli', 'current', 'happier'), 'utf8'), /1\.2\.4/);
+  assert.match(String(versionRes.stdout ?? ''), /0\.2\.4/);
+  assert.equal(await readFile(join(installDir, 'cli', 'current', 'package-dist', 'index.mjs'), 'utf8'), 'export default "0.2.4";\n');
+  assert.match(await readFile(join(installDir, 'cli', 'current', 'happier'), 'utf8'), /0\.2\.4/);
 
   return {
     log,
@@ -623,7 +623,7 @@ test('install.sh does not render a shell-owned post-install summary when doctor 
     HAPPIER_TEST_SERVICE_LIST_TEXT: 'Default background service (default, stable)\n  installed: /tmp/com.happier.cli.daemon.default.plist',
   });
   try {
-    assert.match(scenario.log, /doctor repair-report-only 1\.2\.4 home=.*\/install/);
+    assert.match(scenario.log, /doctor repair-report-only 0\.2\.4 home=.*\/install/);
     assert.doesNotMatch(scenario.stdout, /Automatic Startup/);
     assert.doesNotMatch(scenario.stdout, /Installed background services:/);
   } finally {
@@ -652,8 +652,8 @@ test('install.sh keeps the doctor preflight but skips its repair report for a fr
     }),
   });
   try {
-    assert.match(scenario.log, /doctor repair-json 1\.2\.4/);
-    assert.doesNotMatch(scenario.log, /doctor repair-report-only 1\.2\.4/);
+    assert.match(scenario.log, /doctor repair-json 0\.2\.4/);
+    assert.doesNotMatch(scenario.log, /doctor repair-report-only 0\.2\.4/);
     assert.doesNotMatch(scenario.stdout, /sign in and install a background service/i);
   } finally {
     await scenario.cleanup();
@@ -678,8 +678,8 @@ test('install.sh still renders actionable non-service doctor findings when no se
     }),
   });
   try {
-    assert.match(scenario.log, /doctor repair-json 1\.2\.4/);
-    assert.match(scenario.log, /doctor repair-report-only 1\.2\.4/);
+    assert.match(scenario.log, /doctor repair-json 0\.2\.4/);
+    assert.match(scenario.log, /doctor repair-report-only 0\.2\.4/);
     assert.match(scenario.stdout, /installed local Relay is stale/i);
   } finally {
     await scenario.cleanup();
@@ -729,7 +729,7 @@ test('install.sh uses doctor repair --report-only for the post-install summary w
     }),
   });
   try {
-    assert.match(scenario.log, /doctor repair-report-only 1\.2\.4 home=.*\/install/);
+    assert.match(scenario.log, /doctor repair-report-only 0\.2\.4 home=.*\/install/);
     assert.match(scenario.stdout, /Report-only automatic startup summary/);
     assert.doesNotMatch(scenario.stdout, /Installed background services:/);
   } finally {
@@ -752,7 +752,7 @@ test('install.sh skips the post-install summary when doctor repair --report-only
     }),
   });
   try {
-    assert.doesNotMatch(scenario.log, /doctor repair-report-only 1\.2\.4/);
+    assert.doesNotMatch(scenario.log, /doctor repair-report-only 0\.2\.4/);
     assert.doesNotMatch(scenario.stdout, /Automatic Startup/);
     assert.doesNotMatch(scenario.stdout, /Installed background services:/);
   } finally {
@@ -763,7 +763,7 @@ test('install.sh skips the post-install summary when doctor repair --report-only
 test('install.sh preserves non-TTY step summaries when a download step fails', async () => {
   const scenario = await runInstallerScenario(
     {
-      HAPPIER_TEST_CURL_FAIL_ON_MATCH: 'checksums-happier-v1.2.4.txt',
+      HAPPIER_TEST_CURL_FAIL_ON_MATCH: 'checksums-happier-v0.2.4.txt',
       HAPPIER_TEST_CURL_FAIL_MESSAGE: 'simulated checksum download failure',
     },
     {
@@ -795,10 +795,10 @@ test('install.sh installs and enables daemon service when explicitly opted in (b
   });
   try {
     assert.equal(scenario.stderr.trim(), '');
-    assert.match(scenario.log, /doctor repair 1\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
-    assert.match(scenario.log, /service install 1\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
+    assert.match(scenario.log, /doctor repair 0\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
+    assert.match(scenario.log, /service install 0\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
     assert.ok(
-      scenario.log.indexOf('doctor repair 1.2.4') < scenario.log.indexOf('service install 1.2.4'),
+      scenario.log.indexOf('doctor repair 0.2.4') < scenario.log.indexOf('service install 0.2.4'),
       'expected background-service repair to run before install',
     );
   } finally {
@@ -1006,8 +1006,8 @@ ExecStart=/usr/bin/node /tmp/happier daemon start-sync
   try {
     assert.doesNotMatch(scenario.stderr, /system background services require sudo to repair or switch/i);
     assert.doesNotMatch(scenario.stderr, /outside the installer CLI inventory/i);
-    assert.match(scenario.log, /doctor repair 1\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
-    assert.match(scenario.log, /service install 1\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
+    assert.match(scenario.log, /doctor repair 0\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
+    assert.match(scenario.log, /service install 0\.2\.4 home=.*\/install channel=stable public=stable strategy=replace-ring/);
   } finally {
     await scenario.cleanup();
   }

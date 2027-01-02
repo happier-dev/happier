@@ -16,7 +16,9 @@ async function sha256(path) {
 }
 
 // Run the real installer while replacing only OS/native and release-service boundaries.
-async function runInstallerWithStubbedRelease({ minisignExitCode, os = 'Linux', arch = 'aarch64' }) {
+async function runInstallerWithStubbedRelease({ minisignExitCode, os = 'Linux', arch = 'aarch64', version = '0.2.99' }) {
+  const minisign2 = !version.startsWith('0.2.');
+  const minisignVersion = minisign2 ? '2.0.1' : '0.12';
   const root = await mkdtemp(join(tmpdir(), 'happier-installer-minisign-arch-'));
   const binDir = join(root, 'bin');
   const installDir = join(root, 'install');
@@ -49,7 +51,6 @@ echo ${os}
   await chmod(unameStubPath, 0o755);
 
   // Build a minimal CLI tarball.
-  const version = '9.9.9';
   const platform = os === 'Darwin' ? 'darwin' : 'linux';
   const artifactArch = arch === 'x86_64' ? 'x64' : 'arm64';
   const artifactStem = `happier-v${version}-${platform}-${artifactArch}`;
@@ -76,7 +77,7 @@ echo ok
   const hash = await sha256(tarPath);
   await writeFile(checksumsPath, `${hash}  ${artifactName}\n`, 'utf8');
 
-  const sigName = `${checksumsName}.minisig`;
+  const sigName = `${checksumsName}.${minisign2 ? 'minisig2' : 'minisig'}`;
   const sigPath = join(fixtureDir, sigName);
   await writeFile(sigPath, 'minisign-stub\n', 'utf8');
 
@@ -90,6 +91,7 @@ echo ok
   await writeFile(
     minisignAarch64,
     `#!/usr/bin/env bash
+if [[ "$1" == "-v" ]]; then echo "minisign ${minisignVersion}"; exit 0; fi
 exit ${minisignExitCode}
 `,
     'utf8',
@@ -104,7 +106,7 @@ exit 97
   await chmod(minisignAarch64, 0o755);
   await chmod(minisignX64, 0o755);
 
-  const minisignArchiveName = 'minisign-0.12-linux.tar.gz';
+  const minisignArchiveName = `minisign-${minisignVersion}-linux.tar.gz`;
   const minisignArchivePath = join(fixtureDir, minisignArchiveName);
   const minisignTarRes = spawnSync('tar', ['-czf', minisignArchivePath, '-C', fixtureDir, 'minisign-linux'], { encoding: 'utf8' });
   assert.equal(minisignTarRes.status, 0, `tar minisign failed: ${String(minisignTarRes.stderr ?? '')}`);
@@ -113,7 +115,9 @@ exit 97
   // - return the pinned minisign archive SHA (so bootstrap verification passes)
   // - compute real SHA256 for all other files (so CLI checksum validation still works)
   const sha256sumStubPath = join(binDir, 'sha256sum');
-  const pinnedMinisignSha = '9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73';
+  const pinnedMinisignSha = minisign2
+    ? 'a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d'
+    : '9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73';
   await writeFile(
     sha256sumStubPath,
     `#!/usr/bin/env bash
@@ -122,6 +126,7 @@ file="$1"
 base="$(basename "$file")"
 case "$base" in
   minisign-0.11-macos.zip) echo "e7c410ae8b8960d7087392472b040bda9b2f307c76df0384ac37f9ad103fc893  $file"; exit 0 ;;
+  minisign-2.0.1-macos.zip) echo "ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6  $file"; exit 0 ;;
   minisign-0.12-macos.zip) echo "89000b19535765f9cffc65a65d64a820f433ef6db8020667f7570e06bf6aac63  $file"; exit 0 ;;
 esac
 if [[ "$base" = "${minisignArchiveName}" ]]; then
@@ -137,13 +142,13 @@ echo "$hash  $file"
 
   if (os === 'Darwin') {
     // Model the inspected upstream assets at the native extraction boundary:
-    // 0.12 is arm64-only; 0.11 is universal (x86_64 + arm64).
+    // 0.12 is arm64-only; 0.11 and 2.0.1 are universal (x86_64 + arm64).
     const dittoStubPath = join(binDir, 'ditto');
     await writeFile(dittoStubPath, `#!/usr/bin/env bash
 set -euo pipefail
 exit_code=${minisignExitCode}
 if [[ "$3" == *minisign-0.12-macos.zip && "${arch}" == x86_64 ]]; then exit_code=97; fi
-printf '#!/usr/bin/env bash\\nexit %s\\n' "$exit_code" > "$4/minisign"
+printf '#!/usr/bin/env bash\\nif [[ "$1" == "-v" ]]; then echo "minisign ${minisignVersion}"; exit 0; fi\\nexit %s\\n' "$exit_code" > "$4/minisign"
 chmod +x "$4/minisign"
 `, 'utf8');
     await chmod(dittoStubPath, 0o755);
@@ -220,7 +225,7 @@ if [[ -n "$out" ]]; then
     *${checksumsName}) cp ${JSON.stringify(checksumsPath)} "$out" ;;
     *${sigName}) cp ${JSON.stringify(sigPath)} "$out" ;;
     *${minisignArchiveName}) cp ${JSON.stringify(minisignArchivePath)} "$out" ;;
-    https://github.com/jedisct1/minisign/releases/download/0.11/minisign-0.11-macos.zip|https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-macos.zip) cp ${JSON.stringify(minisignArchivePath)} "$out" ;;
+    https://github.com/jedisct1/minisign/releases/download/0.11/minisign-0.11-macos.zip|https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-macos.zip|https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-macos.zip) cp ${JSON.stringify(minisignArchivePath)} "$out" ;;
     *) : > "$out" ;;
   esac
   exit 0
@@ -268,6 +273,14 @@ test('install.sh bootstraps minisign with the correct Linux arch (aarch64)', asy
 for (const arch of ['x86_64', 'arm64']) {
   test(`install.sh bootstraps a compatible macOS minisign on ${arch}`, async () => {
     const { status, stdout, stderr } = await runInstallerWithStubbedRelease({ os: 'Darwin', arch, minisignExitCode: 0 });
+    assert.equal(status, 0, `installer failed:\n${stdout}\n${stderr}`);
+    assert.match(stdout, /Extracting payload/, 'a verified payload should reach extraction');
+  });
+}
+
+for (const { os, arch } of [{ os: 'Linux', arch: 'aarch64' }, { os: 'Darwin', arch: 'x86_64' }, { os: 'Darwin', arch: 'arm64' }]) {
+  test(`install.sh bootstraps minisign 2 for Happier 0.3 on ${os} ${arch}`, async () => {
+    const { status, stdout, stderr } = await runInstallerWithStubbedRelease({ os, arch, version: '0.3.0', minisignExitCode: 0 });
     assert.equal(status, 0, `installer failed:\n${stdout}\n${stderr}`);
     assert.match(stdout, /Extracting payload/, 'a verified payload should reach extraction');
   });

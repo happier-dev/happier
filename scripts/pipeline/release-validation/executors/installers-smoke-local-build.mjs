@@ -1,7 +1,7 @@
 // @ts-check
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 
@@ -117,7 +117,6 @@ export async function prepareInstallersSmokeCandidateAssets({
   ),
   captureCandidateImpl = capturePackedAuthorCandidateArtifactsOnDemand,
   prepareMinisignEnvImpl = prepareReleaseValidationMinisignEnv,
-  readFileImpl = readFile,
   removeCapturedRootImpl = async (root) => await rm(root, { recursive: true, force: true }),
 } = {}) {
   let captured = null;
@@ -125,8 +124,8 @@ export async function prepareInstallersSmokeCandidateAssets({
   try {
     const manifestPath = resolve(repoRoot, candidateManifestPath);
     const sourceCandidate = await loadCandidateImpl(manifestPath);
-    if (!sourceCandidate.standaloneCli?.signature) {
-      throw new Error('installers-smoke exact candidate requires a bound minisign signature');
+    if (!sourceCandidate.standaloneCli?.signature2) {
+      throw new Error('installers-smoke exact candidate requires a bound minisign 2 signature');
     }
     const targetOs = platform === 'win32' ? 'windows' : platform;
     const sourceTarget = sourceCandidate.standaloneCli.archives.find(
@@ -142,7 +141,7 @@ export async function prepareInstallersSmokeCandidateAssets({
       manifestPath,
       destinationParent: tmpdir(),
       selection: {
-        installers: [installerField, 'publicKey'],
+        installers: [installerField],
         standaloneCli: {
           archiveTargets: [`${targetOs}-${process.arch}`],
           checksums: true,
@@ -164,7 +163,7 @@ export async function prepareInstallersSmokeCandidateAssets({
     const boundAssetPaths = [
       target.archivePath,
       candidate.standaloneCli.checksums.filePath,
-      candidate.standaloneCli.signature.filePath,
+      candidate.standaloneCli.signature2.filePath,
     ];
     if (boundAssetPaths.some((artifactPath) => dirname(artifactPath) !== assetsDir)) {
       throw new Error('installers-smoke candidate native matrix must share one assets directory');
@@ -174,7 +173,6 @@ export async function prepareInstallersSmokeCandidateAssets({
       assetsDir,
       installVersion: candidate.cli.version,
       installerPath: candidate.installers[installerField].filePath,
-      publicKey: await readFileImpl(candidate.installers.publicKey.filePath, 'utf8'),
       envPathEntries: signing.keyPathEntries,
       async cleanup() {
         try {
