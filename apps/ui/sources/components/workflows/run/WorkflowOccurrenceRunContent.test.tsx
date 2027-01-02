@@ -425,6 +425,109 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(path)).toHaveLength(1);
     });
 
+    it('opens the frozen Analytics chart from the exact hosted Data View Run', async () => {
+        const row = run({ state: 'succeeded' });
+        const path = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', row.id);
+        const viewId = '93116384-2c96-446c-9594-702f44b7d983';
+        const asOf = '2027-01-03T00:00:00.000Z';
+        await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true }) });
+        harness.answer(serverId, path, { body: { ok: true, runId: row.id, viewId,
+            viewRevision: 3, sourceKind: 'analytics_view', rowCount: 1, projection: { totalEvents: 7 },
+            reportSnapshot: { v: 1, view: { id: viewId, revision: 3 }, asOf, preview: {
+                v: 1, asOf, provenance: [{ label: 'Hosted Data View' }], document: { version: 1, root: {
+                    kind: 'chart', label: 'Events across the preceding day', style: 'line', rows: [],
+                    data: { kind: 'value', value: [{ x: '05:00', y: 7 }] },
+                    x: { path: ['x'], type: 'string' }, y: { path: ['y'], type: 'number' },
+                } },
+            } },
+        } });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
+        await act(async () => screen.pressByTestId('hosted-data-view-result-open'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-chart')).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain('"totalEvents"');
+        expect(harness.requestsFor(path)).toHaveLength(1);
+    });
+
+    it('only opens a chart from the View and revision in the sealed report address', async () => {
+        const { randomBytes, randomUUID } = await import('node:crypto');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { deriveBrokerScheduledJobOperationIdV1 } = await import('@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1');
+        const { sealBrokerAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+        const { BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1 } = await import('@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1');
+        const { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } = await import('@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1');
+        const { HOSTED_DATA_VIEW_BROKER_REVIEW_CONTENT_KIND } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
+        const { HostedDataViewSealedResultSuccessV1Schema } = await import('@happier-dev/protocol/dataViews/hostedDataViewActionsV1');
+        const { createE2eeAccountScopedStorageFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { openHostedDataViewRunResult } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
+
+        const accountId = 'account-a';
+        const secret = randomBytes(32);
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        await connection?.dispose();
+        connection = null;
+        harness.answer(serverId, 'GET /v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 0 } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', serverIdentityId: RUN_HOME_IDENTITY,
+            accountId, credentials, request: harness.request });
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the encrypted Account scope');
+
+        const { material, writePolicy } = createE2eeAccountScopedStorageFixture(credentials);
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const artifactId = randomUUID();
+        const brokerId = randomUUID();
+        const permissionId = randomUUID();
+        const permission = { permissionId, permissionDigest: encodeBase64(randomBytes(32), 'base64url') };
+        const key = randomBytes(32);
+        const homeId = RUN_HOME_IDENTITY;
+        const triggerRevision = 1;
+        const sealedReview = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: HOSTED_DATA_VIEW_BROKER_REVIEW_CONTENT_KIND, material, writePolicy, randomBytes,
+            payload: { automationId, triggerId, artifactId, permission, readingGrants: {
+                [permissionId]: { answerKey: encodeBase64(key, 'base64url'), brokerId, homeId, triggerRevision },
+            } },
+        }) });
+        const plannedAt = Date.UTC(2027, 0, 3, 9);
+        const asOf = new Date(plannedAt).toISOString();
+        const operationId = deriveBrokerScheduledJobOperationIdV1({
+            brokerId, homeId, accountId, triggerId, triggerRevision, permissionId,
+            actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: plannedAt,
+        });
+        const view = { id: randomUUID(), revision: 3 };
+        const projection = { totalEvents: 7 };
+        const runId = randomUUID();
+        const openedReport = { ok: true, runId, viewId: view.id, viewRevision: view.revision, rowCount: 1,
+            sourceKind: 'analytics_view', projection } as const;
+
+        const openSealedReport = async (snapshotView: typeof view) => {
+            const sealedAnswer = sealBrokerAnswerV1(key, operationId, BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1, {
+                rowCount: 1, projection: { sourceKind: 'analytics_view', projection, reportSnapshot: {
+                    projection: 'displayed', snapshot: { v: 1, view: snapshotView, asOf, preview: {
+                        v: 1, asOf, provenance: [{ label: 'Hosted Data View' }], document: { version: 1, root: {
+                            kind: 'chart', label: 'Events across the preceding day', style: 'line', rows: [],
+                            data: { kind: 'value', value: [{ x: '05:00', y: 7 }] },
+                            x: { path: ['x'], type: 'string' }, y: { path: ['y'], type: 'number' },
+                        } },
+                    } },
+                } },
+            }, randomBytes);
+            return openHostedDataViewRunResult(HostedDataViewSealedResultSuccessV1Schema.parse({
+                ok: true, runId, viewId: view.id, viewRevision: view.revision, automationId, triggerId,
+                review: { artifactId, permission, sealedReview },
+                sealedProjection: { permissionId, plannedAt, sealedAnswer },
+            }), { accountLifetime });
+        };
+
+        await expect(openSealedReport({ ...view, id: randomUUID() })).resolves.toEqual(openedReport);
+        await expect(openSealedReport({ ...view, revision: 2 })).resolves.toEqual(openedReport);
+        await expect(openSealedReport(view)).resolves.toMatchObject({ ...openedReport, reportSnapshot: { view } });
+    });
+
     it('says how many rows a shortened hosted table shows', async () => {
         const row = run({ state: 'succeeded' });
         const path = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', row.id);

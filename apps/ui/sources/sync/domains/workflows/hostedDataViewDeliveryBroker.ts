@@ -613,9 +613,12 @@ export async function openHostedDataViewRunResult(
             const answer = openBrokerAnswerV1(key, operationId, BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1,
                 sealedAnswer, BrokerDataViewRunResultPayloadV1Schema);
             if (!answer) return null;
-            const { sourceKind, sourceRevision, projection } = answer.projection;
+            const { sourceKind, sourceRevision, projection, reportSnapshot } = answer.projection;
             const { runId, viewId, viewRevision } = result;
-            return { ok: true, runId, viewId, viewRevision, sourceKind, sourceRevision, projection, rowCount: answer.rowCount };
+            const snapshot = reportSnapshot?.snapshot;
+            return { ok: true, runId, viewId, viewRevision, sourceKind, sourceRevision, projection, rowCount: answer.rowCount,
+                ...(sourceKind === 'analytics_view' && snapshot?.view.id === viewId && snapshot.view.revision === viewRevision
+                    ? { reportSnapshot: snapshot } : {}) };
         } finally {
             key.fill(0);
         }

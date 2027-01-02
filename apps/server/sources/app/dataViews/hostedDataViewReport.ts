@@ -113,8 +113,12 @@ type Report = z.output<typeof DeliverableReportSchema>['snapshot'];
 
 export function readHostedDataViewReport(view: View, bytes: Uint8Array<ArrayBuffer>) {
     const source = openHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, bytes);
+    return readHostedDataViewDisplayedSnapshot(view, source?.reportSnapshot);
+}
+
+export function readHostedDataViewDisplayedSnapshot(view: Pick<View, 'id' | 'revision'>, projection: unknown): Report | null {
     // Older queued retries can contain a snapshot frozen before the display projection was enforced.
-    const stored = DeliverableReportSchema.safeParse(source?.reportSnapshot);
+    const stored = DeliverableReportSchema.safeParse(projection);
     if (!stored.success) return null;
     const { snapshot } = stored.data;
     return snapshot.view.id === view.id && snapshot.view.revision === view.revision ? snapshot : null;

@@ -5,6 +5,7 @@ import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protoco
 import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { db } from '@/storage/db';
 import { prismaRuntime } from '@/storage/prisma';
+import { readHostedDataViewDisplayedSnapshot } from './hostedDataViewReport';
 import { openHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 const unavailable = { ok: false, code: 'data_view_result_unavailable' } as const;
@@ -83,7 +84,11 @@ export async function readHostedDataViewRunResult(input: Readonly<{
                 ...(review ? { review } : {}),
             }).data ?? unavailable;
         }
+        const reportSnapshot = stored.sourceKind === 'analytics_view' ? readHostedDataViewDisplayedSnapshot(
+            { id: cloudDataViewId, revision: address.viewRevision }, stored.reportSnapshot,
+        ) : null;
         return HostedDataViewReadResultSuccessV1Schema.safeParse({
+            ...(reportSnapshot ? { reportSnapshot } : {}),
             sourceKind: stored.sourceKind, projection: stored.projection,
             ...(stored.sourceRevision === undefined ? {} : { sourceRevision: stored.sourceRevision }),
             ...address, rowCount: Number(dataViewResultRowCount),

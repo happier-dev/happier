@@ -168,7 +168,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const retained = { sourceKind: source.kind, projection,
             ...(effect.sourceRevision === undefined ? {} : { sourceRevision: effect.sourceRevision }) };
         const reportSnapshot = display ? projectHostedDataViewReport(view, scheduledFor, retained, display) : undefined;
-        if (display && !reportSnapshot) return null;
+        if (display && !reportSnapshot && delivery.kind === 'digest') return null;
         return { ...retained, ...(reportSnapshot ? { reportSnapshot } : {}) };
     };
     let queryResult: Extract<HostedDataViewEffectResult<unknown>['body'], { ok: true }>;
@@ -202,17 +202,18 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             rowCount = body.rowCount;
         }
     } else {
+        const scheduledReport = delivery.kind === 'digest' || delivery.kind === 'read';
         const effect = await runHostedAnalyticsViewEffect({
             ...query, source: source.definition, env: settings.analyticsEnv ?? {},
             partition: hostedAnalyticsPartition(source.projectId, source.environmentId),
-            ...(delivery.kind === 'digest' ? { digestScheduledFor: scheduledFor } : {}),
+            ...(scheduledReport ? { digestScheduledFor: scheduledFor } : {}),
         });
         const body = effect.body;
         if (!body.ok) return failSourceLook(body.code, body.cleanupCode);
         queryResult = body;
-        if (delivery.kind === 'digest' || retainAlertProjection || delivery.kind === 'read') {
+        if (scheduledReport || retainAlertProjection) {
             retained = retainProjection(body, body.projection,
-                delivery.kind === 'digest' ? { kind: 'analytics', definition: source.definition } : undefined);
+                scheduledReport ? { kind: 'analytics', definition: source.definition } : undefined);
             rowCount = body.rowCount;
         }
     }

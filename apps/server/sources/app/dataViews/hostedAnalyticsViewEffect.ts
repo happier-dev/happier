@@ -96,16 +96,14 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     const measure = 'measure' in source ? source.measure : undefined;
     if (input.alertSeries && !measure) return refuse(409, 'period_measure_mapping_required');
     let range = input.digestScheduledFor === undefined ? undefined : hostedAnalyticsDigestRange(input.digestScheduledFor, source.input);
-    if ((input.alertSeries || range) && (source.operation === 'trend' || source.operation === 'funnel' || source.operation === 'overview') && source.measure) {
+    if (input.alertSeries && (source.operation === 'trend' || source.operation === 'funnel' || source.operation === 'overview') && source.measure) {
         const { bucketMs } = source.input;
         if (bucketMs === undefined) return refuse(409, 'data_view_source_unavailable');
-        if (input.alertSeries) {
-            alertPlan = planMetricAlertSeries(input.alertSeries.scheduledFor, bucketMs, input.alertSeries.seasonality,
-                measure === 'events' || measure === 'visits');
-            range = alertPlan.range;
-        }
-        if (range) projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision }, bucketMs, range,
-            periodStarts: alertPlan?.periodStarts };
+        alertPlan = planMetricAlertSeries(input.alertSeries.scheduledFor, bucketMs, input.alertSeries.seasonality,
+            measure === 'events' || measure === 'visits');
+        range = alertPlan.range;
+        projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision }, bucketMs, range,
+            periodStarts: alertPlan.periodStarts };
     }
     if (range && range.from >= (alertPlan?.completeTo ?? range.to)) return refuse(409, 'data_view_source_unavailable');
 

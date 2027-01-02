@@ -160,6 +160,10 @@ it.each([
     ['refuses cross-Account Analytics without an address (read)', 'e2ee', false, false, undefined],
     ['refuses cross-Account Analytics without an address (digest)', 'e2ee', false, false, undefined],
     ['shows a scheduled Analytics result on a single-Home Broker', 'plain', false, false, undefined],
+    ['shows the preceding day in scheduled Analytics result History at midnight UTC', 'plain', false, false, undefined],
+    ['shows the preceding day in scheduled Analytics result History at 09:00 UTC on the second day', 'plain', false, false, undefined],
+    ['keeps the scheduled Analytics result for retention without a chart', 'plain', false, false, undefined],
+    ['keeps the scheduled Analytics result for an unbucketed three-step funnel without a chart', 'plain', false, false, undefined],
     ['refuses a scheduled Analytics result at save on a shared Broker', 'plain', true, false, undefined],
     ['refuses unpinned Analytics on a worker shared by multiple Homes', 'plain', true, false, undefined],
     ['tells a plain Account about a crossing and recovery without a chat', 'plain', false, true, undefined],
@@ -327,7 +331,17 @@ it.each([
         const hourMs = 3_600_000;
         const utcTime = (instant: number) => new Date(instant).toISOString().slice(11, 16);
         const correctClosedPeriod = inboxOnly && fullInbox === undefined && !timedPause;
-        const analyticsCadence = correctClosedPeriod ? hourMs / 3 : inboxOnly ? hourMs / 2 : 4 * hourMs;
+        const dayMs = 24 * hourMs;
+        const retentionReport = _title.includes('scheduled Analytics result for retention');
+        const funnelReport = _title.includes('scheduled Analytics result for an unbucketed three-step funnel');
+        const funnelEvents = ['signup', 'checkout_started', 'purchase'];
+        const dailyHour = _title.includes('at midnight UTC') ? 0
+            : _title.includes('at 09:00 UTC') || retentionReport || funnelReport ? 9 : undefined;
+        const dailySchedule = dailyHour === undefined ? undefined
+            : { kind: 'cron', scheduleExpr: `0 ${dailyHour} * * *`, everyMs: null, timezone: 'UTC' } as const;
+        let requestedAnalyticsRange: { since: number; until: number } | undefined;
+        let reportEventAt: number | undefined;
+        const analyticsCadence = dailySchedule ? dayMs : correctClosedPeriod ? hourMs / 3 : inboxOnly ? hourMs / 2 : 4 * hourMs;
         let correctedPreviousPeriod = false;
         let relapseBucket: number | undefined;
         const severeLimit = observedValue - 2;
@@ -339,10 +353,33 @@ it.each([
             if (url.origin === analyticsUrl) {
                 const sql = String(url.searchParams.get('query') ?? init?.body).trim();
                 if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
-                expect(sql).toContain('grouping(bucket)');
                 expect(url.searchParams.get('param_partition')).toBe(analyticsPartition);
                 analyticsReads += 1;
                 if (analyticsUnavailable) return new Response(null, { status: 503 });
+                const since = Number(url.searchParams.get('param_since'));
+                const until = Number(url.searchParams.get('param_until'));
+                requestedAnalyticsRange = { since, until };
+                if (retentionReport) {
+                    expect(sql).toContain('WITH actor_days AS');
+                    const cohortDay = Math.floor(since / dayMs);
+                    return new Response(JSON.stringify({ cohortDay, dayOffset: 0, actors: 3, dau: 3, wau: 3, mau: 3 }));
+                }
+                if (funnelReport) {
+                    expect(sql).toContain('ARRAY JOIN arrayEnumerate(times) AS step');
+                    return new Response([7, 4, 2].map((actors, index) => JSON.stringify({
+                        bucket: 0, step: index + 1, actors, median: index === 0 ? null : 1,
+                        conversionMedian: index === 2 ? 2 : null,
+                    })).join('\n'));
+                }
+                expect(sql).toContain('grouping(bucket)');
+                if (reportEventAt !== undefined) {
+                    const bucket = reportEventAt;
+                    const included = bucket >= since && bucket < until;
+                    return new Response([
+                        { isTotal: 1, bucket: 0, events: included ? 7 : 0, actors: 0 },
+                        ...(included ? [{ isTotal: 0, bucket, events: 7, actors: 0 }] : []),
+                    ].map(row => JSON.stringify(row)).join('\n'));
+                }
                 return new Response([
                     { isTotal: 1, bucket: 0, events: limit * 2, actors: 0 },
                     ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => {
@@ -583,7 +620,7 @@ it.each([
                 review: boolean | ((artifactId: string) => string | Promise<string>) = false,
                 existingArtifact?: { id: string; headerVersion: number; bodyVersion: number; useChartRef?: boolean },
             ) {
-                const schedule = { kind: 'interval', everyMs, scheduleExpr: null, timezone: null };
+                const schedule = dailySchedule ?? { kind: 'interval', everyMs, scheduleExpr: null, timezone: null };
                 const viewArtifact = existingArtifact ?? await db.artifact.create({ data: {
                     id: randomUUID(), accountId, bodyVersion: view.revision,
                     ...(chart ? {
@@ -1376,19 +1413,21 @@ it.each([
             const analyticsEnvironment = await createAnalyticsEnvironment(accountId);
             const midnight = new Date(Date.now());
             midnight.setUTCHours(0, 0, 0, 0);
-            const analyticsStartsAt = midnight.getTime() + 36 * hourMs;
-            healthyBucket = analyticsStartsAt - hourMs;
+            const analyticsStartsAt = midnight.getTime() + (dailyHour === undefined ? 36 : 24 + dailyHour) * hourMs;
+            healthyBucket = dailySchedule ? midnight.getTime() - dayMs : analyticsStartsAt - hourMs;
+            const reportAt = dailySchedule ? analyticsStartsAt + dayMs : analyticsStartsAt;
+            if (dailySchedule) reportEventAt = reportAt - dayMs + 5 * hourMs;
             analyticsPartition = `hosted:source:${analyticsEnvironment.projectSourceId}:${analyticsEnvironment.id}`;
             const analyticsView = { id: randomUUID(), revision: 1 };
             const analyticsAutomation = randomUUID();
             const analyticsTrigger = AutomationTriggerIdSchema.parse(randomUUID());
             const analyticsSubject = {
                 kind: 'schedule', automationId: analyticsAutomation, triggerId: analyticsTrigger, triggerRevision: 0,
-                schedule: { kind: 'interval', everyMs: analyticsCadence, scheduleExpr: null, timezone: null },
+                schedule: dailySchedule ?? { kind: 'interval', everyMs: analyticsCadence, scheduleExpr: null, timezone: null },
             } as const;
             const analyticsQuery = { operation: 'trend', input: {
                 serverId: homeId, environmentId: analyticsEnvironment.id,
-                since: healthyBucket, until: analyticsStartsAt, bucketMs: hourMs, event: 'signup',
+                since: healthyBucket, until: dailySchedule ? healthyBucket + dayMs : analyticsStartsAt, bucketMs: hourMs, event: 'signup',
             } } as const;
             const analyticsRule = {
                 kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: limit, severeThreshold: severeLimit,
@@ -1487,7 +1526,22 @@ it.each([
                 return;
             }
             if (_title.includes('scheduled Analytics result')) {
-                const { input, approval } = await analyticsApproval(analyticsEnvironment, { read: true });
+                const { input, approval } = await analyticsApproval(analyticsEnvironment, {
+                    read: true,
+                    ...(retentionReport ? { source: {
+                        kind: 'analytics_view', projectId: analyticsEnvironment.projectSourceId, environmentId: analyticsEnvironment.id,
+                        definition: { operation: 'retention', input: {
+                            serverId: homeId, environmentId: analyticsEnvironment.id, since: healthyBucket,
+                            until: healthyBucket + dayMs, dayOffsets: [0],
+                        } },
+                    } } : funnelReport ? { source: {
+                        kind: 'analytics_view', projectId: analyticsEnvironment.projectSourceId, environmentId: analyticsEnvironment.id,
+                        definition: { operation: 'funnel', measure: 'conversionFromStart', input: {
+                            serverId: homeId, environmentId: analyticsEnvironment.id, since: healthyBucket,
+                            until: healthyBucket + dayMs, steps: funnelEvents.map((event) => ({ event })),
+                        } },
+                    } } : {}),
+                });
                 if (!approval) throw new Error('Expected the App to sign the Analytics report permission');
                 const registered = await post(HOME_BROKER_PERMISSIONS_PATH_V1, approval.enrollment);
                 if (storageHomeMismatch) {
@@ -1499,11 +1553,38 @@ it.each([
                     await armDelivery(analyticsView, analyticsAutomation, analyticsTrigger, analyticsStartsAt, analyticsCadence, {
                         brokerId, permission: approval.ref, input,
                     });
-                    const run = await runDue(analyticsAutomation, analyticsStartsAt, 'succeeded');
+                    const first = await runDue(analyticsAutomation, analyticsStartsAt, 'succeeded');
+                    const run = dailySchedule ? await runDue(analyticsAutomation, reportAt, 'succeeded') : first;
                     const result = await readRunResult(run.id);
                     expect(result.statusCode, result.body).toBe(200);
-                    expect(result.json()).toMatchObject({ ok: true, sourceKind: 'analytics_view', rowCount: expect.any(Number) });
-                    expect(analyticsReads).toBeGreaterThan(0);
+                    const body = result.json();
+                    expect(body).toMatchObject({ ok: true, sourceKind: 'analytics_view' });
+                    expect(requestedAnalyticsRange).toEqual({ since: reportAt - (dailySchedule ? dayMs : hourMs), until: reportAt });
+                    if (retentionReport) {
+                        expect(body).toMatchObject({ rowCount: 1, projection: { cohorts: [{
+                            at: Math.floor((reportAt - dayMs) / dayMs) * dayMs, actors: 3,
+                            retention: [{ dayOffset: 0, actors: 3, rate: 1 }],
+                        }] } });
+                        expect(body).not.toHaveProperty('reportSnapshot');
+                    } else if (funnelReport) {
+                        expect(body).toMatchObject({ rowCount: 3, projection: {
+                            steps: funnelEvents.map((event, index) => ({ event, actors: [7, 4, 2][index] })),
+                            medianSecondsToConvert: 2,
+                        } });
+                        expect(body).not.toHaveProperty('reportSnapshot');
+                    } else if (dailySchedule) {
+                        expect(body).toMatchObject({
+                            projection: { totalEvents: 7 },
+                            reportSnapshot: {
+                                view: analyticsView, asOf: new Date(reportAt).toISOString(),
+                                preview: { document: { root: { data: { value: Array.from({ length: 24 }, (_, hour) => ({
+                                    x: new Date(reportAt - dayMs + hour * hourMs).toISOString(), y: hour === 5 ? 7 : 0,
+                                })) } } } },
+                            },
+                        });
+                    } else {
+                        expect(body).toMatchObject({ projection: { totalEvents: limit * 2 }, reportSnapshot: { view: analyticsView } });
+                    }
                 }
                 return;
             }

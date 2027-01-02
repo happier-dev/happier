@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SessionBoardDeclarativeContent } from '@/components/sessions/board/SessionBoardDeclarativeContent';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -221,6 +222,8 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
                         }} /> : undefined}
                     />
                     {result.sourceKind === 'database_query' ? <HostedDatabaseResult projection={result.projection} />
+                        : result.reportSnapshot ? <SessionBoardDeclarativeContent testID="hosted-data-view-result-chart"
+                            document={result.reportSnapshot.preview.document} actionBinding={null} snapshot />
                         : <Text selectable>{JSON.stringify(result.projection, null, 2)}</Text>}
                 </>
             ) : <Item testID="hosted-data-view-result-open"

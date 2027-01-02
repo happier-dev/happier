@@ -4,6 +4,7 @@ import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { BrokerPermissionRefV1Schema } from '../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { HostedDataViewReportSnapshotV1Schema } from '../reports/reportSnapshotV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -58,6 +59,7 @@ export const HostedDataViewReadResultSuccessV1Schema = z.strictObject({
   sourceKind: z.enum(['database_query', 'analytics_view']),
   rowCount: z.number().check(z.int(), z.nonnegative()),
   projection: StrictJsonValueSchema,
+  reportSnapshot: z.optional(HostedDataViewReportSnapshotV1Schema),
 });
 export const HostedDataViewSealedResultSuccessV1Schema = lazyZodSchema(() => z.strictObject({
   ...resultAddress,
