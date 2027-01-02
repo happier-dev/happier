@@ -72,12 +72,12 @@ export function DesignStoreUpdate(props: Readonly<{
     signal: AbortSignal;
     theme: PluginUiThemeV1;
     onReplaced(): void;
-    onCopy(artifactId: string): void;
+    onCopy(artifactId: string): void | Promise<void>;
     children(presentation: DesignStoreUpdatePresentation): ReactNode;
 }>) {
     const { copy, kind, executeAction, signal } = props;
     const [status, setStatus] = useState<StoreCopyUpdateStatusV1>();
-    const [comparison, setComparison] = useState<Comparison>();
+    const [comparison, setComparison] = useState<Comparison | { adoptedArtifactId: string }>();
     const [choice, setChoice] = useState<UpdateChoice>('copy');
     const [message, setMessage] = useState<string>();
     const [pending, setPending] = useState(false);
@@ -102,6 +102,22 @@ export function DesignStoreUpdate(props: Readonly<{
         return () => controller.abort();
     }, [attempt, copy, executeAction, kind, signal, props.artifactId]);
 
+    async function run(operation: () => void | Promise<void>) {
+        setPending(true);
+        setMessage(undefined);
+        try { await operation(); }
+        catch (error) { if (!life?.aborted) setMessage(errorMessage(error, say('plugins.design.ui.thisStoreUpdateCouldNot', 'This Store update could not be completed.'))); }
+        finally { if (!life?.aborted) setPending(false); }
+    }
+
+    if (comparison && 'adoptedArtifactId' in comparison) {
+        const { adoptedArtifactId } = comparison;
+        return props.children({ notice: <div className="dce-repo-notice line">
+            <p role="status">{message ?? say('plugins.design.ui.copySavedToHappierHome', 'Copy saved to Happier Home.')}</p>
+            <button type="button" className="dce-btn secondary" disabled={pending}
+                onClick={() => void run(() => props.onCopy(adoptedArtifactId))}>{say('plugins.design.ui.open', 'Open')}</button>
+        </div> });
+    }
     if (!status || !life || status.state === 'up_to_date') return props.children({});
     if (status.state === 'restricted' || status.state === 'removed' || status.state === 'unreachable') {
         const notice = status.state === 'restricted' ? status.reason ?? say('plugins.design.ui.thisListingIsRestricted', 'This listing is restricted.')
@@ -115,13 +131,6 @@ export function DesignStoreUpdate(props: Readonly<{
     }
     const source = { ...copy.lineage.source, version: status.latestVersion };
     const options = { signal: life };
-    async function run(operation: () => Promise<void>) {
-        setPending(true);
-        setMessage(undefined);
-        try { await operation(); }
-        catch (error) { if (!life?.aborted) setMessage(errorMessage(error, say('plugins.design.ui.thisStoreUpdateCouldNot', 'This Store update could not be completed.'))); }
-        finally { if (!life?.aborted) setPending(false); }
-    }
     async function review() {
         const saved = await props.readSaved(options.signal);
         if (options.signal.aborted) return;
@@ -155,7 +164,8 @@ export function DesignStoreUpdate(props: Readonly<{
         } else if (revision) {
             props.onReplaced();
         } else if (isRecord(receipt) && typeof receipt.artifactId === 'string') {
-            props.onCopy(receipt.artifactId);
+            setComparison({ adoptedArtifactId: receipt.artifactId });
+            await props.onCopy(receipt.artifactId);
         }
     }
     const versionLabel = `v${source.version}`;

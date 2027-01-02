@@ -60,6 +60,7 @@ type StudioScenario = Readonly<{
   width?: number;
   accountEncryptionMode?: SurfaceContext['accountEncryptionMode'];
   launchInput?: DesignStudioLaunch & { artifactId?: string; revision?: ArtifactRevisionV1; originalRevision?: ArtifactRevisionV1; frameId?: string };
+  beforeArtifactRead?: (artifactId: string | undefined) => void;
   readArtifact?: (input: { artifactId?: string; revision?: { bodyVersion: number; headerVersion?: number } }) => Promise<{ result: JsonValue; bytes: Uint8Array }>;
   readResource?: PluginUiHostApi['readResource'];
   packagedSystem?: boolean;
@@ -244,6 +245,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         };
       if (id === 'artifact.get') {
         opened = input.artifactId;
+        scenario.beforeArtifactRead?.(input.artifactId);
         if (scenario.readArtifact) {
           const { result, bytes } = await scenario.readArtifact(input);
           openedBytes = bytes;
@@ -475,7 +477,11 @@ it.each(['work/scratch', 'system/northstar'])('retires the Store offer when the 
   expect(root.querySelector(isSystem ? '.dss-pvb' : '.dce-main')).not.toBeNull();
 });
 
-it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy with its pinned update in %s', async subPath => {
+it.each([
+  { subPath: 'work/scratch', failOpen: false },
+  { subPath: 'work/scratch', failOpen: true },
+  { subPath: 'system/northstar', failOpen: false },
+])('compares the saved Store copy in $subPath (first open fails: $failOpen)', async ({ subPath, failOpen }) => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const isSystem = subPath.startsWith('system');
   const kind = isSystem ? 'designSystem' : 'designTemplate';
@@ -489,31 +495,39 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
   const workWithHeadline = (text: string) => editDesignWorkLayers(savedWork, frame.frameId,
     [{ op: 'set_text', nodeId: headlineTextId, text }], frame.frameRevision + 1).work;
   const previous = isSystem ? { ...SYSTEM, designMarkdown: '# Original Northstar' } : workWithHeadline('Original pricing headline');
-  const updated = isSystem ? { ...SYSTEM, designMarkdown: '# Updated Northstar' } : workWithHeadline('Updated pricing headline');
+  const updatedWork = workWithHeadline('Updated pricing headline');
+  const updated = isSystem ? { ...SYSTEM, designMarkdown: '# Updated Northstar' } : updatedWork;
   const exactReads: unknown[] = [];
   const writes: unknown[] = [];
   const pointer = { kind, sourceId: 'community', itemId: 'northstar' };
   const checks: unknown[] = [];
-  const { root, executeAction } = await mountStudio({ subPath, storeCopy: true, workAction: async (id, input) => {
-    if (id === 'registries.updates.check') {
-      checks.push(input);
-      return { checkedAt: 1, results: [{ kind, key: pointer.itemId,
-        upstream: { state: 'update_available', latest: { kind: 'version', version } } }] };
-    }
-    if (id === 'registries.items.read') {
-      exactReads.push(input);
-      const selectedVersion = (input as { version?: string }).version ?? version;
-      const selected = selectedVersion === '1' ? previous : updated;
-      return { item: { summary: { sourceId: 'community', itemId: 'northstar', kind, title: 'Updated Northstar', version: selectedVersion },
-        payload: { kind, ...(isSystem ? { state: 'published' } : {}), version: selectedVersion,
-          contentBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(selected))) }, fetchedAt: 1 } };
-    }
-    if (id === DESIGN_ACTION_IDS.restore || id === DESIGN_ACTION_IDS.storeAdopt) {
-      writes.push({ id, input });
-      return { artifactId: isSystem ? 'imported' : 'scratch', revision: { headerVersion: 2, bodyVersion: 2 } };
-    }
-    throw new Error(id);
-  } });
+  let copyReads = 0;
+  const { root, executeAction, replacePageLocation } = await mountStudio({
+    subPath, storeCopy: true, otherWork: failOpen ? updatedWork : undefined,
+    beforeArtifactRead(artifactId) {
+      if (failOpen && artifactId === 'launch' && ++copyReads === 1) throw new Error('The saved Work could not be opened.');
+    },
+    workAction: async (id, input) => {
+      if (id === 'registries.updates.check') {
+        checks.push(input);
+        return { checkedAt: 1, results: [{ kind, key: pointer.itemId,
+          upstream: { state: 'update_available', latest: { kind: 'version', version } } }] };
+      }
+      if (id === 'registries.items.read') {
+        exactReads.push(input);
+        const selectedVersion = (input as { version?: string }).version ?? version;
+        const selected = selectedVersion === '1' ? previous : updated;
+        return { item: { summary: { sourceId: 'community', itemId: 'northstar', kind, title: 'Updated Northstar', version: selectedVersion },
+          payload: { kind, ...(isSystem ? { state: 'published' } : {}), version: selectedVersion,
+            contentBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(selected))) }, fetchedAt: 1 } };
+      }
+      if (id === DESIGN_ACTION_IDS.restore || id === DESIGN_ACTION_IDS.storeAdopt) {
+        writes.push({ id, input });
+        return { artifactId: failOpen ? 'launch' : isSystem ? 'imported' : 'scratch', revision: { headerVersion: 2, bodyVersion: 2 } };
+      }
+      throw new Error(id);
+    },
+  });
   const review = await vi.waitFor(() => {
     const button = [...root.querySelectorAll('button')].find(item => item.textContent?.includes('Update available · v2'));
     expect(button).toBeDefined();
@@ -553,7 +567,7 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
   expect(keepCopy().getAttribute('aria-checked')).toBe('true');
   expect(replace().getAttribute('aria-checked')).toBe('false');
   expect(button(root, 'Apply v2 as a copy').disabled).toBe(false);
-  if (!isSystem) {
+  if (!isSystem && !failOpen) {
     await act(async () => replace().click());
     expect(replace().getAttribute('aria-checked')).toBe('true');
     expect(writes).toEqual([]);
@@ -566,9 +580,16 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
     await act(async () => replace().click());
     expect(writes).toEqual([]);
   }
-  await act(async () => button(root, isSystem ? 'Apply v2 as a copy' : 'Replace with v2').click());
+  await act(async () => button(root, isSystem || failOpen ? 'Apply v2 as a copy' : 'Replace with v2').click());
   const source = { sourceId: 'community', itemId: 'northstar', version };
-  expect(writes).toEqual(isSystem ? [{ id: DESIGN_ACTION_IDS.storeAdopt, input: { kind, source } }] : [{
+  if (failOpen) {
+    expect(copyReads).toBe(1);
+    expect(root.querySelector('.dce-store-compare-apply')).toBeNull();
+    await act(async () => button(root, 'Open').click());
+    expect(copyReads).toBe(2);
+    expect(replacePageLocation).toHaveBeenCalledWith('work/launch', expect.anything());
+  }
+  expect(writes).toEqual(isSystem || failOpen ? [{ id: DESIGN_ACTION_IDS.storeAdopt, input: { kind, source } }] : [{
     id: DESIGN_ACTION_IDS.restore,
     input: { ref: { serverId: 'home', artifactId: 'scratch' }, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, store: { kind, source } },
   }]);

@@ -103,7 +103,7 @@ type SavedSystemActions = Readonly<{
   /** Where the page says which system it shows; its tab takes that name. */
   currentUiContextHost?: Pick<PluginUiHostApi, 'publishCurrentUiContext'>;
   onStoreReplace(): void;
-  onStoreCopy(artifactId: string): void;
+  onStoreCopy(artifactId: string): Promise<void>;
 }>;
 
 function SavedSystem({

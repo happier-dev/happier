@@ -4046,7 +4046,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const body = !repo && !copyingToRepo && artifact && storeCopy && editable() && input.onStoreReplace && appearance
       ? <DesignStoreUpdate kind="designTemplate" copy={storeCopy} readSaved={readStoreSaved} artifactId={artifact.ref.artifactId}
           serverId={input.serverId} executeAction={input.executeAction} signal={input.signal} theme={appearance.theme}
-          onReplaced={input.onStoreReplace} onCopy={id => { void input.openWork?.(id); }}>
+          onReplaced={input.onStoreReplace} onCopy={id => input.openWork?.(id)}>
           {editor}
         </DesignStoreUpdate>
       : editor();
