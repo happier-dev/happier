@@ -7,6 +7,7 @@ import type { Encryption } from '@/sync/encryption/encryption';
 import { settleSentMessageRow, showSentMessage } from '@/components/sessions/composer/sentMessageCustody';
 import { projectAcceptedNewSessionFirstTurn, projectLaunchingNewSessionFirstTurn } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import { storage } from '@/sync/domains/state/storage';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { sync } from '@/sync/sync';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -37,6 +38,9 @@ const rawRecord = (text: string) => ({ role: 'user' as const, content: { type: '
 
 const projectFirstMessage = () => projectAcceptedNewSessionFirstTurn({ sessionId, localId: FIRST, text: FIRST, authorScope: scope });
 
+const listedSession = () =>
+    readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, scope.serverId, sessionId);
+
 const shownLocalIds = () => (storage.getState().sessionPending[sessionId]?.messages ?? []).map(message => message.localId);
 
 describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', encryptionMode => {
@@ -57,7 +61,7 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
         vi.spyOn(sync, 'fetchPendingMessages').mockImplementation((_id, _scope, recipient, options) => read({ ...options, recipient }));
         encryption = await createPendingQueueEncryption({ sessionId });
         storage.getState().applySessions([buildSession({ sessionId,
-            overrides: { encryptionMode, currentStorageState: 'machine_only', pendingCount: 0, pendingVersion: 0 } })]);
+            overrides: { serverId: scope.serverId, encryptionMode, currentStorageState: 'machine_only', pendingCount: 0, pendingVersion: 0 } })]);
     });
 
     afterEach(() => { vi.restoreAllMocks(); });
@@ -165,6 +169,7 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
             const queued = await waitingRow('current-send');
             await homeReports([earlierRefusal, queued], 1);
             expect(storage.getState().sessions[sessionId]?.optimisticThinkingAt).toBe(currentOptimism);
+            expect(listedSession()?.optimisticThinkingAt).toBe(currentOptimism);
 
             const blocked = { ...queued, deliveryStatus: earlierRefusal.deliveryStatus };
             await homeReports([earlierRefusal, blocked], 0);
@@ -173,6 +178,7 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
                     pendingDeliveryBlockedReason: reason, pendingDeliveryDisposition: 'rejected_before_effect' }),
             ]));
             expect(storage.getState().sessions[sessionId]?.optimisticThinkingAt).toBeNull();
+            expect(listedSession()?.optimisticThinkingAt).toBeNull();
         },
     );
 

@@ -932,6 +932,28 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             rebuiltSessionListIndex: false, ordinaryMembershipChanges: [],
         });
 
+    const publishSessionOptimisticThinking = (state: S, session: Session) => {
+        const sessionId = session.id;
+        const rowsByServerId = state.sessionListRowsByServerId;
+        const homeKey = resolveSessionListHomeKey(rowsByServerId, session.serverId);
+        const homeRows = homeKey ? rowsByServerId[homeKey] : undefined;
+        const row = homeRows?.[sessionId];
+        const optimisticThinkingAt = session.optimisticThinkingAt ?? null;
+        const nextRowsByServerId = homeKey && row && (row.optimisticThinkingAt ?? null) !== optimisticThinkingAt
+            ? { ...rowsByServerId, [homeKey]: { ...homeRows, [sessionId]: { ...row, optimisticThinkingAt } } }
+            : rowsByServerId;
+
+        return {
+            ...state,
+            sessions: { ...state.sessions, [sessionId]: session },
+            sessionListRenderableDelta: singleSessionDelta(state, sessionId, nextRowsByServerId !== rowsByServerId),
+            sessionListRowsByServerId: nextRowsByServerId,
+            sessionListBotRowsByServerId: publishSessionListBotSelection(
+                rowsByServerId, nextRowsByServerId, state.sessionListBotRowsByServerId, [sessionId],
+            ),
+        };
+    };
+
     const updateSessionResumingAt = (sessionId: string, resumingAt: number | null): void => {
         set((state) => {
             const session = state.sessions[sessionId];
@@ -2795,64 +2817,26 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             const session = state.sessions[sessionId];
             if (!session) return state;
 
-            const nextSessions = {
-                ...state.sessions,
-                [sessionId]: {
-                    ...session,
-                    optimisticThinkingAt: Date.now(),
-                    optimisticThinkingLocalId: localId ?? null,
-                },
-            };
-
             optimisticThinkingTimeouts.schedule(sessionId, OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS, () => {
-                set((s) => {
-                    const current = s.sessions[sessionId];
-                    if (!current) return s;
-                    if (!current.optimisticThinkingAt) return s;
-
-                    const next = {
-                        ...s.sessions,
-                        [sessionId]: {
-                            ...current,
-                            optimisticThinkingAt: null,
-                            optimisticThinkingLocalId: null,
-                        },
-                    };
-                    return {
-                        ...s,
-                        sessions: next,
-                        sessionListRenderableDelta: singleSessionDelta(s, sessionId),
-                    };
-                });
+                get().clearSessionOptimisticThinking(sessionId);
             });
 
-            return {
-                ...state,
-                sessions: nextSessions,
-                sessionListRenderableDelta: singleSessionDelta(state, sessionId),
-            };
+            return publishSessionOptimisticThinking(state, {
+                ...session,
+                optimisticThinkingAt: Date.now(),
+                optimisticThinkingLocalId: localId ?? null,
+            });
         }),
         clearSessionOptimisticThinking: (sessionId: string) => set((state) => {
             const session = state.sessions[sessionId];
-            if (!session) return state;
-            if (!session.optimisticThinkingAt) return state;
+            if (!session?.optimisticThinkingAt) return state;
 
             optimisticThinkingTimeouts.cancel(sessionId);
-
-            const nextSessions = {
-                ...state.sessions,
-                [sessionId]: {
-                    ...session,
-                    optimisticThinkingAt: null,
-                    optimisticThinkingLocalId: null,
-                },
-            };
-
-            return {
-                ...state,
-                sessions: nextSessions,
-                sessionListRenderableDelta: singleSessionDelta(state, sessionId),
-            };
+            return publishSessionOptimisticThinking(state, {
+                ...session,
+                optimisticThinkingAt: null,
+                optimisticThinkingLocalId: null,
+            });
         }),
         markSessionResuming: (sessionId: string) => {
             const resumingAt = Date.now();
@@ -2899,16 +2883,9 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
 
                 if (areStoredSessionsEqual(session, nextSession)) return state;
 
-                const nextSessions = {
-                    ...state.sessions,
-                    [sessionId]: nextSession,
-                };
-
                 return {
-                    ...state,
-                    sessions: nextSessions,
+                    ...publishSessionOptimisticThinking(state, nextSession),
                     projectAuthoringSessions: updateProjectAuthoringSessionInputs(state.projectAuthoringSessions, sessionId, nextSession),
-                    sessionListRenderableDelta: singleSessionDelta(state, sessionId),
                 };
             });
         },
