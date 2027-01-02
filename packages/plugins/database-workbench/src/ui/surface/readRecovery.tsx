@@ -65,6 +65,13 @@ export function useWorkbenchReadRecovery(
         description={t('plugins.database.oneTimeForgotten.body', 'It was opened once, so Happier didn’t keep its address. Connect it again from Databases.')}
         note={railNamesIt ? undefined : display?.label} />;
     }
+    if (code === 'database_connection_not_shared') {
+      return <SurfaceState kind="unavailable" icon="database" size={size}
+        description={t('plugins.database.failure.database_connection_not_shared',
+          'You don’t have access to the database behind this. Ask its owner to share the connection with you.')}
+        note={railNamesIt ? undefined : display?.label}
+        action={retry ? { label: retryLabel ?? t('plugins.database.retry', 'Try again'), onPress: retry } : undefined} />;
+    }
     if (code === 'database_connection_wrong_machine' || code === 'database_connection_wrong_installation') {
       return <SurfaceState kind="unavailable" icon="database" size={size}
         description={code === 'database_connection_wrong_machine'

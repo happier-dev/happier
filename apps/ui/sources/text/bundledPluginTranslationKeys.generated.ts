@@ -2636,6 +2636,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.collection_unavailable'
     | 'plugins.database.failure.database_cancelled'
     | 'plugins.database.failure.database_connection_already_shared'
+    | 'plugins.database.failure.database_connection_not_shared'
     | 'plugins.database.failure.database_connection_refused'
     | 'plugins.database.failure.database_connection_share_grant_unfinished'
     | 'plugins.database.failure.database_connection_share_link_unfinished'
@@ -15656,6 +15657,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.collection_unavailable",
   "plugins.database.failure.database_cancelled",
   "plugins.database.failure.database_connection_already_shared",
+  "plugins.database.failure.database_connection_not_shared",
   "plugins.database.failure.database_connection_refused",
   "plugins.database.failure.database_connection_share_grant_unfinished",
   "plugins.database.failure.database_connection_share_link_unfinished",

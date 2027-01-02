@@ -465,6 +465,7 @@ export const PLUGIN_RESOURCE_FAILURE_COPY_KEYS = {
     database_connection_refused: 'plugins.database.failure.database_connection_refused',
     database_connection_unavailable: 'plugins.database.failure.database_connection_unavailable',
     database_target_unavailable: 'plugins.database.failure.database_target_unavailable',
+    database_connection_not_shared: 'plugins.database.failure.database_connection_not_shared',
     database_connection_wrong_machine: 'plugins.database.failure.database_connection_wrong_machine',
     database_connection_wrong_installation: 'plugins.database.failure.database_connection_wrong_installation',
     deployment_unavailable: 'plugins.database.failure.collection_unavailable',

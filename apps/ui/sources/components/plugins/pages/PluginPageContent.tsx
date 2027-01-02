@@ -95,7 +95,8 @@ function PluginPageRouteActions(props: Readonly<{
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
     accountLifetime: PluginUiProjectionCurrentness['accountLifetime'];
     automaticPlacement?: Parameters<typeof usePluginSurfaceExecutionOrigin>[0]['automaticPlacement'];
-    hostedSavedView: boolean;
+    /** The Home runs the saved View, or refused to place it: a Machine choice changes neither. */
+    withoutMachine: boolean;
     pagePicker: PluginOriginPagePicker;
     renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     compact: boolean;
@@ -106,7 +107,7 @@ function PluginPageRouteActions(props: Readonly<{
     machineOnlyWhenNeeded: boolean;
     headerActions: Omit<React.ComponentProps<typeof PluginPageHeaderActions>, 'isDaemonExecutionCurrent'> | null;
 }>): React.ReactElement {
-    const needsMachineExecution = !props.hostedSavedView && !!props.page && isPluginSurfaceMachineBound({
+    const needsMachineExecution = !props.withoutMachine && !!props.page && isPluginSurfaceMachineBound({
         pluginId: props.pluginId,
         surface: props.page.placement,
         projection: props.projection,
@@ -535,7 +536,7 @@ export function PluginPageContent(props: Readonly<{
         contextualExecutionTarget={props.contextualExecutionTarget}
         accountLifetime={accountLifetime}
         automaticPlacement={viewPlacement.target}
-        hostedSavedView={viewPlacement.hosted}
+        withoutMachine={viewPlacement.hosted || viewPlacement.errorCode !== undefined}
         headerActions={activePageForHeader && openSurface && pageHeaderActions.length > 0 && page?.headerStyle !== 'canvas' ? {
             actions: pageHeaderActions,
             page: activePageForHeader,
@@ -561,6 +562,7 @@ export function PluginPageContent(props: Readonly<{
         props.contextualExecutionTarget,
         viewPlacement.target,
         viewPlacement.hosted,
+        viewPlacement.errorCode,
         props.pluginId,
         props.projectContext?.target,
         phoneTitleChrome,

@@ -250,7 +250,13 @@ async function readSavedConnectionRow(target: DatabaseConnectionRefV1, accountId
     const collection = connectionCollection(context.accountStorage);
     const owned = target.ownerAccountId === accountId;
     const row = owned ? await collection.get(target.connectionId, { signal: context.signal })
-        : await collection.sharing.get({ ownerAccountId: target.ownerAccountId, rowId: target.connectionId }, { signal: context.signal });
+        : await collection.sharing.get({ ownerAccountId: target.ownerAccountId, rowId: target.connectionId }, { signal: context.signal })
+            .catch((error: unknown): never => {
+                // The Home gives the same answer for a connection that is gone and one that was never shared.
+                if (!isPluginError(error) || error.code !== 'collection_unavailable') throw error;
+                throw new PluginError({ code: 'database_connection_not_shared',
+                    message: 'You don’t have access to the database behind this. Ask its owner to share the connection with you.' }, { cause: error });
+            });
     if (!row) return undefined;
     if (row.value.ownerAccountId !== target.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
     return { row, owned };

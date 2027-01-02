@@ -265,7 +265,7 @@ describe('saved-query execution through the registered database Action', () => {
     it('refuses a person with a query grant and no connection grant before acquiring a secret', async () => {
         const { kit, admissionOrder, readSavedSecret } = await fixture({ queryGrant: 'view', connectionGrant: false, status: 'verified' });
         try {
-            await expect(kit.invokeAction(run, statement, person)).rejects.toMatchObject({ code: 'collection_unavailable' });
+            await expect(kit.invokeAction(run, statement, person)).rejects.toMatchObject({ code: 'database_connection_not_shared' });
             expect(admissionOrder).toEqual(['query', 'connection']);
             expect(readSavedSecret).not.toHaveBeenCalled();
         } finally { await kit.dispose(); }

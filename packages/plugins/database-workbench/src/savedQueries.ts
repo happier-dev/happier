@@ -220,6 +220,7 @@ export function readSavedDatabaseQueryAccessRefusal(error: unknown) {
     if (!isPluginError(error)) return undefined;
     switch (error.code) {
         case 'collection_unavailable':
+        case 'database_connection_not_shared':
         case 'database_saved_query_revision_unavailable':
         case 'database_target_unavailable':
         case 'database_shared_login_password_missing':
@@ -306,7 +307,7 @@ async function projectChartRevision(
         // A connection that is gone, or no longer shared, leaves the new query's defaults; a read that failed changes nothing.
         sameConnection ? currentConnection : findAdmittedConnection({ kind: 'connection', ...previous.connectionRef }, 'read', connectionContext)
             .catch((error: unknown) => {
-                if (isPluginError(error) && error.code === 'collection_unavailable') return undefined;
+                if (isPluginError(error) && error.code === 'database_connection_not_shared') return undefined;
                 throw error;
             }),
         currentConnection,

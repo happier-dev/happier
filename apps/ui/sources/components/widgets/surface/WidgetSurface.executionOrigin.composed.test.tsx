@@ -22,6 +22,8 @@ import { encodePluginCollectionLogicalValueV1, type PluginCollectionLogicalValue
 import { PluginCollectionContractReadRequestV1Schema, PluginCollectionGetRequestV1Schema,
     PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
     normalizePluginAccountCollectionContractV1, normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingGetRequestV1Schema,
+    PluginCollectionSharingResourceV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PluginAccountCollectionContributionV1Schema } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
 import { t } from '@/text';
@@ -65,7 +67,7 @@ import { readInstalledPluginCatalog } from '../../../../../cli/src/plugins/proje
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { PLUGIN_MANIFEST as ANALYTICS_VIEWS_MANIFEST } from '../../../../../../packages/plugins/analytics-views/src/manifest';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
-import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { bindMachineAdministrationTargetPreferencesFixture, machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -167,12 +169,12 @@ function sqliteConnectionRows(accountId: string, serverIdentityId: string, machi
     id: string;
     installationId: string;
     snapshots: readonly { serverIdentityId: string; machineId: string; materializations: readonly unknown[] }[];
-}>) {
-    const savedQuery = { ownerAccountId: accountId, rowId: 'query.revision-1', revision: 1 };
-    const connectionRef = { ownerAccountId: accountId, connectionId: 'orders-db' };
+}>, ownerAccountId = accountId) {
+    const savedQuery = { ownerAccountId, rowId: 'query.revision-1', revision: 1 };
+    const connectionRef = { ownerAccountId, connectionId: 'orders-db' };
     const values: readonly { collectionId: string; value: PluginCollectionLogicalValueV1 }[] = [
         { collectionId: SAVED_DATABASE_QUERY_COLLECTION_ID_V1, value: {
-            rowId: savedQuery.rowId, connectionOwnerAccountId: accountId, connectionId: connectionRef.connectionId,
+            rowId: savedQuery.rowId, connectionOwnerAccountId: ownerAccountId, connectionId: connectionRef.connectionId,
             body: { ...savedQuery, connectionRef, queryId: 'orders', label: 'Recent orders', visibility: 'private',
                 sql: 'SELECT id FROM orders ORDER BY id', parameters: [] }, events: [],
         } },
@@ -222,6 +224,16 @@ function sqliteConnectionRows(accountId: string, serverIdentityId: string, machi
             const request = PluginCollectionContractReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
             const entry = rows.get(request.ref.collectionId);
             if (entry) return Response.json({ access: 'readOnly', ...(!request.omitContract ? { contract: entry.contract } : {}) });
+        }
+        // Somebody else's rows: the saved query is shared with this Account and its connection is not.
+        if (path === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get) {
+            const request = PluginCollectionSharingGetRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const row = rows.get(request.collectionId)?.row;
+            readCollections.add(request.collectionId);
+            if (request.collectionId !== SAVED_DATABASE_QUERY_COLLECTION_ID_V1 || request.ownerAccountId !== ownerAccountId
+                || row?.rowId !== request.rowId) return Response.json({ error: 'collection_unavailable' }, { status: 404 });
+            return Response.json(PluginCollectionSharingResourceV1Schema.parse({ ownerAccountId, pluginId: request.pluginId,
+                collectionId: request.collectionId, rowId: row.rowId, access: 'view', encryptionMode: 'plain', encryptedDataKey: null, row }));
         }
         if (path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1) {
             const request = PluginCollectionGetRequestV1Schema.parse(JSON.parse(String(init?.body)));
@@ -547,6 +559,78 @@ it.each([
         placementGate?.resolve();
         await screen.unmount();
     }
+});
+
+it.each(['not shared', 'offline'] as const)('opens a saved View page whose database is %s: a Machine is named only where one helps', async scenario => {
+    await installViewAppPackage();
+    rpc.mockReset();
+    const refused = scenario === 'not shared';
+    const scenarioId = refused ? 'connection-not-shared' : 'owner-offline';
+    const accountId = `view-reader-${scenarioId}`;
+    const serverIdentityId = `srv_view_${scenarioId}`;
+    const artifactId = 'fa23cbbb-40a9-4c55-8189-3acdb9a03f4e';
+    const machine = createHydratedPlainMachineFixture({ id: 'widget-a', accountId, machine: { active: false, activeAt: 0 } });
+    const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
+    if (!machine.installationId) throw new Error('Expected the Machine installation');
+    const sqlite = sqliteConnectionRows(accountId, serverIdentityId,
+        { id: machine.id, installationId: machine.installationId, snapshots: [] }, refused ? 'database-owner' : accountId);
+    const artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const http = createHomeHubArtifactHttpBoundary(accountId, undefined, { machines: [row] });
+    const features = createRootLayoutFeaturesResponse({ features: { plugins: {
+        enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true }, hostedWeb: { enabled: true } },
+    } }, capabilities: { serverIdentity: { serverIdentityId } } });
+    const connection = await restoreServerAccountForTest({ serverUrl: `https://${scenarioId}.widget-auto.test`, serverIdentityId, accountId,
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === row.id ? row : null);
+            return sqlite.answer(path, init) ?? artifactStore.handle(path, init) ?? http.request(url, init);
+        },
+    });
+    onTestFinished(() => connection.dispose());
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready', features } });
+    await publishMachineInventoryForTest(lifetime.scope, [machine]);
+    // The reader once chose their own computer for Data Views; it is off now.
+    bindMachineAdministrationTargetPreferencesFixture(lifetime.scope).replace({
+        [`plugin.runOn:${ANALYTICS_VIEW_DETAIL_SURFACE_V1.pluginId}`]: { serverIdentityId, machineId: machine.id },
+    });
+    const artifacts = await captureLazyActionAccountContext(lifetime.scope.serverId);
+    try {
+        await artifacts.createArtifactDocument({ artifactId, ...encodeAnalyticsViewArtifact({ title: 'SQLite orders',
+            source: { kind: 'database-query', savedQuery: sqlite.savedQuery }, presentation: { kind: 'table' } }) });
+    } finally { artifacts.dispose(); }
+    const inApp = (content: React.ReactNode) => <InjectedAuthProvider credentials={connection.credentials}>
+        <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><SideChatHost enabled>
+        <AppShellPluginUiProjectionProvider>{content}</AppShellPluginUiProjectionProvider>
+        </SideChatHost></CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+    </InjectedAuthProvider>;
+    const screen = await renderScreen(inApp(<PluginAppPageScreen {...ANALYTICS_VIEW_DETAIL_SURFACE_V1}
+        subPath={analyticsViewDetailLocationV1({ artifactId }).subPath ?? ''} />));
+    // The title bar belongs to the navigator; draw the actions the page hands it.
+    const renderTitleBarActions = async () => {
+        const headerRight = screen.tree.root.findAll(node => typeof node.props.options?.headerRight === 'function').at(-1)
+            ?.props.options.headerRight as (() => React.ReactNode) | undefined;
+        if (!headerRight) throw new Error('Expected the page to hand the title bar its actions');
+        return renderScreen(inApp(headerRight()));
+    };
+    try {
+        await vi.waitFor(() => expect(sqlite.readCollections).toContain(DATABASE_CONNECTION_COLLECTION_ID_V1));
+        if (refused) {
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-app-page-unavailable'), screen.getTextContent()).not.toBeNull());
+            expect.soft(screen.getTextContent()).toContain(t('plugins.database.failure.database_connection_not_shared'));
+        } else {
+            await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/ is offline/));
+        }
+        const titleBar = await renderTitleBarActions();
+        try {
+            await flushHookEffects();
+            const chip = titleBar.findByTestId('plugin-page-execution.chip');
+            if (refused) expect.soft(chip, titleBar.getTextContent()).toBeNull();
+            else expect(chip, titleBar.getTextContent()).not.toBeNull();
+        } finally { await titleBar.unmount(); }
+    } finally { await screen.unmount(); }
 });
 
 it.each([

@@ -118,6 +118,7 @@ it('keeps one describe across Machine pushes and reaches the database', async ()
 it.each([
   ['database_connection_wrong_machine', 'saved on another computer', 'Choose the computer you used to save it'],
   ['database_connection_wrong_installation', 'CLI installation on this computer', 'Use the original installation or save the connection again'],
+  ['database_connection_not_shared', 'access to the database behind this', 'Ask its owner to share the connection with you'],
 ] as const)('guides a saved connection refused with %s', async (code, reason, recovery) => {
   const refuse = async () => { throw new PluginError({ code }); };
   const page = await openSavedConnection({ watchResource: refuse, readResource: refuse, executeAction: refuse });

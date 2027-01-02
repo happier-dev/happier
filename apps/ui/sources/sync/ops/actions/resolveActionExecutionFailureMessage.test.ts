@@ -647,6 +647,7 @@ describe('Action failure presentation', () => {
     it('presents a distinct recovery message for each code-only database setup refusal', () => {
         const codes = [
             'read_role_invalid', 'target_mismatch', 'database_connection_unavailable', 'database_connection_refused', 'database_target_unavailable',
+            'database_connection_not_shared',
             'database_read_role_binding_failed', 'database_read_role_database_unavailable',
             'database_read_role_mandatory_roles', 'database_read_role_not_read_only',
             'database_read_role_plan_changed', 'database_read_role_setup_failed',
