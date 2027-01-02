@@ -15,7 +15,7 @@ import type { DeploymentTestReading, TestAnswer } from './testReading';
 import { sharesAreEven, uncountedWords, visitorsPerWeek } from './testReading';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
-import { VersionPicture } from './VersionPicture';
+import { VersionPicture, versionsStandAsPages } from './VersionPicture';
 import { VersionStack } from './VersionStack';
 import { VersionStrip } from './VersionStrip';
 import { changeTitle, testLeavesSomeOut, versionNameAlone } from './versionWords';
@@ -75,11 +75,13 @@ export const RunningTestCard = React.memo(function RunningTestCard({ change, ver
 /** A test that has not begun: small pictures, its question and what it waits for. */
 export const ReadyTestCard = React.memo(function ReadyTestCard({ change, version, words, onOpen }: Entry) {
     const { theme } = useUnistyles();
+    // Pages are known by their top, so they may lie on each other; two words or numbers stand beside each other to be read.
+    const beside = version.choices.length === 2 && !versionsStandAsPages(version.choices);
     return (
         <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${changeTitle(change)}. ${words}`}
             onPress={() => onOpen(change.key)} style={({ hovered }: Hover) => [styles.card, styles.ready, hovered ? styles.cardHovered : null]}>
             <View style={styles.minis}>
-                {version.choices.map((choice, index) => <View key={choice.id} style={[styles.mini, index > 0 ? styles.miniOver : null]}><VersionPicture version={choice} page /></View>)}
+                {version.choices.map((choice, index) => <View key={choice.id} style={[styles.mini, index > 0 ? beside ? styles.miniBeside : styles.miniOver : null]}><VersionPicture version={choice} page /></View>)}
             </View>
             <View style={styles.grow}>
                 <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={2}>{changeTitle(change)}</Text>
@@ -162,6 +164,7 @@ const styles = StyleSheet.create((theme) => ({
     minis: { flexDirection: 'row' },
     mini: { width: 62, borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.base, boxShadow: `0 0 0 2px ${theme.colors.surface.base}, 0 1px 4px rgba(0, 0, 0, 0.2)` },
     miniOver: { marginLeft: -18 },
+    miniBeside: { marginLeft: theme.space.s6 },
     waiting: { alignItems: 'stretch' },
     waitsHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginBottom: theme.space.s14 },
     waits: { width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.state.warning.foreground },

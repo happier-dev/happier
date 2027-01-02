@@ -45,7 +45,6 @@ export const TestRow = React.memo(function TestRow({ change, version, reading, a
             <View style={styles.words}>
                 <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={2}>{changeTitle(change)}</Text>
                 {line ? <Text variant="body" style={styles.quiet} numberOfLines={2}>{line}</Text> : null}
-                {phone ? state : null}
             </View>
             <View style={styles.versions}>
                 {version.choices.map((choice, index) => {
@@ -62,7 +61,7 @@ export const TestRow = React.memo(function TestRow({ change, version, reading, a
                     );
                 })}
             </View>
-            {phone ? null : state}
+            {state}
             {phone ? null : <Icon name="caret-right" size={14} color={theme.colors.text.secondary} />}
         </Pressable>
     );
@@ -78,7 +77,7 @@ const styles = StyleSheet.create((theme) => ({
     figure: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 20 },
     number: { fontVariant: ['tabular-nums'] },
     state: { width: 150 },
-    statePhone: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s8, marginTop: theme.space.s4 },
+    statePhone: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s8 },
     title: { color: theme.colors.text.primary },
     won: { color: theme.colors.state.success.foreground },
     quiet: { color: theme.colors.text.secondary },
