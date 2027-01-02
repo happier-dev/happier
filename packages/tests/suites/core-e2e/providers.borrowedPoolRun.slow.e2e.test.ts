@@ -36,6 +36,7 @@ import { buildExecutionRunActionDraftInputForUi } from '../../../../apps/ui/sour
 import { resolveRowlessExecutionRunStartOptions } from '../../../../apps/ui/sources/components/sessions/runs/launcher/resolveRowlessExecutionRunStartOptions';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -104,6 +105,12 @@ it.each([
     });
     Object.assign(agentEnv, { HAPPIER_CODEX_PATH: executable, HAPPIER_CODEX_APP_SERVER_BIN: executable,
       HAPPIER_CODEX_BACKEND_MODE: 'appServer' });
+  }
+  if (agent === 'claude') {
+    const { executablePath } = await createIsolatedFakeClaudeControlShim({
+      testDir, scenario: 'provider-inference', captureEnvironmentKeys: [], logFullStdin: false,
+    });
+    agentEnv.HAPPIER_CLAUDE_PATH = executablePath;
   }
   const lenderKey = `sk-or-v1-lender-${randomUUID()}`;
   const machineOwnerKey = `sk-or-v1-machine-owner-${randomUUID()}`;
