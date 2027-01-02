@@ -356,6 +356,18 @@ function readWaitingQuestionInput(toolName: string, input: unknown): SessionNeed
   return parsed.success && 'mode' in parsed.data && parsed.data.mode === 'wait' ? parsed.data : undefined;
 }
 
+function matchesHeldQuestionInput(
+  sessionId: string,
+  nativeInput: SessionNeedsYouRaiseInputV1,
+  admittedInput: SessionNeedsYouRaiseInputV1,
+): boolean {
+  // Action admission binds the current Session when the native call omits its target.
+  return sameStrictJsonValue(
+    { ...nativeInput, sessionId: nativeInput.sessionId ?? sessionId },
+    { ...admittedInput, sessionId: admittedInput.sessionId ?? sessionId },
+  );
+}
+
 function heldQuestionOutput(question: HeldSessionQuestion): SessionNeedsYouRaiseOutputV1 {
   return { ok: true, requestId: question.requestId, mode: 'wait' };
 }
@@ -396,7 +408,7 @@ export function createRuntimeTranscriptProjector() {
       const wait = !params.historicalSource && !params.replayCloudTranscript && 'turnId' in event
         && params.questionWaitTurnId === event.turnId ? params.questionWait : undefined;
       if (wait && event.kind === 'tool-result' && event.isError && pendingCall?.question
-        && sameStrictJsonValue(pendingCall.question.input, wait.input)
+        && matchesHeldQuestionInput(event.sessionId, pendingCall.question.input, wait.input)
         && !readHappierActionToolFailure(pendingCall.question.toolName, pendingCall.question.input, event.output)
         && !(isRecord(event.output)
           && readHappierActionToolFailure(pendingCall.question.toolName, pendingCall.question.input, event.output.error))) {
@@ -408,7 +420,8 @@ export function createRuntimeTranscriptProjector() {
         // Some native MCP requests carry no call ID. Use the actual ID of the
         // unique outstanding call with the same Action and validated operands.
         const waitingCalls = wait ? [...pendingCalls.values()].filter(call => call.sessionId === event.sessionId
-          && call.turnId === event.turnId && call.question && sameStrictJsonValue(call.question.input, wait.input)) : [];
+          && call.turnId === event.turnId && call.question
+          && matchesHeldQuestionInput(event.sessionId, call.question.input, wait.input)) : [];
         const waitingCall = waitingCalls.length === 1 ? waitingCalls[0] : undefined;
         for (const call of pendingCalls.values()) {
           if (call.sessionId !== event.sessionId || call.turnId !== event.turnId) continue;

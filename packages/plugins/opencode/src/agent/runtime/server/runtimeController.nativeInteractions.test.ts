@@ -506,7 +506,9 @@ describe('OpenCode native interactions', () => {
     }
   });
 
-  it.each(['held', 'no native result', 'person stopped', 'late duplicate', 'refused'] as const)(
+  it.each([
+    'held', 'defaulted target', 'different target', 'no native result', 'person stopped', 'late duplicate', 'refused',
+  ] as const)(
     'stores an OpenCode question tool result after the turn ends (%s)', async outcome => {
       const sessionId = 'happier-session-1';
       const turnId = 'question-turn';
@@ -514,6 +516,9 @@ describe('OpenCode native interactions', () => {
         mode: 'wait' as const, type: 'decision' as const, questionKind: 'wording' as const,
         questions: [{ id: 'revision', type: 'text' as const, prompt: 'Which revision?' }],
       };
+      // The MCP Action receives the current Session by default. Only an explicit
+      // target in the model's operands appears in OpenCode's native tool state.
+      const nativeInput = outcome === 'different target' ? { ...input, sessionId: 'other-session' } : input;
       const mcpProjection = buildOpenCodeSessionMcpProjection(sessionId, { happier: { command: '/fixture' } });
       const questionTool = `${mcpProjection.requiredHappierServerName}_session_needs_you_raise`;
       const client = createClient();
@@ -536,7 +541,9 @@ describe('OpenCode native interactions', () => {
           return { persisted: true, delivered: true };
         },
       };
-      const held = { requestId: 'published-question', input };
+      const held = { requestId: 'published-question',
+        input: outcome === 'defaulted target' || outcome === 'different target' ? { ...input, sessionId } : input,
+      };
       let questionWait: typeof held | undefined;
       const watcher = native.watch(event => {
         if (event.kind !== 'tool-call' && event.kind !== 'tool-result' && event.kind !== 'turn-cancelled') return;
@@ -556,7 +563,8 @@ describe('OpenCode native interactions', () => {
       vi.mocked(client.sessionAbort).mockImplementation(async () => {
         if (outcome !== 'no native result') {
           await part('question-call', questionTool,
-            { status: 'error', input, error: outcome === 'refused' ? refusal : 'Tool execution aborted' });
+            { status: 'error', input: nativeInput, error: outcome === 'refused' ? refusal : 'Tool execution aborted',
+              metadata: { interrupted: true } });
         }
         if (outcome === 'late duplicate') {
           await part('another-question-call', questionTool, { status: 'error', input, error: 'Tool execution aborted' });
@@ -566,7 +574,7 @@ describe('OpenCode native interactions', () => {
       try {
         runtime.beginTurnLifecycle(turnId);
         await part('question-call', questionTool, { status: 'pending', input: {} });
-        await part('question-call', questionTool, { status: 'running', input });
+        await part('question-call', questionTool, { status: 'running', input: nativeInput });
         await part('shell-call', 'bash', { status: 'running', input: { command: 'pwd' } });
         if (outcome !== 'person stopped') questionWait = held;
         await runtime.cancelTurn('user');
@@ -577,7 +585,7 @@ describe('OpenCode native interactions', () => {
           && 'type' in body && body.type === 'tool-result');
         const result = (id: string) => results.find(body => 'callId' in body && body.callId === id);
         expect(result('shell-call')).toMatchObject({ isError: true, output: { error: 'Tool execution aborted' } });
-        if (outcome === 'held' || outcome === 'no native result') {
+        if (outcome === 'held' || outcome === 'defaulted target' || outcome === 'no native result') {
           expect(result('question-call')).toMatchObject({ output: { ok: true, requestId: held.requestId, mode: 'wait' } });
           expect(result('question-call')).not.toHaveProperty('isError', true);
         } else {
