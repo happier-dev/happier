@@ -238,7 +238,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   const changedWorkBoards: string[] = [];
   for (const id of changedIds) {
     const artifact = artifacts[id];
-    const hasContent = Boolean(artifact && !artifact.draft && (artifact.body !== undefined || artifact.provenance !== undefined));
+    const hasContent = Boolean(artifact && !artifact.draft && artifact.body !== undefined);
     if (hasContent !== state.artifactRetainedContentIds.has(id)) {
       retainedContentIds ??= new Set(state.artifactRetainedContentIds);
       if (hasContent) retainedContentIds.add(id); else retainedContentIds.delete(id);
@@ -590,7 +590,8 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           } else if (artifact.body !== undefined && isFailedApprovalReceiptCandidate(artifact)) {
             evictedOpenApprovalAdmission = readFailedApprovalReceiptPlace(artifact) ?? undefined;
           }
-          artifacts[id] = { ...artifact, body: undefined, provenance: undefined, detailsOpened: undefined, evictedOpenApprovalAdmission };
+          // The version's details stay with the row like its header: lists choose their rows by them and don't read them again.
+          artifacts[id] = { ...artifact, body: undefined, evictedOpenApprovalAdmission };
           actuallyEvicted.push(id);
         }
         if (actuallyEvicted.length === 0) return state;

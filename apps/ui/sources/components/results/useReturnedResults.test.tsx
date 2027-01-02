@@ -72,6 +72,27 @@ describe('Returned results from the Artifact browser inventory', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('keeps every returned result when the store lets go of contents nobody reads', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        fixture.inventory = [document(10, { projectKey, returned: returnedToSession }), document(11, { projectKey, returned: returnedBySession })];
+        const scope = { kind: 'session', serverId, sessionId } as const;
+        const hook = await renderHook(() => useReturnedResults(scope, { enabled: true }));
+        try {
+            await fixture.settleInventory();
+            const before = hook.getCurrent().rows;
+            expect(before.map(row => row.key)).toEqual([artifactId(10), artifactId(11)]);
+            await act(async () => {
+                const opened = storage.getState().artifacts[artifactId(10)];
+                if (!opened?.isDecrypted) throw new Error('Expected an opened row');
+                storage.getState().updateArtifact({ ...opened, body: 'Opened once' });
+            });
+            await act(async () => { storage.getState().evictArtifactContent([artifactId(10), artifactId(11)]); });
+            expect(storage.getState().artifacts[artifactId(10)]?.body).toBeUndefined();
+            expect(storage.getState().artifactRetainedContentIds.size).toBe(0);
+            expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(10), artifactId(11)]);
+        } finally { await hook.unmount(); }
+    });
+
     it('gives a Workflow Run only what that Run gave back', async () => {
         const serverId = storage.getState().settingsScope!.serverId;
         fixture.inventory = [
