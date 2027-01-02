@@ -15927,6 +15927,7 @@ settingsSession: {
         newAccount: '新帳戶',
         chooseEncryptionTitle: '選擇加密方式',
         chooseEncryptionBody: '此Home支援加密與不加密帳戶。請選擇你希望如何儲存帳戶資料。',
+        chooseEncryptionServiceBody: '此登入服務支援加密與不加密帳戶。請選擇你希望如何儲存帳戶資料。',
         chooseEncryptionEncrypted: '繼續使用端對端加密',
         chooseEncryptionPlain: '繼續不加密',
         certificateCreatePlain: '第一次來這裡？這會建立一個不使用端對端加密的帳戶。',
@@ -16030,7 +16031,8 @@ settingsSession: {
         newHereServiceSubtitle: ({ service }: { service: string }) => `透過 ${service} 建立帳戶，然後尋找或加入你的 Home。`,
 
         chooseSignInService: '選擇登入服務',
-        accountKeyDescription: ({ service }: { service: string }) => `輸入 ${service} 的安全金鑰。`,
+        accountKeyDescription: ({ service }: { service: string }) => `輸入你的 ${service} 復原金鑰。`,
+        accountKeyMissingDescription: ({ service }: { service: string }) => `輸入你的 ${service} 復原金鑰。此裝置尚未有你的加密帳戶的金鑰。`,
         accountKeySubmit: '安全地繼續',
         signInServiceUrlPrompt: '進階：輸入用於登入及尋找 Home 的服務位址。',
         signInServiceInvalidAddress: '請輸入有效的 http 或 https 位址。',

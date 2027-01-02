@@ -18362,6 +18362,7 @@ settingsSession: {
     newAccount: '新账户',
     chooseEncryptionTitle: "选择加密方式",
     chooseEncryptionBody: "此Home支持加密与不加密账户。请选择你希望如何存储账户数据。",
+    chooseEncryptionServiceBody: "此登录服务支持加密与不加密账户。请选择你希望如何存储账户数据。",
     chooseEncryptionEncrypted: "继续使用端到端加密",
     chooseEncryptionPlain: "继续不加密",
     certificateCreatePlain: '第一次来这里？这将创建一个不使用端到端加密的账户。',
@@ -18466,7 +18467,8 @@ settingsSession: {
     newHereServiceSubtitle: ({ service }: { service: string }) => `通过 ${service} 创建账户，然后查找或添加你的 Home。`,
 
     chooseSignInService: "选择登录服务",
-    accountKeyDescription: ({ service }: { service: string }) => `输入 ${service} 的安全密钥。`,
+    accountKeyDescription: ({ service }: { service: string }) => `输入你的 ${service} 恢复密钥。`,
+    accountKeyMissingDescription: ({ service }: { service: string }) => `输入你的 ${service} 恢复密钥。此设备尚没有你的加密账户的密钥。`,
     accountKeySubmit: "安全继续",
     signInServiceUrlPrompt: "高级：输入用于登录和查找 Home 的服务地址。",
     signInServiceInvalidAddress: "请输入有效的 http 或 https 地址。",

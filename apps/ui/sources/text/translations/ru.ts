@@ -18673,6 +18673,7 @@ settingsSession: {
     newAccount: 'Новый аккаунт',
     chooseEncryptionTitle: "Выберите шифрование",
     chooseEncryptionBody: "Этот Home поддерживает как зашифрованные, так и незашифрованные аккаунты. Выберите, как вы хотите хранить данные аккаунта.",
+    chooseEncryptionServiceBody: "Этот сервис входа поддерживает как зашифрованные, так и незашифрованные аккаунты. Выберите, как вы хотите хранить данные аккаунта.",
     chooseEncryptionEncrypted: "Продолжить со сквозным шифрованием",
     chooseEncryptionPlain: "Продолжить без шифрования",
     certificateCreatePlain: 'Вы здесь впервые? Будет создана учётная запись без сквозного шифрования.',
@@ -18777,7 +18778,8 @@ settingsSession: {
     newHereServiceSubtitle: ({ service }: { service: string }) => `Создайте учётную запись через ${service}, затем найдите или добавьте свой Home.`,
 
     chooseSignInService: "Выбрать службу входа",
-    accountKeyDescription: ({ service }: { service: string }) => `Введите защищённый ключ для ${service}.`,
+    accountKeyDescription: ({ service }: { service: string }) => `Введите ключ восстановления для ${service}.`,
+    accountKeyMissingDescription: ({ service }: { service: string }) => `Введите ключ восстановления для ${service}. На этом устройстве ещё нет ключа к вашему зашифрованному аккаунту.`,
     accountKeySubmit: "Продолжить безопасно",
     signInServiceUrlPrompt: "Дополнительно: введите адрес службы, через которую вы входите и находите свои Homes.",
     signInServiceInvalidAddress: "Введите допустимый адрес http или https.",

@@ -27,10 +27,13 @@ export function readCertificateAccountCreationChallenge(status: number, payload:
     return { teamInvitation: 'teamInvitation' in payload && payload.teamInvitation === true };
 }
 
-export function confirmCertificateGateway(applicationUrl: string, signal?: AbortSignal): Promise<boolean> {
+export function confirmCertificateGateway(
+    applicationUrl: string, signal?: AbortSignal, at: 'home' | 'account_service' = 'home',
+): Promise<boolean> {
     return Modal.confirm(
         t('homesJourneys.certificate.gatewayQuestion'),
-        t('homesJourneys.certificate.gatewayQuestionBody', { address: applicationUrl }),
+        t(at === 'account_service' ? 'homesJourneys.certificate.service.gatewayQuestionBody' : 'homesJourneys.certificate.gatewayQuestionBody',
+            { address: applicationUrl }),
         { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
     );
 }
@@ -58,7 +61,7 @@ export function confirmCertificateAccountCreation(
     );
 }
 
-/** Creating an Account with a certificate: the person picks the protection, or confirms the only one offered. */
+/** Creating an Account at an Account Service with a certificate: the person picks the protection, or confirms the only one offered. */
 export async function chooseCertificateAccountCreation(
     modes: readonly ('plain' | 'e2ee')[],
     reason: 'chosen' | 'no_account',
@@ -70,7 +73,7 @@ export async function chooseCertificateAccountCreation(
         return await confirmCertificateAccountCreation(only, signal, undefined, noAccount) ? only : null;
     }
     let chosen: 'plain' | 'e2ee' | null = null;
-    await Modal.alertAsync(noAccount ?? t('welcome.chooseEncryptionTitle'), t('welcome.chooseEncryptionBody'), [
+    await Modal.alertAsync(noAccount ?? t('welcome.chooseEncryptionTitle'), t('welcome.chooseEncryptionServiceBody'), [
         { text: t('welcome.chooseEncryptionEncrypted'), onPress: () => { chosen = 'e2ee'; } },
         { text: t('welcome.chooseEncryptionPlain'), onPress: () => { chosen = 'plain'; } },
         { text: t('common.cancel'), style: 'cancel' },

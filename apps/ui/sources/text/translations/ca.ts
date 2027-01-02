@@ -17935,6 +17935,7 @@ settingsSession: {
         newAccount: 'Compte nou',
         chooseEncryptionTitle: 'Tria el xifratge',
         chooseEncryptionBody: 'Aquest Home admet comptes xifrats i no xifrats. Tria com vols emmagatzemar les dades del teu compte.',
+        chooseEncryptionServiceBody: 'Aquest servei d’inici de sessió admet comptes xifrats i no xifrats. Tria com vols emmagatzemar les dades del teu compte.',
         chooseEncryptionEncrypted: "Continua amb xifratge d'extrem a extrem",
         chooseEncryptionPlain: 'Continua sense xifratge',
         certificateCreatePlain: 'És el primer cop? Això crea un compte sense xifratge d’extrem a extrem.',
@@ -18038,7 +18039,8 @@ settingsSession: {
         newHereServiceSubtitle: ({ service }: { service: string }) => `Crea un compte amb ${service} i després troba o afegeix el teu Home.`,
 
         chooseSignInService: 'Tria el servei d’inici de sessió',
-        accountKeyDescription: ({ service }: { service: string }) => `Introdueix la clau segura de ${service}.`,
+        accountKeyDescription: ({ service }: { service: string }) => `Introdueix la clau de recuperació de ${service}.`,
+        accountKeyMissingDescription: ({ service }: { service: string }) => `Introdueix la clau de recuperació de ${service}. Aquest dispositiu encara no té la clau del teu compte xifrat.`,
         accountKeySubmit: 'Continua de manera segura',
         signInServiceUrlPrompt: 'Avançat: introdueix l’adreça del servei que fas servir per iniciar sessió i trobar els teus Homes.',
         signInServiceInvalidAddress: 'Introdueix una adreça http o https vàlida.',

@@ -18722,6 +18722,7 @@ settingsSession: {
     newAccount: 'Nouveau compte',
     chooseEncryptionTitle: "Choisis le chiffrement",
     chooseEncryptionBody: "Ce Home accepte les comptes chiffrés et non chiffrés. Choisis comment stocker les données de ton compte.",
+    chooseEncryptionServiceBody: "Ce service de connexion accepte les comptes chiffrés et non chiffrés. Choisis comment stocker les données de ton compte.",
     chooseEncryptionEncrypted: "Continuer avec le chiffrement de bout en bout",
     chooseEncryptionPlain: "Continuer sans chiffrement",
     certificateCreatePlain: 'Première visite ? Cela crée un compte sans chiffrement de bout en bout.',
@@ -18826,7 +18827,8 @@ settingsSession: {
     newHereServiceSubtitle: ({ service }: { service: string }) => `Crée un compte avec ${service}, puis trouve ou ajoute ton Home.`,
 
     chooseSignInService: "Choisir le service de connexion",
-    accountKeyDescription: ({ service }: { service: string }) => `Saisis la clé sécurisée pour ${service}.`,
+    accountKeyDescription: ({ service }: { service: string }) => `Saisis ta clé de récupération pour ${service}.`,
+    accountKeyMissingDescription: ({ service }: { service: string }) => `Saisis ta clé de récupération pour ${service}. Cet appareil n’a pas encore la clé de ton compte chiffré.`,
     accountKeySubmit: "Continuer en toute sécurité",
     signInServiceUrlPrompt: "Avancé : saisis l’adresse du service utilisé pour te connecter et trouver tes Homes.",
     signInServiceInvalidAddress: "Saisis une adresse http ou https valide.",

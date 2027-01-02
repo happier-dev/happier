@@ -111,7 +111,11 @@ export function AccountServiceContinuation(props: Readonly<{
         if (ownsPending && pending) await cancelPendingDirectoryHomeEnrollment(pending);
         await props.onBack();
     };
-    const shellBack = useStepBackOverride(props.result.kind === 'choose_home' && recoveryView === 'key' ? () => { void back(); } : undefined);
+    const backToScan = () => setRecoveryView('scan');
+    const backToKey = () => { setPairingLink(null); setRecoveryView('key'); };
+    const shellBack = useStepBackOverride(recoveryView === 'paste' ? backToScan
+        : recoveryView === 'scan' ? backToKey
+        : props.result.kind === 'choose_home' ? () => { void back(); } : undefined);
     const retry = async (input = props.input) => { await props.onResult(await resumeAccountServicePostAuth(input, props.result)); };
     const material = props.result.kind === 'home_material_required' ? props.result : null;
     const failure = props.result.kind === 'failure' ? props.result : null;
@@ -284,7 +288,7 @@ export function AccountServiceContinuation(props: Readonly<{
 
     let content: React.ReactElement;
     if (recoveryView === 'paste') {
-        content = <PairingLinkEntryForm onBack={() => setRecoveryView('scan')} onSubmit={async (link) => {
+        content = <PairingLinkEntryForm onBack={shellBack ? undefined : backToScan} onSubmit={async (link) => {
             if (!inspectHomeQrInviteDeepLink(link, target ? { homeServerIdentityId: target, direction: 'trusted_home_displays' } : undefined)) return false;
             setPairingLink(link);
             setRecoveryView('scan');
@@ -294,7 +298,7 @@ export function AccountServiceContinuation(props: Readonly<{
         content = <React.Suspense fallback={<ActivitySpinner />}><RestoreScanComputerQrView embedded
             entryIntent="add_home"
             expectedHomeServerIdentityId={target} initialPairingLink={pairingLink}
-            onCredentials={paired} onBack={() => { setPairingLink(null); setRecoveryView('key'); }}
+            onCredentials={paired} onBack={backToKey}
             onAuthenticated={material ? undefined : async (authenticatedHome) => {
                 const result = await resumeAccountServicePostAuth(props.input, props.result, authenticatedHome);
                 setRecoveryView('key');
@@ -305,7 +309,7 @@ export function AccountServiceContinuation(props: Readonly<{
             onOpenPairingLinkEntry={() => setRecoveryView('paste')} /></React.Suspense>;
     } else if (material) {
         content = <View>
-            <SecretKeyEntryForm description={t('welcome.accountKeyDescription', { service: homeName })}
+            <SecretKeyEntryForm description={t('welcome.accountKeyMissingDescription', { service: homeName })}
                 initialError={material.reason === 'invalid_material'
                     ? describeAccountPostAuthResultReason(material, { signInToHome: false, homeName }) : undefined}
                 submitTitle={t('welcome.accountKeySubmit')} onBack={() => { void back(); }}

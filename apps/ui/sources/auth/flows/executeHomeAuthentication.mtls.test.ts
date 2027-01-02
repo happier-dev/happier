@@ -250,7 +250,7 @@ describe('executeHomeAuthentication native mTLS', () => {
                     await initializeMobileOrganizationPolicy();
                 }
                 if (decision !== 'automatic') confirm.mockImplementationOnce(async (_title, body) => {
-                    expect(body).toContain(gateway);
+                    expect(body).toBe(t('homesJourneys.certificate.service.gatewayQuestionBody', { address: gateway }));
                     expect(contacts).toEqual([]);
                     return decision !== 'declined';
                 });
@@ -283,7 +283,7 @@ describe('executeHomeAuthentication native mTLS', () => {
                     });
                     expect(result).toMatchObject({
                         kind: 'failed',
-                        presentation: { body: t('homesJourneys.certificate.gatewayElsewhere', { address: gateway }) },
+                        presentation: { body: t('homesJourneys.certificate.service.gatewayElsewhere', { address: gateway }) },
                     });
                     expect(confirm).not.toHaveBeenCalled();
                     expect(contacts).toEqual([]);

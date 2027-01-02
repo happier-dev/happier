@@ -19073,6 +19073,7 @@ settingsSession: {
     newAccount: 'Nuovo account',
     chooseEncryptionTitle: "Scegli la crittografia",
     chooseEncryptionBody: "Questo Home supporta account crittografati e non crittografati. Scegli come vuoi archiviare i dati del tuo account.",
+    chooseEncryptionServiceBody: "Questo servizio di accesso supporta account crittografati e non crittografati. Scegli come vuoi archiviare i dati del tuo account.",
     chooseEncryptionEncrypted: "Continua con crittografia end‑to‑end",
     chooseEncryptionPlain: "Continua senza crittografia",
     certificateCreatePlain: 'È la prima volta qui? Verrà creato un account senza crittografia end-to-end.',
@@ -19177,7 +19178,8 @@ settingsSession: {
     newHereServiceSubtitle: ({ service }: { service: string }) => `Crea un account con ${service}, poi trova o aggiungi il tuo Home.`,
 
     chooseSignInService: "Scegli il servizio di accesso",
-    accountKeyDescription: ({ service }: { service: string }) => `Inserisci la chiave sicura per ${service}.`,
+    accountKeyDescription: ({ service }: { service: string }) => `Inserisci la tua chiave di recupero per ${service}.`,
+    accountKeyMissingDescription: ({ service }: { service: string }) => `Inserisci la tua chiave di recupero per ${service}. Questo dispositivo non ha ancora la chiave del tuo account crittografato.`,
     accountKeySubmit: "Continua in sicurezza",
     signInServiceUrlPrompt: "Avanzate: inserisci l’indirizzo del servizio che usi per accedere e trovare i tuoi Home.",
     signInServiceInvalidAddress: "Inserisci un indirizzo http o https valido.",

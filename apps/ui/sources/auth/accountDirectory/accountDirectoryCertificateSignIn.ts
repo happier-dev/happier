@@ -119,7 +119,7 @@ export async function beginAccountDirectoryCertificateSignIn(input: Readonly<{
     const certificateUrl = applicationUrl === endpoint ? undefined : applicationUrl;
     if (certificateUrl !== undefined) {
         if (input.automatic) throw methodOff(certificateUrl);
-        if (!await confirmCertificateGateway(certificateUrl, input.signal) || input.signal?.aborted) {
+        if (!await confirmCertificateGateway(certificateUrl, input.signal, 'account_service') || input.signal?.aborted) {
             return { kind: 'cancelled', accountCredentialCommitted: false };
         }
         if (await resolveAccountServiceContactEndpoint(certificateUrl) !== certificateUrl) throw methodOff();

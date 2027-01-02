@@ -344,6 +344,30 @@ it('exits the account-entry route when a key sign-in completion is acknowledged'
     expect(screen.findByTestId('account-service-auth-key_challenge-login-keyed')).toBeNull();
 });
 
+it('draws one Back: from the key form to the ways in, then out', async () => {
+    await installStorageGlobals();
+    const fixture = createDirectoryHttpFixture();
+    const { homeA, homeB } = await adoptHomes(fixture);
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) =>
+        answerCommonEndpointRequest(fixture, homeA, homeB.serverUrl, endpoint, path) ?? fixture.request(endpoint, path, init));
+    const onExit = vi.fn();
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><AuthenticatedAccountEntryRouteSurface
+        request={{ service: fixture.service, intent: { kind: 'refresh' }, returnTo: '/settings/account' }}
+        routeParams={{}} onExit={onExit} /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('account-service-auth-key_challenge-login-keyed')).not.toBeNull());
+    await screen.pressByTestIdAsync('account-service-auth-key_challenge-login-keyed');
+    expect(screen.findByTestId('restore-manual-secret-input')).not.toBeNull();
+    expect(screen.findByTestId(UNAUTH_BACK_TEST_ID)).toBeNull();
+
+    await screen.pressByTestIdAsync('authenticated-account-entry-wizard-back');
+    expect(onExit).not.toHaveBeenCalled();
+    expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
+    expect(screen.findByTestId('account-service-auth-key_challenge-login-keyed')).not.toBeNull();
+
+    await screen.pressByTestIdAsync('authenticated-account-entry-wizard-back');
+    expect(onExit).toHaveBeenCalledExactlyOnceWith('/settings/account');
+});
+
 it('reports Back before authentication as an exit without a completion', async () => {
     await installStorageGlobals();
     const fixture = createDirectoryHttpFixture();
@@ -600,6 +624,10 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere', 'inv
         const requestAbortedOnBack = authenticationSignal?.aborted;
         await act(async () => { releaseHomeAuthentication!(); await authenticating; });
         expect(requestAbortedOnBack).toBe(true);
+        // Back leaves the key form first, then the page.
+        expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
+        expect(onExit).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('authenticated-account-entry-wizard-back');
         expect(onExit).toHaveBeenCalledExactlyOnceWith('/');
         expect(getActiveServerSnapshot().serverId).toBe(originalFocus);
         expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual(credentialsBeforeCancellation);

@@ -205,6 +205,20 @@ export type HomesJourneysTranslation = Readonly<{
         untrustedIssuerBody: (params: Readonly<{ issuer: string }>) => string;
         installBody: string;
         rejectedInstallBody: string;
+        /** The same facts said of an Account Service, which need not be a Home. */
+        service: Readonly<{
+            gatewayQuestionBody: (params: Readonly<{ address: string }>) => string;
+            gatewayElsewhere: (params: Readonly<{ address: string }>) => string;
+            offBody: string;
+            encryptionRequiredBody: string;
+            requiredTitle: string;
+            requiredBody: string;
+            rejectedBody: string;
+            revokedBody: string;
+            untrustedTitle: string;
+            untrustedBody: string;
+            untrustedIssuerBody: (params: Readonly<{ issuer: string }>) => string;
+        }>;
         checking: string;
         expiredOn: (params: Readonly<{ date: string }>) => string;
         managed: string;
@@ -402,6 +416,19 @@ export const en: HomesJourneysTranslation = {
         untrustedIssuerBody: ({ issuer }) => `This device doesn’t trust “${issuer}”, which issued the Home’s own certificate. Ask the person who runs it.`,
         installBody: 'Install the certificate provided for this Home on this device, then try again.',
         rejectedInstallBody: 'It may have expired. Ask for a new one, install it on this device, then try again.',
+        service: {
+            gatewayQuestionBody: ({ address }) => `This sign-in service accepts certificates at ${address}. Your saved address stays the same.`,
+            gatewayElsewhere: ({ address }) => `This sign-in service accepts certificates at ${address}, not at the address you use. Connect there to continue.`,
+            offBody: 'This sign-in service doesn’t accept certificates right now. Go back and sign in another way.',
+            encryptionRequiredBody: 'This sign-in service requires end-to-end encryption.',
+            requiredTitle: 'This sign-in service needs a certificate',
+            requiredBody: 'Choose or install the certificate provided for this sign-in service, then try again. If you already did, ask the person who runs it.',
+            rejectedBody: 'Check it’s the one for this sign-in service, or ask for a new one.',
+            revokedBody: 'Ask your IT administrator to restore certificate access for this sign-in service.',
+            untrustedTitle: 'This sign-in service can’t be verified',
+            untrustedBody: 'This device doesn’t trust the sign-in service’s own certificate. Ask the person who runs it.',
+            untrustedIssuerBody: ({ issuer }) => `This device doesn’t trust “${issuer}”, which issued the sign-in service’s own certificate. Ask the person who runs it.`,
+        },
         checking: 'Checking it with the Home…',
         expiredOn: ({ date }) => `Expired ${date}`,
         managed: 'Managed by your organization',

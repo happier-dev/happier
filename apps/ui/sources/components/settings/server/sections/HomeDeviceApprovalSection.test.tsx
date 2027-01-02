@@ -159,7 +159,7 @@ describe('Home approval visible continuation', () => {
         await vi.waitFor(() => expect(getPendingDirectoryHomeEnrollment()).toBeNull());
         expect(screen.findByTestId('settings.server.homeEnrollment.continuation')).not.toBeNull();
         // The live region reads the continuation's own next step, not a separate label.
-        await vi.waitFor(() => expect(liveRegionText(screen!)).toContain('Enter the secure key for srv_home_b.'));
+        await vi.waitFor(() => expect(liveRegionText(screen!)).toContain('Enter your recovery key for srv_home_b. This device doesn’t have the key for your encrypted Account yet.'));
         expect(await TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual({ token: fixture.token });
         expect(fixture.state.calls.filter(({ path }) => path.includes('login-assertion'))).toHaveLength(1);
     });

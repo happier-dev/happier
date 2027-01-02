@@ -325,7 +325,7 @@ export function describeAccountPostAuthResultReason(
         case 'home_material_required':
             return result.reason === 'invalid_material'
                 ? t('connect.invalidSecretKey')
-                : t('welcome.accountKeyDescription', { service: homeName });
+                : t('welcome.accountKeyMissingDescription', { service: homeName });
         case 'failure':
             if (result.recovery === 'reauthenticate_account') return t('settingsAccount.accountServiceDiscoveryUnavailableDescription');
             if (result.recovery === 'use_home_auth') {

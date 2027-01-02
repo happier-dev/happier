@@ -21052,6 +21052,8 @@ const enWelcome = {
   chooseEncryptionTitle: 'Choose encryption',
   chooseEncryptionBody:
     'This Home supports both encrypted and non-encrypted accounts. Choose how you want to store your account data.',
+  chooseEncryptionServiceBody:
+    'This sign-in service supports both encrypted and non-encrypted accounts. Choose how you want to store your account data.',
   chooseEncryptionEncrypted: 'Continue with end-to-end encryption',
   chooseEncryptionPlain: 'Continue without encryption',
   certificateCreatePlain: 'New here? This makes an Account without end-to-end encryption.',
@@ -21160,7 +21162,9 @@ const enWelcome = {
 
   chooseSignInService: 'Choose sign-in service',
   accountKeyDescription: ({ service }: { service: string }) =>
-    `Enter the secure key for ${service}.`,
+    `Enter your recovery key for ${service}.`,
+  accountKeyMissingDescription: ({ service }: { service: string }) =>
+    `Enter your recovery key for ${service}. This device doesn’t have the key for your encrypted Account yet.`,
   accountKeySubmit: 'Continue securely',
   signInServiceUrlPrompt:
     'Advanced: enter the address of the service you use to sign in and find your Homes.',

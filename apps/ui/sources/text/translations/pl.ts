@@ -18674,6 +18674,7 @@ settingsSession: {
     newAccount: 'Nowe konto',
     chooseEncryptionTitle: "Wybierz szyfrowanie",
     chooseEncryptionBody: "Ten Home obsługuje konta szyfrowane i nieszyfrowane. Wybierz, jak chcesz przechowywać dane konta.",
+    chooseEncryptionServiceBody: "Ta usługa logowania obsługuje konta szyfrowane i nieszyfrowane. Wybierz, jak chcesz przechowywać dane konta.",
     chooseEncryptionEncrypted: "Kontynuuj z szyfrowaniem end‑to‑end",
     chooseEncryptionPlain: "Kontynuuj bez szyfrowania",
     certificateCreatePlain: 'Jesteś tu po raz pierwszy? Spowoduje to utworzenie konta bez szyfrowania od końca do końca.',
@@ -18778,7 +18779,8 @@ settingsSession: {
     newHereServiceSubtitle: ({ service }: { service: string }) => `Utwórz konto w ${service}, a następnie znajdź lub dodaj swój Home.`,
 
     chooseSignInService: "Wybierz usługę logowania",
-    accountKeyDescription: ({ service }: { service: string }) => `Wprowadź bezpieczny klucz dla ${service}.`,
+    accountKeyDescription: ({ service }: { service: string }) => `Wprowadź swój klucz odzyskiwania dla ${service}.`,
+    accountKeyMissingDescription: ({ service }: { service: string }) => `Wprowadź swój klucz odzyskiwania dla ${service}. To urządzenie nie ma jeszcze klucza do Twojego zaszyfrowanego konta.`,
     accountKeySubmit: "Kontynuuj bezpiecznie",
     signInServiceUrlPrompt: "Zaawansowane: wpisz adres usługi używanej do logowania i wyszukiwania Homes.",
     signInServiceInvalidAddress: "Wpisz prawidłowy adres http lub https.",

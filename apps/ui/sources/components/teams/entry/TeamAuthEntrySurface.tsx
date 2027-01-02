@@ -1367,7 +1367,7 @@ function TeamInvitationAccountServiceStep(props: Readonly<{
             end="team"
             phase="ready"
             testID="team-invitation-account-service"
-            title={flow.serviceName}
+            title={flow.stepTitle ?? flow.serviceName}
             onBack={flow.exit}
         >
             {flow.content}

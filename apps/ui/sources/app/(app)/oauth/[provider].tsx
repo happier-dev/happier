@@ -2169,7 +2169,8 @@ function OAuthProviderReturnBody() {
         termsRequiredMode
             ? t('settings.termsOfService')
             : provisioningChoiceOpen
-            ? t('welcome.chooseEncryptionBody')
+            ? t(resolvedDirectoryReturn || persistedAccountDirectoryReturn
+                ? 'welcome.chooseEncryptionServiceBody' : 'welcome.chooseEncryptionBody')
             : usernameHint != null
                 ? usernameHint
                 : t('setupOnboarding.resumeIntentBody');

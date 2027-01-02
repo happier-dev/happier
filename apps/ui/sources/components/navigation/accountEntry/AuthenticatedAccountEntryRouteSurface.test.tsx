@@ -275,6 +275,17 @@ describe('AuthenticatedAccountEntryRouteSurface', () => {
         },
     );
 
+    it('says what to do when this device still lacks the Account key', async () => {
+        oauthReturn.consume.mockResolvedValue({ kind: 'consumed', input: { intent: request.intent },
+            result: { kind: 'home_material_required', reason: 'missing_material' } });
+        const screen = await renderScreen(
+            <AuthenticatedAccountEntryRouteSurface request={request} routeParams={{ accountServiceReturn: '1' }} onExit={vi.fn()} />,
+        );
+
+        await vi.waitFor(() => expect(screen.findByType('AccountServiceContinuation')).toBeTruthy());
+        expect(screen.findByType('WizardModalShell')?.props).toMatchObject({ title: 'welcome.certificateUnlockTitle', subtitle: undefined });
+    });
+
     it('keeps a visible continuation when the host re-renders with a new onExit and equal route params', async () => {
         // Hosts pass an inline onExit and expo-router hands out a fresh params
         // object on every render; neither may abort or re-consume the return.

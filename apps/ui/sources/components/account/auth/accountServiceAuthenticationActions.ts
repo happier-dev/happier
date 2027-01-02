@@ -115,20 +115,20 @@ export function describeAccountServiceCertificateError(error: unknown): AccountS
     const gateway = error instanceof HappyError ? readHomeCertificateRecoveryGateway(error.details) : undefined;
     if (gateway) return {
         title: t('welcome.signInWithCertificate'),
-        body: t('homesJourneys.certificate.gatewayElsewhere', { address: gateway }),
+        body: t('homesJourneys.certificate.service.gatewayElsewhere', { address: gateway }),
         anotherWay: true,
     };
     const transport = readHomeClientCertificateFailure(error);
-    const transportCopy = transport ? describeHomeCertificateFailure(transport.code) : null;
+    const transportCopy = transport ? describeHomeCertificateFailure(transport.code, false, 'account_service') : null;
     if (transportCopy) return transportCopy;
     switch (error instanceof HappyError ? error.code : undefined) {
         case 'method-off':
         case 'invalid-step-up-request':
-            return { title: t('welcome.certificateOffTitle'), body: t('welcome.certificateOffBody') };
+            return { title: t('welcome.certificateOffTitle'), body: t('homesJourneys.certificate.service.offBody') };
         case 'not-eligible':
-            return { title: t('homesJourneys.certificate.rejectedTitle'), body: t('homesJourneys.certificate.rejectedBody') };
+            return { title: t('homesJourneys.certificate.rejectedTitle'), body: t('homesJourneys.certificate.service.rejectedBody') };
         case 'mtls-required':
-            return { title: t('homesJourneys.certificate.requiredTitle'), body: t('welcome.certificateRequiredBody') };
+            return { title: t('homesJourneys.certificate.service.requiredTitle'), body: t('homesJourneys.certificate.service.requiredBody') };
         case 'invalid-code':
             return { title: t('welcome.certificateLinkSpentTitle'), body: t('connectedServices.errors.accountAuthenticationRestartRequired') };
         case 'account-disabled':
@@ -138,7 +138,7 @@ export function describeAccountServiceCertificateError(error: unknown): AccountS
         case 'keyed-authentication-required':
             return { title: t('welcome.certificateNoAccountTitle'), body: t('welcome.certificateNoAccountBody'), anotherWay: true };
         case 'e2ee-required':
-            return { title: t('settingsAccount.requireE2eeNeedsEncryptionTitle'), body: t('settingsAccount.encryptionRequiredByHome') };
+            return { title: t('settingsAccount.requireE2eeNeedsEncryptionTitle'), body: t('homesJourneys.certificate.service.encryptionRequiredBody') };
         case 'signup-provider-disabled':
             return { title: t('errors.permissionDenied'), body: t('errors.signupDisabled') };
         case 'identity-changed':

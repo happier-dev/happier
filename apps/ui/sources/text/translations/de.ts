@@ -18947,6 +18947,7 @@ settingsSession: {
         newAccount: 'Neues Konto',
         chooseEncryptionTitle: 'Verschlüsselung wählen',
         chooseEncryptionBody: 'Dieses Home unterstützt verschlüsselte und unverschlüsselte Konten. Wähl, wie deine Kontodaten gespeichert werden sollen.',
+        chooseEncryptionServiceBody: 'Dieser Anmeldedienst unterstützt verschlüsselte und unverschlüsselte Konten. Wähl, wie deine Kontodaten gespeichert werden sollen.',
         chooseEncryptionEncrypted: 'Mit Ende-zu-Ende-Verschlüsselung weiter',
         chooseEncryptionPlain: 'Ohne Verschlüsselung weiter',
         certificateCreatePlain: 'Neu hier? Dadurch wird ein Konto ohne Ende-zu-Ende-Verschlüsselung erstellt.',
@@ -19050,7 +19051,8 @@ settingsSession: {
         newHereServiceSubtitle: ({ service }: { service: string }) => `Erstelle ein Konto bei ${service} und finde oder füge dann dein Home hinzu.`,
 
         chooseSignInService: 'Anmeldedienst auswählen',
-        accountKeyDescription: ({ service }: { service: string }) => `Gib den Sicherheitsschlüssel für ${service} ein.`,
+        accountKeyDescription: ({ service }: { service: string }) => `Gib deinen Wiederherstellungsschlüssel für ${service} ein.`,
+        accountKeyMissingDescription: ({ service }: { service: string }) => `Gib deinen Wiederherstellungsschlüssel für ${service} ein. Dieses Gerät hat den Schlüssel für dein verschlüsseltes Konto noch nicht.`,
         accountKeySubmit: 'Sicher fortfahren',
         signInServiceUrlPrompt: 'Erweitert: Gib die Adresse des Dienstes ein, mit dem du dich anmeldest und deine Homes findest.',
         signInServiceInvalidAddress: 'Gib eine gültige HTTP- oder HTTPS-Adresse ein.',

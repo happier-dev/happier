@@ -38,8 +38,10 @@ export type AccountEntryFlowStage = State['kind'];
 
 export type AccountEntryFlow = Readonly<{
     stage: AccountEntryFlowStage;
-    /** The service's name from its one name owner (or "your sign-in service"). */
+    /** The service's name from its one name owner, as a heading of its own (or "Sign-in service"). */
     serviceName: string;
+    /** What the current step asks for, where that is not a way in: the frame's title instead of its own. */
+    stepTitle: string | undefined;
     content: React.ReactNode;
     /** Leaves the flow (aborting any in-flight step) for the request's `returnTo`. */
     exit: () => void;
@@ -206,11 +208,11 @@ export function useAccountEntryFlow(props: Readonly<{
     }, [props.transport]);
 
     const discovery = state.kind === 'methods' ? state.discovery : null;
-    const serviceName = useAccountServiceDisplayName({
+    const serviceDisplayName = useAccountServiceDisplayName({
         url: discovery?.endpointUrl ?? props.request.service.endpointUrl,
         serverIdentityId: discovery?.serverIdentityId ?? props.request.service.serverIdentityId,
         advertisedName: discovery?.accountServiceDisplayName,
-    }) ?? t('welcome.yourSignInService');
+    });
 
     const serviceEnrollment = state.kind === 'continuation' && state.result.kind === 'home_enrolled'
         && state.input.intent.kind === 'enroll'
@@ -298,7 +300,7 @@ export function useAccountEntryFlow(props: Readonly<{
     } else {
         content = <AccountServiceAuthenticationFlow service={{
             authority: createVerifiedAccountServiceAuthority(state.discovery),
-            displayName: serviceName,
+            displayName: serviceDisplayName ?? t('welcome.yourSignInService'),
             authenticationActions: state.discovery.authenticationActions,
             transport: props.transport,
         }} intent={state.intent} returnTo={AUTHENTICATED_ACCOUNT_ENTRY_ROUTE}
@@ -316,5 +318,12 @@ export function useAccountEntryFlow(props: Readonly<{
             onExternalAuthStarted={() => undefined} onBack={exit} isCurrent={() => activeOperationRef.current > 0} />;
     }
 
-    return { stage: state.kind, serviceName, content, exit };
+    return {
+        stage: state.kind,
+        serviceName: serviceDisplayName ?? t('settingsAccount.accountServiceSignInService'),
+        stepTitle: state.kind === 'continuation' && state.result.kind === 'home_material_required'
+            ? t('welcome.certificateUnlockTitle') : undefined,
+        content,
+        exit,
+    };
 }
