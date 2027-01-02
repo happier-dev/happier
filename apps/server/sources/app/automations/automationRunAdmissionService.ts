@@ -951,7 +951,9 @@ function prepareAutomationRunAdmission(params: Readonly<{
         ?? checkNowAssignments;
     const placement = params.presetPlacement;
     const scheduledPreset = placement?.kind === 'admitted' ? placement.scheduledPreset : undefined;
-    const refusesScheduledPreset = scheduledPreset !== undefined && (cause.kind === 'manual' || !cause.triggerId);
+    // A verified press can authorize the same allocation as a saved trigger.
+    const refusesScheduledPreset = scheduledPreset !== undefined
+        && (cause.kind === 'manual' ? params.request.invokedByOwner !== true : !cause.triggerId);
     const admittedPreset = placement?.kind === 'admitted' && !refusesScheduledPreset ? placement.target : undefined;
     const missedReason = dueBeforeHomeStart
         ? "machine_presence_at_due_unavailable"
@@ -1237,6 +1239,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                 runId: scheduledRunId, selected: scheduledPreset, poolId: params.admission.presetPoolId });
         } catch (error) {
             if (!(error instanceof ManagedMachineError)) throw error;
+            if (cause.kind === 'manual') return { kind: 'ineligible', reason: error.code };
             terminal = { state: 'failed', errorCode: error.code };
             if (workflowCustodyState !== null) workflowCustodyState = 'settled';
         }

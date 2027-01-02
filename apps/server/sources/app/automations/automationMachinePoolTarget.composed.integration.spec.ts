@@ -52,6 +52,7 @@ import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkf
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { AutomationRunTargetUnavailableError, createAutomation, runAutomationNow } from './automationCrudService';
 import { prepareMachineRunsEndPoolSelections } from './automationRunLifecycleAdmission';
 import { claimAutomationRun } from './automationClaimService';
@@ -572,6 +573,64 @@ describe('a schedule that runs on a Machine Pool', () => {
                 schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } }],
         } });
 
+        it.each(['preset', 'pool'] as const)('runs the same delegated Team %s now and when due', async target => {
+            const { presetId, admin, controller } = await teamPreset();
+            const poolId = target === 'pool' ? await savePool([presetMember(presetId, 3)]) : undefined;
+            const automationId = poolId ? await schedule(poolId) : (await save(presetId)).id;
+            const { run: due } = await fire(automationId);
+            expect(due).toMatchObject({ accountId: owner, state: 'queued', errorCode: null, managedCreationId: expect.any(String) });
+
+            await withAuthenticatedTestApp(pressApp => {
+                pressApp.decorate('machineDaemonPresence', io);
+                registerAutomationV3Routes(pressApp);
+            }, async pressApp => {
+                const press = (key = randomUUID(), userId = owner, tokenKind = 'account') => pressApp.inject({
+                    method: 'POST', url: `/v3/automations/${automationId}/run-now`,
+                    headers: { 'x-test-user-id': userId, 'idempotency-key': key, 'x-test-auth-token-kind': tokenKind },
+                });
+
+                const outsider = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+                const unauthorized = await press(randomUUID(), outsider);
+                expect([unauthorized.statusCode, unauthorized.json()]).toEqual([404, { error: 'automation_not_found' }]);
+                const token = await press(randomUUID(), owner, 'api_token');
+                expect([token.statusCode, token.json()]).toEqual([403, { error: 'present_user_required' }]);
+
+                const key = randomUUID();
+                const first = await press(key);
+                expect(first.statusCode, first.body).toBe(200);
+                const pressed = await db.automationRun.findFirstOrThrow({ where: { automationId, causeKind: 'manual' } });
+                expect(pressed).toMatchObject({ accountId: owner, state: 'queued', errorCode: null, managedCreationId: expect.any(String) });
+                const placement = { kind: 'controller', homeId, presetId, controllerMachineId: controller.machineId,
+                    controllerInstallationId: controller.installationId, ...(poolId ? { poolId } : {}) };
+                expect(due.admittedPresetPlacement).toMatchObject(placement);
+                expect(pressed.admittedPresetPlacement).toMatchObject(placement);
+                const allocations = await db.managedMachine.findMany({ where: { presetId } });
+                expect(allocations).toHaveLength(2);
+                for (const run of [due, pressed]) {
+                    expect(allocations.find(row => row.id === run.managedCreationId)).toMatchObject({
+                        custodianAccountId: admin, admittedActionRequestId: run.id, admittedInput: { enrollmentAccountId: owner },
+                        controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+                    });
+                }
+
+                await db.account.update({ where: { id: admin }, data: { cloudMachineDefaultAccess: 'restricted' } });
+                const restricted = await press();
+                expect([restricted.statusCode, restricted.json()]).toEqual([409, { error: 'full_access_required' }]);
+                await db.account.update({ where: { id: admin }, data: { cloudMachineDefaultAccess: 'full' } });
+
+                expect(await post('/v1/machines/presets/update', { homeId, id: presetId, expectedRevision: 0,
+                    patch: { teamAcquireDelegated: false } }, admin)).toMatchObject({ kind: 'saved' });
+                // A lost response can be replayed after the old placement ceases to be available.
+                const replay = await press(key);
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toMatchObject({ run: { id: pressed.id } });
+                const withdrawn = await press();
+                expect([withdrawn.statusCode, withdrawn.json()]).toEqual([409, { error: 'permission_denied' }]);
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(2);
+                expect(await db.managedMachine.count({ where: { presetId } })).toBe(2);
+            });
+        });
+
         it('allocates exactly one computer for the plain starter of a saved Team Preset schedule', async () => {
             const { presetId, admin, controller } = await teamPreset();
             expect(await post('/v1/machines/presets/resolve-acquire', { homeId, id: presetId, revision: 0, controller }))
@@ -730,6 +789,22 @@ describe('a schedule that runs on a Machine Pool', () => {
             const { presetId, admin, controller } = await teamPreset();
             const { run } = await fire((await save(presetId, admin)).id);
             expect(run).toMatchObject({ state: 'queued', admittedPresetPlacement: { kind: 'controller', controllerMachineId: controller.machineId } });
+        });
+
+        it('refuses a present-person press on a saved delegated Team Preset after encryption', async () => {
+            const { presetId } = await teamPreset();
+            const { id } = await save(presetId);
+            await createRotatedE2eeAccount({ existingAccountId: owner });
+            await db.automation.update({ where: { id }, data: { templateCiphertext: JSON.stringify({ v: 2, templateVersion: 1,
+                workflow: { t: 'encrypted', c: 'sealed-fixture-workflow' }, triggerEvidence: null, visibleTeamId: null,
+                presetTarget: { homeId, presetId } }) } });
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async pressApp => {
+                const response = await pressApp.inject({ method: 'POST', url: `/v3/automations/${id}/run-now`,
+                    headers: { 'x-test-user-id': owner } });
+                expect([response.statusCode, response.json()]).toEqual([409, { error: code }]);
+            });
+            expect(await db.automationRun.count({ where: { automationId: id } })).toBe(0);
+            expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
         });
 
         it('refuses to save this schedule for an encrypted starter', async () => {

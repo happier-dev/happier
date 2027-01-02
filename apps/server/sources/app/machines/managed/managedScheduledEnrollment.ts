@@ -9,17 +9,15 @@ type ScheduledManagedCreationRun = NonNullable<Awaited<ReturnType<typeof readSch
 
 /** Pairing is the admission boundary for the guest's starter-owned sign-in. */
 export async function readScheduledEnrollmentRefusalInTx(tx: Tx, row: StoredManagedMachine, run: ScheduledManagedCreationRun) {
-    const trigger = run.triggerId && run.automationId && await tx.automationTrigger.findFirst({
-        where: {
-            id: run.triggerId,
-            automationId: run.automationId,
-            enabled: true,
-            deletedAt: null,
-            automation: { accountId: run.accountId, enabled: true, deletedAt: null },
-        },
-        select: { id: true },
-    });
-    if (!trigger) return 'automation_disabled';
+    if (!run.automationId) return 'automation_disabled';
+    const enabledAutomation = { id: run.automationId, accountId: run.accountId, enabled: true, deletedAt: null };
+    const enabledSource = run.triggerId
+        ? await tx.automationTrigger.findFirst({
+            where: { id: run.triggerId, enabled: true, deletedAt: null, automation: enabledAutomation },
+            select: { id: true },
+        })
+        : await tx.automation.findFirst({ where: enabledAutomation, select: { id: true } });
+    if (!enabledSource) return 'automation_disabled';
     const account = await tx.account.findUnique({ where: { id: run.accountId }, select: { encryptionMode: true } });
     if (account?.encryptionMode !== 'plain') return 'automation_rearm_required';
     if ((await readManagedEnrollmentAccessInTx(tx, row)).unattendedSignIn !== 'full') return 'automation_rearm_required';
@@ -44,7 +42,7 @@ export async function retireScheduledEnrollmentInTx(tx: Tx, row: StoredManagedMa
     const now = new Date();
     const { changed } = await failAutomationRunWithoutContentInTx({
         tx, runId: run.id, accountId: run.accountId, previousState: 'queued',
-        where: { ...scheduledManagedCreationRunWhere, managedCreationId: row.id },
+        where: { ...scheduledManagedCreationRunWhere(row), managedCreationId: row.id },
         settleWorkflowCustody: run.workflowCustodyState !== null, now, errorCode, tellPerson: true,
     });
     if (!changed) throw new ManagedMachineError('intent_changed');

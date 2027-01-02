@@ -195,26 +195,39 @@ export async function hasOwnBrokerComputerInTx(tx: Tx, run: Readonly<{ id: strin
     return row?.admittedActionRequestId === run.id && readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined;
 }
 
-const scheduledManagedCreationRunOriginWhere = {
-    originKind: 'automation',
-    triggerId: { not: null },
-} as const satisfies Prisma.AutomationRunWhereInput;
+type ScheduledManagedCreationAccounts = Readonly<{ custodianAccountId: string } | { requesterAccountId: string }>;
 
-export const scheduledManagedCreationRunWhere = {
-    ...scheduledManagedCreationRunOriginWhere,
-    state: 'queued',
-    claimedByMachineId: null,
-    assignments: { none: {} },
-} as const satisfies Prisma.AutomationRunWhereInput;
+function scheduledManagedCreationRunOriginWhere(accounts: ScheduledManagedCreationAccounts): Prisma.AutomationRunWhereInput {
+    const delegated = 'custodianAccountId' in accounts ? { accountId: { not: accounts.custodianAccountId } }
+        : { accountId: accounts.requesterAccountId, managedCreation: { is: { custodianAccountId: { not: accounts.requesterAccountId } } } };
+    return {
+        originKind: 'automation',
+        OR: [
+            { triggerId: { not: null } },
+            { causeKind: 'manual', causeInvokedByOwner: true,
+                admittedPresetPlacement: jsonPathEquals(['kind'], 'controller'), ...delegated },
+        ],
+    };
+}
+
+export function scheduledManagedCreationRunWhere(accounts: ScheduledManagedCreationAccounts): Prisma.AutomationRunWhereInput {
+    return {
+        ...scheduledManagedCreationRunOriginWhere(accounts),
+        state: 'queued',
+        claimedByMachineId: null,
+        assignments: { none: {} },
+    };
+}
 
 /** Follow the existing allocation link. This read never opens the starter's Workflow. */
 export function readScheduledManagedCreationRunInTx(tx: Pick<Tx, 'automationRun'>, row: StoredManagedMachine,
     options?: Readonly<{ afterEnrollment?: true } | { ended: true }>) {
     return tx.automationRun.findFirst({
         where: {
-            ...(options && 'ended' in options ? { ...scheduledManagedCreationRunOriginWhere, finishedAt: { not: null } }
-                : options?.afterEnrollment && row.enrolledMachineId ? scheduledManagedCreationRunOriginWhere
-                : scheduledManagedCreationRunWhere),
+            ...(options && 'ended' in options
+                ? { ...scheduledManagedCreationRunOriginWhere(row), finishedAt: { not: null } }
+                : options?.afterEnrollment && row.enrolledMachineId ? scheduledManagedCreationRunOriginWhere(row)
+                : scheduledManagedCreationRunWhere(row)),
             id: row.admittedActionRequestId,
             managedCreationId: row.id,
             accountId: readManagedEnrollmentAccountId(row),

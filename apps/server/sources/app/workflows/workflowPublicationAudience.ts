@@ -494,19 +494,25 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
         for (const accountId of recipients) accountIds.add(accountId);
     }
     if (shouldIncludeManagedWakes) {
-        // Waiting scheduled creations have no guest assignment. Their controller
-        // still hears about cancellation through the managed publication owner.
-        const waitingRunIds = runs.flatMap(run => run.state === 'queued' && 'managedCreationId' in run
-            && run.managedCreationId ? [run.id] : []);
+        // Run-linked creations waiting for a guest still notify their controller on cancellation.
+        const waitingRunIdsByRequester = new Map<string, string[]>();
+        for (const run of runs) {
+            if (run.state !== 'queued' || !('managedCreationId' in run) || !run.managedCreationId) continue;
+            const waiting = waitingRunIdsByRequester.get(run.accountId);
+            if (waiting) waiting.push(run.id);
+            else waitingRunIdsByRequester.set(run.accountId, [run.id]);
+        }
         const waitingControllers = new Set<string>();
-        for (const ids of portableQueryChunks({ values: waitingRunIds, bindingsPerValue: 2, fixedBindings: 6 })) {
-            const creations = await tx.managedMachine.findMany({
-                where: { admittedActionRequestId: { in: [...ids] }, controllerMachineId: { not: null },
-                    creationState: 'active', archivedAt: null, enrolledMachineId: null,
-                    birthRuns: { some: { ...scheduledManagedCreationRunWhere, id: { in: [...ids] } } } },
-                select: { controllerMachineId: true },
-            });
-            for (const { controllerMachineId } of creations) if (controllerMachineId) waitingControllers.add(controllerMachineId);
+        for (const [requesterAccountId, waitingRunIds] of waitingRunIdsByRequester) {
+            for (const ids of portableQueryChunks({ values: waitingRunIds, bindingsPerValue: 2, fixedBindings: 16 })) {
+                const creations = await tx.managedMachine.findMany({
+                    where: { admittedActionRequestId: { in: [...ids] }, controllerMachineId: { not: null },
+                        creationState: 'active', archivedAt: null, enrolledMachineId: null,
+                        birthRuns: { some: { ...scheduledManagedCreationRunWhere({ requesterAccountId }), id: { in: [...ids] } } } },
+                    select: { controllerMachineId: true },
+                });
+                for (const { controllerMachineId } of creations) if (controllerMachineId) waitingControllers.add(controllerMachineId);
+            }
         }
         if (waitingControllers.size > 0) {
             const audiences = await resolveCurrentMachinesRecipientAccountIdsInTx(tx, [...waitingControllers]);

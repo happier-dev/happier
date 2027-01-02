@@ -18,6 +18,8 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential,
     readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createAutomation } from '@/app/automations/automationCrudService';
+import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
@@ -437,9 +439,21 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         return { f, starter, outsider, presetId, team, id, trigger, recipe, content: sealed.content, runAtDue, payer, purpose, savedPayer };
     }
 
-    async function scheduledFixture() {
+    async function scheduledFixture(start: 'due' | 'pressed' = 'due') {
         const { f, starter, outsider, presetId, team, id, trigger, recipe, content, runAtDue } = await saveScheduledFixture();
-        await Promise.all([runAtDue(), runAtDue()]);
+        if (start === 'pressed') {
+            const token = await auth.createToken(starter.id, undefined,
+                { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const press = (extraHeaders?: Record<string, string>) => f.app.inject({
+                method: 'POST', url: `/v3/automations/${id}/run-now`, headers: { ...headers(token), ...extraHeaders },
+            });
+            const agent = await press({ [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+            expect([agent.statusCode, agent.json()]).toEqual([409, { error: 'placement_preset_managed_by_other_member' }]);
+            const person = await press();
+            expect(person.statusCode, person.body).toBe(200);
+        } else {
+            await Promise.all([runAtDue(), runAtDue()]);
+        }
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: id } });
         expect(run).toMatchObject({ state: 'queued', managedCreationId: expect.any(String) });
         const allocation = await db.managedMachine.findUniqueOrThrow({ where: { id: run.managedCreationId! } });
@@ -467,6 +481,11 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 homeId, controller, custodianAccountId: f.account.id, privateKey: f.installationKeys.secretKey,
             }) } });
         const { requestId: _runId, ...wake } = correlation;
+        const audience = await inTxModule.inTx(tx => getWorkflowPublicationAudienceInTx(tx, {
+            accountId: starter.id, runIds: [run.id], includeManagedWakes: true,
+        }));
+        expect(audience.accountIds).toContain(f.account.id);
+        expect(audience.accountIds).not.toContain(outsider.id);
         const wakes = await Promise.all([census(), census()]);
         for (const response of wakes) {
             expect(response.statusCode, response.body).toBe(200);
@@ -602,8 +621,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         expect(await occupied()).toBe(stage === 'bound' ? 1 : 0);
     });
 
-    it('pairs a plain scheduled starter through the exact allocation, then registers, claims and starts normally', async () => {
-        const { f, starter, outsider, run, correlation, recipe } = await scheduledFixture();
+    it.each(['due', 'pressed'] as const)('pairs a plain starter of a %s Run through the exact allocation, then starts normally', async start => {
+        const { f, starter, outsider, run, correlation, recipe } = await scheduledFixture(start);
         const guest = await f.guest();
         const body = approvalBody(correlation, guest);
         const wrongInstallation = await publisherPost(f, path, body, { token: f.hostToken,
@@ -697,11 +716,22 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
     });
 
-    it.each(['use', 'archive', 'disable', 'encrypt'] as const)('settles the due Run if %s changes before pairing', async change => {
-        const { f, starter, run, trigger, correlation, presetId, team } = await scheduledFixture();
+    it.each([
+        { start: 'due', change: 'use' },
+        { start: 'due', change: 'archive' },
+        { start: 'due', change: 'disable' },
+        { start: 'due', change: 'encrypt' },
+        { start: 'pressed', change: 'use' },
+        { start: 'pressed', change: 'disable' },
+        { start: 'pressed', change: 'encrypt' },
+    ] as const)('settles the $start Run if $change changes before pairing', async ({ start, change }) => {
+        const { f, starter, run, trigger, correlation, presetId, team } = await scheduledFixture(start);
         if (change === 'use') await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: starter.id } } });
         if (change === 'archive') await db.managedMachinePreset.update({ where: { id: presetId }, data: { archivedAt: new Date() } });
-        if (change === 'disable') await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });
+        if (change === 'disable') {
+            if (start === 'due') await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });
+            else await db.automation.update({ where: { id: trigger.automationId }, data: { enabled: false } });
+        }
         if (change === 'encrypt') await db.account.update({ where: { id: starter.id }, data: { encryptionMode: 'e2ee' } });
         const guest = await f.guest();
         const denied = await publisherPost(f, path, approvalBody(correlation, guest));

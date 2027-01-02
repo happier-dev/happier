@@ -1357,15 +1357,17 @@ its own explicitly scoped grant for the allocated installation.
 
 A plain starter with current use access can save an eligible Team Preset
 that another member's controller manages. The enabled Workflow must be able
-to read an unarchived Preset on its Home. The Home uses the pressed acquisition
-admission at fire time and attaches the allocation to the queued Run. The
+to read an unarchived Preset on its Home. When the trigger fires or the starter
+chooses **Run now** with their own current sign-in, the Home admits the same
+acquisition and attaches the allocation to the queued Run. The
 selected controller's ordinary census lists the creation and its installation.
 Workflow input stays with the starter's Run.
 
 The guest opens the ordinary terminal pairing request. The Home can approve
-that request only for the exact queued, unassigned Run of the enabled saved
-trigger, on the selected installation, while the starter is plain and still
-has access. The answer is sealed to the guest. The controller receives the
+that request only for the exact queued, unassigned Run on the selected
+installation, while the starter is plain and still has access. The saved Workflow
+must still be enabled. A trigger Run also requires its exact trigger to be enabled.
+For **Run now**, pairing requires the recorded verified press by the starter. The answer is sealed to the guest. The controller receives the
 approval receipt, and the guest claims the Run as the starter through ordinary
 Machine registration and Workflow claim. If access or eligibility changes
 before pairing, the Run receives the existing refusal and the allocation is

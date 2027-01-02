@@ -594,7 +594,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 ? await (async () => {
                     const readPending = (ids?: readonly string[]) => tx.automationRun.findMany({
                         where: {
-                            ...scheduledManagedCreationRunWhere,
+                            ...scheduledManagedCreationRunWhere({ custodianAccountId: request.userId }),
                             managedCreation: { is: { homeId, custodianAccountId: request.userId, ...installedController,
                                 archivedAt: null, creationState: 'active', desired: 'start', desiredWhen: 'now', enrolledMachineId: null,
                                 ...(ids ? { id: { in: [...ids] } } : {}) } },
