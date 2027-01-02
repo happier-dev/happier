@@ -44,6 +44,9 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 
 const { ToolTimelinePreviewRow } = await import('./ToolTimelinePreviewRow');
 
+/** The computer writes the same Session metadata, under its own type. */
+const asComputerMetadata = (metadata: unknown) => metadata as Parameters<typeof applyPreviousOwnWorkEnd>[0];
+
 describe('ToolTimelinePreviewRow (ended helpers)', () => {
     afterEach(() => {
         standardCleanup();
@@ -130,7 +133,7 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
             recordSessionStopHoldV1(metadata, stop.stop), 'stopped', stopAt,
         )) });
         const startup = mergeSessionMetadataForStartup({
-            current: stopped.metadata, next: metadata, nowMs: stopAt + 5000, replacesOwnWork: true,
+            current: asComputerMetadata(stopped.metadata), next: asComputerMetadata(metadata), nowMs: stopAt + 5000, replacesOwnWork: true,
         });
         const resumed = createSessionFixture({ ...session, activeAt: now,
             metadata: MetadataSchema.parse(clearSessionExplicitStopV1FromMetadata(startup, stop.stop.requestId)),
@@ -186,7 +189,7 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
             'Check the oven': 'succeeded', 'Check the orders': 'failed', Lea: 'cancelled' };
         expect.soft(work(stopped, beforeResume)).toEqual(ended);
         const idleStopped = createSessionFixture({ ...session, active: false,
-            metadata: MetadataSchema.parse(applySessionLifecycleExit(metadata, { stoppedAt: stopAt })),
+            metadata: MetadataSchema.parse(applySessionLifecycleExit(asComputerMetadata(metadata), { stoppedAt: stopAt })),
         });
         expect.soft(work(idleStopped, beforeResume).Lea).toBe('cancelled');
         expect.soft(await chat(idleStopped, beforeResume, true, true)).toMatchObject({
@@ -215,7 +218,7 @@ describe('ToolTimelinePreviewRow (ended helpers)', () => {
 
         // Only the Agent's process was lost: the Session stayed online, without a Stop or a Resume.
         const agentLost = createSessionFixture({ ...session, activeAt: now,
-            metadata: MetadataSchema.parse(applyPreviousOwnWorkEnd(metadata, stopAt)),
+            metadata: MetadataSchema.parse(applyPreviousOwnWorkEnd(asComputerMetadata(metadata), stopAt)),
         });
         expect.soft(await chat(agentLost, beforeResume, true)).toEqual({ ...stoppedChat, group: 'stopped', running: [], runningLine: null });
         expect.soft(await chat(agentLost, afterResume, true)).toEqual(resumedChat);

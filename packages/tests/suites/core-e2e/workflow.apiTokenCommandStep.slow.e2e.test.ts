@@ -42,7 +42,7 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
 
   const actionStep = (id: string, actionId: ActionId, input: Record<string, JsonValue>): WorkflowDefinitionV1['blocks'][number] => ({ kind: 'action', id, actionId,
     input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal' as const, value }])) });
-  const command: WorkflowDefinitionV1 = { version: 1, blocks: [actionStep('command', 'machines.command.run', { command: 'echo ready' })] };
+  const command: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [actionStep('command', 'machines.command.run', { command: 'echo ready' })] };
 
   async function mint(account: Account, grant: ApiTokenGrantV1, limited: boolean) {
     const issue = async (input: Record<string, unknown>) => {
@@ -107,7 +107,7 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
   git('init'); git('commit', '--allow-empty', '-m', 'start');
   const makeFolder = (path: string) => actionStep('folder', 'daemon.filesystem.createDirectory', { rootPath: computer.workspaceDir, path });
   const full = await mint(owner, API_TOKEN_FULL_GRANT_V1, false);
-  const worked = await startAndFollow(full, { version: 1, blocks: [makeFolder('made-by-token'),
+  const worked = await startAndFollow(full, { version: 1, inputs: [], defaults: {}, blocks: [makeFolder('made-by-token'),
     actionStep('skills', 'skills.found.list', { machineId }),
     actionStep('services', 'machines.services.list', { serverId: home.serverId, machineId }),
     actionStep('branch', 'scm.branch.create', { cwd: computer.workspaceDir, name: 'from-token', checkout: false })] });
@@ -117,7 +117,7 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
   expect.soft(existsSync(join(computer.workspaceDir, 'made-by-token'))).toBe(true);
   expect.soft(git('branch', '--list', 'from-token')).toContain('from-token');
   // The computer takes this read only with the person's own signature. The step says so.
-  const signed = await startAndFollow(full, { version: 1, blocks: [actionStep('security', 'machines.security.inspect', { machineId })] });
+  const signed = await startAndFollow(full, { version: 1, inputs: [], defaults: {}, blocks: [actionStep('security', 'machines.security.inspect', { machineId })] });
   expect.soft(signed.step('security')).toMatchObject({ index: { lifecycle: 'failed' },
     progress: { reason: { code: 'credential_scope_denied', message: 'This Run needs your own sign-in.' } } });
 
@@ -149,7 +149,7 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
     reason: unlisted.command?.progress.reason }).toMatchObject({ asked: false, state: 'failed', lifecycle: 'failed', reason: {
     code: 'credential_scope_denied',
     message: 'The token does not allow machines.command.run, so create a token that allows it or start as yourself.' } });
-  const folder = await startAndFollow(await limited(['workflow.run.start'], [machineId]), { version: 1, blocks: [makeFolder('not-made')] });
+  const folder = await startAndFollow(await limited(['workflow.run.start'], [machineId]), { version: 1, inputs: [], defaults: {}, blocks: [makeFolder('not-made')] });
   expect.soft(folder.step('folder')).toMatchObject({ index: { lifecycle: 'failed' }, progress: { reason: { code: 'credential_scope_denied' } } });
   expect(existsSync(join(computer.workspaceDir, 'not-made'))).toBe(false);
 });
