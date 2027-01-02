@@ -235,6 +235,24 @@ describe('public status pending request projection', () => {
         ]);
     });
 
+    it('keeps a different approval open when the transcript decision names a previous offer with the same ID', () => {
+        const request = { tool: 'Bash', turnId: 'original-turn', createdAt: 200, arguments: { command: 'pwd' } };
+        const transcript: Message = { id: 'tool-message', kind: 'tool-call', localId: null, createdAt: 2_400,
+            tool: { id: 'tool', name: 'Bash', input: request.arguments, state: 'running', createdAt: 2_400,
+                startedAt: null, completedAt: null, description: null,
+                permission: { id: 'request', status: 'approved', requestCreatedAt: request.createdAt, turnId: request.turnId } },
+            children: [] };
+        for (const replacement of [
+            { ...request, createdAt: 300 },
+            { ...request, turnId: 'replacement-turn' },
+        ]) {
+            const facts = createPendingFacts({ active: true, agentState: { requests: { request: replacement } } });
+            expect(listPendingRequests(facts, [transcript])).toMatchObject([
+                { id: 'request', createdAt: replacement.createdAt, turnId: replacement.turnId },
+            ]);
+        }
+    });
+
     it('keeps the time the Agent asked when the transcript row came later, so the answer names the open question', () => {
         const facts = createPendingFacts({ active: true, agentState: { requests: {
             question: { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'turn', createdAt: 100, arguments: {} },

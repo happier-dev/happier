@@ -7,14 +7,17 @@ import { ExecutionRunCancelTurnResponseSchema, ExecutionRunGetResponseSchema, Ex
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { applyReducedMessages } from '@happier-dev/session-core';
 import type { Message } from '@happier-dev/session-core/messages';
+import { derivePendingRequestFlags, listPendingRequestLists } from '@happier-dev/session-core/pending';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { normalizeToolCallForRendering, resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { resolveConnectedServiceNativeHomeTargetRoot } from '@/daemon/connectedServices/materialize/resolveConnectedServiceNativeHomeTarget';
@@ -1824,6 +1827,119 @@ it('shows a refused /clear and answers the next message after startup recovers',
     }
   });
 });
+
+function readCodexRequestPresentation(
+  conversation: Awaited<ReturnType<typeof openSession>>,
+  sources = conversation.readAppTranscriptSources(),
+) {
+  const agentState = AgentStateSchema.parse(sources.agentState);
+  const { messages } = reducer(createReducer(), sources.rows, agentState, [], { mainHistoryStartLoaded: true });
+  const facts = {
+    sessionId: conversation.readSessionClient().sessionId,
+    active: true,
+    agentState,
+    actionConfirmations: null,
+    presentationCompletedRequests: agentState.completedRequests ?? null,
+    projected: null,
+  };
+  return {
+    messages,
+    requests: listPendingRequestLists(facts, messages),
+    flags: derivePendingRequestFlags(facts, messages),
+  };
+}
+
+it('keeps an async Codex question answerable after ordinary chat and turn completion', () => withCodexEngine(async engine => {
+  const conversation = await openSession(engine, 'Work on the draft');
+  const item = {
+    method: 'item/completed',
+    params: {
+      threadId: '$conversation', turnId: '$turn',
+      item: { id: 'draft-question', type: 'agentMessage', delivery: 'async', text: 'Which draft?', questions: [{ title: 'Which draft?' }] },
+    },
+  };
+  const readQuestion = () => readCodexRequestPresentation(conversation).requests.userActionRequests[0];
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([item, item]);
+    const requestId = await vi.waitFor(() => {
+      const question = readQuestion();
+      if (!question) throw new Error('Expected the async question in the composer');
+      return question.id;
+    });
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    await conversation.send('Use the short draft');
+    await vi.waitFor(() => expect(engine.vendor.prompts.at(-1)?.text).toContain('Use the short draft'));
+    await engine.vendor.say('The short draft is ready');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    const afterChat = readCodexRequestPresentation(conversation);
+    expect(afterChat.requests.userActionRequests.map(request => request.id)).toEqual([requestId]);
+    expect(afterChat.flags.hasPendingUserActionRequests).toBe(true);
+    await conversation.answerQuestions({ answers: { 'async-question-0': ['Use the short draft'] } });
+    await vi.waitFor(() => {
+      const sources = conversation.readAppTranscriptSources();
+      expect(sources.agentState.completedRequests?.[requestId]).toMatchObject({
+        status: 'approved', structuredAnswersV1: { 'async-question-0': ['Use the short draft'] },
+      });
+      const presentation = readCodexRequestPresentation(conversation, sources);
+      expect(presentation.requests.userActionRequests).toEqual([]);
+      expect(presentation.flags.hasPendingUserActionRequests).toBe(false);
+    });
+  } finally { await conversation.dispose(); }
+}));
+
+it('removes answered Codex approvals when the transcript arrives ahead of the updated request state', () => withCodexEngine(async engine => {
+  const conversation = await openSession(engine, 'Prepare three command previews');
+  const commands = ['printf first', 'printf second', 'printf third'];
+  const commandItemId = (index: number) => `command-preview-${index}`;
+  const pendingCommandStrings = (presentation: ReturnType<typeof readCodexRequestPresentation>) =>
+    presentation.requests.permissionRequests.map(({ arguments: input }) => (input as { command: string }).command);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!(commands.map((command, index) => ({
+      method: 'item/started',
+      params: { threadId: '$conversation', turnId: '$turn', item: {
+        id: commandItemId(index), type: 'commandExecution', command, cwd: '$workspace', status: 'inProgress',
+      } },
+    })));
+    await vi.waitFor(() => expect(readCodexRequestPresentation(conversation).messages.filter(message => message.kind === 'tool-call')).toHaveLength(3));
+    const vendorReplies = commands.map((command, index) => engine.vendor.requestCommandApproval({
+      threadId: '$conversation', turnId: '$turn', itemId: commandItemId(index), command, cwd: '$workspace',
+      availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
+    }));
+    await vi.waitFor(() => expect(pendingCommandStrings(readCodexRequestPresentation(conversation)).sort()).toEqual(commands.slice().sort()));
+    const pending = conversation.readAppTranscriptSources().agentState;
+    const rpc: unknown = conversation.readSessionClient().rpcHandlerManager;
+    if (!(rpc instanceof ServerBoundPermissionRpcHandlerManager)) throw new Error('Expected the Home RPC boundary');
+    const respond = rpc.handlers.get('permission');
+    if (!respond) throw new Error('Expected the registered permission RPC');
+    for (const [index, command] of commands.slice(0, 2).entries()) {
+      const request = readCodexRequestPresentation(conversation).requests.permissionRequests.find(
+        ({ arguments: input }) => (input as { command: string }).command === command,
+      );
+      const choices = request?.nativeChoices;
+      const once = choices?.choices.find(choice => choice.decision === 'approved' && choice.scope === 'once');
+      if (!request || !choices || !once) throw new Error('Expected the open request and its Allow once choice');
+      await expect(respond({ id: request.id, nativeChoice: { requirementId: choices.requirementId, choiceId: once.id } })).resolves.toBeUndefined();
+      await expect(vendorReplies[index]).resolves.toBe('accept');
+    }
+    await vi.waitFor(() => {
+      const { rows } = conversation.readAppTranscriptSources();
+      const presentation = readCodexRequestPresentation(conversation, { rows, agentState: pending });
+      const approved = presentation.messages.filter(message => message.kind === 'tool-call' && message.tool.permission?.status === 'approved');
+      expect(approved).toHaveLength(2);
+    });
+    expect(pendingCommandStrings(readCodexRequestPresentation(conversation))).toEqual(commands.slice(2));
+    const { rows } = conversation.readAppTranscriptSources();
+    expect(pendingCommandStrings(readCodexRequestPresentation(conversation, { rows, agentState: pending }))).toEqual(commands.slice(2));
+    await conversation.stop();
+    expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+    await vi.waitFor(() => expect(readCodexRequestPresentation(conversation).requests.permissionRequests).toEqual([]));
+    expect(['cancel', 'decline']).toContain(await vendorReplies[2]);
+  } finally { await conversation.dispose(); }
+}));
 
 it('answers Codex question choices through the Session without treating answer labels as decisions', async () => {
   await withCodexEngine(async engine => {

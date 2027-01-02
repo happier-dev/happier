@@ -203,6 +203,8 @@ export type TranscriptRequestState =
     | Readonly<{
         status: 'terminal';
         createdAt: number;
+        requestCreatedAt?: number;
+        turnId?: string;
         terminalKind: 'hard' | 'soft_interrupted';
     }>;
 
@@ -423,6 +425,8 @@ export function collectTranscriptRequestStates(
                 updateTranscriptRequestState(states, requestId, {
                     status: 'terminal',
                     createdAt,
+                    requestCreatedAt: permission?.requestCreatedAt,
+                    turnId,
                     terminalKind: isRequestInterruptedPlaceholder({
                         permission,
                         result: message.tool?.result as { error?: unknown } | null | undefined,
@@ -708,7 +712,13 @@ export function listPendingRequests(
 function isPendingRequestCurrent(facts: PendingRequestFacts, request: SessionPendingRequest, state: TranscriptRequestState | undefined,
     isQuestionOpen: (request: SessionPendingRequest) => boolean): boolean {
     if (!isQuestionOpen(request)) return false;
-    if (state?.status === 'terminal' && state.terminalKind === 'hard' && (request.createdAt ?? 0) <= state.createdAt) return false;
+    if (state?.status === 'terminal' && state.terminalKind === 'hard') {
+        // A linked decision is displayed on the tool's row, which can predate the approval.
+        const sameOccurrence = state.requestCreatedAt !== undefined && request.createdAt !== null
+            ? state.requestCreatedAt === request.createdAt && matchesPendingRequestTranscript({ turnId: state.turnId }, request)
+            : (request.createdAt ?? 0) <= state.createdAt;
+        if (sameOccurrence) return false;
+    }
     if (isSessionActionConfirmationRequest(request) || resolvePendingRequestAttentionReasonV1(request) !== 'permission_required'
         || facts.projected?.permissionCount !== 0) return true;
     const observedAt = readProjectedPendingRequestObservedAt(facts);

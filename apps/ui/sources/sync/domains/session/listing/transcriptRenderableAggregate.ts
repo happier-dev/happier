@@ -121,6 +121,8 @@ function areTerminalStatesInterchangeable(
     return previous.status === 'terminal'
         && next.status === 'terminal'
         && previous.createdAt === next.createdAt
+        && previous.requestCreatedAt === next.requestCreatedAt
+        && previous.turnId === next.turnId
         && previous.terminalKind === next.terminalKind;
 }
 
