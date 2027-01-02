@@ -164,7 +164,7 @@ const WAYS: Readonly<Record<string, Way>> = {
     } },
     'a new key': { secret: '/v1/auth', go: (saved) => authenticate(saved, { kind: 'generated_key' }) },
     'key entry': { secret: '/v1/auth', go: async (saved) => {
-        await mount(<SecretKeyLoginForm target={resolveHomeAuthenticationTarget(savedTarget(saved))!} />);
+        await mount(<SecretKeyLoginForm target={resolveHomeAuthenticationTarget(savedTarget(saved))!} onAuthenticated={() => {}} />);
         await fill('restore-manual-secret-input', KEY);
         await screen!.pressByTestIdAsync('restore-manual-submit');
     } },
@@ -684,7 +684,7 @@ it.each(['success', 'typed failure'] as const)('preserves %s when a Home transpo
     } });
     answerAsHome(TRUSTED);
     await adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'advisory' });
-    const target = resolveHomeAuthenticationTarget({ kind: 'descriptor', descriptor })!;
+    const target = resolveHomeAuthenticationTarget({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor })!;
     const primaryFailure = new HappyError('Sign-in refused', false, { kind: 'auth', code: 'authentication_failed' });
     const primaryResult = { kind: 'completed' };
     const reported = vi.spyOn(console, 'warn');

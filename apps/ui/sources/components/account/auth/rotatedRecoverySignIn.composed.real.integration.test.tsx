@@ -55,6 +55,7 @@ import { registerApiRoutes } from '../../../../../server/sources/app/api/api';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '../../../../../server/sources/app/features/homeConnectionDescriptorContinuity';
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
+import type { AuthEmailDelivery } from '../../../../../server/sources/app/auth/email/authEmailDelivery';
 import { db } from '../../../../../server/sources/storage/db';
 import {
   createLightSqliteHarness,
@@ -178,7 +179,7 @@ beforeAll(async () => {
         if (message.kind === 'native_email_verification') mailLinks.push(message.verifyUrl);
         return { status: 'sent' };
       },
-    },
+    } satisfies AuthEmailDelivery,
     resolveAuthEmailApplicationLinkTarget: async () => ({
       applicationOrigin: 'https://app.example.test', homeTarget: 'directory-mail-home', serverId: homeId,
     }),
