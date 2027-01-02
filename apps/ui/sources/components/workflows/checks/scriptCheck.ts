@@ -61,7 +61,7 @@ export function buildScriptCheckWrite(source: ScriptCheckSource, value: ViewChec
     });
     if (!script.success) return { ready: false, missing: 'source' } as const;
     const { report: _report, ...scriptInput } = script.data;
-    const condition = buildViewCheckCondition(value.side, value.limit, value.care, cooldownMs);
+    const condition = buildViewCheckCondition(value.side, value.limit, value.care, cooldownMs, value.notifyOnMissingUpdates);
     const definition = normalizeWorkflowIngress({ version: 1, blocks: [
         { kind: 'action', id: condition.series.producer.blockId, actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, report, input: {
             ...Object.fromEntries(Object.entries(scriptInput).map(([field, entry]) => [field, { kind: 'literal', value: entry }])),
@@ -95,7 +95,8 @@ export function readScriptCheck(set: WorkflowTriggerSetV1) {
     if (when?.kind !== 'schedule' || title?.kind !== 'literal' || typeof title.value !== 'string' || message?.kind !== 'text') return null;
     const source: ScriptCheckSource = { workspace: input.data.workspace, name: input.data.selection.name, expectedReading: input.data.expectedReading };
     const value: ViewCheckValue = { side: notice.onlyWhen.direction, limit: notice.onlyWhen.threshold, title: title.value,
-        message, when, care: readCare(notice.onlyWhen), sendTo: readNotificationSendTo(bindings(notice.input)) };
+        message, when, care: readCare(notice.onlyWhen), sendTo: readNotificationSendTo(bindings(notice.input)),
+        ...(notice.onlyWhen.notifyOnMissingUpdates ? { notifyOnMissingUpdates: true } : {}) };
     const rebuilt = buildScriptCheckWrite(source, value, machineId, notice.onlyWhen.cooldownMs);
     return rebuilt.ready && sameStrictJsonValue(rebuilt.write.target, set.target) && sameStrictJsonValue(rebuilt.write.project, set.project)
         ? { source, value, machineId, triggerId: trigger.id } : null;

@@ -30,6 +30,16 @@ it('reopens the notice when the reference label is stored only in its inline tok
     expect(renderCheckMessage(draft.message, 4)).toBe('Checkout: 4 seconds');
 });
 
+it('reopens a scheduled script check with missing-reading notices enabled', () => {
+    const wanted = { ...value, notifyOnMissingUpdates: true };
+    const draft = buildScriptCheckWrite(source, wanted, 'worker');
+    if (!draft.ready) throw new Error(draft.missing);
+    const write = WorkflowTriggerAddRequestV1Schema.parse(draft.write);
+    const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'check-1', revision: 1, enabled: true, health: 'available', target: write.target, project: write.project,
+        triggers: [{ ...write.trigger, id: 'trigger-1', revision: 1, enabled: true, createdAt: 0, updatedAt: 0, nextRunAt: null, triggerDefinitionEnvelope: null }] });
+    expect(readScriptCheck(set)?.value).toEqual(wanted);
+});
+
 it('needs a selected computer before it can offer to start a Script check', () => {
     expect(buildScriptCheckWrite(source, value, null)).toEqual({ ready: false, missing: 'machine' });
 });
