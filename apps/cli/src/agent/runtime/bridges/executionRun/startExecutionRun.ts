@@ -2222,8 +2222,11 @@ async function startAdmittedExecutionRunInWorkspace(
               ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}),
             });
           }
-          ctrl.initialInputPending = false;
-          args.onPublicStateUpdated?.(runId);
+          // Completion can clear the initial input while send awaits its checkpoint.
+          if (ctrl.initialInputPending) {
+            ctrl.initialInputPending = false;
+            args.onPublicStateUpdated?.(runId);
+          }
         }
       } catch (error: unknown) {
         if (ctrl.cancelled || !isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) {
