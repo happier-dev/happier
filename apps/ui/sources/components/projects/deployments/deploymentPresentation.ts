@@ -304,6 +304,15 @@ export function deploymentServerJoinTitle(join: DeploymentServerJoinV1, machineN
   return server ? t('projects.deployments.receipt.couldntAddServer', { server }) : t('projects.deployments.receipt.couldntAddAServer');
 }
 
+export function deploymentServerRemovalTitle(
+  machineIds: readonly string[] | undefined,
+  machineName?: KnownMachineName,
+): string | null {
+  if (!machineIds?.length) return null;
+  const server = knownMachineNames(machineIds, machineName);
+  return server ? t('projects.deployments.receipt.removedServer', { server }) : t('projects.deployments.receipt.removedAServer');
+}
+
 /** Where the app was left running; null when the receipt does not show it. */
 export function deploymentServerJoinKeepsRunning(join: DeploymentServerJoinV1, machineName: KnownMachineName | undefined): string | null {
   const servers = knownMachineNames(join.servingMachineIds, machineName);

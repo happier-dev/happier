@@ -17444,6 +17444,8 @@ settingsSession: {
                 recoveryReceipt: "查看還原記錄",
                 addedServer: ({ server }: { server: string }) => `已新增 ${server}`,
                 addedAServer: "已新增伺服器",
+                removedServer: ({ server }: { server: string }) => `已移除 ${server}`,
+                removedAServer: "已移除伺服器",
                 couldntAddServer: ({ server }: { server: string }) => `無法新增 ${server}`,
                 couldntAddAServer: "無法新增伺服器",
                 keepsRunningOn: ({ servers }: { servers: string }) => `應用程式仍在 ${servers} 上執行。`,

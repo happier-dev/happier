@@ -49,7 +49,7 @@ import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRun
 import { HappyError } from '@/utils/errors/errors';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { domainHealthObserver, environmentCollectionHealthObserver, environmentHealthObserver } from './observeEnvironmentHealth';
-import { projectDeploymentServerJoinV1, projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
+import { projectDeploymentServerJoinV1, projectDeploymentServerRemovalV1, projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
     deploymentDataTargetOperands, hasDeploymentRuntimeTargetPlacementV1, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1, selectPublicTelemetryCollectorDomainV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -161,8 +161,9 @@ function projectCollectionReceipt(deployment: DeploymentReceiptHeaderV1,
     if (!content || !facts) return { ...deployment, title, steps };
     const { actor, commitSubject, source } = facts;
     const serverJoin = projectDeploymentServerJoinV1({ deployment, content });
+    const serverRemovalMachineIds = projectDeploymentServerRemovalV1({ deployment, content });
     return { ...deployment, title, steps, commitSubject, source, ...(actor ? { actor } : {}),
-        ...(serverJoin ? { serverJoin } : {}) };
+        ...(serverJoin ? { serverJoin } : {}), ...(serverRemovalMachineIds ? { serverRemovalMachineIds } : {}) };
 }
 
 type OpenedArtifactContent = Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>>;

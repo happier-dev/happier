@@ -12,6 +12,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import {
   createDeploymentReadControllerV1,
+  projectOpenedDeploymentHistoryEntryV1,
   type DeploymentHistoryQueryV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -23,6 +24,7 @@ import {
 import {
   act,
   createAnsweredMachineFixture,
+  createMachineMetadataFixture,
   renderScreen,
   standardCleanup,
   waitForTestEvent,
@@ -270,6 +272,29 @@ describe('Environment → History', () => {
       expect(view.screen.findByTestId('project-deployments.history.restore.restore-prepared')).toBeNull();
     } finally { machineRpc.mockReset(); await view.screen.unmount(); view.controller.retire(); restoreInventory(); }
   });
+  it.each(['history', 'overview'] as const)('names the removed server in %s', async tab => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const base = createDeploymentReceiptDetailV1();
+    const member = { machineId: 'former-server', installationId: 'former-install' };
+    const deployment = { ...base.deployment, environmentId: detail.environment.id, operation: 'teardown' as const,
+      state: 'succeeded' as const };
+    const receipt = createDeploymentReceiptDetailV1({ deployment,
+      content: { ...base.content, machines: ['machine-a', member.machineId], machineResults: [], images: [], steps: [],
+        teardown: { reason: 'manual', targetLinkRevision: 1, machines: [member], resources: [],
+          proofs: [{ ...member, step: 'verify', state: 'succeeded', resources: [] }] },
+      },
+    });
+    const restoreInventory = seedViewerInventory([createAnsweredMachineFixture({
+      id: member.machineId, activeAt: Date.now(), metadata: createMachineMetadataFixture({ host: 'Former server' }),
+    })]);
+    const entry = projectOpenedDeploymentHistoryEntryV1(receipt, 'Manage servers');
+    const view = await renderHistory(() => ({ ok: true, items: [entry], nextCursor: null }), tab, lifetime, detail);
+    try {
+      expect(await view.settle(`project-deployments.receipt.row.${deployment.id}`)).not.toBeNull();
+      expect(view.screen.getTextContent()).toContain('Removed Former server');
+    } finally { await view.screen.unmount(); view.controller.retire(); restoreInventory(); }
+  });
+
   it('requests only the History tab page when opened directly', async () => {
     const environmentId = createDeploymentEnvironmentDetailV1().environment.id;
     const queries: DeploymentHistoryQueryV1[] = [];

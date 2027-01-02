@@ -78,6 +78,7 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
             source: z.optional(z.nullable(DeploymentReviewRevisionV1Schema)),
             steps: z.optional(z.nullable(z.array(DeploymentStepV1Schema))),
             serverJoin: z.optional(DeploymentServerJoinV1Schema),
+            serverRemovalMachineIds: z.optional(z.readonly(z.array(DeploymentIdentifierV1Schema))),
         }))) })),
     nextCursor: z.nullable(DeploymentIdentifierV1Schema),
     /** Canonical collection total when explicitly requested and available. */

@@ -52,6 +52,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { joinList } from '@/utils/text/joinList';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
@@ -98,6 +99,7 @@ import {
   deploymentEnvironmentSubject,
   deploymentServerJoinKeepsRunning,
   deploymentServerJoinTitle,
+  deploymentServerRemovalTitle,
   formatDeploymentClockTime,
   readDeploymentMachineOfflineSinceMs,
   readDeploymentMachineOnline,
@@ -516,7 +518,7 @@ export const DeploymentReceiptDetail = React.memo(
     const retryTeardown = deployment.operation === 'teardown'
       && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
       && teardown != null && content.teardown !== undefined;
-    const { serverJoin } = facts;
+    const { serverJoin, serverRemovalMachineIds } = facts;
     const join = serverJoin?.outcome === 'failed' ? serverJoin : undefined;
     // Adding it again is the same exact release, while the server still waits to join the one that serves.
     const joinLink = join?.sameRelease ? environmentValue?.runtimeTargetLink : undefined;
@@ -865,6 +867,9 @@ export const DeploymentReceiptDetail = React.memo(
       fileStem: `deploy-${deployment.id}`,
     };
     const memberIds = perMachine ? new Set(content.machineResults.map(result => result.machineId)) : null;
+    const stepsMachineName = removalSteps.length > 0 && serverRemovalMachineIds
+      ? joinList(serverRemovalMachineIds.map(machineName))
+      : content.machineResults[0] ? machineName(content.machineResults[0].machineId) : firstMachine;
     const sharedSteps = memberIds ? facts.steps.filter(step => step.machineId === undefined) : [];
     const sharedLogs = memberIds ? facts.logs.filter(({ reference }) =>
       reference.machineId === undefined || !memberIds.has(reference.machineId)) : [];
@@ -875,8 +880,10 @@ export const DeploymentReceiptDetail = React.memo(
             {withReceiptMenu((menu) => <PageHeader
               testID="project-deployments.receipt.header"
               // A removed Environment may have left the Project's list: its own record still names it.
-              title={serverJoin?.sameRelease ? deploymentServerJoinTitle(serverJoin, knownMachineName) : deploymentReceiptPageTitle(deployment, sourceLabel,
-                deploymentEnvironmentSubject(props.projectName, props.environmentName ?? environmentValue?.content?.name))}
+              title={serverJoin?.sameRelease ? deploymentServerJoinTitle(serverJoin, knownMachineName)
+                : deploymentServerRemovalTitle(serverRemovalMachineIds, knownMachineName)
+                  ?? deploymentReceiptPageTitle(deployment, sourceLabel,
+                    deploymentEnvironmentSubject(props.projectName, props.environmentName ?? environmentValue?.content?.name))}
               alwaysShowTitle
               // The commit's own subject says what this version is; a stored definition has none.
               description={facts.commitSubject ?? undefined}
@@ -1135,7 +1142,7 @@ export const DeploymentReceiptDetail = React.memo(
                 testID="project-deployments.receipt.steps"
                 title={t('projects.deployments.steps')}
                 // The outcome above already says what this Machine was left with; the steps only name where they ran.
-                machineName={content.machineResults[0] ? machineName(content.machineResults[0].machineId) : firstMachine}
+                machineName={stepsMachineName}
                 machineNames={machineNames}
                 machineId={content.steps.length > 0 || removalSteps.length > 0 ? undefined : content.machineResults[0]?.machineId}
                 steps={removalSteps.length > 0 ? removalSteps : facts.steps}

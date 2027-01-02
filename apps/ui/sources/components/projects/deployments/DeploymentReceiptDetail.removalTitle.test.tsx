@@ -62,11 +62,12 @@ describe('removal receipt title (PAGE-ACCEPT-176 R21-D4)', () => {
   });
 
   it.each([
-    ['Team Wiki', 'Team Wiki Production removed'],
-    [null, 'Production removed'],
+    ['Team Wiki', 'Team Wiki Production removed', false],
+    [null, 'Production removed', false],
+    ['Team Wiki', 'Removed North', true],
   ] as const)(
     'names what it removed (project %s), never the commit it last ran',
-    async (projectName, expected) => {
+    async (projectName, expected, keptServing) => {
       const serverId = await homes.addHome({
         name: 'Home',
         serverUrl: 'https://removal-title.test',
@@ -74,6 +75,10 @@ describe('removal receipt title (PAGE-ACCEPT-176 R21-D4)', () => {
         accountId: 'account-owner',
         currentAccount: true,
       });
+      storage.getState().applyMachines([
+        createMachineFixture({ id: 'machine-a', metadata: createMachineMetadataFixture({ host: 'North' }) }),
+        createMachineFixture({ id: 'machine-b', metadata: createMachineMetadataFixture({ host: 'South' }) }),
+      ], true, { sourceServerId: serverId });
       const base = createDeploymentReceiptDetailV1();
       const receipt = createDeploymentReceiptDetailV1({
         deployment: {
@@ -83,6 +88,12 @@ describe('removal receipt title (PAGE-ACCEPT-176 R21-D4)', () => {
         },
         content: {
           ...base.content,
+          // The stored teardown envelope records both pre-removal servers but proves removal only on North.
+          machines: keptServing ? ['machine-b', 'machine-a'] : ['machine-a'],
+          buildMachineId: 'machine-a',
+          images: [],
+          machineResults: [],
+          steps: [],
           teardown: {
             reason: 'manual',
             targetLinkRevision: 1,
@@ -146,14 +157,16 @@ describe('removal receipt title (PAGE-ACCEPT-176 R21-D4)', () => {
             'project-deployments.receipt.header',
           );
           expect(header, screen.getTextContent()).not.toBeNull();
-          // The page header's title is what the tab and the navigation bar publish.
-          expect(screen.findAllByProps({ testID: 'project-deployments.receipt.header', title: expected }).length,
-            screen.getTextContent()).toBeGreaterThan(0);
         });
+        expect.soft(screen.findAllByProps({ testID: 'project-deployments.receipt.header', title: expected }).length,
+          screen.getTextContent()).toBeGreaterThan(0);
         expect(screen.getTextContent()).not.toMatch(/Removed [0-9a-f]{7}/);
         // Its settled steps read in words, from the removal's own signed proofs.
         const steps = screen.findByTestId('project-deployments.receipt.steps');
         expect(steps, screen.getTextContent()).not.toBeNull();
+        const stepsText = screen.getTextContent(steps!);
+        expect(stepsText).toContain('North');
+        if (keptServing) expect(stepsText).not.toContain('South');
         expect(screen.getTextContent()).toContain('Stopped and removed its services');
         expect(screen.getTextContent()).toContain('Checked what was removed and what was kept');
       } finally {

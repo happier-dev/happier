@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Timeline, type TimelineItemContent } from '@happier-dev/plugin-ui';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readDeploymentServerJoinV1 } from '@happier-dev/deployments';
+import { readDeploymentServerJoinV1, readDeploymentServerRemovalV1 } from '@happier-dev/deployments';
 import type { DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
@@ -26,6 +26,7 @@ import {
   deploymentHistoryLead,
   deploymentReceiptTitle,
   deploymentRevisionLabel,
+  deploymentServerRemovalTitle,
   deploymentSettledReceiptState,
   deploymentStateLabel,
   deploymentWorkStatus,
@@ -52,7 +53,7 @@ export const DeploymentActivityTimeline = React.memo(
   function DeploymentActivityTimeline(
     props: Readonly<{
       receipts: readonly DeploymentActivityReceipt[];
-      /** Names the server an attempt added. */
+      /** Names the servers an attempt added or removed. */
       machineNames?: Readonly<Record<string, string | null | undefined>>;
       accountId: string;
       /** The viewer's Account lifetime: other people's names come from the shared profile read under it. */
@@ -129,8 +130,9 @@ function activityContent(
     : null;
   const state = deploymentSettledReceiptState(receipt.state);
   const settled = state === 'succeeded';
+  const removalTitle = deploymentServerRemovalTitle(readDeploymentServerRemovalV1(receipt), machineName);
   const sentence =
-    byYou && settled && version && !readDeploymentServerJoinV1(receipt) ? youDid(receipt.operation, version) : null;
+    byYou && settled && version && !removalTitle && !readDeploymentServerJoinV1(receipt) ? youDid(receipt.operation, version) : null;
   const lead = deploymentHistoryLead(receipt, receipt.failure);
   const duration = deploymentDurationMs(receipt);
   const detail = [
@@ -162,9 +164,9 @@ function activityContent(
       <Text variant="reading" style={styles.sentence} emphasis="medium">
         {/* Actor first in every sentence (dEnvOv refinement 4): the viewer reads "You". */}
         {byYou ? `${t('projects.deployments.overviewStatus.activityYou')} · ` : actorName ? `${actorName} · ` : null}
-        {receipt.source
+        {removalTitle ?? (receipt.source
           ? deploymentReceiptTitle(receipt, version, machineName)
-          : (receipt.title ?? deploymentStateLabel(state))}
+          : receipt.title ?? deploymentStateLabel(state))}
       </Text>
     ),
     time: (

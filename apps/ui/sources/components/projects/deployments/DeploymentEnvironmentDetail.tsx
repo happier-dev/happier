@@ -8,7 +8,7 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions
 import { RAILWAY_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1, readDeploymentServerRemovalV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { describeHostedDeploymentPushRefusal } from '@/components/workflows/triggers/deploymentPushSetup';
@@ -126,6 +126,7 @@ import {
   deploymentHistoryLead,
   deploymentReceiptTitle,
   deploymentRemovalTitle,
+  deploymentServerRemovalTitle,
   readDeploymentMachineOnline,
   deploymentEnvironmentSubject,
   deploymentMachineHealthLabel,
@@ -739,8 +740,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     const namedMachineIds = React.useMemo(
       () => [...new Set([...machineIds, ...(controllerMachineId ? [controllerMachineId] : []),
         ...(buildMachineId ? [buildMachineId] : []), ...(savedObserver ? [savedObserver] : []),
-        ...(keptTarget?.machines ?? [])])],
-      [buildMachineId, controllerMachineId, keptTarget?.machines, machineIds, savedObserver],
+        ...(keptTarget?.machines ?? []),
+        ...(overview ? history.result.items.slice(0, RECENT_COUNT).flatMap(receipt => readDeploymentServerRemovalV1(receipt) ?? []) : [])])],
+      [buildMachineId, controllerMachineId, history.result.items, keptTarget?.machines, machineIds, overview, savedObserver],
     );
     const machineNames = useMachineDisplayNamesById(namedMachineIds, { serverId: props.serverId });
     const referenceFacts = useDeploymentReferenceFacts({ active: referencesOpen,
@@ -3061,6 +3063,7 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
   }>,
 ) {
   const { receipt, onOpen } = props;
+  const machineName = (id: string) => props.machineNames?.[id] ?? null;
   const duration = deploymentDurationMs(receipt);
   const age = props.age ?? formatRelativeTime(deploymentReceiptAtMs(receipt));
   // A settled success says nothing; trouble and work in progress lead the facts line in their tone.
@@ -3086,8 +3089,9 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
       }
       // The receipt's own title names what was deployed; without one its state is the title.
       // What the operation did to which version ("Rolled back to 302cf72"), so same-revision rows read apart.
-      title={deploymentRemovalTitle(receipt, props.removalSubject)
-        ?? (receipt.source ? deploymentReceiptTitle(receipt, deploymentRevisionLabel(receipt.source), machineId => props.machineNames?.[machineId] ?? null)
+      title={deploymentServerRemovalTitle(readDeploymentServerRemovalV1(receipt), machineName)
+        ?? deploymentRemovalTitle(receipt, props.removalSubject)
+        ?? (receipt.source ? deploymentReceiptTitle(receipt, deploymentRevisionLabel(receipt.source), machineName)
           : receipt.title ?? (headerOnly ? deploymentOperationLabel(receipt.operation) : deploymentReceiptTitle(receipt, null)))}
       accessibilityRole={onOpen ? 'button' : undefined}
       titleAccessory={
@@ -3193,6 +3197,10 @@ function DeploymentHistoryPage(
   const filtered = Object.keys(filters).length > 0;
   const outcome: HistoryOutcome = filters.state === 'succeeded' || filters.state === 'failed' ? filters.state : 'all';
   const rows = history.result.items;
+  const removedMachineIds = React.useMemo(() => rows.flatMap(row =>
+    row.kind === 'receipt' ? readDeploymentServerRemovalV1(row.receipt) ?? [] : []), [rows]);
+  const removedMachineNames = useMachineDisplayNamesById(removedMachineIds, { serverId: props.controller.scope.serverId });
+  const machineNames = React.useMemo(() => ({ ...props.machineNames, ...removedMachineNames }), [props.machineNames, removedMachineNames]);
   // Who acted, through the one actor display owner (as Recent activity and the Services rows read it).
   const actors = React.useMemo(() => rows.map(row => row.kind === 'receipt' ? row.receipt.actor : row.operation.actor), [rows]);
   const presentations = useDeploymentActorPresentations({ actors, scope: props.lifetime?.scope ?? NO_ACTOR_SCOPE,
@@ -3243,7 +3251,7 @@ function DeploymentHistoryPage(
                 receipt={row.receipt}
                 live={row.receipt.id === props.activeId}
                 removalSubject={props.removalSubject}
-                machineNames={props.machineNames}
+                machineNames={machineNames}
                 actor={actor}
                 age={age}
                 phone={props.phone}

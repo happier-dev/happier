@@ -714,7 +714,7 @@ describe('deployment scoped read transport', () => {
         }
     });
 
-    it('keeps the added server in the collection when the release has no health check', async () => {
+    it.each(['added', 'removed', 'whole removal'] as const)('projects the latest %s receipt from the stored Artifact', async operation => {
         const serverId = await addDeploymentArtifactHome({ name: 'Fleet', serverUrl: 'https://collection-fleet.test',
             serverIdentityId: 'srv_collection_fleet', accountId: 'owner', mode: 'plain' });
         const { environment, content: environmentContent } = createDeploymentEnvironmentDetailV1({
@@ -725,9 +725,12 @@ describe('deployment scoped read transport', () => {
             { machineId: 'second', installationId: 'install-second' },
         ];
         const fixture = createDeploymentReceiptDetailV1();
-        const deployment = createOpenedReceiptHeaderV1({ environmentId: environment.id, state: 'running_unverified',
-            predecessorDeploymentId: 'serving', contentArtifactId: 'server-join-artifact' });
-        const content = DeploymentOwnServerContentV1Schema.parse({ ...fixture.content,
+        const isJoin = operation === 'added';
+        const deployment = createOpenedReceiptHeaderV1({ environmentId: environment.id,
+            operation: isJoin ? 'deploy' : 'teardown', state: isJoin ? 'running_unverified' : 'succeeded',
+            predecessorDeploymentId: 'serving', contentArtifactId: 'server-membership-artifact' });
+        const removed = operation === 'whole removal' ? members : [members[1]!];
+        const content = DeploymentOwnServerContentV1Schema.parse(isJoin ? { ...fixture.content,
             machines: ['first', 'second'], buildMachineId: 'first', machineResults: [
                 { machineId: 'first', installationId: 'install-first', steps: [], activation: 'pending', health: 'unknown', currentDeploymentId: 'serving' },
                 { machineId: 'second', installationId: 'install-second', steps: [], activation: 'pending', health: 'unverified',
@@ -739,26 +742,39 @@ describe('deployment scoped read transport', () => {
                     services: ['app'], profiles: [], members, bindings: [], images: [] },
                 rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'a'.repeat(40) } },
             },
+        } : {
+            ...fixture.content, machines: members.map(member => member.machineId), buildMachineId: 'first',
+            machineResults: [], images: [], steps: [], teardown: {
+                reason: 'manual', targetLinkRevision: 1, machines: removed, resources: [],
+                proofs: removed.flatMap(member => [
+                    { ...member, step: 'removeTarget', state: 'succeeded', resources: [] },
+                    { ...member, step: 'verify', state: 'succeeded', resources: [] },
+                ]),
+            },
         });
         const account = await (await import('@/sync/ops/actions/actionAccountContext')).captureLazyActionAccountContext(serverId);
         try {
+            const runtimeMembers = operation === 'removed' ? [members[0]!] : members;
             await account.createArtifactDocument({ artifactId: environment.contentArtifactId ?? undefined,
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Fleet app' }, body: JSON.stringify(environmentContent) });
             await account.createArtifactDocument({ artifactId: deployment.contentArtifactId,
                 header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Manage servers' }, body: JSON.stringify(content) });
             homes.answer(serverId, '/v1/deployments/environments', { body: DeploymentEnvironmentListResultV1Schema.parse({
                 ok: true, items: [environment], currentDeployments: [deployment],
-                runtimeTargetLinks: [createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving',
-                    machines: members.map(member => member.machineId), members: members.map(member => ({ ...member, state: 'active' as const })),
+                runtimeTargetLinks: operation === 'whole removal' ? [] : [createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving',
+                    machines: runtimeMembers.map(member => member.machineId),
+                    members: runtimeMembers.map(member => ({ ...member, state: 'active' as const })),
                 })], nextCursor: null,
             }) });
             const lifetime = account.accountLifetime;
             const page = await createDeploymentReadTransport(lifetime).listEnvironments(lifetime.scope,
                 {}, { signal: new AbortController().signal });
             if (!page.ok) throw new Error(page.failure.code);
-            expect(DeploymentEnvironmentCollectionV1Schema.parse(page.value).items[0]?.currentDeployment).toMatchObject({
-                title: 'Manage servers', serverJoin: { outcome: 'succeeded', machineIds: ['second'], servingMachineIds: ['first'], sameRelease: true },
-            });
+            const latest = DeploymentEnvironmentCollectionV1Schema.parse(page.value).items[0]?.currentDeployment;
+            expect(latest).toMatchObject({ title: 'Manage servers' });
+            if (isJoin) expect(latest?.serverJoin).toEqual({ outcome: 'succeeded', machineIds: ['second'], servingMachineIds: ['first'], sameRelease: true });
+            else expect(latest?.serverJoin).toBeUndefined();
+            expect(latest?.serverRemovalMachineIds).toEqual(operation === 'removed' ? ['second'] : undefined);
         } finally { account.dispose(); }
     });
 

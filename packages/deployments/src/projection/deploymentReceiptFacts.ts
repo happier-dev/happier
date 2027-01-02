@@ -227,6 +227,7 @@ export type DeploymentReceiptFactsV1 = Readonly<{
      * there is nothing to roll back to. `machineIds` is empty when it was refused before any server was touched.
      */
     serverJoin?: DeploymentServerJoinV1;
+    serverRemovalMachineIds?: readonly string[];
     commitSubject: string | null;
     source: DeploymentReviewRevisionV1 | null;
     /** undefined = not captured; null = admitted first deploy without an incumbent. Display only. */
@@ -298,6 +299,12 @@ export function readOpenedDeploymentHistoryReceiptV1(item: object): DeploymentRe
 export function readDeploymentServerJoinV1(item: object): DeploymentServerJoinV1 | null {
     const detail = openedHistoryReceipts.get(item);
     return detail ? projectDeploymentServerJoinV1(detail) ?? null : null;
+}
+
+/** The servers removed by an already-opened History receipt. */
+export function readDeploymentServerRemovalV1(item: object): readonly string[] | undefined {
+    const detail = openedHistoryReceipts.get(item);
+    return detail ? projectDeploymentServerRemovalV1(detail) : undefined;
 }
 
 /** Lazily projects full receipt facts from an already-opened history item without a second Home read. */
@@ -419,6 +426,7 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
     const rollout = content.ownServer?.approvedInputBasis.ownServer?.rollout;
     const placement = content.platform !== undefined ? 'platform' as const : 'machine' as const;
     const serverJoin = projectDeploymentServerJoinV1(receipt);
+    const serverRemovalMachineIds = projectDeploymentServerRemovalV1(receipt);
     return {
         ...(retainedHistory ? selectDeploymentReceiptRetainedHistoryV1({ ...retainedHistory, content, placement })
             : { previousVersion: undefined, retainedPreviousCount: null, retainedRollbackTarget: null }),
@@ -426,6 +434,7 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
         ...(deployment.acceptedExecution ? { controllerMachineId: deployment.acceptedExecution.controller.machineId } : {}),
         failure: content.failure ?? null,
         ...(serverJoin ? { serverJoin } : {}),
+        ...(serverRemovalMachineIds ? { serverRemovalMachineIds } : {}),
         restoration: serverJoin ? { kind: 'not_attempted' } : projectRestoration(content),
         ...projectDeploymentReceiptSourceFactsV1(content), rollbackTarget: content.ownServer?.rollbackTarget,
         logs, stageLogs, steps: [
@@ -440,6 +449,17 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
         // The servers that already ran it never stopped.
         downtime: serverJoin ? null : projectDeploymentDowntimeClassV1(rollout, content.ownServer?.rollbackTarget != null) ?? null,
     };
+}
+
+/** A settled teardown that removed only part of its pre-removal server placement. */
+export function projectDeploymentServerRemovalV1({ deployment, content }: Readonly<{
+    deployment: Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>; content: DeploymentReceiptDetailV1['content'];
+}>): readonly string[] | undefined {
+    if (deployment.operation !== 'teardown' || deployment.state !== 'succeeded' || !content.teardown) return undefined;
+    const placement = new Set(content.machines);
+    const removed = content.teardown.machines.map(({ machineId }) => machineId);
+    return removed.length > 0 && removed.length < placement.size && removed.every(machineId => placement.has(machineId))
+        ? removed : undefined;
 }
 
 /**

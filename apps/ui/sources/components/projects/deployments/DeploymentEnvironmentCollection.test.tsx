@@ -141,7 +141,7 @@ it('keeps a Deployment row on the admitted Home when the same Machine id is publ
   }
 });
 
-it('names the added Machine in the by-project list', async () => {
+it.each(['added', 'removed'] as const)('names the %s server in the collection row', async operation => {
   const serverId = await homes.addHome({ name: 'Fleet', serverUrl: 'https://fleet-rows.test', accountId: 'owner' });
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
@@ -150,8 +150,11 @@ it('names the added Machine in the by-project list', async () => {
     title: 'Fleet app',
     liveVersionTitle: 'Previous release',
     currentDeployment: {
-      ...createDeploymentReceiptHeaderV1({ environmentId: 'fleet', state: 'running_unverified' }), title: 'Manage servers',
-      serverJoin: { outcome: 'succeeded' as const, machineIds: ['second'], servingMachineIds: ['first'], sameRelease: true },
+      ...createDeploymentReceiptHeaderV1({ environmentId: 'fleet', state: operation === 'added' ? 'running_unverified' : 'succeeded',
+        operation: operation === 'added' ? 'deploy' : 'teardown' }), title: 'Manage servers',
+      ...(operation === 'added'
+        ? { serverJoin: { outcome: 'succeeded' as const, machineIds: ['second'], servingMachineIds: ['first'], sameRelease: true } }
+        : { serverRemovalMachineIds: ['second'] }),
     },
   }];
   let list: ReturnType<typeof useDeploymentEnvironmentRowParts> = [];
@@ -165,7 +168,7 @@ it('names the added Machine in the by-project list', async () => {
       id: 'second', metadata: { ...createMachineFixture().metadata!, displayName: 'Second server' },
     })]);
     screen = await renderScreen(<Capture />);
-    const expected = t('projects.deployments.receipt.addedServer', { server: 'Second server' });
+    const expected = operation === 'added' ? 'Added Second server' : 'Removed Second server';
     expect(list[0]?.deploymentTitle).toBe(expected);
   } finally {
     await screen?.unmount();
