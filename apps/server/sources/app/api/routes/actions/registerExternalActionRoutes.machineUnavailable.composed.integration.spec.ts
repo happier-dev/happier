@@ -1,4 +1,4 @@
-import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyFingerprintsFixture, installationKeyPairFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Server } from 'socket.io';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
@@ -24,6 +24,22 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
+import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
+import { registerAccountSettingsRoutes } from '../account/registerAccountSettingsRoutes';
+import { authRoutes } from '../auth/authRoutes';
+import { featuresRoutes } from '../features/featuresRoutes';
+import { machinesRoutes } from '../machines/machinesRoutes';
+import { registerProjectAccountRowRoutes } from '../projects/registerProjectAccountRowRoutes';
+import { TokenStorage } from '../../../../../../ui/sources/auth/storage/tokenStorage';
+import { setServerProfileIdentityForUrl, upsertServerProfile } from '../../../../../../ui/sources/sync/domains/server/serverProfiles';
+import { machinePluginStructuredMessageActionExecute } from '../../../../../../ui/sources/sync/ops/machineContributionRegistryProjection';
+import { resetRuntimeFetch, setRuntimeFetch } from '../../../../../../ui/sources/utils/system/runtimeFetch';
+
+vi.mock('react-native', async () => (await import('../../../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('../../../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('../../../../../../ui/sources/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('../../../../../../ui/sources/modal', async () => (await import('../../../../../../ui/sources/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 let harness: LightSqliteHarness;
 const homeId = 'srv_machineUnavailableHome';
@@ -45,6 +61,7 @@ async function withActionRelayFixture(
 }
 
 async function createActionRelayFixture(options: Readonly<{
+    withRequesterDelivery?: boolean;
     active?: boolean; withoutInstallation?: boolean; withoutCapabilityPublication?: boolean; power?: 'stopped' | 'suspended';
 }>) {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -52,9 +69,11 @@ async function createActionRelayFixture(options: Readonly<{
     const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
-            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
+            ...(options.withRequesterDelivery ? installationKeyFingerprintsFixture(keys.publicKey) : {}) }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         installationId: options.withoutInstallation ? null : installationId, installationMlDsa65PublicKey: keys.publicKey,
+        ...(options.withRequesterDelivery ? { installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } : {}),
         active: options.active ?? false,
         ...(options.withoutCapabilityPublication ? {} : {
             operationProtocolCapabilitiesRevision: 1,
@@ -69,6 +88,15 @@ async function createActionRelayFixture(options: Readonly<{
     const app: AppFastify = createAuthenticatedTestApp({ authentication: 'real' });
     const sockets = startTeamCredentialActionSocketPresence(app);
     registerExternalActionRoutes(app);
+    if (options.withRequesterDelivery) {
+        authRoutes(app);
+        featuresRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        registerAccountProfileRoute(app);
+        registerAccountSettingsRoutes(app);
+        registerProjectAccountRowRoutes(app);
+        machinesRoutes(app);
+    }
     const io = app.machineDaemonPresence;
     if (!(io instanceof Server)) throw new Error('Expected Home socket discovery');
     const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
@@ -220,6 +248,81 @@ it('refuses a new contributed Action after withdrawal while the Machine is still
         expect(ExternalActionHttpErrorSchema.parse(refused.minted.json())).toMatchObject({ code: 'target_unavailable' });
         expect(daemon.connected).toBe(true);
         expect(delivered).toEqual([control.request.requestId]);
+    });
+});
+
+it('lets the App draw a repository Design again when the same Full Use share is restored', async () => {
+    await withActionRelayFixture({ active: true, withRequesterDelivery: true }, async ({ account, app, machine, connectDaemon, delivered }) => {
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(account.id, requester.id);
+        const ownerToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const guestToken = await auth.createToken(requester.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const serverUrl = 'https://guest-design-reshare.example.test';
+        const { id: serverId } = await upsertServerProfile({ serverUrl, name: 'Design Home' });
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token: guestToken })).toBe(true);
+        const daemon = await connectDaemon();
+        const principal = { kind: 'account', accountId: requester.id };
+        const mutateShare = async (method: 'PUT' | 'DELETE', accessClass: 'full' | 'restricted' = 'full') => {
+            const response = await app.inject({ method, url: `/v1/machines/${machine.id}/access`,
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: method === 'PUT' ? { principal, level: 'view', accessClass } : { principal } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ kind: method === 'PUT' ? 'saved' : 'removed' });
+        };
+        const mints: { status: number; code?: string }[] = [];
+        setRuntimeFetch(async (url, init) => {
+            const request = new Request(url, init);
+            const address = new URL(request.url);
+            expect(address.origin).toBe(serverUrl);
+            const reply = await app.inject({ method: request.method === 'POST' ? 'POST' : 'GET',
+                url: address.pathname + address.search, headers: Object.fromEntries(request.headers),
+                ...(request.body ? { payload: await request.text() } : {}) });
+            if (address.pathname === bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1)) {
+                if (reply.statusCode === 200) {
+                    expect(ExternalActionExecutionAuthorizationV1Schema.parse(reply.json()).binding)
+                        .toMatchObject({ accountId: requester.id, custodianAccountId: account.id });
+                    mints.push({ status: reply.statusCode });
+                } else {
+                    const error = ExternalActionHttpErrorSchema.parse(reply.json());
+                    mints.push({ status: reply.statusCode, code: 'code' in error ? error.code : error.error });
+                }
+            }
+            const headers = Object.fromEntries(Object.entries(reply.headers)
+                .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+            return new Response(reply.body || null, { status: reply.statusCode, headers });
+        });
+        try {
+            const press = (requestId: string, localId = 'screenshot') => machinePluginStructuredMessageActionExecute(machine.id, {
+                serverId, requestId, executionSurface: 'ui', expectedContributorOccurrenceId: 'repository-design',
+                qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId: 'happier.design', localId }),
+                input: { ref: { kind: 'repo', workspaceId: 'checkout', machineId: machine.id, path: '.happier/designs/checkout/work.json' },
+                    repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} }, frameId: 'checkout', frameRevision: 7,
+                    viewportId: 'narrow', modeId: 'light' },
+            });
+            const first = crypto.randomUUID();
+            const restored = crypto.randomUUID();
+            await mutateShare('PUT');
+            const initial = await press(first);
+            await mutateShare('DELETE');
+            const withdrawn = await press(crypto.randomUUID());
+            await mutateShare('PUT');
+            const reshared = await press(restored);
+            const unclassified = await press(crypto.randomUUID(), 'styles/read');
+            await mutateShare('PUT', 'restricted');
+            const restricted = await press(crypto.randomUUID());
+            expect(daemon.connected).toBe(true);
+            expect(mints).toEqual([{ status: 200 }, { status: 200 },
+                { status: 403, code: 'credential_scope_denied' }, { status: 403, code: 'credential_scope_denied' }]);
+            expect(initial).toMatchObject({ supported: true, result: { ok: true } });
+            expect(withdrawn).toMatchObject({ supported: true, result: { ok: false, code: 'access_denied' } });
+            expect(reshared).toMatchObject({ supported: true, result: { ok: true } });
+            expect(unclassified).toMatchObject({ supported: true, result: { ok: false, code: 'credential_scope_denied' } });
+            expect(restricted).toMatchObject({ supported: true, result: { ok: false, code: 'credential_scope_denied' } });
+            expect(delivered).toEqual([first, restored]);
+        } finally {
+            resetRuntimeFetch();
+        }
     });
 });
 
