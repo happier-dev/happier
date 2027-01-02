@@ -6754,6 +6754,73 @@ describe('WorkflowRunScreen', () => {
         expect(routerSpy.push).not.toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/new' }));
     });
 
+    it('shows a Resume in progress while the accepted attempt is ahead of the history read', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({
+            id: routeState.runId, state: 'interrupted', origin: { kind: 'direct' },
+            workflowCustodyState: 'settled', invocationAttentionRequired: true, attentionRequired: true,
+            availability: { cancel: true, pause: false },
+        });
+        const root = createWorkflowInvocationIndexFixture({
+            id: '33333333-3333-4333-8333-333333333333', runId: run.id, sequence: '0', lifecycle: 'failed',
+        });
+        const prior = createWorkflowInvocationIndexFixture({
+            id: '44444444-4444-4444-8444-444444444444', runId: run.id, parentRecordId: root.id, sequence: '1', lifecycle: 'needs_attention',
+        });
+        const accepted = createWorkflowInvocationIndexFixture({
+            ...prior, id: '55555555-5555-4555-8555-555555555555', sequence: '2', attempt: '1',
+            lifecycle: 'pending', contentRevision: '0',
+        });
+        const detail = {
+            index: prior, parentRevision: run.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: prior.attempt,
+                logicalInvocationRecordId: prior.id, invocationPath: { blockId: 'analyze', scope: [] },
+                reason: { code: 'workflow_step_stopped_with_daemon', message: 'Session stopped' },
+                uncertainPriorEffects: { activity: 'stopped' },
+                execution: { kind: 'session', sessionId: 'held-session', localInputId: 'input-1' },
+            }),
+            recoveryAvailability: {
+                reattach: { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const },
+                retry: { kind: 'available' as const, causalInvocationIds: [root.id, prior.id] },
+                continueSameConversation: { kind: 'available' as const },
+                continueFreshAgent: { kind: 'unavailable' as const, reason: 'recovery_not_prepared' as const },
+                restoreWorkspace: { kind: 'unavailable' as const, reason: 'recovery_not_prepared' as const },
+            },
+        };
+        detailActions.getInvocation.mockResolvedValue({ invocation: detail });
+        keyInvocationReads([root, prior], new Map([[prior.id, detail.progress]]));
+        nativeRecoveryEvidence.set(prior.id, {
+            activity: 'not_active', canReattach: false, canContinueConversation: true,
+        });
+        const queued = {
+            ...run, state: 'queued' as const, revision: run.revision + 1,
+            attentionRequired: false, invocationAttentionRequired: false,
+        };
+        detailActions.retryInvocation.mockResolvedValue({ run: queued, invocation: accepted, disposition: 'accepted' });
+        const screen = await renderRunScreen({ run, invocations: [root, prior], invocationDetails: [detail] });
+        await act(async () => readContentProps()?.onSelectInvocation(prior.id));
+        await vi.waitFor(() => expect(readContentProps()?.onAcknowledgeUncertainPriorEffects).toBeTypeOf('function'));
+        await act(async () => requireDefined(
+            readContentProps()?.onAcknowledgeUncertainPriorEffects,
+            'Expected an uncertain-effects acknowledgement handler',
+        )());
+        await act(async () => requireDefined(
+            readContentProps()?.onRetrySameConversation,
+            'Expected a same-conversation retry handler',
+        )());
+        expect(detailActions.retryInvocation.mock.calls[0]?.[0]).toMatchObject({
+            acknowledgeUncertainPriorEffects: true, conversation: 'same_conversation',
+        });
+        await vi.waitFor(() => expect(readContentProps()?.run).toMatchObject({ state: 'queued' }));
+
+        expect.soft(screen.getTextContent()).not.toContain(t('workflows.runState.waiting_for_review'));
+        expect.soft(screen.getTextContent()).not.toContain(t('workflows.run.needsYou'));
+        expect.soft(screen.getTextContent()).not.toContain(t('workflows.recovery.noChoices'));
+        expect.soft(screen.getTextContent()).not.toContain(t('workflows.recovery.nextStop'));
+        expect(screen.getTextContent()).toContain(t('session.resuming'));
+    });
+
     it('requires acknowledgement of an uncertain prior attempt before it will submit a retry', async () => {
         const invocations = [
             createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', parentRecordId: null, memberOrdinal: '0', sequence: '0', lifecycle: 'failed' }),

@@ -37,7 +37,7 @@ import type {
 import type {
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1, type WorkflowRunOwnerCancelResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowSourceDefinitionId, type WorkflowInvocationRetryResultV1, type WorkflowRunAcceptedContextV1, type WorkflowRunOwnerCancelResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { createWorkflowRunUsageAccumulatorV1, isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -1986,6 +1986,15 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(result.run)], activeAccountScope);
     }, [activeAccountScope]);
 
+    const settleRetry = React.useCallback((result: WorkflowInvocationRetryResultV1) => {
+        if (result.disposition === 'accepted') {
+            getStorage().getState().upsertWorkflowRunInvocation({
+                scope: activeAccountScope, runId: result.run.id, invocation: result.invocation,
+            });
+        }
+        settleRun(result);
+    }, [activeAccountScope, settleRun]);
+
     /**
      * Cancellation is the one control whose acceptance is not its application.
      *
@@ -2478,8 +2487,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 ? { kind: 'original' }
                 : { kind: 'replacement', value: replacement },
             ...(uncertaintyAcknowledgementRequired ? { acknowledgeUncertainPriorEffects: true as const } : {}),
-        }), settleRun);
-    }, [issueRunOperation, runId, selectedInvocationId, selectedRecovery, settleRun, uncertaintyAcknowledged, uncertaintyAcknowledgementRequired, workflowRunDetailActions]);
+        }), settleRetry);
+    }, [issueRunOperation, runId, selectedInvocationId, selectedRecovery, settleRetry, uncertaintyAcknowledged, uncertaintyAcknowledgementRequired, workflowRunDetailActions]);
 
     // The Retry pressed while the computer slept asks it, once it is up, what the failed step can do and takes the first
     // choice. Where that isn't a retry, or what the step already did has to be confirmed first, the step opens instead.
@@ -2499,10 +2508,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             return await workflowRunDetailActions.retryInvocation({ runId, expectedRevision: current.revision,
                 invocation: { recordId: failureInvocationId }, causalInvocationIds: [...recovery.retryCausalInvocationIds],
                 conversation: first === 'same' ? 'same_conversation' : 'fresh_agent', input: { kind: 'original' } });
-        }, (result) => { if (result) settleRun(result); else selectInvocation(failureInvocationId); })
+        }, (result) => { if (result) settleRetry(result); else selectInvocation(failureInvocationId); })
             .finally(() => setRetryWhenAwake(null));
     }, [contentIdentity, failureInvocationId, interrupted, interruptedComputerAway, issueRunOperation, retryAsked, retryStarting, runId, runMachineHomeDir, runMachineId,
-        runMachineReachable, selectInvocation, settleRun, workflowRunDetailActions]);
+        runMachineReachable, selectInvocation, settleRetry, workflowRunDetailActions]);
 
     /**
      * Accepts the continuation the execution owner prepared for this exact

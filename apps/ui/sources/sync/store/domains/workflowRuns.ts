@@ -167,14 +167,14 @@ export type WorkflowRunsDomain = {
         scope?: ServerAccountScope | null;
         runId: string;
         invocation: WorkflowRunInvocationObservation;
-        parentRevision: number;
+        parentRevision?: number;
     }>) => void;
     /** Merge exact observations together without opening or moving a traversal. */
     upsertWorkflowRunInvocations: (input: Readonly<{
         scope?: ServerAccountScope | null;
         runId: string;
         invocations: readonly WorkflowRunInvocationObservation[];
-        parentRevision: number;
+        parentRevision?: number;
     }>) => void;
     /** Record the exact first-failure evidence (`null`: the Run has none). */
     setWorkflowRunFirstFailedInvocation: (input: Readonly<{
@@ -1316,7 +1316,10 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 const candidateHistory: WorkflowRunInvocationWindow = {
                     ...previous.history,
                     invocationIds: appendUniqueInvocationIds(previous.history.invocationIds, invocations.map(invocation => invocation.id)),
-                    parentRevision: Math.max(previous.history.parentRevision ?? 0, parentRevision),
+                    // An Action can return an exact row without having read the history page.
+                    ...(parentRevision === undefined ? {} : {
+                        parentRevision: Math.max(previous.history.parentRevision ?? 0, parentRevision),
+                    }),
                 };
                 const history = sameStrictJsonValue(previous.history, candidateHistory) ? previous.history : candidateHistory;
                 const candidateAttention = mergeInvocationAttention(previous.attention, factsById, invocations);
