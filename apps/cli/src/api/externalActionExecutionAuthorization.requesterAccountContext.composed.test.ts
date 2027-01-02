@@ -3133,6 +3133,7 @@ function readSharedPoolDiscoveryFixture(value: unknown, service: { pluginId: str
 async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   mutateRoot?: boolean; custodianAccountId?: string; authenticationKind?: 'account' | 'terminal';
   restrictedSessionBirth?: boolean;
+  sessionHelperAccountLoans?: boolean;
   restrictedProfile?: Readonly<{
     installationXWingPublicKey: string;
     read: (url: URL, accepted: boolean) => unknown;
@@ -3149,7 +3150,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
     requesterFingerprint: string;
-    observeBirth: (birth: RestrictedSessionBirthV1, invocation: ExternalActionRequesterInvocationV1 | undefined) => void;
+    observeBirth: (birth: RestrictedSessionBirthV1, invocation: ExternalActionRequesterInvocationV1 | undefined, helperAdmission: unknown) => void;
     /** The Session starts with this Role. */
     roleId?: string;
     /** The Roles the start should bring, when this Home stores some for the person. */
@@ -3345,6 +3346,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     };
     const machine = { id: 'alice-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
       installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(publicKey, 'base64url'), ...content,
+      ...(options.sessionHelperAccountLoans ? { operationProtocolCapabilities: { sessionHelperAccountLoans: { protocolVersions: [1] } } } : {}),
       ...(options.omitMachineAccessClass || options.machineAccessClass === null ? {}
         : { accessClass: options.machineAccessClass ?? (options.scopedInstallation || options.restrictedSessionBirth || options.restrictedProviderTarget ? 'restricted' : 'full') }),
       access: { custodian: { accountId: options.custodianAccountId ?? 'alice', displayName: 'Alice' }, role: options.machineRole ?? 'use', resourceMode, accessState: 'ready',
@@ -3374,7 +3376,10 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       return respond(await batch.json());
     }
     if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
-      return respond(FeaturesResponseSchema.parse({ features: options.ownActionRule || options.workflowInstallation ? { workflows: { enabled: true } } : {},
+      return respond(FeaturesResponseSchema.parse({ features: {
+        ...(options.ownActionRule || options.workflowInstallation ? { workflows: { enabled: true } } : {}),
+        ...(options.sessionHelperAccountLoans ? { machines: { enabled: true, sessionHelperAccountLoans: { enabled: true } } } : {}),
+      },
         capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } }));
     }
     if (options.requesterSavedSecrets && request.url?.startsWith('/v1/account/saved-secrets/resources/materials')) {
@@ -3683,7 +3688,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(options.workflowMachineLeaf ? { workflowActionOrigin: prepared.workflowActionOrigin } : {}),
         ...(options.deliverInstallationAction ? { admittedMachineRole: machine.access.role } : options.requesterProviderCatalog ? { admittedMachineRole: 'use' } : {}),
         // The Home signs every start to a Restricted computer as one, and the person's own computer is here only as that.
-        ...(options.restrictedProviderTarget || options.restrictedSessionBirth && options.custodianAccountId === 'bob' ? { restrictedTarget: true } : {}),
+        ...(options.restrictedProviderTarget || options.sessionHelperAccountLoans || options.restrictedSessionBirth && options.custodianAccountId === 'bob' ? { restrictedTarget: true } : {}),
         ...(contributed ? { contributedActionId: formatQualifiedPluginActionId(contributed) } : {}),
         ...(teamCredentialResourceId ? { teamCredentialResourceId } : {}),
         ...(prepared.envelope.v === 2 && prepared.envelope.machineRuntimeDemand
@@ -3792,7 +3797,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         // A built-in Role is none of their own.
         own: options.encryptedBirth.roleId ? { status: 'ready', entries: [] } : { status: 'unavailable' } } : undefined));
       expect(JSON.stringify(opened)).not.toContain(token());
-      options.encryptedBirth.observeBirth(opened.restrictedSessionBirth, opened.invocation);
+      options.encryptedBirth.observeBirth(opened.restrictedSessionBirth, opened.invocation, opened.startValues?.sessionHelperAdmissionV1);
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
         actionId, requestId: 'request-1', target: { kind: 'machine' as const, machineId: machine.id } };
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -5004,6 +5009,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'exact Before-Action selection with the requester’s Collect choice', triggerSelection: [beforeAction], teamPick: undefined, collect: true },
     { selection: 'native continuation despite an authored capacity', triggerSelection: [beforeAction], teamPick: undefined, nativeResume: true },
     { selection: 'choices of an Agent in its own input', triggerSelection: [beforeAction], teamPick: undefined, agentChoices: true },
+    { selection: 'terminal helper allowed', triggerSelection: [beforeAction], teamPick: undefined, helperChoice: 'allowed' },
+    { selection: 'terminal helper ask first', triggerSelection: [beforeAction], teamPick: undefined, helperChoice: 'ask_first' },
+    { selection: 'terminal helper off', triggerSelection: [beforeAction], teamPick: undefined, helperChoice: 'off' },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
     { selection: 'named guest Agent', triggerSelection: [], teamPick: undefined, guestAgent: true },
     { selection: 'a one-off quiet-report choice', triggerSelection: [], teamPick: undefined, withStartSettings: true },
@@ -5045,13 +5053,18 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     let dataKey: Uint8Array | undefined;
     let sealedStart: Readonly<{ sessionId: string; ownerMetadata: SessionOwnerMetadataV1 }> | undefined;
     let sentChoices: unknown;
+    let sentHelperAdmission: unknown;
+    const helperChoice = 'helperChoice' in row ? row.helperChoice : undefined;
     const requesterSettingsCiphertext = sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       material: { type: 'contentRoot', contentRoot },
       payload: { memoryUseInNewBots: false, memoryUseInNewSessions: 'ordinaryMemory' in row,
         ...('collect' in row ? { sessionMessageCollect: { afterMinutes: 5 } } : {}),
         actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
-        'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } });
+        'session.message.send': { approvalRequiredSurfaces: ['agent'] },
+        ...(helperChoice === 'off' ? { 'execution.run.start': { disabledSurfaces: ['agent'] } } : {}),
+        ...(helperChoice === 'ask_first' ? { 'execution.run.start': { approvalRequiredSurfaces: ['agent'] } } : {}),
+      }, ...(helperChoice === 'allowed' ? { approvalWaivedSurfaces: { 'execution.run.start': ['agent'] } } : {}) } } });
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
     const requestPaths: string[] = [];
@@ -5066,6 +5079,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const ownRoles = 'unreadableRole' in row ? await createStoredRolesFixture(requesterSecret, row.unreadableRole) : undefined;
     onTestFinished(async () => { await ownRoles?.artifacts.close(); });
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true, requesterSettingsCiphertext,
+      ...(helperChoice ? { sessionHelperAccountLoans: true } : {}),
       ...(ownRoles ? { artifacts: ownRoles.artifacts } : {}),
       ...(guestAgent ? { restrictedProfile: {
         observeGrants: async () => {},
@@ -5101,7 +5115,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...(requesterMachineNotices ? { requesterMachineNotices } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
       encryptedBirth: { ...startRole, ...(ownRoles ? { broughtRoles: ownRoles.brought } : {}), installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
-        observeBirth: (birth, invocation) => {
+        observeBirth: (birth, invocation, helperAdmission) => {
+          sentHelperAdmission = helperAdmission;
           sentChoices = invocation?.requesterPolicy?.actionChoices;
           if (!unfinishedUpgrade) expect(birth.ownerMetadata).toMatchObject({
             t: 'encrypted', c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)),
@@ -5157,7 +5172,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       : await dispatchOriginalAccountAction({ actionId, requestId: 'request-1', input, target: { kind: 'machine', machineId },
         credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
         restrictedSpawnBeforeActionSelection: triggerSelection,
-        ...(requesterMachineNotices ? { invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } } : {}) });
+        ...(requesterMachineNotices || helperChoice ? { invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } } : {}) });
     if (stderr) {
       // The start brings the sign-in made for that Machine, so the one-time line names it.
       await vi.waitFor(() => expect(stderr.mock.calls.map(([value]) => String(value)))
@@ -5184,6 +5199,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
+    if (helperChoice === 'allowed') {
+      expect(sentHelperAdmission).toEqual({ workDepth: 1, agentTargetKeys: ['agent:happier.agent.codex/codex'] });
+    } else {
+      expect(sentHelperAdmission).toBeUndefined();
+    }
     expect(sealedStart?.ownerMetadata).toMatchObject({ work: { memoryEnabled: 'memoryEnabled' in row || 'ordinaryMemory' in row } });
     if (guestAgent) {
       expect(requestPaths.filter(path => path === ACP_CATALOG_ROWS_ROUTE_V1)).toHaveLength(1);

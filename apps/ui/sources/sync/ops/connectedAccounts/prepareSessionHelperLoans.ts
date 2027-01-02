@@ -1,10 +1,5 @@
-import { admitAgentStartV1, type AgentStartContextV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import { resolveProfiledActionsSettingsV1, type BoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { type AgentStartContextV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { type BoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -14,7 +9,8 @@ import type { FeaturesResponse } from '@happier-dev/protocol/features';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { SESSION_HELPER_RUN_CHOICE_V1, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { evaluateRestrictedSessionHelpersV1 } from '@happier-dev/protocol/sessions/creation/evaluateRestrictedSessionHelpersV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
@@ -24,7 +20,6 @@ import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { readConnectedMetadataCatalogInContext, readConnectedMetadataProfileInContext } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { nameQualifiedConnectedAccounts } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
-import { isActionEnabledInState, resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -65,64 +60,36 @@ export async function prepareSessionHelperLoans(input: Readonly<{
     let withoutLoans: HelperLoans | undefined;
     try {
         const settings = await input.readSettings();
-        const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
-        const caller = { kind: 'session' as const, sessionId: input.sessionId,
-            starterDepth: input.starterDepth, turnDepth: input.starterDepth };
-        if (!isActionEnabledInState({ settings }, actionId, { surface: 'agent' })) return undefined;
-        const approvalProfile = input.approvalProfileId ? await input.readApprovalProfile(input.approvalProfileId) : undefined;
-        if (approvalProfile?.profile === null) return undefined;
-        const spec = getActionSpec(actionId);
-        const actionsSettings = resolveExecutorActionsSettingsV1(settings);
-        const actionContext = { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: caller,
-            approvalProfileId: input.approvalProfileId, approvalProfile };
-        if (approvalProfile && !isActionEnabledByActionsSettings(actionId,
-            resolveProfiledActionsSettingsV1(actionsSettings, input.approvalProfileId, {
-                actionId, boundProfile: approvalProfile, context: actionContext,
-            }).settings,
-            { surface: 'agent', actionDefinition: spec })) return undefined;
-        if (resolveActionApprovalRouting({
-            actionId, spec, settings: actionsSettings, context: actionContext,
-            input: { sessionId: input.sessionId, ...SESSION_HELPER_RUN_CHOICE_V1 },
-            approvalScope: { kind: 'machine', machineId },
-        }).required) return undefined;
-        const projection = await loadDaemonMergedProjectionInputs({
-            machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
-            sections: DAEMON_AGENT_CATALOG_SECTIONS, signal,
-        }).catch(omitUnavailable);
         const leadKey = buildBackendTargetKeyV2(leader);
-        // The start selects the lead. The optional daemon catalog supplies alternate Agents.
-        const entries = [{ target: leader, backendTargetKey: leadKey }];
-        if (projection?.pluginProjectionV2) {
-            const reported = new Set(Object.values(projection.pluginProjectionV2.agentsById)
-                .flatMap(agent => agent.identity ? [buildQualifiedPluginContributionKey(agent.identity)] : []));
-            const catalog = getResolvedBackendCatalogEntries({
-                ...projection, enabledAgentIds: getEnabledAgentIds(settings), backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-            });
-            for (const { enabled, backendTarget: target, backendTargetKey } of catalog) {
-                if (enabled && target.kind === 'agent' && backendTargetKey !== leadKey
-                    && reported.has(buildQualifiedPluginContributionKey(target.identity))) {
-                    entries.push({ target, backendTargetKey });
+        const admitted = await evaluateRestrictedSessionHelpersV1({
+            settings, machineId, sessionId: input.sessionId, directory: input.directory,
+            leader, permissionMode, starterDepth: input.starterDepth, approvalProfileId: input.approvalProfileId,
+            readApprovalProfile: input.readApprovalProfile,
+            readTargets: async () => {
+                const projection = await loadDaemonMergedProjectionInputs({
+                    machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
+                    sections: DAEMON_AGENT_CATALOG_SECTIONS, signal,
+                }).catch(omitUnavailable);
+                // The start selects the lead. The optional daemon catalog supplies alternate Agents.
+                const targets = [leader];
+                if (projection?.pluginProjectionV2) {
+                    const reported = new Set(Object.values(projection.pluginProjectionV2.agentsById)
+                        .flatMap(agent => agent.identity ? [buildQualifiedPluginContributionKey(agent.identity)] : []));
+                    const catalog = getResolvedBackendCatalogEntries({
+                        ...projection, enabledAgentIds: getEnabledAgentIds(settings), backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
+                    });
+                    for (const { enabled, backendTarget: target, backendTargetKey } of catalog) {
+                        if (enabled && target.kind === 'agent' && backendTargetKey !== leadKey
+                            && reported.has(buildQualifiedPluginContributionKey(target.identity))) {
+                            targets.push(target);
+                        }
+                    }
                 }
-            }
-        }
-        const context: AgentStartContextV1 = {
-            caller,
-            baseline: { machineId, directory: input.directory, configuration: { agentTarget: leader, permissionMode } },
-            callerPermissionCeiling: permissionMode, ledSubtreeSessionIds: [], roles: {},
-            workDepthLimit: settings.workDepthLimit, allowLists: settings.sessionAgentStartAllowListsV1,
-            availableAgentTargetKeys: entries.map(entry => entry.backendTargetKey),
-        };
-        const candidates = entries.flatMap(({ target, backendTargetKey }) => {
-            const admission = admitAgentStartV1(settings.sessionAgentSpawnPolicyV1, {
-                kind: 'execution_run', source: 'execution_run', intent: SESSION_HELPER_RUN_CHOICE_V1.intent, backendTargets: [target],
-                facts: { agentTarget: target, permissionMode: executionRunPermissionIntentV1(SESSION_HELPER_RUN_CHOICE_V1.permissionMode) },
-            }, context);
-            return admission.ok ? [{ target, backendTargetKey, workDepth: admission.stamped.workDepth }] : [];
+                return targets;
+            },
         });
-        const first = candidates[0];
-        if (!first) return undefined;
-        const sessionHelperAdmissionV1 = { workDepth: first.workDepth,
-            agentTargetKeys: candidates.map(({ backendTargetKey }) => backendTargetKey) };
+        if (!admitted) return undefined;
+        const { candidates, sessionHelperAdmissionV1 } = admitted;
         withoutLoans = { startValues: { sessionHelperAdmissionV1 }, accounts: [], accountNames: [], grants: [] };
         const loanTargets = candidates.filter(({ backendTargetKey }) => backendTargetKey !== leadKey);
         if (!loanTargets.length) return withoutLoans;

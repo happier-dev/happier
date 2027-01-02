@@ -47,7 +47,7 @@ import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/wor
 import { ConnectedAccountActionFormSharedSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { createWorkflowOwnAgentPresetCheckV1, listRestrictedStartProviderSessionGrantsV1, projectSealedSessionStartSettingsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { createWorkflowOwnAgentPresetCheckV1, listRestrictedStartProviderSessionGrantsV1, projectSealedSessionStartSettingsV1, type CopiedSessionStart, type SessionHelperAdmissionV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -209,7 +209,7 @@ import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/tea
 import { type SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { formatOfflineActionMachineMessage } from '@/api/machine/formatOfflineActionMachineMessage';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
-import { readMachineSessionStartProvenanceProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineSessionStartProvenanceProtocolVersionV1, supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { projectBorrowedAgentAccountSettingsContext, projectSessionStartProvenanceForMachineVersionV1, retainAgentAccountStartSettingsV1,
   type AdmittedAgentAccountSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -2587,6 +2587,7 @@ async function prepareOriginalAccountAction(
   }
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   let restrictedStart: Extract<Awaited<ReturnType<typeof import('@/session/creation/restrictedSessionStart').prepareRestrictedSessionStart>>, { ok: true }> | undefined;
+  let readHelperAdmission: ((sessionId: string, machineId: string) => Promise<SessionHelperAdmissionV1 | undefined>) | undefined;
   let requesterMemoryDefault: boolean | undefined;
   let sessionMessageCollect: SessionMessageCollectBirthV1 | undefined;
   // A Pool goes to the other Machine as the account it uses now; without a pick, the person's default for the Agent goes.
@@ -2641,6 +2642,37 @@ async function prepareOriginalAccountAction(
       const admitted = input.copiesSession ? undefined : input.invocation?.admittedSessionBirthSettings ?? captured;
       const snapshot = readsMemoryDefault || foreign || admitted?.sessionMessageCollect === undefined || admitted?.quietReport === undefined
         ? await prepared.readRequesterAccountSettingsSnapshot() : undefined;
+      const { agentTarget: leader, directory, approvalProfileId, permissionMode = 'default' } = sessionInput.data;
+      if (encryptedRestrictedSpawn && foreign && snapshot && authentication.data.kind === 'account'
+        && invocation?.surface === 'cli' && invocation.authority === 'present_user' && invocation.caller.kind === 'host'
+        && !input.copiesSession && !pendingSessionResume && !sessionInput.data.sourceContext
+        && readRetainedProviderSessionIdV1(sessionInput.data.configuration?.providerSessionResume) === undefined
+        && directory?.kind === 'path' && leader
+        && supportsMachineOperationProtocolCapabilityV1(spawnInstallation?.operationProtocolCapabilities, 'sessionHelperAccountLoans')) {
+        readHelperAdmission = async (sessionId, machineId) => {
+          try {
+            const [{ fetchServerFeaturesSnapshot }, { readServerEnabledBit }] = await Promise.all([
+              import('@/features/serverFeaturesClient'), import('@happier-dev/protocol/features/serverEnabledBit'),
+            ]);
+            const features = await fetchServerFeaturesSnapshot({ serverUrl: homeUrl, signal: input.signal });
+            if (features.status !== 'ready' || readServerEnabledBit(features.features, 'machines.sessionHelperAccountLoans') !== true) return undefined;
+            const { evaluateRestrictedSessionHelpersV1 } = await import('@happier-dev/protocol/sessions/creation/evaluateRestrictedSessionHelpersV1');
+            const admitted = await evaluateRestrictedSessionHelpersV1({
+              settings: snapshot.settings, machineId, sessionId, directory: directory.path, leader, permissionMode,
+              starterDepth: agentStartWorkDepth ?? 0, approvalProfileId,
+              readApprovalProfile: async id => {
+                const { readInvocationApprovalProfile } = await import('@/settings/actionsSettingsProvider');
+                return await readInvocationApprovalProfile(await prepared.requesterAgentReads.readOperation(), id, input.signal);
+              },
+              readTargets: async () => [leader],
+            });
+            return admitted?.sessionHelperAdmissionV1;
+          } catch {
+            input.signal?.throwIfAborted();
+            return undefined;
+          }
+        };
+      }
       const preset = prepared.startValues?.launchProfile;
       const decisions = resolveSessionBirthSettingsV1({
         ...captured?.context,
@@ -3686,6 +3718,12 @@ async function prepareOriginalAccountAction(
         const key = await resolveSessionEncryptionContext(input.credentials, { suite: 'self' });
         const sessionId = deriveScopedStartSessionIdV1({ homeId: root.serverIdentityId, accountId: root.accountId,
           machineId: root.machineId, requestId: root.requestId });
+        if (restrictedStart && readHelperAdmission && root.restrictedTarget && !root.sealsRequesterSignIn) {
+          const sessionHelperAdmissionV1 = await readHelperAdmission(sessionId, root.machineId);
+          if (!await isCurrent()) return fail('requester_account_material_unavailable');
+          if (sessionHelperAdmissionV1) restrictedStart = { ...restrictedStart,
+            startValues: { ...restrictedStart.startValues, sessionHelperAdmissionV1 } };
+        }
         const creationDefaults = input.invocation?.sessionCreationDefaults;
         const copiedSettings = input.copiesSession?.agentAccountSettings;
         const agentAccountSettings = copiedSettings ?? (foreign && !input.copiesSession
