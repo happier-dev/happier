@@ -90,7 +90,7 @@
   "plugins.documentPreviews.officePage.noMessage": "Najpierw otwórz sesję, a potem dodaj to do wiadomości.",
   "plugins.documentPreviews.officePage.notAdded": "Nie udało się dodać tego do wiadomości.",
   "plugins.documentPreviews.officePage.isOriginal": "Plik jest taki jak wcześniej. Nie ma w nim tej zmiany.",
-  "plugins.documentPreviews.officePage.isChanged": "Ktoś zmienił ten plik w międzyczasie. Tej zmiany nie można stąd cofnąć.",
+  "plugins.documentPreviews.officePage.isChanged": "Ktoś zmienił ten plik w międzyczasie. Sprawdź, czy jest w nim ta zmiana.",
   "plugins.documentPreviews.officePage.changedSinceEdit": "Ten plik zmieniono po tej edycji. Widzisz go w obecnej postaci.",
   "plugins.documentPreviews.officePage.isPrepared": "Zmiana jest w pliku.",
   "plugins.documentPreviews.officePage.couldNotCheck": "Nie udało się sprawdzić, czy zmiana jest w pliku.",

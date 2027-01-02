@@ -90,7 +90,7 @@
   "plugins.documentPreviews.officePage.noMessage": "Apri prima una sessione, poi aggiungi questo al messaggio.",
   "plugins.documentPreviews.officePage.notAdded": "Impossibile aggiungerlo al messaggio.",
   "plugins.documentPreviews.officePage.isOriginal": "Il file è com’era. La modifica non c’è.",
-  "plugins.documentPreviews.officePage.isChanged": "Nel frattempo qualcuno ha modificato questo file. Da qui la modifica non si può annullare.",
+  "plugins.documentPreviews.officePage.isChanged": "Nel frattempo qualcuno ha modificato questo file. Controlla se la modifica c’è.",
   "plugins.documentPreviews.officePage.changedSinceEdit": "Questo file è stato modificato dopo questa modifica. Lo vedi com’è adesso.",
   "plugins.documentPreviews.officePage.isPrepared": "La modifica è nel file.",
   "plugins.documentPreviews.officePage.couldNotCheck": "Impossibile verificare se la modifica è nel file.",

@@ -90,7 +90,7 @@
   "plugins.documentPreviews.officePage.noMessage": "Öffne zuerst eine Session und füge dies dann deiner Nachricht hinzu.",
   "plugins.documentPreviews.officePage.notAdded": "Das konnte deiner Nachricht nicht hinzugefügt werden.",
   "plugins.documentPreviews.officePage.isOriginal": "Die Datei ist wie vorher. Die Änderung ist nicht darin.",
-  "plugins.documentPreviews.officePage.isChanged": "Jemand hat diese Datei seitdem geändert. Die Änderung lässt sich von hier nicht rückgängig machen.",
+  "plugins.documentPreviews.officePage.isChanged": "Jemand hat diese Datei seitdem geändert. Prüfe, ob die Änderung darin ist.",
   "plugins.documentPreviews.officePage.changedSinceEdit": "Diese Datei wurde nach dieser Bearbeitung geändert. Du siehst sie, wie sie jetzt ist.",
   "plugins.documentPreviews.officePage.isPrepared": "Die Änderung ist in der Datei.",
   "plugins.documentPreviews.officePage.couldNotCheck": "Es ließ sich nicht prüfen, ob die Änderung in der Datei ist.",

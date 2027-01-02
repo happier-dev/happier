@@ -90,7 +90,7 @@
   "plugins.documentPreviews.officePage.noMessage": "Abre primero una sesión y luego añade esto a tu mensaje.",
   "plugins.documentPreviews.officePage.notAdded": "No se pudo añadir esto a tu mensaje.",
   "plugins.documentPreviews.officePage.isOriginal": "El archivo está como antes. El cambio no está en él.",
-  "plugins.documentPreviews.officePage.isChanged": "Alguien ha cambiado este archivo desde entonces. El cambio no se puede deshacer desde aquí.",
+  "plugins.documentPreviews.officePage.isChanged": "Alguien ha cambiado este archivo desde entonces. Comprueba si el cambio está en él.",
   "plugins.documentPreviews.officePage.changedSinceEdit": "Este archivo se cambió después de esta edición. Lo ves tal como está ahora.",
   "plugins.documentPreviews.officePage.isPrepared": "El cambio está en el archivo.",
   "plugins.documentPreviews.officePage.couldNotCheck": "No se pudo comprobar si el cambio está en el archivo.",

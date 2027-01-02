@@ -90,7 +90,7 @@
   "plugins.documentPreviews.officePage.noMessage": "Сначала откройте сеанс, затем добавьте это в сообщение.",
   "plugins.documentPreviews.officePage.notAdded": "Не удалось добавить это в сообщение.",
   "plugins.documentPreviews.officePage.isOriginal": "Файл такой же, как был. Изменения в нём нет.",
-  "plugins.documentPreviews.officePage.isChanged": "С тех пор этот файл кто-то изменил. Отсюда отменить изменение нельзя.",
+  "plugins.documentPreviews.officePage.isChanged": "С тех пор этот файл кто-то изменил. Проверьте, есть ли в нём изменение.",
   "plugins.documentPreviews.officePage.changedSinceEdit": "Этот файл изменили после этой правки. Он показан таким, какой он сейчас.",
   "plugins.documentPreviews.officePage.isPrepared": "Изменение есть в файле.",
   "plugins.documentPreviews.officePage.couldNotCheck": "Не удалось проверить, есть ли изменение в файле.",

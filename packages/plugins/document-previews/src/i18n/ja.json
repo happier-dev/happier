@@ -90,7 +90,7 @@
   "plugins.documentPreviews.officePage.noMessage": "先にセッションを開いてから、メッセージに追加してください。",
   "plugins.documentPreviews.officePage.notAdded": "メッセージに追加できませんでした。",
   "plugins.documentPreviews.officePage.isOriginal": "ファイルは元のままです。変更は入っていません。",
-  "plugins.documentPreviews.officePage.isChanged": "その後、だれかがこのファイルを変更しました。ここからは元に戻せません。",
+  "plugins.documentPreviews.officePage.isChanged": "その後、だれかがこのファイルを変更しました。変更が入っているか確認してください。",
   "plugins.documentPreviews.officePage.changedSinceEdit": "この編集のあとで、ファイルが変更されました。表示しているのは現在の内容です。",
   "plugins.documentPreviews.officePage.isPrepared": "変更はファイルに入っています。",
   "plugins.documentPreviews.officePage.couldNotCheck": "変更がファイルに入っているか確認できませんでした。",
