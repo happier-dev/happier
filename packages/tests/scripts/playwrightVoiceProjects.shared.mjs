@@ -57,7 +57,11 @@ export function buildVoicePlaywrightProjects({ fixturePath, browserChannel }) {
       use: {
         ...(channel ? { channel } : {}),
         permissions: ['microphone'],
-        launchOptions: { ...browserSandbox, args: fakeMediaArgs(fixturePath, { autoGrant: true }) },
+        launchOptions: {
+          ...browserSandbox,
+          // CDP exposes the launched microphone switches only on automation-enabled Chromium.
+          args: ['--enable-automation', ...fakeMediaArgs(fixturePath, { autoGrant: true })],
+        },
       },
     },
     {

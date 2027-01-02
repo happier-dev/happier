@@ -26,6 +26,7 @@ test('voice browser projects prove distinct input, permission, and output layers
   const fakeMic = projects[1];
   assert.deepEqual(fakeMic.use.permissions, ['microphone']);
   assert.equal(fakeMic.metadata.voiceQaFixturePath, fixturePath);
+  assert.ok(fakeMic.use.launchOptions.args.includes('--enable-automation'));
   assert.ok(fakeMic.use.launchOptions.args.includes('--use-fake-ui-for-media-stream'));
   assert.ok(fakeMic.use.launchOptions.args.includes('--use-fake-device-for-media-stream'));
   assert.ok(fakeMic.use.launchOptions.args.includes(`--use-file-for-fake-audio-capture=${fixturePath}`));
