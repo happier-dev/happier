@@ -1331,6 +1331,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.journey-select.outputs.ui_matrix) }}
+    services: &postgres-test-service
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_DB: happier
+          POSTGRES_USER: happier
+          POSTGRES_PASSWORD: happier
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd="pg_isready -U happier -d happier"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1348,6 +1362,9 @@ jobs:
       - name: Run selected UI E2E
         env:
           HAPPIER_E2E_BUILT_HOME_DIR: *built-journey-home-dir
+          DATABASE_URL: &browser-postgres-url postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: *browser-postgres-url
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: &browser-postgres-container ${{ job.services.postgres.id }}
           SPECS: ${{ matrix.specs }}
         run: |
           IFS=',' read -r -a specs <<< "$SPECS"
@@ -1528,6 +1545,7 @@ jobs:
         shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
+    services: *postgres-test-service
     outputs:
       command_executed: ${{ inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.ui_e2e == 'true' }}
     env:
@@ -1612,7 +1630,11 @@ jobs:
 
       - name: Run UI E2E
         if: inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.ui_e2e == 'true'
-        env: *built-journey-home
+        env:
+          HAPPIER_E2E_BUILT_HOME_DIR: *built-journey-home-dir
+          DATABASE_URL: *browser-postgres-url
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: *browser-postgres-url
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: *browser-postgres-container
         run: |
           set -euo pipefail
           if [ -z "$UI_E2E_SPECS" ]; then
@@ -2646,20 +2668,7 @@ jobs:
     name: Server DB Contract (Postgres + SQLite lineage)
     runs-on: ubuntu-24.04
     timeout-minutes: 110
-    services: &postgres-test-service
-      postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
-        env:
-          POSTGRES_DB: happier
-          POSTGRES_USER: happier
-          POSTGRES_PASSWORD: happier
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd="pg_isready -U happier -d happier"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=10
+    services: *postgres-test-service
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
