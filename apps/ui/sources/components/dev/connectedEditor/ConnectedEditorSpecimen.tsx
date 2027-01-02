@@ -37,6 +37,8 @@ const NEWS: Readonly<Record<string, ConnectedEditorNews>> = {
     otherAddress: { kind: 'notOpened', why: 'otherAddress' },
     stoppedNone: { kind: 'stopped', lastSave: 'none' },
     stoppedSaved: { kind: 'stopped', lastSave: 'saved' },
+    refusedAgain: { kind: 'choiceFailed', reason: 'choiceIncomplete', refusal: 'EROFS' },
+    copyRefused: { kind: 'choiceFailed', reason: 'copyNotWritten', refusal: 'EROFS' },
 };
 export const CONNECTED_EDITOR_SPECIMEN_STATES = [...Object.keys(STAGES), ...Object.keys(NEWS), 'review', 'unchanged', 'changed', 'refused', 'stoppedRefused'] as const;
 
@@ -60,7 +62,7 @@ export function ConnectedEditorSpecimen(props: Readonly<{ state: string }>) {
             canDownload={props.state === 'awayDownload'} onClose={noop} onLeave={noop} onFrameEvent={noop} />;
     }
     const news = NEWS[props.state];
-    const two = ['changed', 'refused', 'stoppedRefused'].includes(props.state);
+    const two = ['changed', 'refused', 'stoppedRefused', 'refusedAgain', 'copyRefused'].includes(props.state);
     return (
         <View style={styles.page}>
             <FilePageHeader
@@ -75,7 +77,7 @@ export function ConnectedEditorSpecimen(props: Readonly<{ state: string }>) {
             />
             {two ? (
                 <ConnectedEditorTwoVersions changed={props.state === 'changed'} stopped={props.state === 'stoppedRefused'}
-                    yours={<Prices raku="€18" />} newest={<Prices raku="€16" porcelain="€21" />} onSaveCopy={settle} onUseNewest={settle} />
+                    yours={<Prices raku="€18" />} newest={<Prices raku="€16" porcelain="€21" />} onApplyAgain={props.state === 'changed' ? undefined : settle} onSaveCopy={settle} onUseNewest={settle} />
             ) : <Prices raku={props.state === 'saved' ? '€18' : '€16'} />}
         </View>
     );

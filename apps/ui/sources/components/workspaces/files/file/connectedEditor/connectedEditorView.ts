@@ -33,7 +33,8 @@ export type ConnectedEditorNews =
     /** refusal: the Home's or the computer's own typed answer, for the words it already has. */
     | Readonly<{ kind: 'notOpened'; why: ConnectedEditorNotOpened; refusal?: Readonly<{ code: string; cause: ActionFailureCauseV1 }> }>
     | Readonly<{ kind: 'notSaved' }>
-    | Readonly<{ kind: 'choiceFailed'; reason: ConnectedEditorChoiceFailure }>
+    /** refusal: the code of a save that was refused for a reason; without it nobody knows more. */
+    | Readonly<{ kind: 'choiceFailed'; reason: ConnectedEditorChoiceFailure; refusal?: string }>
     /** The editor was open and its result never arrived: the last changes may be saved or not. */
     | Readonly<{ kind: 'unconfirmed' }>
     | Readonly<{ kind: 'stopped'; lastSave: 'none' | 'saved' | 'refused' }>;

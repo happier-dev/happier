@@ -125,6 +125,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
                 <ConnectedEditorTwoVersions changed={changed} stopped={stopped}
                     yours={render.viewer({ binding: draft, launchInput: { ref: draftRef, workspaceFile: source, readOnlySnapshot: true } }, draftRef.handle)}
                     newest={render.viewer(undefined, String(viewerEpoch))}
+                    onApplyAgain={recovery.changed ? undefined : recover.applyAgain}
                     onSaveCopy={recover.saveCopy} onUseNewest={recover.useNewest} />);
         }} />;
 }

@@ -21,20 +21,23 @@ export function ConnectedEditorTwoVersions(props: Readonly<{
     /** Each file in its ordinary viewer. */
     yours: React.ReactNode;
     newest: React.ReactNode;
+    /** The file is still the one the person opened: their version can be saved as it was meant to be. */
+    onApplyAgain?: () => Promise<void>;
     onSaveCopy: () => Promise<void>;
     onUseNewest: () => Promise<void>;
 }>) {
+    const { onApplyAgain } = props;
     const { theme } = useUnistyles();
     const [width, setWidth] = React.useState<number | null>(null);
-    const [busy, setBusy] = React.useState<'copy' | 'newest' | null>(null);
-    const run = (which: 'copy' | 'newest', work: () => Promise<void>) => () => { setBusy(which); void work().finally(() => setBusy(null)); };
+    const [busy, setBusy] = React.useState<'apply' | 'copy' | 'newest' | null>(null);
+    const run = (which: 'apply' | 'copy' | 'newest', work: () => Promise<void>) => () => { setBusy(which); void work().finally(() => setBusy(null)); };
     const beside = width !== null && width >= BESIDE_MIN_WIDTH_PX;
     const what = props.stopped ? t('files.pane.page.connectedEditorStopped')
         : t(props.changed ? 'files.pane.page.connectedEditorChanged' : 'files.pane.page.connectedEditorRefused');
     const file = (which: 'yours' | 'newest', from: string | null, answer: React.ReactNode, view: React.ReactNode) => (
         <View testID={`connected-editor-${which}`} style={[styles.file, which === 'newest' && (beside ? styles.right : styles.under), { borderColor: theme.colors.border.default }]}>
-            <View style={styles.bar}>
-                <View style={styles.name}>
+            <View style={[styles.bar, which === 'yours' && onApplyAgain && styles.wrappingBar]}>
+                <View style={[styles.name, which === 'yours' && onApplyAgain && styles.wrappingName]}>
                     <Text style={styles.title} numberOfLines={1}>{t(which === 'yours' ? 'files.pane.page.connectedEditorYours' : 'files.pane.page.connectedEditorNewest')}</Text>
                     {from ? <Text style={styles.from} numberOfLines={1}>{from}</Text> : null}
                 </View>
@@ -49,7 +52,10 @@ export function ConnectedEditorTwoVersions(props: Readonly<{
                 reason={[what, props.stopped ? t('files.pane.page.connectedEditorStoppedRefused') : '', t('files.pane.page.connectedEditorNotSaved')].filter(Boolean).join(' ')} />
             <View style={[styles.files, beside && styles.beside]}>
                 {file('yours', t('files.pane.page.connectedEditorFrom'),
-                    <ToolbarButton testID="connected-editor-save-copy" tone="primary" label={t('files.pane.page.connectedEditorSaveCopy')} busy={busy === 'copy'} disabled={busy !== null} onPress={run('copy', props.onSaveCopy)} />, props.yours)}
+                    <View style={styles.answers}>
+                        {onApplyAgain ? <ToolbarButton testID="connected-editor-apply-again" tone="primary" label={t('plugins.documentPreviews.officePage.applyAgain')} busy={busy === 'apply'} disabled={busy !== null} onPress={run('apply', onApplyAgain)} /> : null}
+                        <ToolbarButton testID="connected-editor-save-copy" tone={onApplyAgain ? 'default' : 'primary'} label={t('files.pane.page.connectedEditorSaveCopy')} busy={busy === 'copy'} disabled={busy !== null} onPress={run('copy', props.onSaveCopy)} />
+                    </View>, props.yours)}
                 {file('newest', null,
                     <ToolbarButton testID="connected-editor-use-newest" label={t('files.pane.page.connectedEditorUseNewest')} busy={busy === 'newest'} disabled={busy !== null} onPress={run('newest', props.onUseNewest)} />, props.newest)}
             </View>
@@ -72,6 +78,10 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
     },
     name: { flex: 1, minWidth: 0 },
+    // Two answers don't fit beside the name on a phone: they take their own row there.
+    wrappingBar: { flexWrap: 'wrap', alignContent: 'center', rowGap: theme.space.s8, paddingVertical: theme.space.s8 },
+    wrappingName: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto' },
+    answers: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     title: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
     from: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
     // A viewer still loading can be taller than half the page: it never lies over the other file's buttons.

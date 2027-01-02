@@ -11,11 +11,14 @@ import {
     ConnectedOfficeRecoveryDiscardInputSchema,
     ConnectedOfficeRecoveryReadInputSchema,
     OFFICE_EDITOR_RECOVERY_ACTIONS,
+    type OfficeEditorOpenInput,
 } from '@happier-dev/plugins-office-editor';
 
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { encodeBase64 } from '@/encryption/base64';
+import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -33,7 +36,9 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { t } from '@/text';
 
+import { ConnectedEditorNewsLine } from './ConnectedEditorNewsLine';
 import { useWorkspaceOfficeRecovery } from './useWorkspaceOfficeRecovery';
 
 const daemonRpc = vi.hoisted(() => vi.fn());
@@ -51,7 +56,7 @@ const serverIdentityId = 'srv_office_draft';
 const accountId = 'draft-requester';
 const machineId = 'office-machine';
 const projectSource = { kind: 'workspaceFile', workspaceId: 'workspace', machineId, path: 'minutes/Board notes.docx' } as const;
-const keptSource = { kind: 'artifact', artifactId: 'board-notes', revision: '3' } as const;
+const keptSource: Extract<OfficeEditorOpenInput['source'], { kind: 'artifact' }> = { kind: 'artifact', artifactId: 'board-notes', revision: '3' };
 const draft = { id: '60c79b91-3fce-4be4-8aff-5d119a5b111a', opened: {
     revision: `workspace-file:3:${'a'.repeat(64)}`, sha256: 'a'.repeat(64),
 }, bytesBase64: 'AQID' };
@@ -67,11 +72,15 @@ afterEach(async () => {
     await homes.reset();
 });
 
-async function arrange(source: typeof projectSource | typeof keptSource = projectSource) {
+type HeldDraft = typeof draft;
+
+async function arrange(source: typeof projectSource | typeof keptSource = projectSource, file?: ReturnType<typeof createSavedFile>) {
     const kept = source.kind === 'artifact';
     // What the page calls this edition, and what its computer calls it.
     const pageRevision = kept ? `artifact:3:${observedSha256}` : latest.revision;
     const observedRevision = kept ? '3' : latest.revision;
+    const held: HeldDraft = file?.held ?? draft;
+    const head = () => file?.head() ?? { observedSha256, observedRevision, source };
     const serverId = resolveServerProfileScopeIdForIdentifier(await homes.addHome({
         name: 'Draft Home', serverUrl: 'https://office-draft.test', serverIdentityId, accountId,
         currentAccount: true, accountEncryptionMode: 'plain',
@@ -96,14 +105,14 @@ async function arrange(source: typeof projectSource | typeof keptSource = projec
             const request = ActionInvokeInputSchema.parse(input);
             if (request.action.localId === OFFICE_EDITOR_RECOVERY_ACTIONS.inspect.localId) {
                 const exact = ConnectedOfficeRecoveryReadInputSchema.parse(request.input);
-                expect(exact).toMatchObject({ observedSha256, observedRevision, source });
+                expect(exact).toMatchObject(head());
                 events.push(exact.recovery.id ? 'read held draft' : 'discover draft');
                 await beforeInspect();
-                return retained ? { kind: 'connected_recovery', recovery: draft } : { kind: 'no_connected_recovery' };
+                return retained ? { kind: 'connected_recovery', recovery: held } : { kind: 'no_connected_recovery' };
             }
             expect(request.action).toEqual(OFFICE_EDITOR_RECOVERY_ACTIONS.discard);
             expect(ConnectedOfficeRecoveryDiscardInputSchema.parse(request.input)).toEqual({
-                observedSha256, observedRevision, source, discardRecovery: { id: draft.id },
+                ...head(), discardRecovery: { id: held.id },
             });
             events.push('discard draft');
             if (discard()) {
@@ -155,6 +164,7 @@ async function arrange(source: typeof projectSource | typeof keptSource = projec
         stat: async () => ({ ...latest, revision: pageRevision }),
         read,
         save: copy,
+        ...file?.content,
     } satisfies PluginSurfaceOpenableContentBinding;
     const props = { binding, source, machineId, requester, onRefresh, hasEditorConnection: true, recoveryId: undefined as string | undefined };
     return { beforeInspect, copy, discard, events, onRefresh, props, read, withdraw };
@@ -367,4 +377,186 @@ it('says nothing of a copy that was refused', async () => {
         expect(hook.getCurrent().error).toMatchObject({ choiceFailure: 'copyNotWritten' });
         expect(readPresentationNotices()).toEqual([]);
     } finally { fixture.withdraw(); }
+});
+
+async function shownNotice(error: ReturnType<typeof useWorkspaceOfficeRecovery>['error']) {
+    if (!error?.choiceFailure) throw new Error('Expected a failed choice');
+    const screen = await renderScreen(<ConnectedEditorNewsLine onTryAgain={() => {}} onDownload={() => {}}
+        news={{ kind: 'choiceFailed', reason: error.choiceFailure, refusal: error.refusal }} />);
+    return screen.getTextContent();
+}
+
+it.each([
+    ['permission_denied', 'errors.permissionDenied'],
+    ['EROFS', 'errors.permissionDenied'],
+    ['EACCES', 'errors.permissionDenied'],
+    ['not_found', 'artifacts.notFound'],
+    ['request_too_large', 'files.transfers.failureReasons.tooLarge'],
+    ['approval_required', 'files.editing.awaitingApproval'],
+] as const)('says why a save was refused with %s, and keeps the words', async (errorCode, sentence) => {
+    const file = createSavedFile(projectSource);
+    const fixture = await arrange(projectSource, file);
+    onTestFinished(fixture.withdraw);
+    const hook = await renderHook(useWorkspaceOfficeRecovery, { initialProps: fixture.props });
+    await vi.waitFor(() => expect(hook.getCurrent().recovery).toMatchObject({ draft: file.held, changed: false }));
+
+    for (const [choice, as] of [['applyAgain', 'replace'], ['saveCopy', 'copy']] as const) {
+        file.saves.mockClear();
+        file.refusals.push(errorCode);
+        await act(async () => hook.getCurrent()[choice]());
+        expect(file.saves.mock.calls).toEqual([[as]]);
+        expect(hook.getCurrent().recovery).toMatchObject({ draft: file.held, changed: false });
+        const said = await shownNotice(hook.getCurrent().error);
+        expect(said).toContain(t(sentence));
+        expect(said).not.toContain(t('files.pane.page.connectedEditorChoiceFailed'));
+    }
+    expect(file.editions).toEqual(['the original']);
+    expect(fixture.events).not.toContain('discard draft');
+});
+
+it('says why a save was refused although the file cannot be looked at afterwards', async () => {
+    const file = createSavedFile(projectSource);
+    const fixture = await arrange(projectSource, file);
+    onTestFinished(fixture.withdraw);
+    const stat = vi.fn(file.content.stat);
+    const hook = await renderHook(useWorkspaceOfficeRecovery, { initialProps: { ...fixture.props, binding: { ...fixture.props.binding, stat } } });
+    await vi.waitFor(() => expect(hook.getCurrent().recovery).toMatchObject({ draft: file.held }));
+    file.refusals.push('permission_denied');
+    file.beforeSave.mockImplementationOnce(() => { stat.mockRejectedValueOnce(new Error('offline')); });
+    await act(async () => hook.getCurrent().applyAgain());
+    expect(hook.getCurrent().recovery).toMatchObject({ draft: file.held });
+    expect(await shownNotice(hook.getCurrent().error)).toContain(t('errors.permissionDenied'));
+});
+
+it('asks to try once more only when nothing is known of the save', async () => {
+    const file = createSavedFile(projectSource);
+    const fixture = await arrange(projectSource, file);
+    onTestFinished(fixture.withdraw);
+    const hook = await renderHook(useWorkspaceOfficeRecovery, { initialProps: fixture.props });
+    await vi.waitFor(() => expect(hook.getCurrent().recovery).toMatchObject({ draft: file.held }));
+    file.lost.push('before');
+    await act(async () => hook.getCurrent().applyAgain());
+    expect(file.saves).toHaveBeenCalledTimes(1);
+    expect(await shownNotice(hook.getCurrent().error)).toBe(t('files.pane.page.connectedEditorChoiceFailed'));
+    file.refusals.push('action_outcome_unknown');
+    await act(async () => hook.getCurrent().applyAgain());
+    expect(await shownNotice(hook.getCurrent().error)).toBe(t('files.pane.page.connectedEditorChoiceFailed'));
+});
+
+const bytesOf = (words: string) => new TextEncoder().encode(words);
+
+/** One file as its Home or computer keeps it: every edition, and a save that names the edition it replaces. */
+function createSavedFile(source: typeof projectSource | typeof keptSource) {
+    const editions = ['the original'];
+    const sha = (words: string) => hashArtifactBinaryContent(bytesOf(words));
+    const edition = () => {
+        const words = editions.at(-1)!;
+        const version = String(editions.length + 2);
+        const workspaceRevision = `workspace-file:${bytesOf(words).byteLength}:${sha(words)}`;
+        return source.kind === 'artifact'
+            ? { words, page: `artifact:${version}:${sha(words)}`, computer: version, source: { ...source, revision: version } }
+            : { words, page: workspaceRevision, computer: workspaceRevision, source };
+    };
+    const opened = edition();
+    const saves = vi.fn();
+    const lost: ('before' | 'after')[] = [];
+    const refusals: string[] = [];
+    const beforeSave = vi.fn<() => void>();
+    const save: NonNullable<PluginSurfaceOpenableContentBinding['save']> = async payload => {
+        const request = OpenableContentSaveRequestV1Schema.parse(payload);
+        saves(request.as);
+        beforeSave();
+        const errorCode = refusals.shift();
+        if (errorCode) return { status: 'refused', errorCode };
+        if (request.expectedRevision !== edition().page) return { status: 'changed' };
+        const answer = lost.shift();
+        if (answer === 'before') return { status: 'unconfirmed', current: 'original', canApplyAgain: true };
+        editions.push(new TextDecoder().decode(Buffer.from(request.base64, 'base64')));
+        return answer === 'after' ? { status: 'unconfirmed', current: 'unknown', canApplyAgain: false } : { status: 'saved', revision: edition().page };
+    };
+    return {
+        editions, saves, lost, refusals, beforeSave,
+        held: { id: draft.id, opened: { revision: opened.computer, sha256: sha(opened.words) }, bytesBase64: encodeBase64(bytesOf('my prices')) },
+        head: () => ({ observedSha256: sha(edition().words), observedRevision: edition().computer, source: edition().source }),
+        content: {
+            stat: async () => ({ ...latest, sizeBytes: bytesOf(edition().words).byteLength, revision: edition().page }),
+            read: async ({ expectedRevision }) => expectedRevision === edition().page
+                ? { status: 'ready', revision: expectedRevision, content: { kind: 'base64', base64: encodeBase64(bytesOf(edition().words)) } }
+                : { status: 'changed' },
+            save,
+        } satisfies Partial<PluginSurfaceOpenableContentBinding>,
+    };
+}
+
+it.each([{ of: 'a Project', source: projectSource }, { of: 'a kept', source: keptSource }])('recovers an uncertain save of $of file', async ({ source }) => {
+    const words = (base64: string | undefined) => base64 && Buffer.from(base64, 'base64').toString();
+    const reopen = async (file: ReturnType<typeof createSavedFile>, recoveryId?: string) => {
+        const fixture = await arrange(source, file);
+        onTestFinished(fixture.withdraw);
+        const hook = await renderHook(useWorkspaceOfficeRecovery, { initialProps: { ...fixture.props, recoveryId } });
+        return { fixture, hook };
+    };
+    const offered = async (file: ReturnType<typeof createSavedFile>) => {
+        const shown = await reopen(file);
+        await vi.waitFor(() => expect(shown.hook.getCurrent().recovery).toMatchObject({ draft: file.held, changed: false }));
+        expect(file.saves).not.toHaveBeenCalled();
+        return shown;
+    };
+    const again = async () => { standardCleanup(); await homes.reset(); };
+
+    // The save did arrive: no question, no further write.
+    const arrived = createSavedFile(source);
+    arrived.editions.push('my prices');
+    const settled = await reopen(arrived, draft.id);
+    await vi.waitFor(() => expect(settled.hook.getCurrent()).toEqual(expect.objectContaining({ recovery: null, error: null, resolvedRecoveryId: draft.id })));
+    expect(settled.fixture.events).toEqual(['read held draft', 'discard draft', 'refresh viewer']);
+    expect(arrived.saves).not.toHaveBeenCalled();
+    expect(arrived.editions).toEqual(['the original', 'my prices']);
+    // The page follows its own new edition; the answered draft isn't asked for once more.
+    await settled.hook.rerender({ ...settled.fixture.props, recoveryId: draft.id, source: arrived.head().source });
+    expect(settled.hook.getCurrent()).toMatchObject({ recovery: null, error: null, resolvedRecoveryId: draft.id });
+    await again();
+
+    // Found again on opening: the page already shows the saved file and stays where the person is.
+    const reopened = await reopen(arrived);
+    await vi.waitFor(() => expect(reopened.fixture.events).toEqual(['discover draft', 'discard draft']));
+    expect(reopened.hook.getCurrent()).toMatchObject({ recovery: null, error: null });
+    await again();
+
+    // The save never arrived: one write, and only on the press.
+    const missing = createSavedFile(source);
+    const pressed = await offered(missing);
+    await act(async () => pressed.hook.getCurrent().applyAgain());
+    expect(missing.saves.mock.calls).toEqual([['replace']]);
+    expect(missing.editions).toEqual(['the original', 'my prices']);
+    expect(pressed.hook.getCurrent()).toMatchObject({ recovery: null, error: null, resolvedRecoveryId: draft.id });
+    expect(pressed.fixture.events.slice(-2)).toEqual(['discard draft', 'refresh viewer']);
+    await again();
+
+    // Its answer is lost as well: look again, never send again by itself.
+    const twice = createSavedFile(source);
+    twice.lost.push('before', 'after');
+    const uncertain = await offered(twice);
+    await act(async () => uncertain.hook.getCurrent().applyAgain());
+    expect(twice.saves).toHaveBeenCalledTimes(1);
+    expect(uncertain.hook.getCurrent()).toMatchObject({ recovery: { draft: twice.held, changed: false }, error: { choiceFailure: 'choiceIncomplete' } });
+    await act(async () => uncertain.hook.getCurrent().applyAgain());
+    expect(twice.saves).toHaveBeenCalledTimes(2);
+    expect(twice.editions).toEqual(['the original', 'my prices']);
+    expect(uncertain.hook.getCurrent()).toMatchObject({ recovery: null, error: null, resolvedRecoveryId: draft.id });
+    await again();
+
+    // Somebody else saves while the press is on its way: theirs stands, the words stay held.
+    const overtaken = createSavedFile(source);
+    overtaken.beforeSave.mockImplementationOnce(() => { overtaken.editions.push('their prices'); });
+    const late = await offered(overtaken);
+    await act(async () => late.hook.getCurrent().applyAgain());
+    expect(overtaken.editions).toEqual(['the original', 'their prices']);
+    expect(late.hook.getCurrent()).toMatchObject({ error: null, recovery: { draft: overtaken.held, changed: true } });
+    const shown = late.hook.getCurrent().recovery?.latest?.content;
+    expect(words(shown?.kind === 'base64' ? shown.base64 : undefined)).toBe('their prices');
+    expect(late.fixture.events).not.toContain('discard draft');
+    await act(async () => late.hook.getCurrent().applyAgain());
+    expect(overtaken.saves).toHaveBeenCalledTimes(1);
+    expect(overtaken.editions).toEqual(['the original', 'their prices']);
 });

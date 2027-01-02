@@ -95,7 +95,7 @@ export function useConnectedEditorFile(input: Readonly<{
         })) : [];
     const choiceFailure = recover.error?.choiceFailure;
     const recoveryNotice = recover.error && <ConnectedEditorNewsLine
-        news={choiceFailure ? { kind: 'choiceFailed', reason: choiceFailure } : { kind: 'notSaved' }}
+        news={choiceFailure ? { kind: 'choiceFailed', reason: choiceFailure, refusal: recover.error.refusal } : { kind: 'notSaved' }}
         onTryAgain={() => {}} onDownload={input.onDownload} />;
     const recovered = recovery && (editor.state.kind === 'idle' || editor.state.kind === 'ended') ? {
         kind: 'ended' as const,

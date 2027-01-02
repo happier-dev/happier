@@ -250,6 +250,21 @@ describe('a document in the person’s own editor', () => {
         for (const shown of [t('files.pane.page.connectedEditorStoppedRefused'), 'kept kept-2', 'newest file']) expect(text()).toContain(shown);
     });
 
+    it('offers to apply a save again only where the original still stands', async () => {
+        const onApplyAgain = vi.fn(async () => {});
+        const two = (again?: () => Promise<void>) => <ConnectedEditorTwoVersions changed={false} yours={null} newest={null}
+            onApplyAgain={again} onSaveCopy={onSaveCopy} onUseNewest={onUseNewest} />;
+        screen = await renderScreen(two(onApplyAgain));
+        await screen.pressByTestIdAsync('connected-editor-apply-again');
+        expect(onApplyAgain).toHaveBeenCalledOnce();
+        expect(onSaveCopy).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('connected-editor-save-copy');
+        expect(onSaveCopy).toHaveBeenCalledOnce();
+        await screen.update(two());
+        expect(screen.findByTestId('connected-editor-apply-again')).toBeNull();
+        expect(screen.findByTestId('connected-editor-save-copy')).not.toBeNull();
+    });
+
     it('offers another try and the download when the server cannot reach the computer', async () => {
         await show({ kind: 'unreachable' });
         await screen!.pressByTestIdAsync('connected-editor-try-again');

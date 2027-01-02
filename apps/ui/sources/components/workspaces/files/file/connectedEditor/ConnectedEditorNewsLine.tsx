@@ -2,8 +2,11 @@ import { useRouter } from 'expo-router';
 import * as React from 'react';
 
 import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { describeUploadFailureReason } from '@/components/transfers/describeUploadFailure';
 import { CONNECTED_ACCOUNTS_SETTINGS_ROUTE } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -45,6 +48,14 @@ const STOPPED = {
     refused: 'files.pane.page.connectedEditorStoppedRefused',
 } as const;
 
+/** The words an ordinary file save has for this refusal, or a transfer for a computer's own code; null without any. */
+function describeSaveRefusal(code: string): string | null {
+    const known = resolveActionExecutionFailureMessage({ ok: false, errorCode: code }, '', { closedCodesOnly: true });
+    if (known) return known;
+    const reason = classifyTransferFailure({ errorCode: code });
+    return reason === 'permission' || reason === 'tooLarge' || reason === 'accessRefused' ? describeUploadFailureReason(reason, '') : null;
+}
+
 /** What happened to the document in the person's editor, in the notice slot of the file's ordinary head. */
 export function ConnectedEditorNewsLine(props: Readonly<{
     news: ConnectedEditorNews;
@@ -83,7 +94,16 @@ export function ConnectedEditorNewsLine(props: Readonly<{
         return <SurfaceFreshnessLine testID="connected-editor-refused" tone="warning" emphasis={what} reason={what} />;
     }
     if (news.kind === 'choiceFailed') {
+        if (news.refusal === 'approval_required') {
+            return <SurfaceFreshnessLine testID="connected-editor-awaiting-approval" glyph="hourglass" reason={t('files.editing.awaitingApproval')} />;
+        }
         const copyNotWritten = news.reason === 'copyNotWritten';
+        const why = news.refusal && describeSaveRefusal(news.refusal);
+        if (why) {
+            // The line beneath already says that the person's version wasn't saved; of a copy nothing does.
+            const what = copyNotWritten ? t('files.pane.page.connectedEditorCopyFailed') : why;
+            return <SurfaceFreshnessLine testID="connected-editor-save-refused" tone="warning" emphasis={what} reason={copyNotWritten ? `${what} ${why}` : why} />;
+        }
         const what = t(copyNotWritten ? 'files.pane.page.connectedEditorCopyFailed' : 'files.pane.page.connectedEditorChoiceFailed');
         return <SurfaceFreshnessLine testID={copyNotWritten ? 'connected-editor-copy-failed' : 'connected-editor-choice-failed'}
             tone="warning" emphasis={what} reason={what} />;

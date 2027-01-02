@@ -173,6 +173,7 @@ export function ArtifactConnectedEditor(props: Readonly<{
                     newest={<Half>{superseded && recovery.latest?.content.kind === 'base64'
                         ? <KeptBytes artifact={artifact} base64={recovery.latest.content.base64} id={recovery.latest.stat.revision} lifetime={requester} />
                         : <ArtifactBody artifact={artifact} prepared={props.prepared} onRetry={props.onRetry} lifetime={props.lifetime} />}</Half>}
+                    onApplyAgain={recovery.changed ? undefined : recover.applyAgain}
                     onSaveCopy={recover.saveCopy} onUseNewest={recover.useNewest} />
             </ArtifactBodyActionsProvider>
         </View> : page(recoveryNotice)} />;
