@@ -26,12 +26,17 @@ export type RemoteSshChecklistCopy = Readonly<{
     installRelayRuntimeTitle: string;
     installRelayRuntimeSubtitle: string;
     installRelayRuntimeDetails: string;
+    startHomeTitle: string;
+    startHomeSubtitle: string;
+    connectHomeTitle: string;
+    connectHomeSubtitle: string;
 }>;
 
 function resolveModeCopy(mode: RemoteSshChecklistMode): Readonly<{
     credentialsTitle: string;
     credentialsSubtitle: string;
     planSubtitle: string;
+    executionSubtitle: string;
     completeSubtitle: string;
 }> {
     if (mode === 'remoteRelayHost') {
@@ -39,6 +44,7 @@ function resolveModeCopy(mode: RemoteSshChecklistMode): Readonly<{
             credentialsTitle: t('setupOnboarding.remoteRelayHostInstallTitle'),
             credentialsSubtitle: t('setupOnboarding.relayOnRemoteComputerSubtitle'),
             planSubtitle: t('setupOnboarding.remoteSshChecklist.planSubtitleRelayHost'),
+            executionSubtitle: t('setupOnboarding.remoteSshChecklist.executionSubtitleRelayHost'),
             completeSubtitle: t('settings.machineSetupRemoteRelayRuntimeReadySubtitle'),
         };
     }
@@ -47,6 +53,7 @@ function resolveModeCopy(mode: RemoteSshChecklistMode): Readonly<{
         credentialsTitle: t('settings.machineSetupSshMachineTitle'),
         credentialsSubtitle: t('settings.machineSetupSshMachineSubtitle'),
         planSubtitle: t('setupOnboarding.remoteSshChecklist.planSubtitleMachine'),
+        executionSubtitle: t('setupOnboarding.remoteSshChecklist.executionSubtitle'),
         completeSubtitle: t('setupOnboarding.remoteSshChecklist.completeSubtitleMachine'),
     };
 }
@@ -59,7 +66,7 @@ export function getRemoteSshChecklistCopy(mode: RemoteSshChecklistMode): RemoteS
         planTitle: t('setupOnboarding.remoteSshChecklist.planTitle'),
         planSubtitle: modeCopy.planSubtitle,
         executionTitle: t('setupOnboarding.remoteSshChecklist.executionTitle'),
-        executionSubtitle: t('setupOnboarding.remoteSshChecklist.executionSubtitle'),
+        executionSubtitle: modeCopy.executionSubtitle,
         completeTitle: t('setupOnboarding.remoteSshChecklist.completeTitle'),
         completeSubtitle: modeCopy.completeSubtitle,
         trustHostTitle: t('setupOnboarding.remoteSshChecklist.trustHostTitle'),
@@ -83,5 +90,9 @@ export function getRemoteSshChecklistCopy(mode: RemoteSshChecklistMode): RemoteS
         installRelayRuntimeDetails: mode === 'remoteRelayHost'
             ? t('setupOnboarding.remoteSshChecklist.planSubtitleRelayHost')
             : t('settings.machineSetupRemoteRelayRuntimeReadySubtitle'),
+        startHomeTitle: t('setupOnboarding.remoteSshChecklist.startHomeTitle'),
+        startHomeSubtitle: t('setupOnboarding.remoteSshChecklist.startHomeSubtitle'),
+        connectHomeTitle: t('setupOnboarding.remoteSshChecklist.connectHomeTitle'),
+        connectHomeSubtitle: t('setupOnboarding.remoteSshChecklist.connectHomeSubtitle'),
     };
 }

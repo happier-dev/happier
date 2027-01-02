@@ -39,7 +39,7 @@ import { useWideStepColumn } from '@/components/onboarding/unauthShell/stepBack'
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { adoptCreatedPersonalHome } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
 
-import { buildRemoteSshChecklistItems } from './buildRemoteSshChecklistItems';
+import { buildRemoteSshChecklistItems, reportsRemoteHomeSteps } from './buildRemoteSshChecklistItems';
 import { mapRemoteSshTaskToChecklistExecution } from './mapRemoteSshTaskToChecklistExecution';
 import { getRemoteSshChecklistCopy } from './copy';
 import type { RemoteSshChecklistMode, RemoteSshChecklistPhase } from './types';
@@ -163,6 +163,11 @@ export type RemoteSshCompletion = Readonly<{
     runWithRelayAccessTarget?: <T>(run: (target: RelayAccessTaskTarget, startSpec?: (spec: SystemTaskSpec) => Promise<string>, admittedUpstreamUrl?: string | null) => Promise<T>) => Promise<T>;
     mode: RemoteSshChecklistMode;
 }>;
+
+/** The chosen rows, and those a run adds by itself: they are never offered as a choice. */
+function withReportedRows(items: readonly PlanChecklistItem[], selectedIds: readonly string[]): readonly string[] {
+    return items.filter((item) => selectedIds.includes(item.id) || item.id === 'start_home' || item.id === 'connect_home').map((item) => item.id);
+}
 
 export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep(props: Readonly<{
     testID?: string;
@@ -380,9 +385,11 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         runner,
     ]);
 
+    const homeStepsReported = reportsRemoteHomeSteps(activeTaskSnapshot);
     const items = React.useMemo(() => buildRemoteSshChecklistItems({
         mode: props.mode,
-    }), [props.mode]);
+        homeStepsReported,
+    }), [homeStepsReported, props.mode]);
     const planItems = React.useMemo(() => items.map((item) => toPlanChecklistItem(item, {
         defaultSelected: item.id === 'install_relay_runtime'
             ? Boolean(props.initialInstallRelayRuntime ?? true)
@@ -432,12 +439,12 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
 
     const mapExecutionSnapshotToRowState = React.useCallback((
         snapshot: SystemTaskRunState | null,
-        _planItems: readonly PlanChecklistItem[],
+        runItems: readonly PlanChecklistItem[],
         selectedIds: readonly string[],
     ) => mapRemoteSshTaskToChecklistExecution({
         snapshot,
         items,
-        selectedIds,
+        selectedIds: withReportedRows(runItems, selectedIds),
         errorTitle: t('common.error'),
     }), [items]);
 
@@ -456,6 +463,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         onCancelExecution: cancel,
     });
 
+    const runSelectedIds = React.useMemo(() => withReportedRows(planItems, checklist.selectedIds), [checklist.selectedIds, planItems]);
     const installRelayRuntimeSelected = React.useMemo(
         () => checklist.selectedIds.includes('install_relay_runtime'),
         [checklist.selectedIds],
@@ -835,7 +843,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 testID={props.testID}
                 copy={copy}
                 planItems={planItems}
-                selectedIds={checklist.selectedIds}
+                selectedIds={runSelectedIds}
                 savedHostNotice={startErrorMessage}
                 showHeading={showHeading}
             />
@@ -920,7 +928,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 copy={copy}
                 planItems={planItems}
                 executionById={checklist.executionById}
-                selectedIds={checklist.selectedIds}
+                selectedIds={runSelectedIds}
                 expandedIds={checklist.expandedIds}
                 onToggleExpanded={checklist.toggleExpanded}
                 onCopyDiagnostics={(item) => handleCopyDiagnostics(item.id)}

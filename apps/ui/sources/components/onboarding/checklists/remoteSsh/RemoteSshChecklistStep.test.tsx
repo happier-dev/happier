@@ -1198,4 +1198,112 @@ describe('RemoteSshChecklistStep', () => {
             expect(setup.starts()).toBe(before + 1);
         });
     });
+
+    describe('the steps of a Home made on another computer', () => {
+        const ROWS = ['trust_host', 'install_cli', 'install_relay_runtime', 'start_home', 'connect_home'] as const;
+        const PLAN_ROWS = ROWS.slice(0, 3);
+
+        async function startHome() {
+            const manual = createManualSystemTaskRunner('tauri');
+            let primary: { onPress?: () => unknown } | null = null;
+            const headings: ({ title: string; subtitle: string } | null)[] = [];
+            const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+                testID: 'remote-ssh-step', mode: 'remoteRelayHost', relayUrl: 'https://relay.example.test', runner: manual.runner,
+                initialDraft: { username: 'dev', host: 'atlas.example' },
+                onWizardPrimaryChange: (state) => { primary = state as typeof primary; },
+                onHeadingChange: (heading) => { headings.push(heading); },
+            }));
+            const settle = () => flushHookEffects({ cycles: 3, turns: 3 });
+            for (let index = 1, searches = manual.bridge.start.mock.calls.length; index <= searches; index += 1) {
+                await act(async () => { manual.emitResult(`personal-home-task-${index}`, { protocolVersion: 1, taskId: `personal-home-task-${index}`, ok: true, data: { suggestions: [] } }); });
+            }
+            await settle();
+            for (let press = 0; press < 2; press += 1) {
+                await act(async () => { await primary?.onPress?.(); });
+                await settle();
+            }
+            const taskId = `personal-home-task-${manual.bridge.start.mock.calls.length}`;
+            const row = (id: string) => screen.findByTestId(`remote-ssh-step-execution-row-${id}`);
+            const textOf = (testID: string) => { const node = screen.findByTestId(testID); return node ? screen.getTextContent(node) : ''; };
+            return {
+                screen, headings, textOf,
+                step: async (stepId: string, message = stepId) => {
+                    await act(async () => { manual.emitEvent(taskId, { type: 'progress', stepId, message }); });
+                    await settle();
+                },
+                fail: async (message: string) => {
+                    await act(async () => { manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: false, error: { code: 'remote_command_failed', message } }); });
+                    await settle();
+                },
+                rows: () => ROWS.filter((id) => row(id)),
+                running: () => ROWS.filter((id) => row(id)?.props.accessibilityState?.busy),
+                title: (id: string) => textOf(`remote-ssh-step-execution-row-${id}-title`),
+                status: (id: string) => screen.findByTestId(`remote-ssh-step-execution-row-${id}-status-slot`)?.props.accessibilityLabel,
+                announced: () => textOf('remote-ssh-step-step-announcement'),
+            };
+        }
+
+        it('moves one line at a time, only forward, and says each new one', async () => {
+            const home = await startHome();
+            const stream: readonly (readonly [stepId: string, running: (typeof ROWS)[number]])[] = [
+                ['ssh.trust', 'trust_host'],
+                ['remote.cli.install', 'install_cli'],
+                ['ssh.payload.prepare', 'install_cli'],
+                ['ssh.payload.transfer', 'install_cli'],
+                ['personal_home.create', 'install_relay_runtime'],
+                // The copy of the command line and the next step overlap.
+                ['ssh.payload.installed', 'install_relay_runtime'],
+                ['remote.cli.install', 'install_relay_runtime'],
+                ['personal_home.acquire', 'install_relay_runtime'],
+                ['personal_home.verify_payload', 'install_relay_runtime'],
+                ['personal_home.a_step_of_tomorrow', 'install_relay_runtime'],
+                ['personal_home.unpack_payload', 'install_relay_runtime'],
+                ['relay.install', 'install_relay_runtime'],
+                ['relay.start', 'start_home'],
+                ['relay.install', 'start_home'],
+                ['personal_home.close_signup', 'start_home'],
+                ['personal_home.register_computer', 'connect_home'],
+                ['daemon_install', 'connect_home'],
+                ['personal_home.connect', 'connect_home'],
+            ];
+            for (const [stepId, running] of stream) {
+                await home.step(stepId);
+                expect([stepId, home.running()]).toEqual([stepId, [running]]);
+                if (running !== 'trust_host') expect([stepId, home.announced()]).toEqual([stepId, home.title(running)]);
+                expect(home.title(running)).not.toBe('');
+            }
+            expect(home.rows()).toEqual([...ROWS]);
+            expect(home.headings.at(-1)?.subtitle).toContain('few minutes');
+        });
+
+        it('goes on when the Home is already installed there', async () => {
+            const home = await startHome();
+            for (const stepId of ['ssh.trust', 'remote.cli.install', 'personal_home.create', 'relay.start']) await home.step(stepId);
+            expect(home.running()).toEqual(['start_home']);
+            expect(home.status('install_relay_runtime')).toBe('Done');
+        });
+
+        it('keeps the three lines of the plan with a command line that reports none of it', async () => {
+            const home = await startHome();
+            for (const stepId of ['ssh.trust', 'remote.cli.install', 'personal_home.create']) await home.step(stepId);
+            expect([home.rows(), home.running()]).toEqual([[...PLAN_ROWS], ['install_relay_runtime']]);
+            await home.step('personal_home.connect');
+            expect([home.rows(), home.running()]).toEqual([[...PLAN_ROWS], ['install_relay_runtime']]);
+        });
+
+        it('marks the line it stopped at, keeps the reason and opens that line\'s details', async () => {
+            const home = await startHome();
+            for (const stepId of ['ssh.trust', 'remote.cli.install', 'personal_home.create', 'relay.install']) await home.step(stepId);
+            await home.step('relay.start', 'Starting the Home service');
+            await home.fail('The Home did not answer on port 53443.');
+            expect(home.running()).toEqual([]);
+            expect(ROWS.filter((id) => home.status(id) === 'Error')).toEqual(['start_home']);
+            expect(ROWS.filter((id) => home.status(id) === 'Done')).toEqual([...PLAN_ROWS]);
+            expect(home.screen.getTextContent()).toContain('The Home did not answer on port 53443.');
+            expect(home.screen.findAll((node) => node.props?.accessibilityRole === 'alert').length).toBeGreaterThan(0);
+
+            await home.screen.pressByTestIdAsync('remote-ssh-step-execution-row-start_home-details-toggle');
+            expect(home.textOf('remote-ssh-step-execution-row-start_home-details')).toContain('Starting the Home service');
+        });
+    });
 });

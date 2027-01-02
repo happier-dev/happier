@@ -59,15 +59,13 @@ export function mapRemoteSshTaskToChecklistExecution(params: Readonly<{
     const currentStepId = typeof snapshot.currentStepId === 'string' && snapshot.currentStepId.trim().length > 0
         ? snapshot.currentStepId.trim()
         : null;
-    // A step without a row of its own (copying the command line) is part of the row that was reached last.
-    const currentItemId = currentStepId
-        ? stepToItem.get(currentStepId) ?? snapshot.events
-            .map((event) => stepToItem.get(resolveSystemTaskEventStepId(event as { stepId?: unknown }) ?? ''))
-            .filter((itemId) => itemId !== undefined).at(-1) ?? null
-        : null;
-    const currentIndex = currentItemId
-        ? engagedItems.findIndex((item) => item.id === currentItemId)
+    // The run stands at the furthest row it reached: steps overlap, and one without a row of its own (copying the
+    // command line) or one of an earlier row never takes it back.
+    const currentIndex = currentStepId
+        ? [currentStepId, ...snapshot.events.map((event) => resolveSystemTaskEventStepId(event as { stepId?: unknown }) ?? '')]
+            .reduce((furthest, stepId) => Math.max(furthest, engagedItems.findIndex((item) => item.id === stepToItem.get(stepId))), -1)
         : -1;
+    const currentItemId = engagedItems[currentIndex]?.id ?? null;
 
     for (const [index, item] of engagedItems.entries()) {
         const logs = logsByItemId.get(item.id) ?? [];

@@ -21626,6 +21626,11 @@ const enSetupOnboarding = {
     executionTitle: 'Setting up the remote machine',
     executionSubtitle:
       'The checklist below updates as the remote bootstrap runs.',
+    executionSubtitleRelayHost: 'This usually takes a few minutes. The list below shows what is happening now.',
+    startHomeTitle: 'Start your Home',
+    startHomeSubtitle: 'Run it on the remote machine and close new sign-ups.',
+    connectHomeTitle: 'Connect your computers',
+    connectHomeSubtitle: 'Connect the remote machine and this device to your Home.',
     completeTitle: 'Remote machine ready',
     completeSubtitleMachine: 'Remote machine setup finished successfully.',
     trustHostTitle: 'Trust SSH host',

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { Text } from '@/components/ui/text/Text';
 import type { PlanChecklistItem } from '@/components/systemTasks/planChecklist';
 import { PlanChecklistCard } from '@/components/systemTasks/planChecklist';
@@ -38,6 +39,8 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
         // The first line says what failed. What the other computer printed after it is in the row's details.
         : result && !result.ok ? (resolveSystemTaskFailureMessage(result.error) ?? result.error.code).split('\n', 1)[0] : null;
 
+    const runningItem = props.planItems.find((item) => props.executionById[item.id]?.status === 'running') ?? null;
+
     return (
         <View testID={props.testID} style={styles.root}>
             {props.showHeading === false ? null : <View style={styles.heading}>
@@ -48,6 +51,13 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
             {props.startErrorMessage ? (
                 <Text style={styles.subtitle}>{props.startErrorMessage}</Text>
             ) : null}
+
+            {/* Above the list: below it, a phone shows only the failed row and not why. */}
+            {resultMessage ? <Text
+                {...(result && !result.ok && props.activeTaskSnapshot?.status !== 'canceled'
+                    ? { accessibilityRole: 'alert' as const, accessibilityLiveRegion: 'assertive' as const }
+                    : { accessibilityLiveRegion: 'polite' as const })}
+                style={styles.subtitle}>{resultMessage}</Text> : null}
 
             <PlanChecklistCard
                 testID={props.testID ? `${props.testID}-execution` : 'remote-ssh-checklist-execution'}
@@ -61,9 +71,14 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
                 onCopyDiagnostics={(item) => props.onCopyDiagnostics(item)}
             />
 
-            {props.promptBlock}
+            {/* The list is read on demand; only the step that starts is announced. */}
+            <PoliteAccessibilityStatus
+                statusTestID={`${props.testID ?? 'remote-ssh-checklist'}-step-announcement`}
+                transitionKey={runningItem?.id ?? props.activeTaskSnapshot?.status ?? 'waiting'}
+                announcement={typeof runningItem?.title === 'string' ? runningItem.title : ''}
+            />
 
-            {resultMessage ? <Text style={styles.subtitle}>{resultMessage}</Text> : null}
+            {props.promptBlock}
         </View>
     );
 });

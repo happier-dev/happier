@@ -8,7 +8,9 @@ export type RemoteSshChecklistItemId =
     | 'configure_relay'
     | 'authenticate_and_pair'
     | 'install_daemon'
-    | 'install_relay_runtime';
+    | 'install_relay_runtime'
+    | 'start_home'
+    | 'connect_home';
 
 export type RemoteSshChecklistItem = Readonly<{
     id: RemoteSshChecklistItemId;
