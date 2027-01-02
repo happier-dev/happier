@@ -2087,12 +2087,20 @@ describe('Design Fill', () => {
     expect(kit.applied[1]).toEqual(expect.objectContaining({
       revision, rows: [{ title: 'Ready', values: { headline: 'Ready' } }],
     }));
+    await kit.press('Paste rows');
+    const input = () => kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]');
+    await kit.type(input()!, 'peerTitle\nNext draft');
+    await kit.press('Use rows');
     await act(async () => notify!(next));
     await act(async () => retry.resolve({ outcomes: [{
       rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Ready',
     }] }));
     expect(kit.host.textContent).toContain('1 design created');
     expect(kit.host.textContent).not.toContain('Retry 1 failed row');
+    expect(input()?.value).toBe('peerTitle\nNext draft');
+    await kit.press('Use rows');
+    expect(input()).toBeNull();
+    expect(kit.drawn().join()).toContain('Next draft');
   });
 
   it('keeps a pending Social send and its refusal after reopening Fill', async () => {

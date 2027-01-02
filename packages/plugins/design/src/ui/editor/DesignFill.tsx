@@ -610,7 +610,7 @@ type SubmittedBulk = Omit<DesignFillBatch, 'outcomes'> & Readonly<{
   mapping: DesignBulkMapping;
 }>;
 type BulkOutcomes = readonly (DesignBulkRowOutcome | undefined)[];
-type LoadBulkRows = (text: string, name: string, sourceParameters?: readonly DesignParameterV1[]) => void;
+type LoadBulkRows = (text: string, name: string, sourceParameters?: readonly DesignParameterV1[]) => boolean;
 type FillDraft = Readonly<{
   kind: 'single' | 'bulk';
   perRow: boolean;
@@ -646,8 +646,7 @@ export function createDesignFillDraft(currentParameters: () => DesignWorkV1['par
   };
   const loadBulkRows = (text: string, name: string, load: LoadBulkRows, sourceParameters?: readonly DesignParameterV1[]) => {
     try {
-      load(text, name, sourceParameters);
-      setBulkImportProblem(null);
+      if (load(text, name, sourceParameters)) setBulkImportProblem(null);
     } catch (error) {
       reportBulkImportProblem(error);
     }
@@ -861,7 +860,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     editedEntries?.get(index) ?? baseComputed.baseEntries[index];
 
   const loadSource = (source: DesignBulkSource, text: string, sourceParameters: readonly DesignParameterV1[] = parameters) => {
-    if (draft.getSnapshot().creating) return;
+    if (draft.getSnapshot().creating) return false;
     const emptyEdits = new Map<number, DesignBulkRecord>();
     setOverrides(null);
     draft.set({ submitted: undefined, bulk: {
@@ -957,9 +956,10 @@ function BulkSourceCard(props: {
   const [draft, setDraft] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const load: LoadBulkRows = (text, name, sourceParameters) => {
-    props.onLoad(text, name, sourceParameters);
+    if (!props.onLoad(text, name, sourceParameters)) return false;
     setPasting(false);
     setDraft('');
+    return true;
   };
   const { bulk } = props;
   const actions = (
@@ -1664,7 +1664,9 @@ export function DesignFill(props: {
     [fill.bulk, batch?.mapping]);
   const bulk = useBulk(bulkWork, bulkMedia, draft, bulkInput, formatFrameId, batch);
   const loadBulk: LoadBulkRows = (text, name, sourceParameters) => {
-    if (bulk.load(text, name, sourceParameters)) resetBulkSelection();
+    if (!bulk.load(text, name, sourceParameters)) return false;
+    resetBulkSelection();
+    return true;
   };
   // Retry the refused rows and rows left out initially that now validate against the admitted source.
   const retryRows = useMemo(() => batch?.outcomes.flatMap((row, index) =>
