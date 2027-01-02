@@ -129,14 +129,14 @@ export type WorkflowRunNowRequest = Readonly<{
      * every other caller interrupts with the same problem as an alert.
      */
     refusal?: 'alert' | 'inline';
-    /** Hand a definitive inline refusal to the caller that owns this delivery. */
-    onRefusal?: (problem: WorkflowProblemPresentation) => void;
+    /** Rejoin an admitted Run when versions of the same request use an explicit recovery id. */
+    rejoinOnConflict?: true;
 }>;
 
 /** Preparation is part of this same press, including its retained id and pending/reconciliation custody. */
-export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal' | 'onRefusal'> & Readonly<{
+export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'> & Readonly<{
     preparation?: Pick<WorkflowRunNowRequest, 'inputs'>;
-    prepareRequest: (runId: string, supersededRunId?: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal' | 'onRefusal'>>;
+    prepareRequest: (runId: string, supersededRunId?: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
 }>;
 
 export type WorkflowPendingRunStop = Readonly<{
@@ -253,6 +253,7 @@ async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Rea
     };
     return { input, context,
         ...(request.confirmed === true ? { confirmed: true as const } : {}),
+        ...(request.rejoinOnConflict ? { rejoinOnConflict: true } : {}),
         ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }),
         ...(request.editorTestRun === true ? { editorTestRun: true as const } : {}) };
 }
@@ -500,9 +501,11 @@ async function startWorkflowRun(
     } catch (error) {
         // When Start admitted the Run on Home but the output boundary rejected the response
         // shape, confirm the admitted Run read-only rather than surfacing a generic refusal.
-        if (isUnparsedStartResponseError(error) && accountLifetime.isCurrent()) {
+        const conflict = request.rejoinOnConflict && error instanceof WorkflowActionError && error.code === 'currentness_conflict';
+        if ((isUnparsedStartResponseError(error) || conflict) && accountLifetime.isCurrent()) {
             const admitted = await readAdmittedWorkflowRun(request.input.runId, accountLifetime);
-            if (admitted) return admitted;
+            if (admitted && (!conflict || (admitted.run.ownerAccountId === accountLifetime.scope.accountId
+                && admitted.run.origin.originSessionId === request.context?.defaultSessionId))) return admitted;
         }
         throw error;
     }
@@ -880,7 +883,6 @@ export function useWorkflowRunNowController(
                             message: t('session.collaboration.discussion.controls.questionPostedStartFailed', { reason: problem.message }),
                         } : problem;
                         requestState.refusals.set(key, inlineProblem);
-                        if (!admission.unresolved) request.onRefusal?.(inlineProblem);
                         requestState.publish(key);
                     }
                     else await Modal.alert(problem.title, problem.message);

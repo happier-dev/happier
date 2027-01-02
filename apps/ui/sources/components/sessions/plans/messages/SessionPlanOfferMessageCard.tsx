@@ -12,7 +12,11 @@ import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { editPlanSharedWorkflow, planSharedWorkflowInputs, projectPlanSharedWorkflow } from '@/components/sessions/plans/planSharedWorkflow';
 import { useWorkflowRunDetailRead } from '@/components/workflows/run/useOpenedWorkflowRunDetail';
-import type { WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { derivePlanOfferRunId } from '@/components/sessions/plans/derivePlanOfferRunId';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -55,12 +59,6 @@ import { AuthoredPlanV1Schema } from '@happier-dev/protocol/messages/structured/
 
 type OfferDecision = Exclude<SessionPlanOfferResponseV1['decision'], 'check_start'>;
 
-class PlanWorkflowStartRefusal extends Error {
-    constructor(readonly problem: WorkflowProblemPresentation) {
-        super(problem.message);
-    }
-}
-
 const NO_TASKS: NonNullable<SessionPlanOfferV1['plan']['tasks']> = [];
 
 export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSendMessages }: Readonly<{
@@ -100,19 +98,23 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     });
     const { account, input } = taskSave;
     const router = useRouter();
-    const runId = plan.sharedWorkflow && offer.status === 'started' ? offer.responseId ?? null : null;
-    const run = useWorkflowRun(runId, { enabled: account !== null, scope: account?.scope ?? null });
-    const runRead = useWorkflowRunDetailRead(runId, account, run === null);
+    const isSessionOwner = useSessionSelector(sessionId, serverId, session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
+    const canStart = !plan.sharedWorkflow || isSessionOwner;
+    const sharedStartId = plan.sharedWorkflow && (offer.status === 'waiting' || continuing)
+        && canSendMessages && isSessionOwner && account ? derivePlanOfferRunId(account.scope, sessionId, offerId) : null;
+    const runId = plan.sharedWorkflow && offer.status === 'started' ? offer.responseId ?? null : sharedStartId;
+    const observedRun = useWorkflowRun(runId, { enabled: account !== null, scope: account?.scope ?? null });
+    const run = sharedStartId && (observedRun?.summary?.ownerAccountId !== account?.scope.accountId
+        || observedRun?.summary?.origin.originSessionId !== sessionId) ? null : observedRun;
+    const runRead = useWorkflowRunDetailRead(runId, account, observedRun === null);
     const runReadCode = readActionErrorCodeV1(runRead.failure?.error);
     const runNotFound = run === null && runReadCode === 'run_not_found';
     const runUnreadable = runReadCode === 'run_access_denied' || runReadCode === 'history_not_readable'
         || runReadCode === 'encryption_setup_required' || runReadCode === 'waiting_for_keys';
-    const runNow = useWorkflowRunNowController(plan.sharedWorkflow ? account : null, taskSave.draftAddress);
+    const runNow = useWorkflowRunNowController(plan.sharedWorkflow ? account : null, sharedStartId ?? undefined);
     const [draft, setPlanDraft] = usePlanDraft(plan.sharedWorkflow ? account : null, taskSave.draftAddress, 'workflow', [offerId]);
     const sharedWorkflow = React.useMemo(() => plan.sharedWorkflow === undefined || draft === undefined
         ? plan.sharedWorkflow : buildWorkflowDefinitionCandidate(draft), [draft, plan.sharedWorkflow]);
-    const isSessionOwner = useSessionSelector(sessionId, serverId, session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
-    const canStart = !plan.sharedWorkflow || isSessionOwner;
     const sharedRows = React.useMemo(() => sharedWorkflow === undefined ? undefined : projectPlanSharedWorkflow(sharedWorkflow, plan.sharedWorkflow), [sharedWorkflow, plan.sharedWorkflow]);
     const openWorkflow = (editingPlan: boolean) => {
         if (!account?.isCurrent() || !sharedWorkflow) return;
@@ -137,23 +139,52 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const assignments = sharedWorkflow ? undefined : stepAgents.assignments;
     const operation = usePlanStart(offerId);
     const sentDecision = React.useRef<OfferDecision>('start');
-    const startWorkflow = async (definition: NonNullable<typeof sharedWorkflow>, id: string, saved: Parameters<typeof planSharedWorkflowInputs>[1]) => {
-        const title = plan.summary.trim();
-        let refusal: WorkflowProblemPresentation | undefined;
-        const admitted = await runNow.runNow({
-            ...(title ? { metadata: { title } } : {}),
-            runId: id, source: { kind: 'inline', definition: toWorkflowRunDefinition(definition) },
-            inputs: planSharedWorkflowInputs(definition, saved),
-            originSessionId: sessionId, onComplete: { kind: 'originating_session' }, confirmed: true, refusal: 'inline',
-            onRefusal: problem => { refusal = problem; },
-        });
-        if (admitted) return;
-        if (refusal) throw new PlanWorkflowStartRefusal(refusal);
-        throw new Error(t('session.planOutput.failedToAdopt'));
-    };
     const wake = async (pressedAccount: NonNullable<typeof account>) => {
         const refusal = await wakeSessionForPlanOffer(sessionId, pressedAccount);
         if (refusal) requireActionSuccess({ ...refusal, effectAttempted: false });
+    };
+    const attemptedSharedAnswer = React.useRef<{ runId: string; account: NonNullable<typeof account> } | null>(null);
+    const deliverSharedAnswer = (pressedAccount: NonNullable<typeof account>, admitted: WorkflowRunSummaryV1): Promise<PlanSubmission> => {
+        const responseId = admitted.id;
+        attemptedSharedAnswer.current = { runId: responseId, account: pressedAccount };
+        const retained = input.delivery?.status === 'waiting' ? input.delivery.offerAnswer : undefined;
+        if (retained?.responseId === responseId) return retained.retry();
+        let inFlight: Promise<PlanSubmission> | undefined;
+        const answer = async (): Promise<PlanSubmission> => {
+            try {
+                await wake(pressedAccount);
+                await sessionRespondPlanOffer(sessionId, { offerId, decision: 'start', responseId }, pressedAccount);
+            } catch (error) {
+                const state = readStaleOffer(error);
+                if (state?.status === 'started' && state.responseId === responseId) {
+                    settle?.(true);
+                    return 'native_answer';
+                }
+                if (state?.status !== 'declined' && state?.status !== 'changed' && state?.status !== 'replaced'
+                    && !(state?.status === 'started' && typeof state.responseId === 'string')) throw error;
+                try {
+                    await createWorkflowRunDetailActions({ accountLifetime: pressedAccount }).cancelCurrentRun(
+                        { runId: responseId, expectedRevision: admitted.revision }, pressedAccount.isCurrent,
+                    );
+                } catch (stopError) {
+                    if (pressedAccount.isCurrent()) publishPresentationNotice({
+                        key: `workflow-run-cancel:${responseId}`, severity: 'error', message: formatWorkflowProblemMessage(stopError),
+                    });
+                }
+                settle?.(false);
+                if (state.status === 'declined') return 'declined_offer';
+                if (state.status === 'changed') return 'changed_offer';
+                if (state.status === 'started') return 'native_answer';
+                return 'overtaken';
+            }
+            settle?.(true);
+            return 'native_answer';
+        };
+        const retry = () => inFlight ??= answer().finally(() => { inFlight = undefined; });
+        const settle = input.stage(pressedAccount, async () => {}, {
+            offerAnswer: { responseId, retry, taskSave: taskSave.offer },
+        });
+        return settle ? retry() : Promise.resolve('not_released');
     };
     const decide = async (decision: OfferDecision, edited?: PlanCardContent) => {
         if (!canSendMessages || !account?.isCurrent() || (decision === 'start' && !canStart)) return false;
@@ -166,7 +197,8 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 }, edited)) : undefined;
                 if (decision === 'change' && !revisedPlan) return 'not_released';
                 await wake(account);
-                const responseId = submitsInput ? randomUUID() : undefined;
+                const sharedStart = decision === 'start' && sharedWorkflow && sharedStartId;
+                const responseId = sharedStart || (submitsInput ? randomUUID() : undefined);
                 const acceptedStatus = decision === 'start' ? 'started' : 'changed';
                 const accepted = decision === 'start' ? 'native_answer' : 'changed_offer';
                 let settle: ((approved: boolean) => void) | null = null;
@@ -178,10 +210,10 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                     } catch (error) {
                         const code = readActionErrorCodeV1(error);
                         if (code === 'plan_offer_stale') {
-                            const status = error instanceof Error && 'offerStatus' in error ? error.offerStatus : undefined;
+                            const stale = readStaleOffer(error);
+                            const status = stale?.status;
                             if (!checking && responseId && status === undefined) throw error;
-                            const ours = !checking && responseId && error instanceof Error && 'offerResponseId' in error
-                                && error.offerResponseId === responseId
+                            const ours = !checking && responseId && stale?.responseId === responseId
                                 && (status === acceptedStatus || (decision === 'change' && status === 'replaced'));
                             settle?.(Boolean(ours));
                             if (ours) return accepted;
@@ -220,7 +252,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                     const target = { sessionId, serverId: account.scope.serverId, accountLifetime: account,
                         localId: `plan-offer-${decision}:${offerId}` };
                     const startsTasks = decision === 'start' && tasks.length > 0;
-                    if (startsTasks) {
+                    if (startsTasks || sharedStart) {
                         const closed = await respond('check_start');
                         if (closed) return closed;
                     }
@@ -230,6 +262,18 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                         : null;
                     if (startsTasks && !work) return 'not_released';
                     releaseAcquired = work?.releaseAcquired;
+                    if (sharedStart && sharedWorkflow) {
+                        await work?.afterRelease?.();
+                        const title = plan.summary.trim();
+                        const admitted = await runNow.runNow({
+                            ...(title ? { metadata: { title } } : {}),
+                            runId: sharedStart, source: { kind: 'inline', definition: toWorkflowRunDefinition(sharedWorkflow) },
+                            inputs: planSharedWorkflowInputs(sharedWorkflow, work?.forAgent?.tasks ?? []),
+                            originSessionId: sessionId, onComplete: { kind: 'originating_session' },
+                            confirmed: true, refusal: 'inline', rejoinOnConflict: true,
+                        });
+                        return admitted && account.isCurrent() ? deliverSharedAnswer(account, admitted.run) : 'not_released';
+                    }
                     let afterRelease = work?.afterRelease;
                     const submit = revisedPlan
                         ? () => sendConfirmedPlanInput(target, changedPlanAnswer('session_plan_offer', revisedPlan), t('session.planOutput.changedInChat'))
@@ -237,10 +281,6 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                             const release = afterRelease;
                             afterRelease = undefined;
                             await release?.();
-                            if (sharedWorkflow) {
-                                await startWorkflow(sharedWorkflow, responseId, work?.forAgent?.tasks ?? []);
-                                return;
-                            }
                             if (work?.included?.size === 0) return;
                             await sendConfirmedPlanAdoption({
                                 ...target, included: work?.included, saved: work?.forAgent ?? null,
@@ -269,6 +309,16 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const latestLoaded = history.isLoaded && !history.hasNewer && !history.targetWindow;
     const localStatus = operation.state.status;
     const { delivery, sendWaiting } = input;
+    const rejoinSharedAnswer = React.useEffectEvent((pressedAccount: NonNullable<typeof account>, admitted: WorkflowRunSummaryV1) => {
+        void operation.start(() => deliverSharedAnswer(pressedAccount, admitted)).catch(() => {});
+    });
+    React.useEffect(() => {
+        if (!presented || !sharedStartId || !account?.isCurrent() || !run?.summary || localStatus === 'sending') return;
+        const attempted = attemptedSharedAnswer.current;
+        if (attempted?.runId === sharedStartId && attempted.account === account) return;
+        if (delivery?.status === 'complete' || delivery?.status === 'sending') return;
+        rejoinSharedAnswer(account, run.summary);
+    }, [account, delivery?.status, localStatus, presented, run?.summary, sharedStartId]);
     const pendingAnswer = delivery?.status === 'waiting' ? delivery.offerAnswer : undefined;
     React.useEffect(() => {
         if (!canSendMessages || localStatus === 'sending' || delivery?.status !== 'waiting' || !pendingAnswer) return;
@@ -281,30 +331,27 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const retryAnswer = pendingAnswer && localStatus !== 'sending' ? () => {
         void operation.start(pendingAnswer.retry).catch(() => {});
     } : undefined;
-    const localWorkflowStart = localStatus !== 'waiting' && sentDecision.current === 'start';
-    const missingRun = runNotFound && (!localWorkflowStart || !delivery || delivery.status === 'waiting');
-    const refusedRun = runId !== null && delivery?.status === 'failed' && delivery.offerAnswer?.responseId === runId
-        && delivery.error instanceof PlanWorkflowStartRefusal ? delivery.error.problem : null;
-    const deliveringWorkflowStart = sharedWorkflow && delivery?.status !== 'complete' && delivery?.offerAnswer?.taskSave !== undefined;
-    const retry = canSendMessages && account && run === null && !missingRun
-        && (offer.status !== 'started' || !deliveringWorkflowStart || localWorkflowStart)
+    const missingRun = offer.status === 'started' && runNotFound;
+    const runForOffer = sharedStartId && localStatus === 'started' && !delivery ? null : run;
+    const retry = canSendMessages && account && !missingRun
+        && (run === null || (sharedStartId === pendingAnswer?.responseId && isSessionOwner && localStatus !== 'started'))
         ? input.retry ?? retryAnswer : undefined;
     const changed = offer.status === 'changed' || localStatus === 'changed_offer';
-    const failure = operation.state.status === 'not_sent'
-        ? (sharedWorkflow && runNow.refusal ? runNow.refusal.message : planOfferFailureMessage(operation.state.error))
-        : localStatus === 'unconfirmed' ? t('errors.permissionAnswerUnconfirmed') : undefined;
+    const failure = operation.state.status === 'not_sent' ? planOfferFailureMessage(operation.state.error)
+        : localStatus === 'unconfirmed' ? t('errors.permissionAnswerUnconfirmed') : runNow.refusal?.message;
     let state: PlanCardState;
     if (offer.replacedByOfferId || offer.status === 'replaced' || localStatus === 'overtaken') state = { kind: 'overtaken', onOpenCurrent: openCurrent };
     else if (offer.status === 'declined' || localStatus === 'declined_offer') state = { kind: 'closed' };
-    else if (run !== null || (offer.status === 'started' && !sharedWorkflow && !appTranscript)) state = { kind: 'started' };
-    else if (refusedRun) state = { kind: 'notSent', reason: refusedRun.message };
+    else if (sharedWorkflow && changed) state = { kind: 'changed', note: failure };
+    else if (run !== null || (offer.status === 'started' && !sharedWorkflow && !appTranscript)) {
+        state = { kind: 'started', words: pendingAnswer && (localStatus === 'not_sent' || localStatus === 'unconfirmed')
+            ? failure : undefined };
+    }
     else if (missingRun) state = { kind: 'readOnly', reason: t('session.planOutput.sharedSteps.runNotFound') };
     else if (localStatus === 'sending' || delivery?.status === 'sending') state = { kind: 'sending', starts: sentDecision.current === 'start' };
     else if (delivery?.status === 'failed') {
         const label = getSessionInputFailureLabelKey(delivery.error);
-        const workflowProblem = delivery.error instanceof PlanWorkflowStartRefusal ? delivery.error.problem
-            : sharedWorkflow ? runNow.refusal : null;
-        state = { kind: 'notSent', reason: workflowProblem?.message ?? (label ? t(label) : getErrorMessage(delivery.error) || t('session.planOutput.failedToAdopt')) };
+        state = { kind: 'notSent', reason: label ? t(label) : getErrorMessage(delivery.error) || t('session.planOutput.failedToAdopt') };
     }
     else if (pendingAnswer) state = { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') };
     else if (sharedWorkflow && offer.status === 'started') {
@@ -345,7 +392,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             } : {}),
             ...(canDecide && (state.kind === 'started' || missingRun)
                 ? { onUseAgain: () => openWorkflow(false) } : {}),
-            ...(account && run && runId ? { onOpenRun: () => {
+            ...(state.kind === 'started' && account && runForOffer && runId ? { onOpenRun: () => {
                 if (account.isCurrent()) router.pushRetainingCurrent(createWorkflowRunRoute(runId, account.scope.serverId));
             } } : {}),
         } }),
@@ -382,6 +429,14 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             {offer.status === 'waiting' && notice ? <Fact icon="warning-circle">{notice}</Fact> : null}
         </>}
     />;
+}
+
+function readStaleOffer(error: unknown) {
+    if (!(error instanceof Error) || readActionErrorCodeV1(error) !== 'plan_offer_stale') return undefined;
+    return {
+        status: 'offerStatus' in error ? error.offerStatus : undefined,
+        responseId: 'offerResponseId' in error ? error.offerResponseId : undefined,
+    };
 }
 
 function planOfferFailureMessage(error: unknown): string {
