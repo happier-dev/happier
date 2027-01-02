@@ -1500,6 +1500,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     let heldArtifactRead: ((response: Response) => Promise<Response>) | null = null;
     let artifactReadUnavailable = false;
     let automationUpdatesUnavailable = false;
+    let nextAutomationWrite: { issued: ReturnType<typeof createDeferred<void>>; response: ReturnType<typeof createDeferred<Response>> } | null = null;
     const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-mcp.test',
         accountId: 'account-a', currentAccount: true, settings, accountMode, encryptionCurrentness: () => currentness,
         ...(encryptedCredentials ? { credentials: encryptedCredentials } : {}),
@@ -1603,6 +1604,12 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
                     launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } },
                 recipients: [] } });
         }
+        if (nextAutomationWrite && isAutomationSetWrite(request)) {
+            const { issued, response } = nextAutomationWrite;
+            nextAutomationWrite = null;
+            issued.resolve();
+            return await response.promise;
+        }
         if (automationUpdatesUnavailable && automationCreates.length > 0 && isAutomationSetWrite(request)) {
             return Response.json({ error: 'target_unavailable' }, { status: 503 });
         }
@@ -1693,6 +1700,12 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     }
     return { ...boundary, scope, artifact, updates, creates, automationCreates, automations: automationBoundary.rows, artifactCreated: artifactCreated.promise,
         addMachine,
+        holdNextAutomationWrite: () => {
+            const issued = createDeferred<void>();
+            const response = createDeferred<Response>();
+            nextAutomationWrite = { issued, response };
+            return { issued: issued.promise, resolve: response.resolve };
+        },
         setReadUnavailable: (unavailable: boolean) => { artifactReadUnavailable = unavailable; },
         setAutomationUpdatesUnavailable: (unavailable: boolean) => { automationUpdatesUnavailable = unavailable; }, holdNextUpdate: () => {
         updateGate = createDeferred<void>();
@@ -3936,6 +3949,52 @@ describe('WorkflowEditorHostScreen composition', () => {
         } });
         expect(await executor.execute('workflow.authoring.draft.get', { scope: boundary.scope, draftId: snapshot.draftId }, context))
             .toMatchObject({ ok: true, result: { status: 'available', drafts: [{ draftId: snapshot.draftId }] } });
+    });
+
+    it('shows the trigger setup refusal in Side Chat and lets Undo retry after Save fails', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { SideChatAgentEditStrip } = await import('@/components/sessions/sideChat/SideChatAgentEditStrip');
+        const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+        const eventRef = { pluginId: 'com.acme.events', localId: 'health' };
+        const definition = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true,
+            eventRef, sourceInstanceId: 'health', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Health',
+            filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
+                watcherMaterializationRef: { machineId: 'machine-a', pluginId: eventRef.pluginId, materializationId: 'health-watch' } } });
+        const row = createWorkflowAutomationDetailFixture({ id: TRIGGER_SET_ID, revision: 1, workflowDefinitionId: SAVED_TRIGGER_WORKFLOW_ID });
+        boundary.automations.set(row.id, { ...row, assignments: [{ ...row.assignments[0]!, machineId: 'machine-a' }],
+            triggers: [createWorkflowAutomationTriggerDetailFixture(row.id, { triggerId: AutomationTriggerIdSchema.parse('remote-event'), trigger: definition }, 1)] });
+        const screen = await renderScreen(<><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />
+            <SideChatAgentEditStrip sessionId="session-agent" scope={boundary.scope} /></>, { wrapper: await createMountedCurrentUiContextWrapper() });
+        const snapshot = () => readBodyProps()?.mountedDraftActions?.getSnapshot();
+        await vi.waitFor(() => expect(snapshot()?.settings.triggers.rows).toMatchObject([
+            { identity: { triggerId: 'remote-event' }, trigger: null },
+        ]));
+        const before = snapshot()!;
+        await act(async () => {
+            expect(await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.edit', {
+                scope: boundary.scope, draftId: before.draftId, expectedDraftRevision: before.draftRevision,
+                settings: { triggers: { ...before.settings.triggers, rows: [] } },
+            }, undefined, { surface: 'agent', authority: 'account_automation',
+                actionCaller: { kind: 'session', sessionId: 'session-agent', starterDepth: 0, turnDepth: 0 } })).toMatchObject({ status: 'applied' });
+        });
+        const edited = snapshot()!;
+        const write = boundary.holdNextAutomationWrite();
+        const unavailable = () => Response.json({ error: 'target_unavailable' }, { status: 503 });
+        try {
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await write.issued;
+            await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+            expect(screen.getTextContent()).toContain(t('workflows.editor.historyRestoreRequiresSetup'));
+            expect(snapshot()).toEqual(edited);
+            expect(screen.findByTestId('side-chat-agent-edit-undo')).not.toBeNull();
+            await act(async () => write.resolve(unavailable()));
+            await vi.waitFor(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed' }));
+            await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+            expect(snapshot()!.settings.triggers.rows).toEqual(before.settings.triggers.rows);
+        } finally {
+            write.resolve(unavailable());
+        }
     });
 
     it('offers the last agent edit with its Undo and Redo until the person edits the draft', async () => {

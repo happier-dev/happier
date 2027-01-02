@@ -3214,6 +3214,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (agentEdit.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable' as const;
         const result = await mountedDraftActions.execute(
             direction === 'undo' ? WORKFLOW_AUTHORING_ACTION_ID.draftUndo : WORKFLOW_AUTHORING_ACTION_ID.draftRedo, {});
+        if ('status' in result && result.status === 'refused' && result.reason === WorkflowTriggerSnapshotRestoreError.code) {
+            return { refused: t('workflows.editor.historyRestoreRequiresSetup') };
+        }
         if (!('status' in result) || result.status !== 'applied') return 'unavailable' as const;
         setAgentEdit({ ...agentEdit, state: direction === 'undo' ? 'undone' : 'applied', revision: history.getRevision() });
         if (direction === 'redo') setHighlightedBlockIds(edit.changedBlockIds);
