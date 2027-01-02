@@ -12966,7 +12966,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       title: "Przyjęte, nadal w toku",
       description: "Kończy się w tle. Ta strona pokazuje, co zwróciło wywołanie w chwili zakończenia.",
       unknownTitle: "Wynik nieznany",
-      unknownDescription: "Happier nie mógł potwierdzić uruchomienia. Sprawdź, zanim spróbujesz ponownie.",
+      unknownDescription: "Happier nie mógł potwierdzić, czy to się powiodło. Sprawdź, zanim spróbujesz ponownie.",
     },
     approvalRequested: {
       title: "Wysłano do zatwierdzenia",

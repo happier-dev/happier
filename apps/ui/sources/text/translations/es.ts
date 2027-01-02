@@ -13128,7 +13128,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       title: "Aceptada, aún en curso",
       description: "Termina en segundo plano. Esta página muestra lo que devolvió cuando terminó la llamada.",
       unknownTitle: "Resultado desconocido",
-      unknownDescription: "Happier no pudo confirmar que empezara. Compruébalo antes de volver a intentarlo.",
+      unknownDescription: "Happier no pudo confirmar si se llevó a cabo. Compruébalo antes de volver a intentarlo.",
     },
     approvalRequested: {
       title: "Enviada para aprobación",

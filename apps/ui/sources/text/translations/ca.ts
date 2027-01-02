@@ -12442,7 +12442,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           title: "Acceptada, encara en curs",
           description: "Acaba en segon pla. Aquesta pàgina mostra el que va tornar quan va acabar la crida.",
           unknownTitle: "Resultat desconegut",
-          unknownDescription: "Happier no ha pogut confirmar que s’hagi iniciat. Comprova-ho abans de tornar-ho a provar.",
+          unknownDescription: "Happier no ha pogut confirmar si s’ha dut a terme. Comprova-ho abans de tornar-ho a provar.",
         },
         approvalRequested: {
           title: "Enviada per aprovar",

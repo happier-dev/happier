@@ -14011,7 +14011,7 @@ const enToolView = {
     title: "Accepted, still in progress",
     description: "It finishes in the background. This page shows what it returned when the call ended.",
     unknownTitle: "Outcome unknown",
-    unknownDescription: "Happier couldn’t confirm it started. Check before trying again.",
+    unknownDescription: "Happier couldn’t confirm whether this went through. Check before trying again.",
   },
   approvalRequested: {
     title: "Sent for approval",

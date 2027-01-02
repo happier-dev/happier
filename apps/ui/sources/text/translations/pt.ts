@@ -13238,7 +13238,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       title: "Aceita, ainda em andamento",
       description: "Ela termina em segundo plano. Esta página mostra o que foi retornado quando a chamada terminou.",
       unknownTitle: "Resultado desconhecido",
-      unknownDescription: "O Happier não conseguiu confirmar que começou. Verifique antes de tentar de novo.",
+      unknownDescription: "O Happier não conseguiu confirmar se isso foi concluído. Verifique antes de tentar de novo.",
     },
     approvalRequested: {
       title: "Enviada para aprovação",

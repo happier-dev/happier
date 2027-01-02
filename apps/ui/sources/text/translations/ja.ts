@@ -13443,7 +13443,7 @@ localTailscale: {
       title: "受け付け済み・進行中",
       description: "バックグラウンドで完了します。このページには呼び出し終了時の結果が表示されます。",
       unknownTitle: "結果不明",
-      unknownDescription: "Happier は開始を確認できませんでした。再試行する前に確認してください。",
+      unknownDescription: "Happier はこの操作が完了したかどうかを確認できませんでした。再試行する前に確認してください。",
     },
     approvalRequested: {
       title: "承認待ちに送信しました",

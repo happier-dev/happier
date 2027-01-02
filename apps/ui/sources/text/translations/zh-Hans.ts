@@ -12797,7 +12797,7 @@ export const zhHans: TranslationStructure = {
       title: "已接受，仍在进行",
       description: "它会在后台完成。此页面显示调用结束时返回的内容。",
       unknownTitle: "结果未知",
-      unknownDescription: "Happier 无法确认它已开始。重试前请先检查。",
+      unknownDescription: "Happier 无法确认此操作是否已完成。重试前请先检查。",
     },
     approvalRequested: {
       title: "已提交审批",

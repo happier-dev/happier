@@ -13360,7 +13360,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       title: "Accettata, ancora in corso",
       description: "Si completa in background. Questa pagina mostra cosa ha restituito al termine della chiamata.",
       unknownTitle: "Esito sconosciuto",
-      unknownDescription: "Happier non ha potuto confermare l’avvio. Controlla prima di riprovare.",
+      unknownDescription: "Happier non ha potuto confermare se l’operazione è riuscita. Controlla prima di riprovare.",
     },
     approvalRequested: {
       title: "Inviata per l'approvazione",

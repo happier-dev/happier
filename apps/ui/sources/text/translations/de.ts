@@ -13135,7 +13135,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           title: "Angenommen, läuft noch",
           description: "Es wird im Hintergrund abgeschlossen. Diese Seite zeigt, was beim Ende des Aufrufs zurückkam.",
           unknownTitle: "Ergebnis unbekannt",
-          unknownDescription: "Happier konnte den Start nicht bestätigen. Prüfe das, bevor du es erneut versuchst.",
+          unknownDescription: "Happier konnte nicht bestätigen, ob das geklappt hat. Prüfe es, bevor du es erneut versuchst.",
         },
         approvalRequested: {
           title: "Zur Freigabe gesendet",

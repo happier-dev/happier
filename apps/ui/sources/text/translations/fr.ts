@@ -12969,7 +12969,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       title: "Acceptée, toujours en cours",
       description: "Elle se termine en arrière-plan. Cette page montre ce qu’elle a renvoyé à la fin de l’appel.",
       unknownTitle: "Résultat inconnu",
-      unknownDescription: "Happier n’a pas pu confirmer son démarrage. Vérifie avant de réessayer.",
+      unknownDescription: "Happier n’a pas pu confirmer que l’opération a abouti. Vérifie avant de réessayer.",
     },
     approvalRequested: {
       title: "Envoyée pour approbation",
