@@ -2,6 +2,7 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions
 import { projectSessionApprovalProfilePolicyV1 } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
 import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { projectStoredAccountAutomaticUsageLimitWaitV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionPersonChoicesV1 } from '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1';
 import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
@@ -74,7 +75,7 @@ export function readScopedRunningSessionInstallation(scope: ServerAccountScope, 
 function projectSavedChoices(raw: unknown, version: number | null) {
     const settings = settingsParse(raw);
     return { version, actionChoices: projectRequesterActionChoicesV1(resolveExecutorActionsSettingsV1(settings), version ?? 0),
-        automaticUsageLimitWait: settings.usageLimitRecoverySettingsV1.mode === 'auto_wait' };
+        automaticUsageLimitWait: projectStoredAccountAutomaticUsageLimitWaitV1(raw) };
 }
 
 /** As the Home saved them: a change that isn't saved yet doesn't count. */

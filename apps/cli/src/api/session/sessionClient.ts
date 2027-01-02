@@ -359,7 +359,7 @@ import type {
     SessionRouteModelTransitionDividerV2,
 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema,
     SessionMessageReplySourceTurnReleaseResultV1Schema,
@@ -5563,11 +5563,11 @@ export class ApiSessionClient extends EventEmitter {
         // Only the start admission can supply the choice for its first input.
         if ((input.localId && matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag, localId: input.localId }))
             || input.hostContextOnly?.kind === 'workflow_step' || input.inputProvenance?.kind === 'workflow_invocation'
-            || isFromAnotherPersonV1(input.actionRequestAttributionV1, this.ownAccountId)
             || this.getProtectedSessionSettings() !== undefined) {
             retain();
             return;
         }
+        // This is the Session owner’s setting, including when a shared editor sent the input.
         const defaults = await this.readAutonomousCheckInDefaults();
         const credentials = await this.readCurrentOwnerCredentials();
         const snapshot = getActiveAccountSettingsSnapshot();

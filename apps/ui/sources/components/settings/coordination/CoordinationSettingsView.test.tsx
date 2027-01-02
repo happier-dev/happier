@@ -139,6 +139,10 @@ it('says what happens at an account’s limit right below the quiet helper, and 
         const at = ['Tell the lead if a helper goes quiet', 'If an account reaches its limit', 'Helpers at the same time'].map(title => said.indexOf(title));
         expect(at[0]).toBeGreaterThan(-1);
         expect([...at].sort((left, right) => left - right)).toEqual(at);
+        await chooseDropdownMenuItem(page.screen, 'settings-coordination-account-limit', 'wait');
+        await waitForHomeGovernance(() => expect(page.saved()).toMatchObject({
+            usageLimitRecoveryPreference: 'wait', usageLimitRecoverySettingsV1: { mode: 'auto_wait' },
+        }));
         await chooseDropdownMenuItem(page.screen, 'settings-coordination-account-limit', 'ask');
         await waitForHomeGovernance(() => expect(page.saved()).toMatchObject({ usageLimitRecoveryPreference: 'ask' }));
         await waitForHomeGovernance(() => expect(page.row('account-limit')).toContain('Ask me'));

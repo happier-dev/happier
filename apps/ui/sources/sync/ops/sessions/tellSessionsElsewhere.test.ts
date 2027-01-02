@@ -14,7 +14,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 
 // The Home's two answers: the person's saved Settings, and the call to their Session on the other computer.
 const home = vi.hoisted(() => ({ version: 1, off: [] as string[], calls: [] as { sessionId: string; method: string; payload: unknown }[],
-    reachable: true, approvalOff: false, autoWait: false, settingsReads: 0, hold: null as Promise<void> | null }));
+    reachable: true, approvalOff: false, preference: undefined as 'wait' | 'ask' | undefined, autoWait: false, settingsReads: 0, hold: null as Promise<void> | null }));
 vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
     captureLazyActionAccountContext: async () => ({ accountId: 'alice', accountLifetime: lifetime(), assertCurrent: () => {}, readArtifactContents: async ([id]: string[]) => [{
         status: 'fulfilled', value: { artifactId: id, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
@@ -26,6 +26,7 @@ vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
         return { version: home.version, raw: {
             actionsSettingsV1: { v: 1, actions: Object.fromEntries(home.off.map(id => [id, { enabled: false, disabledSurfaces: [], approvalRequiredSurfaces: [] }])),
                 machineApprovalProfiles: { 'own-computer': 'careful' } },
+            ...(home.preference ? { usageLimitRecoveryPreference: home.preference } : {}),
             usageLimitRecoverySettingsV1: { mode: home.autoWait ? 'auto_wait' : 'ask', customResumePrompt: 'Keep this text private' },
         } };
     } }),
@@ -64,7 +65,7 @@ const saveSettings = () => storage.setState({ settings: settingsParse({}), setti
 beforeEach(() => {
     serverNumber += 1;
     serverId = `server-${serverNumber}`;
-    Object.assign(home, { version: 1, off: [], calls: [], reachable: true, hold: null, approvalOff: false, autoWait: false, settingsReads: 0 });
+    Object.assign(home, { version: 1, off: [], calls: [], reachable: true, hold: null, approvalOff: false, preference: undefined, autoWait: false, settingsReads: 0 });
     storage.setState({ sessions: {}, settingsVersion: null, machineListByServerId: { [serverId]: [
         createHydratedPlainMachineFixture({ id: 'machine-bob', accountId: 'bob', machine: { access } }),
         createHydratedPlainMachineFixture({ id: 'machine-own', accountId: 'alice' }),
@@ -189,7 +190,7 @@ describe('what a person chooses reaches their Sessions on somebody else\'s compu
         expect(sent()[1]).toMatchObject({ permissionMode: { mode: 'read-only' }, actionChoices: { settingsVersion: 1 } });
     });
 
-    it('follows saved quota wait changes in every running guest Session on the same computer', async () => {
+    it.each(['legacy', 'explicit'] as const)('follows %s quota wait changes in every running guest Session on the same computer', async source => {
         put('first', { mode: 'yolo' });
         put('second', { mode: 'read-only' });
         put('plain', { encryptionMode: 'plain', mode: 'yolo' });
@@ -200,7 +201,7 @@ describe('what a person chooses reaches their Sessions on somebody else\'s compu
         } } }), home.version);
         const stop = observeActionChoicesElsewhere(lifetime());
         try {
-            Object.assign(home, { version: 2, autoWait: true });
+            Object.assign(home, { version: 2, autoWait: source === 'legacy', preference: source === 'explicit' ? 'wait' : undefined });
             saveSettings();
             await settle();
             expect(sent()).toEqual([
@@ -210,7 +211,7 @@ describe('what a person chooses reaches their Sessions on somebody else\'s compu
             ]);
             expect(JSON.stringify(home.calls)).not.toContain('Keep this text private');
 
-            Object.assign(home, { version: 3, autoWait: false, calls: [] });
+            Object.assign(home, { version: 3, autoWait: source === 'explicit', preference: source === 'explicit' ? 'ask' : undefined, calls: [] });
             saveSettings();
             await settle();
             expect(sent()).toEqual([

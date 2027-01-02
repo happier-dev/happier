@@ -12,6 +12,7 @@ import type { SessionModelSelectionV1 } from '../providers/selection/v1.js';
 import { projectSessionModelSelectionV2ToV1, type SessionModelSelectionV2 } from '../providers/selection/v2.js';
 import { qualifiedPurposeKey } from '../connect/connectedAccountPurposeBindings.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import type { UsageLimitRecoverySettingsV1 } from '../account/settings/usageLimitRecoverySettingsV1.js';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
@@ -24,7 +25,7 @@ import { parsePluginSettingsFieldQualifiedId } from '../plugins/contributions/ui
 import type { SessionStartSettingsV1 } from '../sessions/creation/sessionStartProvenanceV1.js';
 import { AdmittedUsageLimitRecoveryPreferenceV1Schema, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID, type AdmittedUsageLimitRecoveryPreferenceV1, isLeveledSettingIdV1, HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID,
   LeveledSettingChoicesV1Schema, type SessionMessageCollectV1, type SessionMessageCollectBirthV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
-  projectStoredAccountLeveledSettingsV1, type LeveledSettingChoiceReadV1, type LeveledSettingDescriptorV1, type LeveledSettingScopeV1, type LeveledSettingTargetV1, type LeveledSettingValueV1 } from './leveledSettingsV1.js';
+  projectStoredAccountLeveledSettingsV1, projectStoredAccountUsageLimitRecoveryPreferenceV1, type LeveledSettingChoiceReadV1, type LeveledSettingDescriptorV1, type LeveledSettingScopeV1, type LeveledSettingTargetV1, type LeveledSettingValueV1 } from './leveledSettingsV1.js';
 import { LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1, nearerSourcesV1 } from './leveledSettingChoicesV1.js';
 import { ManagedConnectedServiceDefaultV1Schema, ManagedSessionDefaultsV1Schema,
   type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsV1, type ManagedSessionPlacementV1,
@@ -231,6 +232,19 @@ export function projectUsageLimitRecoveryAdmissionV1(decision: UsageLimitRecover
   UsageLimitRecoveryAdmissionV1 | undefined {
   if (!decision) return undefined;
   return decision.status === 'available' ? decision.value : { status: decision.status, source: decision.source };
+}
+
+export function resolveAutomaticUsageLimitWait(
+  legacyMode: UsageLimitRecoverySettingsV1['mode'] | undefined,
+  preference?: UsageLimitRecoveryAdmissionV1,
+): boolean {
+  if (preference === undefined || preference === 'inherit') return legacyMode === 'auto_wait';
+  return preference === 'wait' || preference === 'switch_then_wait' || preference === 'legacy_auto_wait';
+}
+
+/** The Account's own choice for its Sessions on computers that cannot read its Settings. */
+export function projectStoredAccountAutomaticUsageLimitWaitV1(raw: unknown): boolean {
+  return resolveAutomaticUsageLimitWait(undefined, projectStoredAccountUsageLimitRecoveryPreferenceV1(readRecord(raw)) ?? undefined);
 }
 
 export type SessionMessageCollectDecisionV1 = LeveledSettingDecisionV1<SessionMessageCollectV1>;

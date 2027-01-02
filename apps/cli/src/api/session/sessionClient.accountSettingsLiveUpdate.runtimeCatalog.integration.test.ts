@@ -513,6 +513,25 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(http.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toBe(false);
     });
 
+    it('uses the owner’s Account choice for a message from a shared editor', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const rawSettings = { usageLimitRecoveryPreference: 'ask' };
+        setActiveAccountSettingsSnapshot({
+            source: 'cache', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const { client } = createClient();
+        const { ActionRequestAttributionV1Schema } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
+        await client.captureUsageLimitRecoveryPreference({
+            localId: 'shared-send', text: 'Work',
+            actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+                requestRef: 'shared-send', requester: null, fromAnotherPerson: true,
+                persona: { serverId: 'home', sessionId: client.sessionId }, origin: null,
+            }),
+        });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('ask');
+    });
+
     it('admits the automatic move when the warm Session has no Account settings or managed defaults to read', async () => {
         const { client } = createClient({ readManagedDefaults: async () => { throw new Error('Home unreachable'); } });
         await client.captureUsageLimitRecoveryPreference({ localId: 'warm-send', text: 'Work' });

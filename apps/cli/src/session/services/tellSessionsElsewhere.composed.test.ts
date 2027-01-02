@@ -13,13 +13,14 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { SessionPersonChoicesV1Schema, type SessionPersonChoicesV1 } from '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { tellActionChoicesElsewhere, tellSessionElsewhere } from '@/session/services/tellSessionsElsewhere';
-import { resetAccountSettingsV2EtagCacheForTests } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { resetAccountSettingsV2EtagCacheForTests, updateAccountSettingsV2OnceAgainstLatest } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture,
   createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -32,7 +33,7 @@ afterEach(() => { resetAccountSettingsV2EtagCacheForTests(); vi.restoreAllMocks(
 /** A person's terminal, their running Session and the computer it runs on. */
 async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; computerOf: 'guest' | 'friend'; plain?: true }>,
   run: (guest: Readonly<{ executor: ReturnType<typeof createCliActionExecutorFromCredentials>; sessionId: string; told: SessionPersonChoicesV1[];
-    credentials: StoredCredentials; computer: { reachable: boolean; asked: number; held?: Promise<void> } }>) => Promise<void>): Promise<void> {
+    credentials: StoredCredentials; serverApiUrl: string; computer: { reachable: boolean; asked: number; held?: Promise<void> } }>) => Promise<void>): Promise<void> {
   await withConfiguredDaemonTestHome({ prefix: 'happier-cli-tell-' }, async () => {
     const serverApiUrl = 'https://tell.test', sessionId = 'c123456789012345678901236', machineId = 'owner-machine';
     const secret = new Uint8Array(32).fill(1);
@@ -108,7 +109,7 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
       serverId: configuration.activeServerId, serverIdentityId: 'srv_tell',
       actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
         approvalWaivedSurfaces: { 'session.permission_mode.set': ['cli'], 'actions.policy.set': ['cli'], 'settings.set': ['cli'] } }) } });
-    await run({ executor, sessionId, told, credentials, computer });
+    await run({ executor, sessionId, told, credentials, serverApiUrl, computer });
   });
 }
 
@@ -145,6 +146,24 @@ it.each([{}, { plain: true }] as const)('follows saved quota wait changes from t
       expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
       await vi.waitFor(() => expect(told[index]).toEqual({ v: 1, sessionId, automaticUsageLimitWait: enabled }));
     }
+  });
+});
+
+it('brings an encrypted Account’s explicit quota choice with the next tell', async () => {
+  await withGuest({ signIn: 'account', computerOf: 'friend' }, async ({ credentials, serverApiUrl, sessionId, told }) => {
+    await runWithServerHttpBaseUrl(serverApiUrl, async () => {
+      for (const [index, preference] of (['wait', 'ask'] as const).entries()) {
+        const enabled = preference === 'wait';
+        const saved = await updateAccountSettingsV2OnceAgainstLatest({ credentials, mutate: raw => ({
+          ...raw,
+          usageLimitRecoveryPreference: preference,
+          usageLimitRecoverySettingsV1: { mode: enabled ? 'ask' : 'auto_wait' },
+        }) });
+        expect(saved.status).toBe('applied');
+        await tellSessionElsewhere({ credentials }, sessionId);
+        expect(told[index]).toMatchObject({ v: 1, sessionId, automaticUsageLimitWait: enabled });
+      }
+    });
   });
 });
 

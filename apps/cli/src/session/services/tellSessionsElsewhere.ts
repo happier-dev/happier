@@ -2,6 +2,7 @@ import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents'
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { projectStoredAccountAutomaticUsageLimitWaitV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionPersonChoicesV1 } from '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1';
 
@@ -34,7 +35,7 @@ async function readSavedChoices({ credentials }: Person) {
   const { raw, version } = await readAccountSettingsV2Raw({ credentials });
   const settings = accountSettingsParse(raw);
   return { actionChoices: projectRequesterActionChoicesV1(settings.actionsSettingsV1, version),
-    automaticUsageLimitWait: settings.usageLimitRecoverySettingsV1.mode === 'auto_wait' };
+    automaticUsageLimitWait: projectStoredAccountAutomaticUsageLimitWaitV1(raw) };
 }
 
 async function tell(person: Person, session: string | ResolvedSessionTransportTarget,
