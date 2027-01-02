@@ -104,6 +104,15 @@ Machine can be offline when you save. It receives the saved Workflow and the
 sign-ins selected for its steps when the Run starts. Your Happier sign-in and
 Account encryption key stay on your own devices.
 
+A Workflow you start yourself on a Machine with **Restricted** access can also use
+a Team model, as a Session you start there can. Each step checks that the model is
+still shared with you. When the Team model gives you its key directly, your device
+opens the key for the steps that name it, and it goes to the Machine with the
+Run's other sign-ins. If the Team changes the share before the step starts, start
+the Workflow again. Withdrawing the model stops the next step. To make a key you
+shared directly useless everywhere, change it at the provider. A Team model in a
+saved schedule isn't available there.
+
 In 0.3 development, when you start a Workflow on someone else’s Restricted
 Machine, a Session step stops if it matches one of your **Before** rules that
 waits for its check. A **Just notify** rule lets the step start without running

@@ -384,7 +384,7 @@ export function enableAuthentication(app: Fastify) {
                 && !workflowFiling
                 && isExternalActionSessionRoutePurposeAllowed(request, effectActionId)
                 ? readRestrictedCredentialRouteSessionIds(request, sessionBinding) : [];
-            if (routeSessionIds === null
+            if (routeSessionIds === null && restrictedMachineSessionRoute !== 'team_model'
                 && (request.routeOptions?.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1 || request.body?.v !== 3 && request.body?.v !== 4)) {
                 return refuseExecution('verification_purpose');
             }
@@ -442,8 +442,9 @@ export function enableAuthentication(app: Fastify) {
             );
             if (restrictedAdmission === false) return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
             if (restrictedAdmission !== true) request.restrictedMachineSessionAdmission = restrictedAdmission;
-            // A sessionless broker open carries its exact verifier-owned admission.
-            if (routeSessionIds === null && !verified.actionBrokerAdmission && !verified.quotaBrokerAdmission) {
+            // A sessionless broker open carries its exact verifier-owned admission, or a Workflow step's confirmed model admitted above.
+            if (routeSessionIds === null && !verified.actionBrokerAdmission && !verified.quotaBrokerAdmission
+                && (restrictedAdmission === true || restrictedAdmission.kind !== 'team_model')) {
                 return refuseExecution('verification_purpose');
             }
             if (verified.currentnessResponse?.nativePurpose && !verified.machineNpmProfileAdmission) {

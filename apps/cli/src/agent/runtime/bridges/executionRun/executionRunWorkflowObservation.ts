@@ -1,10 +1,12 @@
 import type {
   ConnectedServiceBindingsV2,
   ExecutionRunResumeHandle,
+  TeamCredentialProviderModelSelectionV1,
   WorkflowUsageV1,
 } from '@happier-dev/protocol';
 
 import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import type { createScopedSessionTeamModelReads } from '@/daemon/spawn/scopedSessionHomeCalls';
 import type { ExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import type { AgentSessionRuntimeEvent, AgentSessionVerifiedImageInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -43,6 +45,13 @@ export type ExecutionRunWorkflowObservation =
       usage: WorkflowUsageV1;
     }>;
 
+/** The Team's offer and the broker open, both signed for the one step that runs on this model, and the key of a Direct one. */
+export type ExecutionRunTeamModelReads =
+  Pick<ReturnType<typeof createScopedSessionTeamModelReads>, 'homeDomainAction' | 'brokerAuthority'> & Readonly<{
+    /** Brought by the device of the person who started the Workflow, with the Run's own sign-ins. */
+    lentDirectMaterial?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialPayloadV1;
+  }>;
+
 /**
  * Host-private, exact-input projection into the Workflow invocation owner.
  * It is carried only over the direct in-process Action path and is never wire
@@ -57,6 +66,8 @@ export type ExecutionRunWorkflowObservationSink = Readonly<{
   commit(observation: ExecutionRunWorkflowObservation): Promise<void>;
   /** One host-private read of the images already selected for this input. */
   openInputImages?: (signal: AbortSignal) => Promise<readonly ExecutionRunWorkflowInputImage[]>;
+  /** Reads and opens the step's confirmed Team model when this computer has no sign-in of the person who started the Workflow. */
+  openTeamModelReads?: (selection: TeamCredentialProviderModelSelectionV1) => Promise<ExecutionRunTeamModelReads>;
   /** Whether the current claim still needs this exact interrupted input. */
   canResumeInterruptedInput?: () => boolean;
   /** Observes the exact input's live request state through the existing Run wait. */

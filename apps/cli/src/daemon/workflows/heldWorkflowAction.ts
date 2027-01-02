@@ -1,18 +1,21 @@
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { randomBytes } from 'node:crypto';
 
-import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprovalInputV1, WorkflowActionApprovalFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
+import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { describeUnavailableWorkflowTeamModelV1, readWorkflowStepTeamModelV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { doesRestrictedWorkflowStepNeedRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import type { WorkflowTeamModelSelectionV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ActionIdSchema, isReviewRecordStepActionIdV1, isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isReviewRecordStepActionIdV1, isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -23,7 +26,10 @@ import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAu
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { matchesRestrictedPressedWorkflowRunV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import type { ExecutionRunTeamModelReads } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { createScopedSessionTeamModelReads } from '@/daemon/spawn/scopedSessionHomeCalls';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
@@ -184,9 +190,39 @@ export async function prepareWorkflowRunActionApproval({
   return { kind: 'ready', context };
 }
 
-async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunAction>[0],
+type EnrolledRunActionSigning = Pick<Parameters<typeof prepareEnrolledRunAction>[0],
+  'credentials' | 'runId' | 'serverId' | 'serverIdentityId' | 'serverHttpBaseUrl' | 'machineId' | 'admission'>
+  & Partial<Pick<Parameters<typeof prepareEnrolledRunAction>[0], 'isAcceptedStep'>>;
+
+/**
+ * The confirmed Team model of an Agent step that runs without a Session of its own. The Home signs the step exactly as
+ * it signs the start of a step's Session, and confirms the model there. The Team's offer and the broker open then use
+ * that signature, so the Home decides on each of them what it decides for that Session.
+ */
+export async function openPressedStepTeamModelReads(deps: Omit<EnrolledRunActionSigning, 'isAcceptedStep'>,
+  selection: TeamCredentialProviderModelSelectionV1, context: ActionExecutorContext): Promise<ExecutionRunTeamModelReads> {
+  const unavailable = failed('team_credential_provider_binding_unavailable');
+  const { credentials } = deps;
+  const lent = readWorkflowStepTeamModelV1(selection,
+    credentials.pressedWorkflowRun?.signIns ?? credentials.heldWorkflowRun?.birth.signIns);
+  const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
+  const signed = lent && deps.admission?.pressed
+    ? await signEnrolledRunAction(deps, readRestrictedMachineCredentialScope(credentials.token), SESSION_SPAWN_NEW_ACTION_ID_V1,
+      undefined, { creationKey: `workflow:${deps.runId}:${recordId}` }, context, lent.model) : unavailable;
+  const authorization = 'ok' in signed ? undefined : signed.externalActionExecutionAuthorization;
+  const authority = authorization && readRestrictedSessionHttpAuthority(authorization, credentials.token);
+  if (authority) return { ...createScopedSessionTeamModelReads({ authority, token: credentials.token }),
+    ...(lent?.payload ? { lentDirectMaterial: lent.payload } : {}) };
+  // The Home names no reason when it no longer confirms this model for the step.
+  const refusal = 'ok' in signed && signed.errorCode !== 'credential_scope_denied' && signed.errorCode !== 'invalid_envelope' ? signed : unavailable;
+  throw createActionExecuteFailureError(refusal.errorCode === unavailable.errorCode
+    ? { ...refusal, error: describeUnavailableWorkflowTeamModelV1(selection.modelId) } : refusal);
+}
+
+async function signEnrolledRunAction(deps: EnrolledRunActionSigning,
   scope: ReturnType<typeof readRestrictedMachineCredentialScope>, actionId: ActionId, actionKeySeed: string | undefined, input: unknown,
-  context: ActionExecutorContext): Promise<ActionExecutorContext | ActionExecuteFailure> {
+  context: ActionExecutorContext, teamModel?: WorkflowTeamModelSelectionV1,
+): Promise<ActionExecutorContext | ActionExecuteFailure> {
   const { credentials: { token, heldWorkflowRun }, runId, serverIdentityId, serverHttpBaseUrl, machineId } = deps;
   const pressed = deps.admission?.pressed;
   const accountId = pressed ? deps.admission?.machineAdmission.actorAccountId : readAccountIdFromToken(token);
@@ -197,7 +233,7 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
   const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
   const requestId = `workflow:${runId}:${recordId}`;
   if (!accountId || !scopeMatches || !serverIdentityId || !recordId
-    || (!pressed && !await deps.isAcceptedStep(requestId, actionId))) return failed('credential_scope_denied');
+    || (!pressed && !await deps.isAcceptedStep?.(requestId, actionId))) return failed('credential_scope_denied');
   const target = { kind: 'machine' as const, machineId };
   const seed = !pressed && actionKeySeed ? decodeBase64(actionKeySeed) : undefined;
   const armedActionKey = seed ? deriveArmedActionKeyV1(seed, actionId) : undefined;
@@ -212,14 +248,17 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
     });
     const { signal } = context;
     const minted = await mintExternalActionExecutionAuthorization({ actionId, envelope, machineId, serverHttpBaseUrl,
-      enrolledWorkflowRunStep: { runId, creationKey: requestId },
+      enrolledWorkflowRunStep: { runId, creationKey: requestId, ...(teamModel ? { teamModel } : {}) },
+      ...(teamModel && pressed?.accountCurrentness.mode === 'e2ee' ? { restrictedSpawnBeforeActionSelection: [] } : {}),
       ...(armedActionKey ? { armedActionKey: encodeBase64(armedActionKey, 'base64url') } : {}),
       signRequest: signAsThisComputer(token), ...(signal ? { signal } : {}) });
     if (!minted.ok) return failed(minted.failureCause?.errorCode === 'automation_rearm_required' ? 'automation_rearm_required' : minted.code, minted.failureCause);
-    const { binding } = minted.authorization;
+    const { installationRecipient: _installationRecipient, ...authorized } = minted.authorization;
+    const { binding } = authorized;
     const installation = await readOrCreateInstallationIdentity();
     if (binding.actionId !== actionId || binding.requestId !== requestId || binding.accountId !== accountId
       || binding.enrolledWorkflowRunStep?.runId !== runId || binding.machineId !== machineId
+      || (teamModel && !sameStrictJsonValue(teamModel, binding.enrolledWorkflowRunStep.teamModel, { omitUndefinedObjectMembers: true }))
       || (pressed && (binding.enrolledWorkflowRunStep.pressed !== true || binding.accountEncryptionMode !== pressed.accountCurrentness.mode
         || binding.custodianAccountId !== deps.admission?.machineAdmission.custodianAccountId
         || binding.installationId !== deps.admission?.machineAdmission.installationId || binding.sealsRequesterSignIn))) {
@@ -229,10 +268,11 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
     const admission = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 || actionId === 'machines.command.run' || isPressedMachineSetupStepV1(binding) || isScmActionIdV1(actionId) ? deps.admission : undefined;
     if (admission && (admission.machineAdmission.actorAccountId !== binding.accountId
       || admission.machineAdmission.machineId !== binding.machineId)) return failed('credential_scope_denied');
-    const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: deps.serverId,
+    const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: authorized, serverId: deps.serverId,
       serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
       ...(pressed ? { isCurrent: deps.admission?.verifyMachineAdmissionCurrent } : {}),
-      rootAdmitted: true, ...(signal ? { signal } : {}) });
+      // The Agent process that opens the model can outlive this step's own signal; the Run's currentness still ends it.
+      rootAdmitted: true, ...(signal && !teamModel ? { signal } : {}) });
     // The signed target names only this computer. The step's folder is the one this computer read from the Run it opened,
     // so it is always written here, over anything that came with the context, and never taken from the Home's answer.
     const accepted = context.externalActionTarget;

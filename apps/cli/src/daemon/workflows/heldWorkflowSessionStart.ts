@@ -28,7 +28,7 @@ import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '
 import { readAuthoredSessionModelSelection, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { readWorkflowLentBrokeredModelReferenceV1, readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, readWorkflowStepAccountsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeUnavailableWorkflowTeamModelV1, readWorkflowStepStartContentV1, readWorkflowStepTeamModelV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, readWorkflowStepAccountsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1, sealWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -91,19 +91,16 @@ function prepareWorkflowStepSignIn(
   return { connectedServices, retainedConnectedServices, modelSelection, poolName, teamModel, teamModelPick };
 }
 
-function describeUnavailableStepTeamModel(modelId: string): string {
-  return `The Team model “${modelId}” is unavailable for this step.`;
-}
-
 function requireWorkflowStepTeamSignIn(
   { poolName, teamModel, teamModelPick }: ReturnType<typeof prepareWorkflowStepSignIn>,
   carriesRequesterSignIn: boolean,
+  carriesLentModel: boolean,
 ): void {
-  if (teamModel && (!carriesRequesterSignIn || teamModelPick?.deliveryMode !== 'brokered')) {
+  if (teamModel && !carriesLentModel && (!carriesRequesterSignIn || teamModelPick?.deliveryMode !== 'brokered')) {
     const errorCode = 'team_credential_provider_binding_unavailable';
     throwWorkflowStepFailure(poolName
       ? nameSharedPoolStartFailureV1(poolName, { ok: false, errorCode, error: errorCode, effectAttempted: false })
-      : { ok: false, errorCode, error: describeUnavailableStepTeamModel(teamModel.modelId), effectAttempted: false });
+      : { ok: false, errorCode, error: describeUnavailableWorkflowTeamModelV1(teamModel.modelId), effectAttempted: false });
   }
 }
 
@@ -151,7 +148,7 @@ function prepareWorkflowStepSessionPublication(input: Readonly<{
       const modelId = teamModelPick.resourceId === null ? undefined : teamModelPick.providerModelSelection?.modelId;
       throw createActionExecuteFailureError(poolName ? nameSharedPoolStartFailureV1(poolName, failure)
         : modelId ? { ...failure, error: describeTeamCredentialRefusal(failure.errorCode, failure.details)
-          ?? describeUnavailableStepTeamModel(modelId) } : failure);
+          ?? describeUnavailableWorkflowTeamModelV1(modelId) } : failure);
     } finally { dataKey?.fill(0); }
   };
 }
@@ -161,9 +158,13 @@ function selectWorkflowStepSessionGrants(input: Readonly<{
   project: ReturnType<typeof readRestrictedRunStartProjectV1>;
   environment: Record<string, string>;
   startSkills: NonNullable<ReturnType<typeof readWorkflowStepStartContentV1>>['startSkills'];
+  teamModel: ReturnType<typeof readWorkflowStepTeamModelV1>;
 }>): RestrictedSpawnSelectedGrantV1[] {
-  const { connectedAccounts, project, environment, startSkills } = input;
+  const { connectedAccounts, project, environment, startSkills, teamModel } = input;
+  const payload = teamModel?.payload;
   return [...connectedAccounts,
+    ...(payload ? [{ credential: { kind: 'teamCredential' as const, teamId: payload.teamId, resourceId: payload.resourceId,
+      resourceRevision: payload.resourceRevision }, open: async () => ({ kind: 'teamCredential' as const, payload }) }] : []),
     ...(project ? [{ credential: { kind: 'startProject' as const },
       open: async () => ({ kind: 'startProject' as const, project }) }] : []),
     ...(Object.keys(environment).length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
@@ -308,8 +309,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     return { selection, lent, named };
   };
   const savedStepSignIn = usesPool && !enrolled ? undefined : prepareSignIn(savedSignIns);
-  const stepTeamModel = pressed && savedStepSignIn?.selection.teamModelPick?.deliveryMode === 'brokered'
-    ? readWorkflowLentBrokeredModelReferenceV1(savedStepSignIn.selection.teamModel) : undefined;
+  const stepTeamModel = pressed ? readWorkflowStepTeamModelV1(savedStepSignIn?.selection.teamModel, savedSignIns) : undefined;
   const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
   // The person's device named this key when it started or saved the Workflow. The Home may only confirm it.
   const confirmRecipient = (signedXWingRecipient: unknown) => requireOwnAccountSealRecipient({ credentials, homeId: serverIdentityId, accountId,
@@ -335,7 +335,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     });
     const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
       serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], homeReadConnection: input.homeReadConnection, ...(signal ? { signal } : {}),
-      ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel } : {}) },
+      ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel.model } : {}) },
         signRequest: signAsThisComputer(token) }
         : { pat: token, authorityCeiling: 'account_automation' as const,
           ...(input.managerSessionId ? { requesterSessionBirthLead: { sessionId: input.managerSessionId, workDepth: input.workDepth } } : {}) }) });
@@ -345,7 +345,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     }
     if (!minted.ok) {
       if (stepTeamModel && savedStepSignIn && (minted.code === 'credential_scope_denied' || minted.code === 'invalid_envelope')) {
-        requireWorkflowStepTeamSignIn(savedStepSignIn.selection, false);
+        requireWorkflowStepTeamSignIn(savedStepSignIn.selection, false, false);
       }
       throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
     }
@@ -371,7 +371,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       }
       throw new WorkflowSessionCompositionError('credential_scope_denied');
     }
-    // A Full start carries the requester's sign-in. A pressed step carries only the exact brokered model lent to it.
+    // A Full start carries the requester's sign-in. A pressed step carries only the exact model lent to it.
     const carriesRequesterSignIn = !enrolled && binding.sealsRequesterSignIn === true;
     const signIns = !savedStepSignIn && carriesRequesterSignIn ? await refreshHeldWorkflowStepPools({
       credentials, serverHttpBaseUrl, machineId, ownMachine: binding.custodianAccountId === accountId,
@@ -384,8 +384,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     }) : savedSignIns;
     const { selection, lent, named } = savedStepSignIn ?? prepareSignIn(signIns);
     const carriesLentModel = stepTeamModel !== undefined
-      && sameStrictJsonValue(stepTeamModel, binding.enrolledWorkflowRunStep?.teamModel, { omitUndefinedObjectMembers: true });
-    requireWorkflowStepTeamSignIn(selection, carriesRequesterSignIn || carriesLentModel);
+      && sameStrictJsonValue(stepTeamModel.model, binding.enrolledWorkflowRunStep?.teamModel, { omitUndefinedObjectMembers: true });
+    requireWorkflowStepTeamSignIn(selection, carriesRequesterSignIn, carriesLentModel);
     const { connectedServices, modelSelection, poolName, teamModelPick } = selection;
     const presetId = readLaunchValuesPresetIdV1({
       admittedPreset: input.admission.context.admittedPresetSecretBindingsV1, profileId: start.profileId,
@@ -430,7 +430,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const startKeyNames = Object.keys(startKeys);
     const project = directory.kind === 'path' ? readRestrictedRunStartProjectV1(brought, directory.path) : undefined;
     const selected = selectWorkflowStepSessionGrants({ connectedAccounts: lent.selected, project,
-      environment: startKeys, startSkills: brought?.startSkills });
+      environment: startKeys, startSkills: brought?.startSkills, teamModel: stepTeamModel });
     // The step's Session acts at the Home with the sign-in this Run already holds, never with this computer's own.
     const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: owner.ownerMetadata,
       recipient, kem: await loadXWingDraft11(), randomBytes }),
@@ -524,9 +524,8 @@ async function preparePlainPressedWorkflowSessionStart(
   const carried = selectRunStartEnvironmentV1(signIns?.startEnvironments, { ...start, profileId: presetId, secretReferenceOverlay });
   const selection = prepareWorkflowStepSignIn(signIns, start);
   const { connectedServices, modelSelection, poolName, teamModelPick } = selection;
-  const stepTeamModel = teamModelPick?.deliveryMode === 'brokered'
-    ? readWorkflowLentBrokeredModelReferenceV1(selection.teamModel) : undefined;
-  requireWorkflowStepTeamSignIn(selection, stepTeamModel !== undefined);
+  const stepTeamModel = readWorkflowStepTeamModelV1(selection.teamModel, signIns);
+  requireWorkflowStepTeamSignIn(selection, false, stepTeamModel !== undefined);
   const sessionInput = { ...start, ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
     ...(connectedServices === undefined ? {} : { connectedServices }),
     ...(modelSelection === undefined ? {} : { modelSelection }) };
@@ -536,12 +535,12 @@ async function preparePlainPressedWorkflowSessionStart(
   if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: creationKey, target, input: { creationKey } });
   const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
-    serverHttpBaseUrl, enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel } : {}) },
+    serverHttpBaseUrl, enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel.model } : {}) },
     signRequest: signAsThisComputer(input.credentials.token), homeReadConnection: input.homeReadConnection,
     ...(signal ? { signal } : {}) });
   if (!minted.ok) {
     if (stepTeamModel && (minted.code === 'credential_scope_denied' || minted.code === 'invalid_envelope')) {
-      requireWorkflowStepTeamSignIn(selection, false);
+      requireWorkflowStepTeamSignIn(selection, false, false);
     }
     throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
   }
@@ -552,8 +551,8 @@ async function preparePlainPressedWorkflowSessionStart(
     || binding.requestId !== creationKey || binding.enrolledWorkflowRunStep?.runId !== runId
     || binding.enrolledWorkflowRunStep.pressed !== true || binding.restrictedTarget !== true
     || binding.restrictedSessionSpawnCodec || binding.sealsRequesterSignIn) throw new WorkflowSessionCompositionError('credential_scope_denied');
-  requireWorkflowStepTeamSignIn(selection, stepTeamModel !== undefined
-    && sameStrictJsonValue(stepTeamModel, binding.enrolledWorkflowRunStep.teamModel, { omitUndefinedObjectMembers: true }));
+  requireWorkflowStepTeamSignIn(selection, false, stepTeamModel !== undefined
+    && sameStrictJsonValue(stepTeamModel.model, binding.enrolledWorkflowRunStep.teamModel, { omitUndefinedObjectMembers: true }));
   const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: input.serverId,
     serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
     isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
@@ -571,7 +570,7 @@ async function preparePlainPressedWorkflowSessionStart(
   const environment = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
   const startKeyNames = Object.keys(environment);
   const selected = selectWorkflowStepSessionGrants({ connectedAccounts: lent.selected, project,
-    environment, startSkills: brought?.startSkills });
+    environment, startSkills: brought?.startSkills, teamModel: stepTeamModel });
   const publish = selected.length > 0 || teamModelPick ? prepareWorkflowStepSessionPublication({ authorization, authority,
     // The verified start places this Session here. Seal its grants to this installation's own registered keys.
     installation: { installationId: installation.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),

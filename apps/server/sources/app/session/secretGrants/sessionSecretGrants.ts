@@ -289,14 +289,15 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 if (signedPublication && request.operation === 'pick') {
                     const [pick] = request.teamCredentialBindings;
                     if (request.teamCredentialBindings.length === 1 && pick?.slot.kind === 'provider_model'
-                        && pick.resourceId !== null && pick.deliveryMode === 'brokered' && pick.nativeDelivery === undefined) {
+                        && pick.resourceId !== null && (pick.deliveryMode === 'brokered' || pick.deliveryMode === 'direct') && pick.nativeDelivery === undefined) {
                         const model = binding.enrolledWorkflowRunStep?.teamModel;
                         signedStepTeamModel = Boolean(actor.enrolledStepIssuer && model
-                            && pick.resourceId === model.resourceId && pick.teamId === model.teamId
+                            && pick.resourceId === model.resourceId && pick.teamId === model.teamId && pick.deliveryMode === model.deliveryMode
+                            && (model.deliveryMode === 'brokered' || pick.expectedResourceRevision === model.expectedResourceRevision)
                             && sameStrictJsonValue(pick.providerModelSelection, { agentTargetKey: model.agentTargetKey, modelId: model.modelId }));
                         // A held Full step publishes under the requester's sign-in. Its saved choice names the model,
                         // and the usual binding writer accepts the current resource only while that model is still shared.
-                        heldWorkflowBrokerPick = session.originKind === 'run_step' && !moves && binding.sealsRequesterSignIn === true
+                        heldWorkflowBrokerPick = pick.deliveryMode === 'brokered' && session.originKind === 'run_step' && !moves && binding.sealsRequesterSignIn === true
                             && binding.authentication.kind === 'terminal' && actor.machineSignInId !== undefined
                             && pick.providerModelSelection !== undefined;
                     }
@@ -345,7 +346,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (request.operation === 'pick') {
             // Another person's Machine sends the birth, so the member's own request records their Team picks.
             // It publishes nothing: the member's device opens each direct one for this Session, then `set` carries the grants.
-            // A brokered model has no secret grant. An enrolled installation can record only the model lent to this step.
+            // A brokered model has no secret grant. An enrolled installation can record only the model lent to this step;
+            // a Direct one keeps the revision the person's device opened at Start.
             if (actor.enrolledStepIssuer && !signedStepTeamModel) return failure('grant_invalid', 'authentication_unavailable');
             if (!takesAccounts || request.teamCredentialBindings.some(pick => pick.resourceId === null || pick.teamId === undefined
                 || pick.deliveryMode !== 'direct' && !(pick.slot.kind === 'provider_model' && pick.deliveryMode === 'brokered'))) {
@@ -353,7 +355,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             }
             const picked = await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: target.sessionId,
                 accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication,
-                useCurrentWorkflowModelRevision: signedStepTeamModel || heldWorkflowBrokerPick });
+                useCurrentWorkflowModelRevision: (signedStepTeamModel || heldWorkflowBrokerPick)
+                    && request.teamCredentialBindings.every(pick => pick.resourceId !== null && pick.deliveryMode === 'brokered') });
             return picked.ok ? { ok: true, grants: [] } : failure('grant_invalid', picked.reason);
         }
 

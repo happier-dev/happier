@@ -118,7 +118,7 @@ export type ExecutionRunTeamCredentialProviderBindingPreparer = (input: Readonly
     lentDirectMaterial?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialPayloadV1;
     /** The Home admitted that key together with this model: it opens without another read. */
     acceptedDirectSelection?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialProviderModelSelectionV1;
-}>) => Promise<Readonly<{
+} & Partial<import('../executionRunWorkflowObservation').ExecutionRunTeamModelReads>>) => Promise<Readonly<{
     providerBinding: AgentSessionProviderBinding;
     memberNativeConfig?: PreparedExecutionRunProviderLaunch['memberNativeConfig'];
     backgroundTaskRequest?: BackgroundTaskBrokerRequest;

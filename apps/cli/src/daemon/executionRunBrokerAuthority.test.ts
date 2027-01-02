@@ -188,6 +188,20 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     })).resolves.toEqual({ status: 'not_current', requestNonce: request.requestNonce, reason: 'runtime_unavailable' });
   });
 
+  it.each([
+    ['answers', { status: 'current' }],
+    ['does not hold it', { status: 'not_current', reason: 'runtime_unavailable' }],
+  ] as const)('asks the live owner of a detached Run reopened after a restart, whose marker still names the process before it (the owner %s)', async (owner, expected) => {
+    await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
+      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running', pid: 41 }],
+      isPidAlive: async () => false,
+      resolveLiveAuthority: async () => owner === 'answers'
+        ? { ...await liveCurrent(), parentSessionId: null }
+        : { status: 'not_current', reason: 'runtime_unavailable' },
+    })).resolves.toMatchObject(expected);
+  });
+
   it('denies stale active marker authority after the live owner settled while its PID remains alive', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },

@@ -7,7 +7,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { readArmedWorkflowSignInNeedsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
-import { describeWorkflowStepSignInRefusalV1, readWorkflowStepRefusedNameV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readWorkflowLentBrokeredModelsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { describeWorkflowStepSignInRefusalV1, readWorkflowStepRefusedNameV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readWorkflowLentBrokeredModelsV1, readGuestWorkflowDirectModelsV1, readWorkflowStepTeamModelV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { BrokeredWorkflowTeamModelSelectionV1Schema } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
@@ -58,6 +58,46 @@ it('carries a lent brokered Team model without pinning a resource revision', () 
   }]);
   expect(BrokeredWorkflowTeamModelSelectionV1Schema.safeParse(result[0]).success).toBe(true);
   expect(BrokeredWorkflowTeamModelSelectionV1Schema.safeParse({ ...result[0], expectedResourceRevision: 7 }).success).toBe(false);
+});
+
+it('lists the Direct Team models a guest opens for a Workflow once each, and refuses what no Session there takes', () => {
+  const agentTarget = agent('claude');
+  const ref = { source: 'team_resource' as const, agentTargetKey: buildBackendTargetKeyV2(agentTarget), teamId: 'team',
+    resourceId: 'shared-models', expectedResourceRevision: 7, modelId: 'model-a' };
+  const choice = (deliveryMode: 'brokered' | 'direct' | 'vendor-native', changed: Partial<typeof ref> | { teamId: null } = {}) =>
+    ({ agentTarget, useAgentDefault: false, modelRef: { ...ref, ...changed, deliveryMode } });
+  expect(readGuestWorkflowDirectModelsV1([{ agentTarget, useAgentDefault: true }, choice('brokered')])).toEqual([]);
+  const { source: _source, ...selection } = ref;
+  const direct = { kind: 'team_credential_provider_model', ...selection, deliveryMode: 'direct' };
+  expect(readGuestWorkflowDirectModelsV1([choice('brokered'), choice('direct'), choice('direct'), choice('direct', { modelId: 'model-b' })]))
+    .toEqual([direct, { ...direct, modelId: 'model-b' }]);
+  // A Session on that computer takes no native sign-in, and a personal loan isn't carried into a Workflow.
+  for (const refused of [choice('vendor-native'), choice('direct', { teamId: null })]) {
+    expect(() => readGuestWorkflowDirectModelsV1([choice('direct'), refused])).toThrow(expect.objectContaining({
+      ok: false, errorCode: 'team_credential_provider_binding_unavailable',
+      error: 'The Team model “model-a” is unavailable for this step.', effectAttempted: false,
+    }));
+  }
+});
+
+it('gives a step only the opened Team model it names', () => {
+  const selection = { kind: 'team_credential_provider_model' as const, agentTargetKey: 'agent:happier.agent.claude/claude', teamId: 'team',
+    resourceId: 'shared-models', expectedResourceRevision: 7, modelId: 'model-a', deliveryMode: 'direct' as const };
+  const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: 'home', teamId: 'team',
+    resourceId: 'shared-models', resourceRevision: 7, recipientAccountId: 'guest', sourceVersion: 'source',
+    sourceMember: { kind: 'provider_credential_slot' as const, connectionId: 'connection', credentialSlotId: 'apiKey' },
+    material: { kind: 'provider_api_key' as const, value: 'fixture-key', runtimeBinding: {
+      provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 },
+      endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses' as const, publicHeaders: {},
+        credentialTransport: { id: 'bearer', protocols: ['openai-responses' as const], uses: ['runtime' as const],
+          destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } } }] } } };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [], teamModels: [{ selection, payload }] });
+  expect(readWorkflowStepTeamModelV1(selection, signIns)).toEqual({ model: selection, payload });
+  expect(readWorkflowStepTeamModelV1({ ...selection, modelId: 'model-b' }, signIns)).toBeUndefined();
+  expect(readWorkflowStepTeamModelV1({ ...selection, expectedResourceRevision: 8 }, signIns)).toBeUndefined();
+  expect(readWorkflowStepTeamModelV1(selection, undefined)).toBeUndefined();
+  const { expectedResourceRevision: _revision, ...reference } = selection;
+  expect(readWorkflowStepTeamModelV1({ ...selection, deliveryMode: 'brokered' }, undefined)).toEqual({ model: { ...reference, deliveryMode: 'brokered' } });
 });
 
 it('recovers the Team model admitted for a pool without keeping a credential in the snapshot', () => {

@@ -71,6 +71,7 @@ import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createWithheldRequesterAccountSettings, rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import {
@@ -2355,6 +2356,84 @@ describe('workflow detached Execution Run step executor', () => {
       expect(executionRunStart).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { mode: 'plain', delivery: 'brokered', choice: 'explicit model' },
+    { mode: 'plain', delivery: 'brokered', choice: 'named pool' },
+    { mode: 'plain', delivery: 'direct', choice: 'explicit model' },
+    { mode: 'plain', delivery: 'direct', choice: 'named pool' },
+    { mode: 'e2ee', delivery: 'brokered', choice: 'explicit model' },
+    { mode: 'e2ee', delivery: 'brokered', choice: 'named pool' },
+    { mode: 'e2ee', delivery: 'direct', choice: 'explicit model' },
+    { mode: 'plain', delivery: 'direct', choice: 'opened model' },
+    { mode: 'e2ee', delivery: 'direct', choice: 'opened model' },
+    { mode: 'plain', delivery: 'direct', choice: 'another opened model' },
+  ] as const)('opens a $delivery Team model ($choice) for the step of a guest who left no sign-in only where the Home signs the step ($mode)', async ({ mode, delivery, choice }) => {
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const agentTargetKey = buildBackendTargetKeyV2(CLAUDE_TARGET);
+    const pool = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'group' as const, groupId: 'lender-pool' },
+    } };
+    const team = { agentTargetKey, teamId: 'lender-team', resourceId: 'lender-model', expectedResourceRevision: 7,
+      modelId: 'lender-sonnet', deliveryMode: delivery };
+    const teamModel = { kind: 'team_credential_provider_model' as const, ...team };
+    const opened = choice === 'opened model' || choice === 'another opened model';
+    const signIns = { defaultsByAgentTargetKey: {}, accounts: [],
+      ...(opened ? { teamModels: [{ selection: { ...teamModel, deliveryMode: 'direct' as const,
+        modelId: choice === 'opened model' ? team.modelId : 'lender-opus' }, payload: {
+        v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: 'home', teamId: team.teamId,
+        resourceId: team.resourceId, resourceRevision: 7, recipientAccountId: 'guest', sourceVersion: 'source',
+        sourceMember: { kind: 'provider_credential_slot' as const, connectionId: ProviderConnectionIdSchema.parse('connection'), credentialSlotId: 'apiKey' },
+        material: { kind: 'provider_api_key' as const, value: 'fixture-key', runtimeBinding: {
+          provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 }, endpoints: [] } } } }] } : {}),
+      pools: [{ service, groupId: 'lender-pool', poolName: 'Lender Pool', models: [{ agentTargetKey, selection: teamModel }] }] };
+    const installed: StoredCredentials = {
+      token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null,
+    };
+    const credentials = mode === 'plain'
+      ? bindPressedRestrictedStartToCredentials(installed, 'workflow-1', 'guest', null, undefined, signIns)
+      : bindHeldWorkflowRun(installed, { runId: 'workflow-1', requesterAccountId: 'guest', birth: {
+        runDataKey: '', dataEncryptionKey: '', signIns,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      } });
+    const reads = { homeDomainAction: vi.fn(), brokerAuthority: { accountId: 'guest', open: vi.fn() } };
+    const openStepTeamModelReads = vi.fn<NonNullable<Parameters<typeof createWorkflowDetachedExecutionRunStepExecutor>[0]['openStepTeamModelReads']>>(async () => reads);
+    const started: unknown[] = [];
+    let localInputId = '';
+    const actionExecutor = createActionExecutor({
+      // The native Run opens the model through the step it belongs to.
+      executionRunStart: async (_sessionId, request, context) => {
+        localInputId = String(request.localInputId);
+        const sink = readExecutionRunWorkflowObservationSink(context?.workflowObservationSink);
+        started.push({ model: request.teamCredentialModel, reads: await sink?.openTeamModelReads?.(teamModel) });
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0, openStepTeamModelReads,
+      buildActionContext: () => ({ ...buildActionContext(), machineAdmission: {
+        actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'machine-1',
+        installationId: 'installation-1', role: 'use', encryptionMode: mode,
+      } }),
+      startHost: { machineId: 'machine-1', installation: undefined, serverHttpBaseUrl: 'https://home.invalid', credentials },
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const result = await execute(baseParams({ invocationRecordId: 'step-record', execution: {
+      agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' },
+      ...(choice === 'named pool' ? { connectedServices: pool }
+        : { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...team } } }),
+    } }));
+    if (delivery === 'direct' && choice !== 'opened model') {
+      expect(result).toMatchObject({ kind: 'failed', code: 'team_credential_provider_binding_unavailable' });
+      expect(started).toEqual([]);
+      expect(openStepTeamModelReads).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
+    expect(started).toEqual([{ model: teamModel, reads }]);
+    expect(openStepTeamModelReads).toHaveBeenCalledExactlyOnceWith(teamModel, expect.objectContaining({
+      workflowSessionInput: expect.objectContaining({ purpose: 'invocation', runId: 'workflow-1', invocationRecordId: 'step-record' }) }));
+  });
 
   it.each([
     'shared', 'personal', 'same own pool', 'own to own', 'encrypted scheduled owner without a sealed grant', 'Full guest personal reopen', 'Full guest missing the current grant', 'native secondary pool becomes empty', 'installed owner reopens its recorded payer', 'own to shared', 'shared to own', 'lent Agent default', 'own single account', 'restricted shared Pool', 'direct Plain guest model', 'direct E2EE owner', 'direct keyless E2EE guest',

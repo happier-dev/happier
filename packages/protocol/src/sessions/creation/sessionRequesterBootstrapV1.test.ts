@@ -16,6 +16,7 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { verifyScopedWorkProofsV1, verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
+import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
 import { joinExternalActionInvocationContentV1, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
 import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
@@ -1512,6 +1513,65 @@ describe('requester bootstrap installation confidentiality', () => {
       { runSignIns: { ...signIns, teamModel: { selection, payload: { ...payload, resourceId: 'other-model' } } } },
       { runSignIns: { ...signIns, teamModel: { selection, payload: { ...payload, recipientAccountId: 'custodian' } } } },
     ]) expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, ...changed }), JSON.stringify(Object.keys(changed))).toThrow();
+  });
+
+  it.each(['plain', 'e2ee'] as const)('carries the Direct Team models of a Workflow only as its signed start names them (%s)', async accountEncryptionMode => {
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
+    const accountRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(6));
+    const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'lent-model', expectedResourceRevision: 2,
+      deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
+    const { expectedResourceRevision: _revision, ...reference } = selection;
+    const brokered = { ...reference, deliveryMode: 'brokered' as const, modelId: 'brokered-model' };
+    const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: 'home', teamId: 'team',
+      resourceId: 'lent-model', resourceRevision: 2, recipientAccountId: 'requester', sourceVersion: 'lender-source',
+      sourceMember: { kind: 'provider_credential_slot' as const, connectionId: 'lender-connection', credentialSlotId: 'apiKey' },
+      material: { kind: 'provider_api_key' as const, value: 'fixture-lent-model-key', runtimeBinding: {
+        provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 },
+        endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses' as const, publicHeaders: {},
+          credentialTransport: { id: 'bearer', protocols: ['openai-responses' as const], uses: ['runtime' as const],
+            destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } } }] } } };
+    const start = (lentTeamModels: readonly object[]) => ExternalActionExecutionAuthorizationV1Schema.safeParse({ v: 1, token: 'signed-start', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode,
+      actionId: 'workflow.run.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation: {
+        runId: '11111111-1111-4111-8111-111111111111', inputDigest: 'b'.repeat(43), stepActionIds: [], lentTeamModels,
+        requesterDisclosure: { custodianAccountId: 'custodian', effectiveAccessClass: 'restricted' },
+      },
+    } });
+    for (const refused of [reference, { ...selection, teamId: null }, { ...selection, deliveryMode: 'vendor-native' }]) {
+      expect(start([refused]).success, JSON.stringify(refused)).toBe(false);
+    }
+    const { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } = await import('../../account/settings/sessionAgentSpawnPolicyV1.js');
+    const { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } = await import('../../account/settings/sessionAgentStartAllowListsV1.js');
+    const birth = { launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      runDataKey: encodeBase64(new Uint8Array(32).fill(8)),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+        contentRoot: new Uint8Array(32).fill(7), dataKey: new Uint8Array(32).fill(8), randomBytes: tweetnacl.randomBytes })) };
+    const accountXWingPublicKey = encodeBase64(accountRecipient.publicKey);
+    const seal = (authorization: NonNullable<ReturnType<typeof start>['data']>, teamModels?: readonly object[]) => {
+      const signIns = bootstrap.WorkflowRunBirthV1Schema.shape.signIns.parse({ defaultsByAgentTargetKey: {}, accounts: [], ...(teamModels ? { teamModels } : {}) })!;
+      return bootstrap.sealManagedControllerActionCodecV1({ authorization,
+        ...(accountEncryptionMode === 'plain' ? { backgroundStartMode: 'plain' as const, runSignIns: signIns }
+          : { restrictedWorkflowBirth: { birth: { ...birth, signIns }, accountXWingPublicKey,
+            accountXWingPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountRecipient.publicKey) } }),
+        material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
+        ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
+    };
+    const named = start([brokered, selection]).data!;
+    const sealed = seal(named, [{ selection, payload }]);
+    expect(JSON.stringify(sealed)).not.toContain('fixture-lent-model-key');
+    const opened = bootstrap.openManagedControllerActionCodecV1({ authorization: sealed, machineId: 'machine', installationId: 'installation',
+      serverIdentityId: 'home', installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
+    expect((opened?.runSignIns ?? opened?.restrictedWorkflowBirth?.birth.signIns)?.teamModels).toEqual([{ selection, payload }]);
+    expect(() => seal(start([brokered]).data!)).not.toThrow();
+    expect(() => seal(named)).toThrow();
+    expect(() => seal(start([brokered]).data!, [{ selection, payload }])).toThrow();
+    for (const other of [
+      { selection: { ...selection, modelId: 'other-model' }, payload },
+      { selection, payload: { ...payload, recipientAccountId: 'custodian' } },
+      { selection, payload: { ...payload, homeServerIdentityId: 'other-home' } },
+    ]) expect(() => seal(named, [other])).toThrow();
   });
 
   it('seals one Discussion key beside the guest sign-in only for a background Run the Home admitted', async () => {

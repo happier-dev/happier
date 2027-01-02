@@ -1902,6 +1902,41 @@ async function answerOwnAgents(sealing: Omit<Parameters<typeof sealAcpCatalogCon
         secretEnvironment: { API_KEY: key } }));
 }
 
+async function answerDirectlyLentModel(accountSecret: Uint8Array | null, requestId: string, withdrawn = false,
+    choice: Readonly<{ teamId?: string; resourceId?: string; expectedResourceRevision?: number; modelId?: string }> = {}) {
+    const { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1, createTeamCredentialDirectMaterialStoredV1, TeamCredentialDirectMaterialPayloadV1Schema } =
+        await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
+    const { deriveExecutionRunIdFromActionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+    const model = { kind: 'team_credential_provider_model' as const, teamId: 'lending-team', resourceId: 'lent-model', expectedResourceRevision: 5,
+        deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', ...choice };
+    const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: ProviderConnectionIdSchema.parse('lender-connection'), credentialSlotId: 'apiKey' };
+    const payload = TeamCredentialDirectMaterialPayloadV1Schema.parse({ v: 1, domain: 'happier.team-credential-direct-material',
+        homeServerIdentityId: binding.serverIdentityId, teamId: model.teamId, resourceId: model.resourceId,
+        resourceRevision: model.expectedResourceRevision, recipientAccountId: binding.accountId, sourceMember, sourceVersion: 'lender-source',
+        material: { kind: 'provider_api_key', value: 'fixture-lent-model-key', runtimeBinding: {
+            provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 },
+            endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses', publicHeaders: {},
+                credentialTransport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+                    destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } }] } } });
+    const recipientMode = accountSecret ? 'e2ee' as const : 'plain' as const;
+    const stored = !accountSecret ? createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' }) : createTeamCredentialDirectMaterialOtherV1({ payload, kem: await loadXWingDraft11(), randomBytes: getRandomBytes,
+        recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)))).publicKey });
+    const path = `/v2/teams/${model.teamId}/credential-resources/${model.resourceId}/direct-material`;
+    const directAdmission = { reasoningEffort: { allowedValues: ['low', 'high'], value: 'low' } };
+    homes.answer(serverId, `POST ${path}`, { select: body => {
+        expect(body).toMatchObject({ resourceId: model.resourceId, slot: { kind: 'provider_model' },
+            consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(requestId), workerMachineId: 'machine-1' },
+            requesterRunStart: { installationId: expect.any(String), token: expect.any(String) } });
+        return { body: withdrawn ? { status: 'unavailable', reason: 'access_removed' } : { status: 'ready', recipientMode, stored,
+            admittedResource: { teamId: model.teamId, directAdmission },
+            expected: { homeServerIdentityId: binding.serverIdentityId, teamId: model.teamId, resourceId: model.resourceId,
+                resourceRevision: model.expectedResourceRevision, recipientAccountId: binding.accountId, sourceVersion: payload.sourceVersion,
+                sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember) } } };
+    } });
+    return { model, payload, directAdmission, path };
+}
+
 describe('captured Account Action response decoding', () => {
     it('keeps an older encrypted Session on its current computer when a plain Account cannot move it to a friend', async () => {
         if (!account) throw new Error('Expected captured Account');
@@ -2483,38 +2518,6 @@ describe('captured Account Action response decoding', () => {
         } });
         return model;
     }
-    async function answerDirectlyLentModel(accountSecret: Uint8Array, requestId: string, withdrawn = false) {
-        const { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
-        const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1, TeamCredentialDirectMaterialPayloadV1Schema } =
-            await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
-        const { deriveExecutionRunIdFromActionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
-        const model = { kind: 'team_credential_provider_model' as const, teamId: 'lending-team', resourceId: 'lent-model', expectedResourceRevision: 5,
-            deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
-        const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: ProviderConnectionIdSchema.parse('lender-connection'), credentialSlotId: 'apiKey' };
-        const payload = TeamCredentialDirectMaterialPayloadV1Schema.parse({ v: 1, domain: 'happier.team-credential-direct-material',
-            homeServerIdentityId: binding.serverIdentityId, teamId: model.teamId, resourceId: model.resourceId,
-            resourceRevision: model.expectedResourceRevision, recipientAccountId: binding.accountId, sourceMember, sourceVersion: 'lender-source',
-            material: { kind: 'provider_api_key', value: 'fixture-lent-model-key', runtimeBinding: {
-                provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 },
-                endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses', publicHeaders: {},
-                    credentialTransport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
-                        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } }] } } });
-        const stored = createTeamCredentialDirectMaterialOtherV1({ payload, kem: await loadXWingDraft11(), randomBytes: getRandomBytes,
-            recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)))).publicKey });
-        const path = `/v2/teams/${model.teamId}/credential-resources/${model.resourceId}/direct-material`;
-        const directAdmission = { reasoningEffort: { allowedValues: ['low', 'high'], value: 'low' } };
-        homes.answer(serverId, `POST ${path}`, { select: body => {
-            expect(body).toMatchObject({ resourceId: model.resourceId, slot: { kind: 'provider_model' },
-                consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(requestId), workerMachineId: 'machine-1' },
-                requesterRunStart: { installationId: expect.any(String), token: expect.any(String) } });
-            return { body: withdrawn ? { status: 'unavailable', reason: 'access_removed' } : { status: 'ready', recipientMode: 'e2ee', stored,
-                admittedResource: { teamId: model.teamId, directAdmission },
-                expected: { homeServerIdentityId: binding.serverIdentityId, teamId: model.teamId, resourceId: model.resourceId,
-                    resourceRevision: model.expectedResourceRevision, recipientAccountId: binding.accountId, sourceVersion: payload.sourceVersion,
-                    sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember) } } };
-        } });
-        return { model, payload, directAdmission, path };
-    }
     async function answerSavedCodexDefaultPool(sealing: Omit<Parameters<typeof import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1').sealConnectedAccountCatalogContentV1>[0], 'mode' | 'record'>) {
         const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
         const { getBundledAgentDeclaration } = await import('@/agents/catalog/catalog');
@@ -2654,6 +2657,8 @@ describe('captured Account Action response decoding', () => {
             actionId, recipient: 'no installation', mode: 'native',
         } as const)),
         { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, recipient: 'a signed installation', mode: 'shared Pool' } as const,
+        { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, recipient: 'a signed installation', mode: 'direct Team model' } as const,
+        { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, recipient: 'a signed installation', mode: 'withdrawn direct Team model' } as const,
         { actionId: EXECUTION_RUN_START_ACTION_ID_V1, recipient: 'no installation', mode: 'native', defaultPrompt: true } as const,
     ].map(scenario => ({ defaultPrompt: false, ...scenario })))(
         'handles a Plain guest $actionId using $mode when the Home names $recipient (default guidance: $defaultPrompt)',
@@ -2679,6 +2684,8 @@ describe('captured Account Action response decoding', () => {
         const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
         const root = { ...binding, actionId, requestId: runId };
         const custodian = { accountId: 'other-account' };
+        const lent = mode === 'direct Team model' || mode === 'withdrawn direct Team model'
+            ? await answerDirectlyLentModel(null, runId, mode !== 'direct Team model', { modelId: 'workflow-model' }) : undefined;
         const installedEd = installationKeyPairFixture(getRandomBytes(32));
         const installation = installationRecipientAnswerFixture(installedEd, installationId);
         const homeId = binding.serverIdentityId;
@@ -2729,15 +2736,16 @@ describe('captured Account Action response decoding', () => {
                 const { expectedResourceRevision: _revision, ...reference } = model;
                 expect(workflowRequesterConfirmation?.lentTeamModels).toEqual([reference]);
             }
+            if (lent) expect(workflowRequesterConfirmation?.lentTeamModels).toEqual([lent.model]);
             return { body: { v: 1, token: 'home-plain-workflow-proof', installationRecipient, binding: { ...root, machineId, installationId,
                 custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
                 restrictedTarget: true, ...(workflow ? { restrictedWorkflowStart: true, workflowRequesterConfirmation } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
-        const agentTarget = { kind: 'agent', identity: model || mode === 'native'
+        const agentTarget = { kind: 'agent', identity: model || mode === 'native' || lent
             ? { pluginId: 'happier.agent.codex', localId: 'codex' }
             : { pluginId: 'happier.agent.claude', localId: 'claude' } };
-        const connectedServices = mode === 'native' ? undefined : model ? ownCodexPool('pool') : { v: 2, bindingsByServiceId: {
+        const connectedServices = mode === 'native' || lent ? undefined : model ? ownCodexPool('pool') : { v: 2, bindingsByServiceId: {
             [`happier.agent.claude/${localId}`]: { source: 'connected', selection: 'profile', profileId: 'guest-api-key' },
         } };
         const withPreset = workflow && recipient === 'a signed installation' && mode === 'api-key';
@@ -2793,6 +2801,9 @@ describe('captured Account Action response decoding', () => {
                 version: 1, defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'ask', document: { text: 'Answer' }, execution: {
                     connectedServices,
                     ...(withPreset ? { profileId: presetId } : {}),
+                    ...(lent ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: lent.model.teamId,
+                        resourceId: lent.model.resourceId, expectedResourceRevision: lent.model.expectedResourceRevision,
+                        deliveryMode: 'direct', agentTargetKey: lent.model.agentTargetKey, modelId: lent.model.modelId } } } : {}),
                 } }],
             } } } : actionId === REVIEW_START_ACTION_ID_V1
                 ? { target: { kind: 'detached' }, instructions: 'Review', reviewers: [{
@@ -2809,6 +2820,11 @@ describe('captured Account Action response decoding', () => {
         if (mode === 'setup-token') {
             expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required', effectAttempted: false,
                 error: expect.stringMatching(/API key.*another Agent.*your own computer/) });
+            expect(dispatched).toHaveLength(0);
+            return;
+        }
+        if (mode === 'withdrawn direct Team model') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed' });
             expect(dispatched).toHaveLength(0);
             return;
         }
@@ -2832,6 +2848,11 @@ describe('captured Account Action response decoding', () => {
         const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
             installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
         expect(opened?.runSignIns?.codingPromptBehaviorV1).toMatchObject(codingPromptBehaviorV1);
+        if (lent) {
+            expect(opened?.runSignIns?.teamModels).toEqual([{ selection: lent.model, payload: lent.payload }]);
+            expect(JSON.stringify([dispatched, homes.requestsFor(mintPath)])).not.toContain('fixture-lent-model-key');
+            return;
+        }
         if (model) {
             expect(opened?.runSignIns?.pools).toMatchObject([{
                 groupId: 'pool', poolName: 'Main', models: [{ agentTargetKey: model.agentTargetKey, selection: model }],
@@ -10327,7 +10348,7 @@ async function loadPackagedPlugins() {
     return availability;
 }
 
-it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'explicit Team model', 'picked API key', 'withdrawn picked account',
+it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'explicit Team model', 'direct Team model', 'withdrawn direct Team model', 'picked API key', 'withdrawn picked account',
     'unusable picked account', 'picked account with a shared Saved Secret', 'deleted own Agent',
     'requester custom Agent', 'deleted requester custom Agent',
     'requester custom Agent full replay', 'requester custom Agent full replay with deleted Preset',
@@ -10378,8 +10399,9 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
                 capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
         }] } });
     }
-    const model = signer === 'explicit Team model' ? { teamId: 'lender-team', resourceId: 'shared-model',
-        expectedResourceRevision: 7, deliveryMode: 'brokered' as const,
+    const directModel = signer === 'direct Team model' || signer === 'withdrawn direct Team model';
+    const model = signer === 'explicit Team model' || directModel ? { teamId: 'lender-team', resourceId: 'shared-model',
+        expectedResourceRevision: 7, deliveryMode: directModel ? 'direct' as const : 'brokered' as const,
         agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'workflow-model' } : undefined;
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
@@ -10440,6 +10462,9 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
         return fixture;
     })() : undefined;
     const root = { ...binding, actionId, requestId: runId };
+    const lent = directModel && model
+        ? await answerDirectlyLentModel(secret, runId, signer === 'withdrawn direct Team model', { teamId: model.teamId, resourceId: model.resourceId,
+            expectedResourceRevision: model.expectedResourceRevision, modelId: model.modelId }) : undefined;
     const actionPath = `/v1/actions/${actionId}`;
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
     const randomBytes = vi.spyOn(await import('@/platform/cryptoRandom'), 'getRandomBytes');
@@ -10450,7 +10475,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
             requesterDisclosure: { custodianAccountId: custodian.accountId, effectiveAccessClass: 'restricted' } });
         if (model) {
             const { expectedResourceRevision: _revision, ...reference } = model;
-            expect(workflowRequesterConfirmation?.lentTeamModels).toEqual([{ kind: 'team_credential_provider_model', ...reference }]);
+            expect(workflowRequesterConfirmation?.lentTeamModels).toEqual([{ kind: 'team_credential_provider_model', ...(directModel ? model : reference) }]);
         }
         if (teamReplay) expect(workflowRequesterConfirmation?.lentTeamModels).toEqual(teamReplay.models);
         // The mint envelope already used randomness. Observe the Run handover from here.
@@ -10701,6 +10726,11 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
             source: { kind: 'saved', definitionId: jobWorkflowId, revision: jobRevision } } : start);
     }
 
+    if (signer === 'withdrawn direct Team model') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed' });
+        expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        return;
+    }
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
     const { workflowRequesterConfirmation: named } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(mintPath)[0]?.input);
     expect(named?.discussionId).toBe(answersDiscussion ? discussionId : undefined);
@@ -10749,6 +10779,11 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
         runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
     });
+    if (lent) {
+        expect(opened?.restrictedWorkflowBirth?.birth.signIns?.teamModels).toEqual([{ selection: lent.model, payload: lent.payload }]);
+        expect(JSON.stringify(homes.requests.map(({ input }) => input))).not.toContain('fixture-lent-model-key');
+        return;
+    }
     if (jobPresetCase) {
         const restricted = opened?.restrictedWorkflowBirth;
         if (!restricted) throw new Error('Expected a Restricted Workflow birth');

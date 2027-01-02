@@ -132,7 +132,7 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
    * Which account a step signs in with when it names none, the account of each Pool and the Provider connections the
    * steps name. Accounts and keys by name only: they are read when the Run is due.
    */
-  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true, providerKeys: true, startContent: true, sessionStartRules: true })),
+  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true, providerKeys: true, startContent: true, sessionStartRules: true, teamModels: true })),
 }).check(z.refine(({ scope, runKeyCensus, scopedPreset, hostedWakeCredential }) => {
   return matchesArmedWorkflowRunKeyCensus(scope.accountId, runKeyCensus)
     && (!scopedPreset || (scopedPreset.homeId === scope.homeId && scopedPreset.id === scope.presetId
@@ -156,7 +156,7 @@ export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => z.strictObject(
   runKeyCensus: runKeyCensusProjectionSchema,
   runKeySeed: dataKeySchema,
   savedWorkSettings: z.optional(KeptWorkflowSavedSettingsV1Schema),
-  signIns: z.optional(WorkflowRunSignInsV1Schema),
+  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { teamModels: true })),
   session: z.optional(KeptWorkflowSessionV1Schema),
 }).check(z.refine(({ scope, runKeyCensus }) => matchesArmedWorkflowRunKeyCensus(scope.accountId, runKeyCensus))));
 export type RetainedArmedWorkflowV1 = z.infer<typeof RetainedArmedWorkflowV1Schema>;

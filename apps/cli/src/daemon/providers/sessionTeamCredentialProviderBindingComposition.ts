@@ -46,6 +46,8 @@ export function createDetachedRunTeamCredentialProviderBindingPreparer(
         ? { providerSettingsOperationContext: request.providerSettingsOperationContext } : {}),
       ...(request.lentDirectMaterial ? { lentDirectMaterial: request.lentDirectMaterial } : {}),
       ...(request.acceptedDirectSelection ? { acceptedDirectSelection: request.acceptedDirectSelection } : {}),
+      ...(request.homeDomainAction ? { homeDomainAction: request.homeDomainAction } : {}),
+      ...(request.brokerAuthority ? { brokerAuthority: request.brokerAuthority } : {}),
       signal: lifetime.signal,
     });
     return Object.freeze({
@@ -192,7 +194,22 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
             token: credentials.token, serverBaseUrl: serverHttpBaseUrl, request, signal })), openTunnel } : {}),
         ...(input.lentDirectMaterial && !anotherModel ? { lentDirectMaterial: input.lentDirectMaterial } : {}),
         openTeamDirect: async request => {
-          if (input.lentDirectMaterial) return { ok: true, payload: input.lentDirectMaterial };
+          if (input.lentDirectMaterial) {
+            if (anotherModel) {
+              const [{ computeTeamCredentialSourceMemberKeyV1 }, { SessionTeamCredentialBindingRejectedError }] = await Promise.all([
+                import('@happier-dev/protocol/teams/credentials/directMaterialV1'),
+                import('@/api/session/sessionCreationInitialAccess'),
+              ]);
+              // A Session stops when its share or key changed, and so does a Run on the key it brought. The share's revision is the
+              // one the Run was started with: the payload's own only says when the key was prepared, and a policy edit keeps the key.
+              if (request.expectedResourceRevision !== input.expectedResourceRevision
+                || request.expectedSourceVersion !== input.lentDirectMaterial.sourceVersion
+                || request.sourceMemberKey !== computeTeamCredentialSourceMemberKeyV1(input.lentDirectMaterial.sourceMember)) {
+                throw new SessionTeamCredentialBindingRejectedError('resource_changed');
+              }
+            }
+            return { ok: true, payload: input.lentDirectMaterial };
+          }
           const accountClient = new ConnectedServiceCredentialHttpClient(credentials);
           const directClient = createRequesterTeamCredentialDirectMaterialClient({
             credentials,

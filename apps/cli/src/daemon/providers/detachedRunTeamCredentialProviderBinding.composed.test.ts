@@ -5,12 +5,13 @@ import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import {
   computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1, createTeamCredentialDirectMaterialStoredV1,
   TeamCredentialDirectMaterialPayloadV1Schema,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
-import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -50,8 +51,16 @@ it.each([
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, modelDenied: true, lentKey: 'held' },
   // A Review of an encrypted person brings no sign-in: the key their device opened for it suffices, and nobody is asked.
   { surface: 'detached Run', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStart: true },
-])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$modelDenied/$lentKey/$encrypted)', async ({
-  surface, requester, audience, admitted, teamHidden, noModels, modelDenied, lentKey, signedStart, encrypted,
+  // A Workflow step signed for its model brings the key along: it opens while the share is the one that key belongs to.
+  { surface: 'detached Run', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStep: true },
+  { surface: 'detached Run', requester: 'custodian', audience: 'guest', admitted: false, lentKey: 'held', signedStep: true, changed: 'key' },
+  { surface: 'detached Run', requester: 'custodian', audience: 'guest', admitted: false, lentKey: 'held', signedStep: true, changed: 'share' },
+  { surface: 'detached Run', requester: 'custodian', audience: 'guest', admitted: false, lentKey: 'held', signedStep: true, changed: 'member' },
+  // The same open serves a single Run that brings a sign-in and the key, so it stops there as well.
+  { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, lentKey: 'held', changed: 'key' },
+  { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, lentKey: 'held', changed: 'share' },
+])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$modelDenied/$lentKey/$encrypted, signed step: $signedStep, changed: $changed)', async ({
+  surface, requester, audience, admitted, teamHidden, noModels, modelDenied, lentKey, signedStart, encrypted, signedStep, changed,
 }) => {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller, catalogModels: [{
@@ -68,9 +77,10 @@ it.each([
     if (!application) throw new Error('Fixture Agent does not support the offered application');
     const selection = {
       kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: `${audience}-offer`,
-      expectedResourceRevision: signedStart ? 2 : 1, agentTargetKey, modelId: 'model-a', deliveryMode: 'direct' as const,
+      // The key was prepared at revision 1. An edit of the share before the Start keeps that key and moves the revision.
+      expectedResourceRevision: signedStart || signedStep ? 2 : 1, agentTargetKey, modelId: 'model-a', deliveryMode: 'direct' as const,
     };
-    const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: 'run-gateway', credentialSlotId: 'apiKey' };
+    const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: ProviderConnectionIdSchema.parse('run-gateway'), credentialSlotId: 'apiKey' };
     const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
     const sourceVersion = 'fixture-source-version';
     const credentialTransport = { id: 'bearer', protocols: [application.protocol] as const, uses: ['runtime'] as const,
@@ -87,6 +97,31 @@ it.each([
           transports: [credentialTransport] } },
         direct: { sourceMemberKey, sourceVersion } }],
     }] });
+    const publishChange = () => {
+      const [resource] = offered.resources;
+      const row = resource?.providerModels[0];
+      if (!resource || !row?.direct) throw new Error('Expected the offered Direct model');
+      if (changed === 'key') {
+        row.direct = { ...row.direct, sourceVersion: 'replaced-source-version' };
+        return;
+      }
+      if (changed === 'member') {
+        row.direct = { ...row.direct, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1({ ...sourceMember, connectionId: ProviderConnectionIdSchema.parse('other-gateway') }) };
+        return;
+      }
+      resource.resourceRevision = selection.expectedResourceRevision + 1;
+      row.selection = { ...row.selection, expectedResourceRevision: selection.expectedResourceRevision + 1 };
+    };
+    const offeredPage = (applications: Parameters<typeof matchesTeamCredentialProviderApplicationV1>[0][], data = offered) =>
+      TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [], nextCursor: null, failures: [],
+        applicationPages: applications.map(query => ({
+          resources: data.resources.map(resource => ({
+            ...resource,
+            sourcePresentation: resource.sourcePresentation ?? { kind: 'provider', provider: null },
+            providerModels: resource.providerModels.filter(row => matchesTeamCredentialProviderApplicationV1(query, row.application)),
+          })),
+          nextCursor: null,
+        })) });
     const signedReads: unknown[] = [];
     const daemonHome = 'https://installed-home.example';
     const serverHttpBaseUrl = requester === 'guest' ? 'https://requester-home.example' : daemonHome;
@@ -107,17 +142,7 @@ it.each([
           sourcePresentation: { kind: 'connected_service', service: { pluginId: 'acme.managed-run', localId: 'accounts' } },
           providerModels: [],
         }] }) : offered;
-        const applicationPages = applications.map(query => ({
-          resources: data.resources.map(resource => ({
-            ...resource,
-            sourcePresentation: resource.sourcePresentation ?? { kind: 'provider', provider: null },
-            providerModels: resource.providerModels.filter(row => matchesTeamCredentialProviderApplicationV1(query, row.application)),
-          })),
-          nextCursor: null,
-        }));
-        return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({
-          resources: [], applicationPages, nextCursor: null, failures: [],
-        }) };
+        return { status: 200, data: offeredPage(applications, data) };
       }
       return teamHidden
         ? { status: 404, data: { error: 'not_found_or_not_visible' } }
@@ -206,15 +231,31 @@ it.each([
       return;
     }
     const prepareRun = createDetachedRunTeamCredentialProviderBindingPreparer(openBinding, () => machineId);
-    const result = prepareExecutionRunRuntimeProviderLaunch({
+    const launchStep = () => prepareExecutionRunRuntimeProviderLaunch({
       scope: 'detached', runId: 'run', agentId, machineId, happyHomeDir,
       backendTarget: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } }),
       teamCredentialModel: selection,
       prepareTeamCredentialProviderBinding: lentKey === 'held' ? request => prepareRun({ ...request, lentDirectMaterial: payload,
+        ...(signedStep ? { homeDomainAction: async asked => {
+          signedReads.push(asked.input);
+          return offeredPage(TeamCredentialResourceDiscoverInputV1Schema.parse(asked.input).applications ?? []);
+        } } : {}),
         ...(signedStart ? { acceptedDirectSelection: { agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } } : {}) }) : prepareRun,
       resolveAccountSettingsSnapshot: Object.assign(async () => operation?.readSnapshot() ?? fixture.snapshot,
         { readOperationContext: () => operation ?? null }),
     });
+    if (changed) {
+      // The step before the change opens the key; the next one doesn't get it any more.
+      const before = await launchStep();
+      expect(before.environment.RUN_PROVIDER_TOKEN).toBe('fixture-direct-material');
+      await before.cleanupOnExit?.();
+      publishChange();
+      await expect(launchStep().then(async launch => { await launch.cleanupOnExit?.(); })).rejects.toMatchObject({
+        code: 'session_team_credential_binding_rejected', reason: 'resource_changed' });
+      expect(material).not.toHaveBeenCalled();
+      return;
+    }
+    const result = launchStep();
     if (!admitted) {
       const expectedRefusal = noModels
         ? { code: 'team_credential_provider_selection_not_current' }
@@ -236,7 +277,8 @@ it.each([
     try {
       expect(launch.providerBinding?.source).toMatchObject({ kind: 'team_resource', resourceId: selection.resourceId });
       expect(launch.environment.RUN_PROVIDER_TOKEN).toBe('fixture-direct-material');
-      if (signedStart) expect(home).not.toHaveBeenCalled();
+      if (signedStart || signedStep) expect(home).not.toHaveBeenCalled();
+      if (signedStep) expect(signedReads).not.toEqual([]);
       expect(material).toHaveBeenCalledTimes(lentKey ? 0 : 1);
       expect(encryption).toHaveBeenCalledTimes(lentKey ? 0 : 1);
     } finally {

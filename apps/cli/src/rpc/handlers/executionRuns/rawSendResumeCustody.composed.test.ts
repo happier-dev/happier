@@ -21,6 +21,7 @@ import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/exe
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { reloadConfiguration } from '@/configuration';
+import { bindClaimedWorkflowBootstrap } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -138,6 +139,30 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     expect(observed.launches, JSON.stringify(observed)).toEqual([]);
     expect(result, JSON.stringify(observed)).toMatchObject({ ok: false,
       errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
+    expect(credentialReads).toBe(0);
+  });
+
+  it.each([
+    { name: 'the guest who started it', claimedBy: 'bob', sameWorkflow: true, launched: true },
+    { name: 'another person', claimedBy: 'carol', sameWorkflow: true, launched: false },
+    { name: 'another Workflow of that guest', claimedBy: 'bob', sameWorkflow: false, launched: false },
+  ])('reopens the step Run of a claimed Workflow only for $name ($launched)', async ({ claimedBy, sameWorkflow, launched }) => {
+    const workflowRunId = randomUUID();
+    const runId = 'bob-step';
+    await retainExecutionRunState({ ...retained(runId, 'bob', 'long_lived'),
+      originWorkflowRunId: sameWorkflow ? workflowRunId : randomUUID() });
+    const context = raw('bob', 'use');
+    const launch: ExecutionRunProjectLaunchContext = { isCurrent: async () => true,
+      resolveRuntime: async () => { throw new Error('the launch is observed before the Project'); }, ingress: {
+      signal: new AbortController().signal, machineAdmission: context.machineAdmission,
+      localActionContext: { surface: 'rpc', executionRunWorkflowRunId: workflowRunId },
+      admittedHostWorkflowRequester: bindClaimedWorkflowBootstrap(context.machineAdmission!,
+        workflowRunId, { credentials: { pressedWorkflowRun: { runId: workflowRunId, requesterAccountId: claimedBy } }, attribution: attribution(claimedBy) }),
+    } };
+    const result = await executor(launch).execute('execution.run.send',
+      { sessionId: null, runId, message: 'Next step', localInputId: 'step-input', resume: true }, context);
+    expect(launches.map(({ runId: id }) => id), JSON.stringify(result)).toEqual(launched ? [runId] : []);
+    if (!launched) expect(result).toMatchObject({ ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
     expect(credentialReads).toBe(0);
   });
 

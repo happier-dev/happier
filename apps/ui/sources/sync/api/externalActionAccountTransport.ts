@@ -2277,7 +2277,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let restrictedWorkflowStepActionIds: readonly string[] | undefined;
     let restrictedReplay: Awaited<ReturnType<typeof prepareAccountWorkflowReplaySource>>;
     let restrictedReplayContentRoot: Uint8Array | undefined;
-    let lentTeamModels: ReturnType<typeof import('@happier-dev/protocol/workflows/workflowRunSignInsV1').readWorkflowLentBrokeredModelsV1> = [];
+    let lentTeamModels: import('@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1').WorkflowTeamModelSelectionV1[] = [];
     let plainWorkflowSignIns: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1 | undefined;
     let plainWorkflowMaterial: Pick<ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>,
         'workflowRunActionChoices' | 'workflowRunApprovalProfiles' | 'workflowRunProviderSignIns'> | undefined;
@@ -2312,7 +2312,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (custody?.accountMode === 'plain') {
             try {
                 const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                const { readWorkflowLentBrokeredModelsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+                const { readGuestWorkflowDirectModelsV1, readWorkflowLentBrokeredModelsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
                 const { selectedLaunches, jobPresetId } = readWorkflowStartLaunchChoicesV1({ ...choices, replay: restrictedReplay, restricted: true });
                 const startEnvironments: RunStartEnvironmentV1[] = [];
                 const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
@@ -2334,6 +2334,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ]);
                 const settings = settingsParse(snapshot.raw);
                 const needs = readWorkflowRunSignInNeedsV1({ ...signInChoices, roles });
+                const directModels = foreignGuest ? readGuestWorkflowDirectModelsV1(needs.poolModelChoices) : [];
                 const checkPresetBindings = plainGuestBackgroundStart && account.accountId !== custody.custodian.accountId
                     ? createForeignWorkflowOwnAgentPresetCheck(needs.restrictedOwnAgentStarts, cache) : undefined;
                 const signIns = await readWorkflowRunSignInsInContext(account, needs,
@@ -2352,7 +2353,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         }
                     }
                 }
-                lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices, signIns?.pools);
+                lentTeamModels = [...readWorkflowLentBrokeredModelsV1(needs.poolModelChoices, signIns?.pools), ...directModels];
                 const jobPreset = plainGuestBackgroundStart && jobPresetId && !cache.has(jobPresetId)
                     ? await readForeignWorkflowJobPresetSettings(account, jobPresetId, params.signal) : undefined;
                 plainWorkflowSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
@@ -3151,8 +3152,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     profile.ok && profile.launchProfile ? [profile.launchProfile] : []);
                 restrictedSignInInput = await readWorkflowStartSignInNeeds(sources, restrictedReplay, profiles, originSelection);
                 const { needs } = restrictedSignInInput;
-                const { readWorkflowLentBrokeredModelsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
-                lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices);
+                const { readGuestWorkflowDirectModelsV1, readWorkflowLentBrokeredModelsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+                const directModels = foreignGuest ? readGuestWorkflowDirectModelsV1(needs.poolModelChoices) : [];
+                lentTeamModels = [...readWorkflowLentBrokeredModelsV1(needs.poolModelChoices), ...directModels];
             } catch (error) {
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                 return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
@@ -3353,8 +3355,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let workflowRunSources: Awaited<ReturnType<typeof readWorkflowRunSavedSourcesV1>> | undefined;
         let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
         let openedRunModel: RunTeamModelV1 | undefined;
-        if (runTeamSelection || runTeamModel) {
-            if (root.restrictedTarget || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
+        const openedWorkflowModels: RunTeamModelV1[] = [];
+        const workflowDirectModels = lentTeamModels.filter(model => model.deliveryMode === 'direct');
+        if (runTeamSelection || runTeamModel || workflowDirectModels.length) {
+            if (root.restrictedTarget && !restrictedWorkflow || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
             const teamMaterial = createUiTeamDirectMaterialClient({ request: account.request, accountMode: root.accountEncryptionMode,
                 readOwnerMaterial: async () => (await resolveActionAccountOwnerCrypto(
                     account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true })).material });
@@ -3383,6 +3387,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const directAdmission = opened.admittedResource?.directAdmission;
                 openedRunModel = { selection: runTeamModel, payload: opened.payload, ...(directAdmission ? { directAdmission } : {}) };
             }
+            for (const selection of workflowDirectModels) {
+                // Several models of one shared sign-in use the same key.
+                let payload = openedWorkflowModels.find(opened => opened.selection.teamId === selection.teamId
+                    && opened.selection.resourceId === selection.resourceId
+                    && opened.selection.expectedResourceRevision === selection.expectedResourceRevision)?.payload;
+                if (!payload) {
+                    const opened = await openForRun(selection.teamId, { resourceId: selection.resourceId, slot: { kind: 'provider_model' } });
+                    if (!opened.ok) return opened;
+                    payload = opened.payload;
+                }
+                openedWorkflowModels.push({ selection, payload });
+            }
+            if (plainWorkflowSignIns && openedWorkflowModels.length) plainWorkflowSignIns = { ...plainWorkflowSignIns, teamModels: openedWorkflowModels };
         }
         let startRecipient: VerifiedInstallationRecipientV1 | undefined;
         const openReviewKey = async (id: string) => {
@@ -3718,8 +3735,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const startContent = await prepareUiWorkflowStartContent(account, root,
                             readWorkflowStartContentProbesV1({ ...sources, agentTargets: needs.startAgentTargets.values(),
                                 cwd: project?.machineId === root.machineId ? project.directory : undefined }), params.signal, readRequesterGitIdentity);
-                        const birthSignIns = startContent.startContent || startContent.startContentOmissions
-                            ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent } : signIns;
+                        const birthSignIns = startContent.startContent || startContent.startContentOmissions || openedWorkflowModels.length
+                            ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent,
+                                ...(openedWorkflowModels.length ? { teamModels: openedWorkflowModels } : {}) } : signIns;
                         params.signal?.throwIfAborted();
                         const reviewChoices = reviewDiscussionId && (!reuseOriginalChoices || originalReview) ? [{ reviewId: reviewDiscussionId }] : [];
                         const hasFillStep = (replay ? replaySource?.stepActionIds : readRestrictedWorkflowRunStepActionIdsV1(sources))
@@ -4000,7 +4018,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             && !root.workflowActionOrigin;
         const needsRecipient = custody?.accountMode === 'plain' && Boolean(params.scopedRunContinuationSelection)
             || plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length || plainWorkflowSignIns?.ownAgents?.length
-            || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool)
+            || plainWorkflowSignIns?.teamModels?.length || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool)
             || plainWorkflowSignIns?.startEnvironments || plainWorkflowSignIns?.sessionStartRules?.length || plainWorkflowSignIns?.workflowRoles);
         if (needsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
         if (plainScopedBackgroundStart) {

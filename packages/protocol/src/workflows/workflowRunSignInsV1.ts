@@ -35,7 +35,8 @@ import type { WorkflowProgressEnvelopeV1 } from './workflowProgressV1.js';
 import { RunStartContentOmissionsV1Schema } from '../sessions/messages/sessionCapabilityNoticeV1.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { BrokeredWorkflowTeamModelSelectionV1Schema, type BrokeredWorkflowTeamModelSelectionV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
+import { BrokeredWorkflowTeamModelSelectionV1Schema, WorkflowTeamModelSelectionV1Schema, type BrokeredWorkflowTeamModelSelectionV1,
+  type DirectWorkflowTeamModelSelectionV1, type WorkflowTeamModelSelectionV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { addressRunProviderConnectionV1, listSelectedProviderSessionGrantsV1, RunProviderConnectionV1Schema, type SelectedProviderConnectionV1 } from '../providers/connections/selectedConnectionV1.js';
 import { ProviderErrorCodeV1Schema } from '../providers/errors.js';
 import { ProviderConnectionIdSchema, type ProviderConnectionId } from '../providers/ids.js';
@@ -185,6 +186,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   teamConnectedAccount: z.optional(RunTeamConnectedAccountV1Schema),
   /** The shared model the guest chose for this one detached start, opened by their own device. */
   teamModel: z.optional(RunTeamModelV1Schema),
+  /** The Direct Team models the steps of one guest Workflow name, opened by the guest's own device at its Start. */
+  teamModels: z.optional(z.array(RunTeamModelV1Schema)),
   /** Roles read by the requester and lent in a sealed plain Restricted Workflow start. */
   workflowRoles: z.optional(RequesterRolesV1Schema as z.ZodMiniType<RequesterRolesV1>),
   /** Defaults read by the requester for this scoped detached start. */
@@ -538,6 +541,46 @@ export function readWorkflowLentBrokeredModelReferenceV1(
   return BrokeredWorkflowTeamModelSelectionV1Schema.parse(reference);
 }
 
+function readWorkflowChoiceTeamModel({ modelRef, teamCredentialModel }: WorkflowPoolModelChoiceV1): TeamCredentialProviderModelSelectionV1 | undefined {
+  return teamCredentialModel ?? (modelRef && 'source' in modelRef && modelRef.source === 'team_resource'
+    ? readTeamCredentialProviderModelSelection({ modelSelection: { v: 2, ref: modelRef, updatedAt: 0 } }) ?? undefined : undefined);
+}
+
+export function describeUnavailableWorkflowTeamModelV1(modelId: string): string {
+  return `The Team model “${modelId}” is unavailable for this step.`;
+}
+
+/**
+ * The Direct Team models a guest's device opens at the Start of a Workflow on another person's Restricted computer.
+ * A native sign-in, which no Session there takes either, and a personal loan refuse the Start with the step's own reason.
+ */
+export function readGuestWorkflowDirectModelsV1(choices: readonly WorkflowPoolModelChoiceV1[]): DirectWorkflowTeamModelSelectionV1[] {
+  const result: DirectWorkflowTeamModelSelectionV1[] = [];
+  for (const choice of choices) {
+    const selection = readWorkflowChoiceTeamModel(choice);
+    if (!selection || selection.deliveryMode === 'brokered') continue;
+    const direct = WorkflowTeamModelSelectionV1Schema.safeParse(selection).data;
+    if (direct?.deliveryMode !== 'direct') {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'team_credential_provider_binding_unavailable',
+        error: describeUnavailableWorkflowTeamModelV1(selection.modelId), effectAttempted: false });
+    }
+    if (!result.some(candidate => sameStrictJsonValue(candidate, direct))) result.push(direct);
+  }
+  return result;
+}
+
+/** The Team model one step names, as the Start confirmed it: a brokered reference, or a Direct choice with its opened key. */
+export function readWorkflowStepTeamModelV1(
+  selection: TeamCredentialProviderModelSelectionV1 | null | undefined,
+  signIns: Pick<WorkflowRunSignInsV1, 'teamModels'> | undefined,
+): Readonly<{ model: WorkflowTeamModelSelectionV1; payload?: RunTeamModelV1['payload'] }> | undefined {
+  const brokered = readWorkflowLentBrokeredModelReferenceV1(selection);
+  if (brokered) return { model: brokered };
+  const direct = WorkflowTeamModelSelectionV1Schema.safeParse(selection).data;
+  const opened = direct && signIns?.teamModels?.find(candidate => sameStrictJsonValue(candidate.selection, direct));
+  return direct && opened ? { model: direct, payload: opened.payload } : undefined;
+}
+
 /** Exact brokered models the requester lends to the signed Workflow start. */
 export function readWorkflowLentBrokeredModelsV1(
   choices: readonly WorkflowPoolModelChoiceV1[],
@@ -548,10 +591,7 @@ export function readWorkflowLentBrokeredModelsV1(
     const reference = readWorkflowLentBrokeredModelReferenceV1(selection);
     if (reference && !result.some(candidate => sameStrictJsonValue(candidate, reference))) result.push(reference);
   };
-  for (const { modelRef, teamCredentialModel } of choices) {
-    add(teamCredentialModel ?? (modelRef && 'source' in modelRef && modelRef.source === 'team_resource'
-      ? readTeamCredentialProviderModelSelection({ modelSelection: { v: 2, ref: modelRef, updatedAt: 0 } }) : undefined));
-  }
+  for (const choice of choices) add(readWorkflowChoiceTeamModel(choice));
   for (const pool of pools ?? []) {
     if (!('models' in pool)) continue;
     for (const { selection } of pool.models) {

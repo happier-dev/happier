@@ -726,6 +726,15 @@ function carriesRequesterRunTeamModelV1(binding: ExternalActionExecutionAuthoriz
     && sent.payload.recipientAccountId === binding.accountId && sent.payload.homeServerIdentityId === binding.serverIdentityId;
 }
 
+/** The opened Direct models of a Workflow's steps are exactly those its signed start names, opened for that requester. */
+function carriesWorkflowTeamModelsV1(binding: ExternalActionExecutionAuthorizationV1['binding'],
+  signIns: WorkflowRunSignInsV1 | undefined): boolean {
+  const signed = binding.workflowRequesterConfirmation?.lentTeamModels?.filter(model => model.deliveryMode === 'direct') ?? [];
+  const sent = signIns?.teamModels ?? [];
+  return sent.length === signed.length && signed.every(model => sent.some(({ selection, payload }) => sameStrictJsonValue(selection, model)
+    && payload.recipientAccountId === binding.accountId && payload.homeServerIdentityId === binding.serverIdentityId));
+}
+
 const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(),
   purpose: RequesterAccountContextPurposeV1Schema, credentials: SessionRequesterBootstrapCredentialsV1Schema,
@@ -764,7 +773,7 @@ z.refine(({ authorization: { binding }, workflowReplaySourceKey, workflowRunBirt
   || workflowRunBirth !== undefined && binding.workflowRequesterConfirmation !== undefined
     && binding.accountId !== binding.custodianAccountId
     && workflowReplaySourceKey.runId !== binding.workflowRequesterConfirmation.runId),
-z.refine(({ authorization: { binding }, purpose, runSignIns, reviewRunKey, reviewRoles }) => {
+z.refine(({ authorization: { binding }, purpose, runSignIns, workflowRunBirth, reviewRunKey, reviewRoles }) => {
   const selected = runSignIns?.teamConnectedAccount;
   const allowsGuestSignIns = purpose.kind === 'external_action' && startsEncryptedForeignRunV1(binding);
   const allowsReviewContinuationKey = purpose.kind === 'external_action' && binding.actionId === 'execution.run.action'
@@ -774,6 +783,7 @@ z.refine(({ authorization: { binding }, purpose, runSignIns, reviewRunKey, revie
   if (reviewRoles && (!allowsGuestSignIns || !reviewRunKey || !runSignIns || binding.restrictedTarget
     || binding.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1 || !admitsScopedReviewRunnerV1(binding, reviewRoles))) return false;
   if (!carriesRequesterRunTeamModelV1(binding, runSignIns, purpose.kind === 'external_action')) return false;
+  if (!carriesWorkflowTeamModelsV1(binding, runSignIns ?? workflowRunBirth?.signIns)) return false;
   if (purpose.kind === 'external_action' && binding.requesterRunTeamCredential) {
     return selected !== undefined && sameStrictJsonValue(selected.selection, binding.requesterRunTeamCredential.selection)
       && selected.payload.recipientAccountId === binding.accountId && selected.payload.homeServerIdentityId === binding.serverIdentityId
@@ -881,6 +891,8 @@ z.refine(({ authorization: { binding }, backgroundStartMode, accountKeyProof, gu
     && (backgroundStartMode !== 'plain' || (runSignIns !== undefined
       && accountKeyProof === undefined && guestWorkProofs === undefined && guestWorkKey === undefined))),
 z.refine(({ authorization: { binding }, runSignIns }) => carriesRequesterRunTeamModelV1(binding, runSignIns, true)),
+z.refine(({ authorization: { binding }, runSignIns, restrictedWorkflowBirth }) =>
+  carriesWorkflowTeamModelsV1(binding, runSignIns ?? restrictedWorkflowBirth?.birth.signIns)),
 z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, reviewRoles, backgroundStartMode }) =>
   readRestrictedReviewTurnBindingV1(binding)
     ? runSignIns !== undefined && runSignIns.workflowRoles === undefined && reviewRoles !== undefined && admitsScopedReviewRunnerV1(binding, reviewRoles)

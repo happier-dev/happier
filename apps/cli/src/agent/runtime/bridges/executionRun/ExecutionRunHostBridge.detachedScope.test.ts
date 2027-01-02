@@ -1393,6 +1393,59 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
+  it.each(['a step that opens its model', 'a step that brings the opened key', 'a step without that', 'no Workflow'] as const)(
+    'opens the shared model of a guest who left no sign-in only as the Workflow step it belongs to (%s)', async from => {
+    const selection = { kind: 'team_credential_provider_model' as const, resourceId: 'team-model', teamId: 'team', expectedResourceRevision: 7,
+      agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: TEST_BACKEND_ID }), modelId: 'model-team', deliveryMode: from === 'a step that brings the opened key' ? 'direct' as const : 'brokered' as const };
+    const opensModel = from === 'a step that opens its model' || from === 'a step that brings the opened key';
+    const reads = { homeDomainAction: vi.fn(), brokerAuthority: { accountId: 'guest', open: vi.fn() },
+      ...(from === 'a step that brings the opened key' ? { lentDirectMaterial: {
+        v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: 'home', teamId: 'team',
+        resourceId: 'team-model', resourceRevision: 7, recipientAccountId: 'guest', sourceVersion: 'source',
+        sourceMember: { kind: 'provider_credential_slot' as const, connectionId: 'connection', credentialSlotId: 'apiKey' },
+        material: { kind: 'provider_api_key' as const, value: 'fixture-key', runtimeBinding: {
+          provider: { identity: { pluginId: 'acme.models', localId: 'models' }, definitionRevision: 1 }, endpoints: [] } },
+      } } : {}) };
+    const openTeamModelReads = vi.fn(async () => reads);
+    let prepare: ExecutionRunTeamCredentialProviderBindingPreparer | undefined;
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation((options: {
+      prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer }) => {
+      prepare = options.prepareRunTeamCredentialProviderBinding;
+      return createProviderHarness({}).runtime;
+    });
+    const handed: Parameters<ExecutionRunTeamCredentialProviderBindingPreparer>[0][] = [];
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, machineId: 'machine',
+      runtimeAccountId: 'installed', sendAcp: async () => {},
+      prepareRunTeamCredentialProviderBinding: async request => { handed.push(request); return null; } });
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+        teamCredentialModel: selection, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'request_response',
+        requesterWorkAttributionV1: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
+        projectLaunchContext: { isCurrent: async () => true, resolveRuntime: async () => null, ingress: { signal: new AbortController().signal,
+          localActionContext: { surface: 'agent', authority: 'account_automation', ...(from === 'no Workflow' ? {} : {
+            executionRunWorkflowObservationSink: { workflowRunId: 'workflow', invocationPath: { scope: [], blockId: 'step' }, async commit() {},
+              ...(opensModel ? { openTeamModelReads } : {}) } }) } } } });
+      if (!prepare) throw new Error('The Run got no opener');
+      const opened = prepare({ runId, agentId: TEST_BACKEND_ID, machineId: 'machine', selection });
+      if (!opensModel) {
+        await expect(opened).rejects.toMatchObject({ executionRunErrorCode: 'requester_account_context_unavailable' });
+        expect(handed).toEqual([]);
+        return;
+      }
+      await opened;
+      expect(openTeamModelReads).toHaveBeenCalledExactlyOnceWith(selection);
+      expect(handed).toEqual([expect.objectContaining({ runId, selection, ...reads })]);
+      // The Home's refusal of the step reaches the Run as it is, and nothing else is tried.
+      openTeamModelReads.mockRejectedValueOnce(Object.assign(new Error('The Team model is unavailable for this step.'),
+        { code: 'team_credential_provider_binding_unavailable' }));
+      await expect(prepare({ runId, agentId: TEST_BACKEND_ID, machineId: 'machine', selection }))
+        .rejects.toMatchObject({ code: 'team_credential_provider_binding_unavailable' });
+      expect(handed).toHaveLength(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('forwards the daemon-owned Team credential opener into a detached explicit Run without inventing Session scope', async () => {
     const prepareRunTeamCredentialProviderBinding = vi.fn(async () => null);
     const createdRuntimeOptions: Array<Record<string, unknown>> = [];

@@ -88,6 +88,7 @@ import { createExternalSessionTerminalFollowProjector } from '@/session/external
 import { shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { logger } from '@/ui/logger';
+import { readClaimedWorkflowBootstrap } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRestrictedRunStartProjectV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { createRunnerAgentProjectLaunchInvocation } from '@/daemon/agentRuntime/runnerAgentProjectLaunch';
@@ -601,13 +602,21 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 const bootstrap = options.scope === 'detached' ? captured.ingress?.requesterSessionBootstrap ?? captured.requester?.bootstrap : undefined;
                                 const heldWorkflow = bootstrap?.credentials.heldWorkflowRun || bootstrap?.credentials.pressedWorkflowRun
                                     ? bootstrap : undefined;
+                                // A guest's started Workflow carries its own material: they left no sign-in here that could open a Project.
+                                const requester = captured.ingress?.admittedHostWorkflowRequester;
+                                const claimed = options.scope === 'detached' && requester
+                                    ? readClaimedWorkflowBootstrap(captured.ingress, captured.ingress?.localActionContext?.executionRunWorkflowRunId) : undefined;
+                                const claimedGuest = claimed && claimed.attribution.accountId !== requester?.custodianAccountId ? claimed : undefined;
                                 const foreign = authorization?.binding.custodianAccountId !== authorization?.binding.accountId;
                                 const signed = foreign ? authorization?.binding : undefined;
                                 const scoped = heldWorkflow && (admittedProject || heldWorkflow.settingsWithheld)
                                     ? { accountId: heldWorkflow.attribution.accountId, mode: heldWorkflow.accountEncryptionMode }
                                     : signed && (admittedProject || signed.accountEncryptionMode === 'e2ee')
                                         ? { accountId: signed.accountId, mode: signed.accountEncryptionMode }
-                                        : undefined;
+                                        : claimedGuest
+                                            ? { accountId: claimedGuest.attribution.accountId,
+                                                mode: claimedGuest.credentials.heldWorkflowRun ? 'e2ee' as const : 'plain' as const }
+                                            : undefined;
                                 const mode = scoped?.mode;
                                 const publishRunTranscript = options.start?.publishDetachedRunTranscript;
                                 const invocation = createRunnerAgentProjectLaunchInvocation({ ...captured, cwd: input.cwd, signal: input.signal,

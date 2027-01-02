@@ -100,7 +100,7 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
     if (path === "/v1/sessions/:sessionId/machine-secret-grants" && request.method === "POST") return "selected_grants";
     const body = readRecord(request.body);
     if ((path === TEAM_MODEL_OFFER_ROUTE || path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)
-        && request.method === "POST" && body?.sessionId !== undefined) return "team_model";
+        && request.method === "POST" && (body?.sessionId !== undefined || request.headers?.authorization !== undefined)) return "team_model";
     if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1 && request.method === "POST" && body?.v === 1 && body.consumer !== undefined) return "team_model";
     return undefined;
 }
@@ -230,11 +230,13 @@ export async function admitRestrictedMachineActionRoute(
     }
 
     if (sessionRoute === "team_model") {
-        // Only the Team model the person recorded for this Session, and only while the Session is placed here.
+        // Only the Team model the person recorded for this Session, and only while the Session is placed here. A pressed
+        // Workflow's Agent step that runs without a Session has the one model its start confirmed, while its Run is active here.
         if (!body) return false;
         const consumer = opensTeamBroker ? readRecord(body.consumer) : undefined;
         const teamSessionId = opensTeamBroker ? consumer?.sessionId : body.sessionId;
-        if (typeof teamSessionId !== "string") return false;
+        const stepModel = teamSessionId === undefined && step?.pressed ? step.teamModel : undefined;
+        if (typeof teamSessionId !== "string" && !stepModel) return false;
         let teamId = body.teamId;
         let resourceId = body.resourceId;
         if (opensTeamBroker) {
@@ -242,8 +244,9 @@ export async function admitRestrictedMachineActionRoute(
                 || (consumer?.kind !== "session" && consumer?.kind !== "execution_run")
                 || body.initiatorMachineId !== machineId) return false;
             if (step?.teamModel) {
+                if (step.teamModel.deliveryMode !== "brokered") return false;
                 const exact = ProviderBrokerOpenRequestV1Schema.safeParse(body);
-                if (!exact.success || exact.data.consumer.kind !== "session" || exact.data.poolMember !== undefined
+                if (!exact.success || exact.data.consumer.kind !== (stepModel ? "execution_run" : "session") || exact.data.poolMember !== undefined
                     || exact.data.resourceId !== step.teamModel.resourceId
                     || exact.data.modelId !== step.teamModel.modelId || exact.data.application.agentTargetKey !== step.teamModel.agentTargetKey) return false;
             }
@@ -258,7 +261,12 @@ export async function admitRestrictedMachineActionRoute(
                 [resourceId] = body.resourceIds;
             } else if (request.url !== TEAM_MODEL_OFFER_ROUTE) return false;
         }
+        if (stepModel && !opensTeamBroker && (resourceId !== stepModel.resourceId || teamId !== stepModel.teamId)) return false;
         return await inReadSnapshot(async tx => {
+            if (typeof teamSessionId !== "string") {
+                return !!step && await readActivePressedWorkflowRunInTx(tx, { runId: step.runId, accountId: binding.accountId,
+                    custodianAccountId: binding.custodianAccountId, machineId, installationId }) !== null;
+            }
             if (!await readRunningRestrictedMachineSessionInTx(tx, { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start },
                 teamSessionId, { admittedWork: true })) return false;
             const recorded = await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, teamSessionId);

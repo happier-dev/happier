@@ -244,6 +244,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId: 'usual' } } } } };
     const named = armMaterial.projectArmedWorkflowRunMaterialV1({ ...projectionInput, signIns });
     expect(named).toEqual({ ...material, signIns });
+    // A Team model the person's device opened is for the Run started now, so a saved start can't hold one.
+    const withTeamModels = { ...signIns, teamModels: [] };
+    expect(armMaterial.projectArmedWorkflowRunMaterialV1({ ...projectionInput, signIns: withTeamModels })).toBeNull();
+    expect(readArmedWorkflowRunMaterialV1(new TextEncoder().encode(JSON.stringify({ ...material, signIns: withTeamModels })),
+      scope, recipient)).toBeNull();
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: named!, use: async claim => claim.signIns }))
       .resolves.toEqual({ ...signIns, accounts: [] });
     // An Account whose key was replaced since gets no start from the older arm.

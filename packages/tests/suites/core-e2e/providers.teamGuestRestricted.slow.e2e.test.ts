@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
-import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, submitUiSessionSpawnNew } from '@happier-tests/ui-action-client';
+import { connectUiPersonActionClient, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, mountUiWorkflowEnginePicker, pressUiWorkflowStart, submitUiSessionSpawnNew } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -24,6 +24,7 @@ import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEnti
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
 import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
@@ -63,6 +64,9 @@ async function filesContaining(directory: string, values: readonly string[]) {
 
 it.each([
   { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'Team', exercise: 'restart' },
+  { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'Team', exercise: 'workflow-replay' },
+  { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'workflow-replay' },
+  { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'workflow-withdrawn' },
   { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'reopen' },
   { deliveryMode: 'direct', accessClass: 'restricted', loan: 'personal', exercise: 'reopen' },
   { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'personal', exercise: 'reopen' },
@@ -80,6 +84,8 @@ it.each([
   // A key that goes to the member's device needs a declared Provider. OpenAI's is offered over Chat, which OpenCode speaks.
   const direct = deliveryMode === 'direct';
   const claudeEffort = exercise === 'claude-effort';
+  const withdrawn = exercise === 'workflow-withdrawn';
+  const workflowReplay = exercise === 'workflow-replay' || withdrawn;
   const claude = claudeEffort ? await createIsolatedFakeClaudeControlShim({
     testDir, captureEnvironmentKeys: [], logFullStdin: false, keepLaunchConfigDir: true,
   }) : null;
@@ -107,7 +113,7 @@ it.each([
       return;
     }
     // OpenCode speaks both forms, and its own order decides which one a start takes.
-    if (exercise === 'reopen' && request.method === 'GET' && request.url === '/v1/models') {
+    if ((exercise === 'reopen' || (direct && workflowReplay)) && request.method === 'GET' && request.url === '/v1/models') {
       if (request.headers.authorization !== `Bearer ${providerKey}`) {
         misdirected.push('unexpected credential for model discovery');
         response.writeHead(401).end();
@@ -163,6 +169,7 @@ it.each([
     serverEnv: { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
     HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
     HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
+    ...(workflowReplay && { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' }),
   } });
   onTestFinished(() => fixture.stop());
   const { baseUrl } = fixture.server;
@@ -306,6 +313,107 @@ it.each([
   const secrets = [providerKey, replacementKey, ...[guest.auth.accountSigningSeed, ...accountSecrets]
     .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)))];
   const keepsNoKey = async () => expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
+
+  if (workflowReplay) {
+    const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+    type Ui = Awaited<ReturnType<typeof connectUiPersonActionClient>>;
+    type GuestAction = (actionId: ActionId, input: unknown) => Promise<unknown>;
+    const withGuestApp = async <T,>(useApp: (ui: Ui, act: GuestAction) => Promise<T>) => {
+      const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl, accountSecret: guest.auth.accountSigningSeed });
+      try { return await useApp(ui, (actionId, input) => actionForGuest(ui, actionId, input)); }
+      finally { await ui.close(); }
+    };
+    async function actionForGuest(ui: Ui, actionId: ActionId, input: unknown) {
+      const result = await ui.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
+        actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: fixture.serverId,
+        actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: project.machineId, project } });
+      if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode} ${JSON.stringify(result.failureCause ?? null)}`);
+      return result.result;
+    }
+    const invocations = async (act: GuestAction, runId: string) => WorkflowInvocationListResultV1Schema.parse(
+      await act('workflow.run.invocations.list', { runId, includeContent: true })).invocationDetails ?? [];
+    const started = await withGuestApp(async (ui, act) => {
+      const picker = await mountUiWorkflowEnginePicker({ serverId: ui.serverId, ...project,
+        values: { agentTarget, permissionMode: 'read-only', conversation: { kind: 'fresh' } } });
+      try {
+        expect(await picker.waitForModelRow(initialSelection)).toMatchObject({ disabled: false });
+        const defaults = await picker.chooseModel(initialSelection);
+        expect(defaults.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model')).toMatchObject({
+          teamId, resourceId: initialResource.id, expectedResourceRevision: initialSelection.expectedResourceRevision,
+          deliveryMode, providerModelSelection: { agentTargetKey, modelId, ...(direct ? {} : { application, executionMachineId: project.machineId }) },
+        });
+        const document = (text: string) => ({ text, references: [], attachments: [] });
+        const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+          definitionId: randomUUID(), metadata: { title: 'Team model on a Restricted computer' },
+          definition: { version: 1, defaults, blocks: [
+            { kind: 'step', id: 'ask', document: document('Reply using the Team model.'), input: [], result: { kind: 'text' } },
+            { kind: 'wait', id: 'approve', document: document('Approve a second turn on the Team model.') },
+            { kind: 'step', id: 'continue', document: document('Continue in the approved conversation.'), input: [],
+              execution: { conversation: { kind: 'from_step', producer: { blockId: 'ask', scope: { kind: 'current' } } } },
+              result: { kind: 'text' } },
+          ] },
+        }));
+        const reopened = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.get', { definitionId: saved.definitionId }));
+        await picker.reopen(reopened.definition.defaults ?? {});
+        expect(await picker.waitForModelRow(initialSelection, { selected: true })).toMatchObject({ disabled: false, selected: true });
+        const pressed = await pressUiWorkflowStart({ definitionId: reopened.definitionId, definition: reopened.definition,
+          runId: randomUUID(), executionTarget: { kind: 'detached_run' }, project, confirmed: true, refusal: 'inline' });
+        expect(pressed.run, JSON.stringify(pressed.refusal)).not.toBeNull();
+        if (!pressed.run) throw new Error('The saved Workflow did not start');
+        const runId = pressed.run.run.id;
+        const waiting = await act('workflow.run.wait', { runId, conditions: ['attention', 'terminal'] });
+        const held = await invocations(act, runId);
+        const first = held.find(row => row.progress.invocationPath.blockId === 'ask');
+        const gate = held.find(row => row.progress.invocationPath.blockId === 'approve');
+        const child = first?.progress.execution;
+        expect(waiting, JSON.stringify(first?.progress.reason)).toMatchObject({ observation: 'needs_attention',
+          run: { ownerAccountId: guestId, machineId: project.machineId } });
+        expect(first).toMatchObject({ index: { lifecycle: 'completed' }, progress: { result: 'Team answer 1.' } });
+        expect(gate).toMatchObject({ index: { lifecycle: 'waiting_for_review' } });
+        expect(held.some(row => row.progress.invocationPath.blockId === 'continue')).toBe(false);
+        if (!gate || child?.kind !== 'detached_run') throw new Error('The held Run did not publish its child and approval');
+        expect(answeredModels).toEqual([modelId]);
+        return { runId, child, gateId: gate.index.id };
+      } finally { await picker.close(); }
+    });
+
+    await machine.restart();
+    // The restarted service holds the signed start with the member's key again. Only the Home's current offer says it may not be used.
+    if (withdrawn) await action(custodian, 'teams.credentials.audience.set', {
+      resourceId: initialResource.id, expectedRevision: initialSelection.expectedResourceRevision,
+      allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
+    });
+    await withGuestApp(async (_ui, act) => {
+      const { runId, child, gateId } = started;
+      const held = await invocations(act, runId);
+      const gate = held.find(row => row.index.id === gateId);
+      expect(held.find(row => row.progress.invocationPath.blockId === 'ask')?.progress.execution).toEqual(child);
+      expect(gate).toMatchObject({ index: { lifecycle: 'waiting_for_review' } });
+      if (!gate) throw new Error('The same approval was not available after restart');
+      await act('workflow.run.invocations.complete_review', { runId, invocation: { recordId: gateId },
+        expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
+      const finished = await act('workflow.run.wait', { runId, conditions: ['terminal', 'attention'] });
+      const continued = (await invocations(act, runId)).find(row => row.progress.invocationPath.blockId === 'continue');
+      if (withdrawn) {
+        expect(continued?.index.lifecycle, JSON.stringify(finished)).not.toBe('completed');
+        expect(continued?.progress.reason).toMatchObject({ code: 'session_team_credential_binding_rejected' });
+        expect(answeredModels).toEqual([modelId]);
+        return;
+      }
+      expect(finished, JSON.stringify(continued?.progress.reason)).toMatchObject({ observation: 'terminal',
+        run: { state: 'succeeded', ownerAccountId: guestId, machineId: project.machineId } });
+      expect(continued).toMatchObject({ index: { lifecycle: 'completed' }, progress: {
+        execution: { kind: 'detached_run', runId: child.runId }, result: 'Team answer 2.',
+      } });
+      if (continued?.progress.execution?.kind !== 'detached_run') throw new Error('The continued child did not publish its input');
+      expect(continued.progress.execution.localInputId).not.toBe(child.localInputId);
+    });
+    expect(answeredModels).toEqual(withdrawn ? [modelId] : [modelId, modelId]);
+    expect(misdirected).toEqual([]);
+    expect(await filesContaining(machine.homeDir, [guest.credentials.token])).toEqual([]);
+    await keepsNoKey();
+    return;
+  }
 
   // One App at a time: the other two act between the guest's own steps.
   type OpenSession = Parameters<Parameters<Account['withPersonActionClient']>[0]>[2];

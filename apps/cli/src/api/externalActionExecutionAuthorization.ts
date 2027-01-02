@@ -33,7 +33,7 @@ import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/wor
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkflowJobPresetWorkSettingsV1, readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowReplayStartRequestV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { projectRunStartEnvironmentSelectorV1, readGuestWorkflowDirectModelsV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1, type RunTeamModelV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { projectSessionApprovalProfilePolicyV1 } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
@@ -1750,7 +1750,9 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     return readCliRequesterRoles({ credentials, serverHttpBaseUrl, readOperation, roleIds, signal });
   })() : undefined;
   const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
-  const checkPresetBindings = input.accessClass === 'restricted' && readAccountIdFromToken(credentials.token) !== input.custodianAccountId
+  const restrictedGuest = input.accessClass === 'restricted' && readAccountIdFromToken(credentials.token) !== input.custodianAccountId;
+  const directModels = restrictedGuest ? readGuestWorkflowDirectModelsV1(needs.poolModelChoices) : [];
+  const checkPresetBindings = restrictedGuest
     ? createWorkflowOwnAgentPresetCheckV1(needs.restrictedOwnAgentStarts, async id => {
       const profile = await profilesById.get(id);
       return profile?.ok ? profile : undefined;
@@ -1782,10 +1784,10 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     approvalProfiles: await Promise.all(profileIds.map(id => readCliSavedApprovalProfile(credentials, id, signal))),
   }));
   if (snapshot.source !== 'network' || !await input.isCurrent()) throw new Error('Requester Workflow settings unavailable');
-  const signIns = input.accessClass === 'restricted' && readAccountIdFromToken(credentials.token) !== input.custodianAccountId
+  const signIns = restrictedGuest
     ? withWorkflowRunPermissionDefaultsV1(lent.signIns, needs.permissionDefaultAgentTargetKeys, snapshot.settings.sessionDefaultPermissionModeByTargetKey)
     : lent.signIns;
-  return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), lentTeamModels: lent.lentTeamModels,
+  return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), lentTeamModels: [...lent.lentTeamModels, ...directModels],
     startEnvironments, launchChoices, launchProfiles: [...launchProfiles.values()], jobPresetWorkSettings,
     codingPromptBehaviorV1: snapshot.settings.codingPromptBehaviorV1,
     launchFacts: input.accessClass === 'restricted' ? projectArmedWorkflowLaunchFactsV1(snapshot.settings)
@@ -3481,6 +3483,43 @@ async function prepareOriginalAccountAction(
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.review_key_recipient');
     }
     if (!workflowReviewId) reviewRunKey = carriedReviewKey;
+    const openForRun = async (chosen: { teamId: string | null; use: RequesterRunTeamCredentialSelectionV1['use']
+      | { resourceId: string; slot: { kind: 'provider_model' } } }) => {
+      const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
+      const teamMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials: input.credentials,
+        serverHttpBaseUrl: homeUrl, readAccountEncryptionMode: async () => mode.mode });
+      const opened = await phase('run_team_connected_account', () => teamMaterial.open({
+        teamId: chosen.teamId, ...chosen.use,
+        consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
+          workerMachineId: root.machineId },
+        requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
+        ...(input.signal ? { signal: input.signal } : {}),
+      }));
+      if (opened.ok) return opened;
+      if (!('operationError' in opened)) return fail(teamCredentialRefusalCodeV1(opened.reason));
+      const teamCredential = projectTeamDirectMaterialReconnectDenialV1(chosen.use.resourceId, opened.operationError);
+      return { ...fail(opened.operationError.error), ...(teamCredential ? { details: { teamCredential } } : {}) };
+    };
+    const workflowDirectModels = workflowChoices?.lentTeamModels.filter(model => model.deliveryMode === 'direct') ?? [];
+    if (workflowChoices && workflowDirectModels.length) {
+      try {
+        const teamModels: RunTeamModelV1[] = [];
+        for (const selection of workflowDirectModels) {
+          // Several models of one shared sign-in use the same key.
+          let payload = teamModels.find(opened => opened.selection.teamId === selection.teamId
+            && opened.selection.resourceId === selection.resourceId
+            && opened.selection.expectedResourceRevision === selection.expectedResourceRevision)?.payload;
+          if (!payload) {
+            const opened = await openForRun({ teamId: selection.teamId, use: { resourceId: selection.resourceId, slot: { kind: 'provider_model' } } });
+            if (!opened.ok) return opened;
+            payload = opened.payload;
+          }
+          teamModels.push({ selection, payload });
+        }
+        workflowChoices = { ...workflowChoices,
+          signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...workflowChoices.signIns, teamModels } };
+      } catch (error) { return projectRequesterSealFailure(error, input.signal); }
+    }
     if (encryptedRestrictedWorkflow || fullGuestWorkflow) {
       const confirmation = root.workflowRequesterConfirmation;
       const contentRoot = requesterStorage?.mode === 'e2ee' && 'contentRoot' in requesterStorage.material
@@ -3606,7 +3645,7 @@ async function prepareOriginalAccountAction(
     const resumeId = readDetachedExecutionRunResumeIdV1(actionId, input.input);
     const scopedRunResume = resumeId !== undefined && root.restrictedRunResume === true;
     if ((plainRestrictedStart && scopedRunResume || plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.ownAgents?.length
-      || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool))
+      || workflowChoices?.signIns?.teamModels?.length || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool))
       || mode.mode === 'plain' && (workflowChoices?.startEnvironments.length || workflowChoices?.sessionStartRules?.length))
       && plainStartRecipient?.kind !== 'available') return fail('recipient_key_unavailable');
     const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'available')
@@ -3740,23 +3779,6 @@ async function prepareOriginalAccountAction(
     if (requesterRunTeamCredential || requesterRunTeamModel) {
       if (root.restrictedTarget || signedAuthorization.managedFiniteWake) return fail('requester_account_material_unavailable');
       try {
-        const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
-        const teamMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials: input.credentials,
-          serverHttpBaseUrl: homeUrl, readAccountEncryptionMode: async () => mode.mode });
-        const openForRun = async (chosen: { teamId: string | null; use: RequesterRunTeamCredentialSelectionV1['use']
-          | { resourceId: string; slot: { kind: 'provider_model' } } }) => {
-          const opened = await phase('run_team_connected_account', () => teamMaterial.open({
-            teamId: chosen.teamId, ...chosen.use,
-            consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
-              workerMachineId: root.machineId },
-            requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
-            ...(input.signal ? { signal: input.signal } : {}),
-          }));
-          if (opened.ok) return opened;
-          if (!('operationError' in opened)) return fail(teamCredentialRefusalCodeV1(opened.reason));
-          const teamCredential = projectTeamDirectMaterialReconnectDenialV1(chosen.use.resourceId, opened.operationError);
-          return { ...fail(opened.operationError.error), ...(teamCredential ? { details: { teamCredential } } : {}) };
-        };
         if (requesterRunTeamCredential) {
           const opened = await openForRun(requesterRunTeamCredential);
           if (!opened.ok) return opened;

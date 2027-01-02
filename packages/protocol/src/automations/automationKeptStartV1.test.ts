@@ -48,6 +48,8 @@ describe('installed Restricted Automation kept start', () => {
       bindingFingerprint: computeContentPublicKeyFingerprint(requesterPublicKey),
     } };
     const encryptedInput = { ...input, mode: 'e2ee' as const, computer, contentRoot: new Uint8Array(32).fill(17), runKeyCensus, randomBytes };
+    await expect((async () => Material.prepareAutomationKeptStartGrantV1({ ...encryptedInput,
+      start: { ...encryptedInput.start, signIns: { ...signIns, teamModels: [] } } }))()).rejects.toThrow(/teamModels/u);
     const privateSettings = { project: { [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: null } } };
     const grant = await Material.prepareAutomationKeptStartGrantV1({
       ...encryptedInput, settings: savedSettings, start: { ...encryptedInput.start, savedWorkSettings: { savedAt: 1, privateSettings } },
@@ -72,6 +74,11 @@ describe('installed Restricted Automation kept start', () => {
     await expect(Material.openAutomationKeptStartMaterialV1({ keptMaterial, holder: { ...holder, automationId: 'other-automation' }, installationXWingSeed })).resolves.toBeNull();
     await expect(Material.openAutomationKeptStartMaterialV1({ keptMaterial, holder: { ...holder, installationId: 'other-installation' }, installationXWingSeed })).resolves.toBeNull();
     await expect(Material.openAutomationKeptStartMaterialV1({ keptMaterial: { ...keptMaterial, partB: keptMaterial.partA }, holder, installationXWingSeed })).resolves.toBeNull();
+  });
+
+  it('never keeps an opened Team model for a later occurrence', async () => {
+    const start = { ...input.start, signIns: { ...signIns, teamModels: [] } };
+    await expect((async () => Material.prepareAutomationKeptStartGrantV1({ ...input, start, mode: 'plain', computer: holder }))()).rejects.toThrow(/teamModels/u);
   });
 
   it('admits only strict proposed and storage shapes, with Plain selected content kept outside its sign-ins', async () => {

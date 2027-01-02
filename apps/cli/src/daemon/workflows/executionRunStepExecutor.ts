@@ -8,7 +8,7 @@ import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews
 import { ReviewFindingCheckedComparisonV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
-import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeUnavailableWorkflowTeamModelV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, readWorkflowStepTeamModelV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseAnswerSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -19,7 +19,7 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
+import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, TeamCredentialProviderModelSelectionV1, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
 
 type ExecutionRunResumeHandleProviderSessionV1 = Extract<
   ExecutionRunResumeHandle,
@@ -30,7 +30,7 @@ import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer'
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { isHomeReconnectInterruption, retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
-import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
+import { readExecutionRunWorkflowObservationSink, type ExecutionRunTeamModelReads, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
 import { readAdmittedHelperQuietInterval } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
 import { projectVerifiedArtifactInputImage } from '@/session/attachments/createAgentInputFilesService';
@@ -106,6 +106,8 @@ export type WorkflowDetachedExecutionRunStepExecutorDeps = Readonly<{
   }>) => Promise<WorkflowExecutionRunConversation | null>;
   /** This computer, for a step of a Run that an API token began. */
   startHost?: Pick<TokenStartHost, 'machineId' | 'installation' | 'serverHttpBaseUrl' | 'credentials'>;
+  /** Only for a Run somebody else started on this computer without leaving their sign-in: opens its confirmed Team model for this step. */
+  openStepTeamModelReads?: (selection: TeamCredentialProviderModelSelectionV1, context: RpcActionExecutorContext) => Promise<ExecutionRunTeamModelReads>;
   /** Supplies accepted authority and, for new input, fresh host admission facts. */
   buildActionContext: (
     params: Parameters<WorkflowStepExecutor>[0] & Readonly<{ workDepth: number }>,
@@ -236,6 +238,9 @@ function withRunObservation(
     invocationPath: params.invocation.invocationPath,
     ...(!params.observationOnly && params.input.imageInputs?.length ? {
       openInputImages: (signal: AbortSignal) => openWorkflowExecutionRunImages(deps, params, context, signal),
+    } : {}),
+    ...(deps.openStepTeamModelReads ? {
+      openTeamModelReads: (selection: TeamCredentialProviderModelSelectionV1) => deps.openStepTeamModelReads!(selection, context),
     } : {}),
     commit: async (value: ExecutionRunWorkflowObservation) => {
       if (value.localInputId !== observation.localInputId) {
@@ -547,7 +552,7 @@ function validateConversation(
 }
 
 /** Admit a new step with the requester's held choices and the active member of any selected pool. */
-async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, context: RpcActionExecutorContext,
+async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost' | 'openStepTeamModelReads'>, context: RpcActionExecutorContext,
   chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string, signal?: AbortSignal):
   Promise<Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1; retainedSelection?: WorkflowRetainedRuntimeSelectionV1 }> | ActionExecuteFailure> {
   const credentials = deps.startHost?.credentials;
@@ -629,11 +634,14 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
   // A Full installation can open a direct key with the admitted requester's own Account keys.
   const canOpenDirect = canRefreshHeldPool && requester.allowNativeAccountCredentials && requesterSignIn.encryption !== null;
   const canDeliver = teamModel?.deliveryMode === 'brokered' || (teamModel?.deliveryMode === 'direct' && canOpenDirect);
-  if (poolName && (!(canRefreshHeldPool || plainGuestPool) || !teamCredentialModel || !canDeliver)) {
+  // Without that sign-in only a brokered model, or the Direct one their device opened for this Run, can run here.
+  // The Home confirms it for the step when it opens.
+  const opensAsStep = Boolean(deps.openStepTeamModelReads && start && readWorkflowStepTeamModelV1(teamModel, start.signIns));
+  if (poolName && (!(canRefreshHeldPool || plainGuestPool || opensAsStep) || !teamCredentialModel || !canDeliver)) {
     return nameSharedPoolStartFailureV1(poolName, { ok: false, errorCode, error: errorCode, effectAttempted: false });
   }
-  if (teamModel && requesterAccountId && (!carriesRequester || !canDeliver)) {
-    return { ok: false, errorCode, error: `The Team model “${teamModel.modelId}” is unavailable for this step.`, effectAttempted: false };
+  if (teamModel && requesterAccountId && !opensAsStep && (!carriesRequester || !canDeliver)) {
+    return { ok: false, errorCode, error: describeUnavailableWorkflowTeamModelV1(teamModel.modelId), effectAttempted: false };
   }
   const modelSelection = teamCredentialModel ? (() => {
     const { kind: _kind, ...ref } = teamCredentialModel;

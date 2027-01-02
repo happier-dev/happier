@@ -3812,6 +3812,19 @@ If the recipient catalog returns no row for an exact Team Provider offer, the
 Session or Run reports `access_removed` before opening credential material.
 A detached Workflow's failed invocation carries that same reason in
 `progress.reason.failureCause.nativeErrorReason`.
+In a Workflow somebody starts on another person's computer with Restricted
+access, a detached step opens a brokered Team model as a Session step does.
+The start names the lent models, the Home confirms the step's exact model, and
+each open checks the person's membership, the share's limits and its
+withdrawal. The computer's owner can't open it. A Direct Team model is opened
+by the person's own device for that Run and travels in the Run's sign-ins
+(`teamModels` in `WorkflowRunSignInsV1`), sealed with the Run key for an
+encrypted Account. Each step that names it asks the Home about the share
+before it uses the opened key. Withdrawal stops the next step; to make a
+directly shared key useless everywhere, revoke or replace it at the provider.
+A native sign-in is refused at start with
+`team_credential_provider_binding_unavailable`, and a Run that a schedule or
+an event starts has no lent model.
 A detached reviewer using a Team credential also inherits
 the credential-policy context of its Workflow’s admitted source Session for
 both Brokered and Direct delivery. Home resolves that Session using the

@@ -455,6 +455,10 @@ it.each([
   { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'deleted preset' },
   { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'deleted preset with a secret' },
   { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, plain: true },
+  { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, direct: 'opened' },
+  { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, direct: 'opened', plain: true },
+  { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, direct: 'withdrawn' },
+  { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, direct: 'withdrawn', plain: true },
   { accessClass: 'restricted', signer: 'custodian', sharedPool: true, plain: true },
   { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, sharedPool: true },
   { accessClass: 'restricted', signer: 'unrelated Account' },
@@ -467,7 +471,7 @@ it.each([
   { accessClass: 'full', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian', wrongRun: true },
   { accessClass: 'full', signer: 'custodian', namedSession: true },
-] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool, predecessor writes: $predecessorWrites, CLI: $command, own key: $ownKey, Team model: $explicitTeamModel, Team replay: $teamModelReplay, plain: $plain, Discussion: $runDiscussion)', async row => {
+] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool, predecessor writes: $predecessorWrites, CLI: $command, own key: $ownKey, Team model: $explicitTeamModel, direct: $direct, Team replay: $teamModelReplay, plain: $plain, Discussion: $runDiscussion)', async row => {
   const { accessClass, signer } = row;
   const { randomBytes } = await import('node:crypto');
   const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -514,6 +518,9 @@ it.each([
   })() : undefined;
   const teamModel = { kind: 'team_credential_provider_model', teamId: 'workflow-team', resourceId: 'workflow-credential',
     agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'workflow-model', deliveryMode: 'brokered' } as const;
+  const directModel = { ...teamModel, expectedResourceRevision: 7, deliveryMode: 'direct' } as const;
+  const lent = 'direct' in row ? await lentRunModelFixture(secret, directModel, row.direct === 'withdrawn',
+    { requestId: runId, recipientMode: plain ? 'plain' : 'e2ee' }) : undefined;
   const { kind: _teamModelKind, ...teamModelRef } = teamModel;
   const poolModel = plain || lendsPool ? sharedPoolModel : teamModel;
   const presentPreset = 'teamModelReplay' in row && row.teamModelReplay === 'present preset';
@@ -528,7 +535,7 @@ it.each([
   const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
   let receive: NonNullable<Parameters<typeof home>[2]>['deliverInstallationAction'];
   const target = await home(plain ? 'plain' : 'e2ee', events, { originalOwnAction: actionId, machineAccessClass: accessClass,
-    sessionsWithoutSignIn: true, publishedMachineContent: true,
+    sessionsWithoutSignIn: true, publishedMachineContent: true, ...(lent ? { lentRunModel: lent.answer } : {}),
     workflowInstallation: { ...receiver.installation, installationBinding, accessClass },
     ...(command ? { deliverInstallationAction: request => {
       if (!receive) throw new Error('Workflow receiver has not started');
@@ -610,7 +617,8 @@ it.each([
     source: replay ? { kind: 'inline', replay: { runId: replay.runId }, definition: replay.definition }
       : { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [
       ...(explicitTeamModel ? [{ ...step, id: 'model', execution: { ...execution,
-        modelSelection: { v: 2, ref: { source: 'team_resource', ...teamModelRef, expectedResourceRevision: 7 }, updatedAt: 0 },
+        modelSelection: { v: 2, ref: { source: 'team_resource', ...teamModelRef, expectedResourceRevision: 7,
+          ...('direct' in row ? { deliveryMode: 'direct' } : {}) }, updatedAt: 0 },
       } }] : []),
       ...(sharedPool ? [{ ...step, id: 'pool', execution: { ...execution,
         connectedServices,
@@ -730,6 +738,12 @@ it.each([
     expect(target.readReceived()).toBeUndefined();
     return;
   }
+  if ('direct' in row && row.direct === 'withdrawn') {
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed', effectAttempted: false });
+    expect(events).not.toContain('dispatch');
+    expect(target.readReceived()).toBeUndefined();
+    return;
+  }
   if (sharedPool && !plain && !lendsPool) {
     expect(result, seen).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
       error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
@@ -771,7 +785,17 @@ it.each([
   expect(events, seen).toContain('dispatch');
   const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
-  if (explicitTeamModel) expect(executionAuthorization.binding.workflowRequesterConfirmation?.lentTeamModels).toEqual([teamModel]);
+  if (explicitTeamModel) expect(executionAuthorization.binding.workflowRequesterConfirmation?.lentTeamModels).toEqual([lent ? directModel : teamModel]);
+  if (lent) {
+    // The person's own device opens it once for this Run; the key travels only inside what is sealed for the computer.
+    expect(lent.opens).toHaveLength(1);
+    expect(JSON.stringify(target.readReceived())).not.toContain('fixture-lent-model-key');
+    const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization,
+      includeInvocation: true, installationXWing: receiver.opener, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId });
+    expect((plain ? opened?.runSignIns : opened?.restrictedWorkflowBirth?.birth.signIns)?.teamModels)
+      .toEqual([{ selection: directModel, payload: lent.payload }]);
+  }
   if (replay) expect(executionAuthorization.binding.workflowRequesterConfirmation?.lentTeamModels).toEqual(replay.models);
   expect(executionAuthorization.binding.workflowRequesterConfirmation?.discussionId).toBe(runDiscussion ? discussionId : undefined);
   expect(executionAuthorization.binding.workflowRequesterConfirmation?.sourceRunId).toBe(replay?.runId ?? (runDiscussion ? 'earlier-run' : undefined));
@@ -3156,8 +3180,10 @@ function readSharedPoolDiscoveryFixture(value: unknown, service: { pluginId: str
 }
 
 /** What a Home answers bob's device when it opens a directly lent model for the one Run it is about to start. */
-async function lentRunModelFixture(secret: Uint8Array, selection: TeamCredentialProviderModelSelectionV1, withdrawn = false) {
-  const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1, TeamCredentialDirectMaterialPayloadV1Schema } =
+async function lentRunModelFixture(secret: Uint8Array, selection: TeamCredentialProviderModelSelectionV1, withdrawn = false,
+  { requestId, recipientMode }: Readonly<{ requestId: string; recipientMode: 'plain' | 'e2ee' }> = { requestId: 'request-1', recipientMode: 'e2ee' }) {
+  const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1, createTeamCredentialDirectMaterialStoredV1,
+    TeamCredentialDirectMaterialPayloadV1Schema } =
     await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
   const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
   const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -3171,7 +3197,8 @@ async function lentRunModelFixture(secret: Uint8Array, selection: TeamCredential
       endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1', protocol: 'openai-responses', publicHeaders: {},
         credentialTransport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
           destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } }] } } });
-  const stored = createTeamCredentialDirectMaterialOtherV1({ payload, kem: await loadXWingDraft11(), randomBytes,
+  const stored = recipientMode === 'plain' ? createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode })
+    : createTeamCredentialDirectMaterialOtherV1({ payload, kem: await loadXWingDraft11(), randomBytes,
     recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)))).publicKey });
   const opens: unknown[] = [];
   const directAdmission = { reasoningEffort: { allowedValues: ['low', 'high'], value: 'low' } };
@@ -3179,9 +3206,9 @@ async function lentRunModelFixture(secret: Uint8Array, selection: TeamCredential
     opens.push(body);
     expect(path).toBe(`/v2/teams/${selection.teamId}/credential-resources/${selection.resourceId}/direct-material`);
     expect(body).toMatchObject({ resourceId: selection.resourceId, slot: { kind: 'provider_model' },
-      consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId('request-1'), workerMachineId: 'alice-machine' },
+      consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(requestId), workerMachineId: 'alice-machine' },
       requesterRunStart: { installationId: 'alice-installation', token: expect.any(String) } });
-    return withdrawn ? { status: 'unavailable', reason: 'access_removed' } : { status: 'ready', recipientMode: 'e2ee', stored,
+    return withdrawn ? { status: 'unavailable', reason: 'access_removed' } : { status: 'ready', recipientMode, stored,
       admittedResource: { teamId: payload.teamId, directAdmission },
       expected: { homeServerIdentityId: homeIdentityId, teamId: payload.teamId, resourceId: payload.resourceId,
         resourceRevision: payload.resourceRevision, recipientAccountId: 'bob', sourceVersion: payload.sourceVersion,

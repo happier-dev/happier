@@ -47,7 +47,8 @@ export async function resolveDaemonExecutionRunBrokerAuthority(
   if (!marker) return deny('not_found');
   // Markers route to the owner; the live owner checks requester scope and occurrence.
   // A resume provisions credentials before publishing its updated marker.
-  if (!await deps.isPidAlive(marker.pid)) return deny('runtime_unavailable');
+  // This daemon itself owns a detached Run, so its marker may still name the process from before a restart.
+  if (marker.happySessionId !== null && !await deps.isPidAlive(marker.pid)) return deny('runtime_unavailable');
 
   let live: SessionExecutionRunBrokerAuthorityResponseV1;
   try {

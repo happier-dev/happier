@@ -186,7 +186,7 @@ import {
   executionRunContributionSnapshotUnavailable,
 } from './contributionSnapshotLease';
 import { readExecutionRunAppliedChildSelection, resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
-import type { ExecutionRunWorkflowObservationSink } from './executionRunWorkflowObservation';
+import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from './executionRunWorkflowObservation';
 import {
   cancelVoiceAgentTurnStream,
   commitVoiceAgentUserTranscript,
@@ -2860,6 +2860,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         const lent = sent && isDeepStrictEqual(sent.selection, request.selection) ? sent : undefined;
         if (operation) return await prepareInstalledTeamModel({ ...request, providerSettingsOperationContext: operation,
           ...(lent ? { lentDirectMaterial: lent.payload } : {}) });
+        const openStepModel = readExecutionRunWorkflowObservationSink(
+          requesterIngress?.localActionContext?.executionRunWorkflowObservationSink)?.openTeamModelReads;
+        // A Workflow step reads and opens its confirmed model the way its Session would: signed by the Home for that step.
+        if (!lent && openStepModel && request.selection) {
+          return await prepareInstalledTeamModel({ ...request, ...await openStepModel(request.selection) });
+        }
         if (!lent) throw createExecutionRunCodedError('requester_account_context_unavailable',
           'This shared model needs the sign-in of the person who started the Run');
         // An encrypted person's Review sends no sign-in: the Home already decided on this model when their device opened it.
@@ -3402,7 +3408,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     const requester = readRequesterAccountActionContext(authorization);
     // A claimed Workflow lends its own requester for as long as it holds the Run, as it does at Start.
-    if (!requester && launch?.ingress?.requesterSessionBootstrap?.attribution.accountId === runAccountId) {
+    const workflow = readClaimedWorkflowBootstrap(launch?.ingress, run?.originWorkflowRunId) ?? launch?.ingress?.requesterSessionBootstrap;
+    if (!requester && workflow?.attribution.accountId === runAccountId) {
       return createRuntime(launch, resolveAccountSettingsSnapshot);
     }
     if (!capture || requester?.authorization.binding.accountId !== runAccountId) {

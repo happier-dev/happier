@@ -14,7 +14,7 @@ import type { BackendRuntimeOwnerResolution, ResolvedCliEngineRegistry } from '.
 import { createStablePluginExecService, type HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { accountSettingsParse, ActionsSettingsV1Schema, createActionExecutor, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, ActionsSettingsV1Schema, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { ServerBoundPermissionRpcHandlerManager, serverStampedPermissionContext } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
@@ -36,6 +36,9 @@ import type {
   ResolvedAgentRuntimeContribution,
 } from '@/plugins/projection/registry/types';
 import { createExecutionRunOccurrenceWitnessRegistry } from '@/agent/runtime/bridges/executionRun/runOccurrenceWitness';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { bindClaimedWorkflowBootstrap } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { readProjectFiniteIngressRefusal } from '@/workspaces/projectSetup/projectFiniteAction';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { AgentState, Metadata } from '@/api/types';
@@ -292,6 +295,61 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       await bridge.dispose();
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    { mode: 'encrypted', accountId: 'guest', starter: 'a guest' }, { mode: 'plain', accountId: 'guest', starter: 'a guest' },
+    { mode: 'encrypted', accountId: 'owner', starter: 'the custodian' },
+  ] as const)('prepares the Agent of a detached step in a claimed Workflow of $starter ($mode)', async ({ mode, accountId }) => {
+    const { backend, agent } = createContributions(['newTurn'], { primary: 'executionRuns' });
+    const preparation = Promise.withResolvers<HostAgentNativeLaunchPreparation>();
+    const adapter = await resolveBackendRuntimeCore({
+      backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: { backendId: AGENT_ID,
+        selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
+      nativeAgentRuntime: { executionRuns: { open: async () => ({
+        async send() { return { status: 'admitted' }; }, async stop() { return { status: 'requested' }; },
+        watch: () => ({ dispose() {} }), async dispose() {},
+      }) } },
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
+        localAgentId: 'default', occurrenceId: 'guest-step', isCurrent: () => true },
+      createNativeAgentInvocationServices: async ({ prepareAgentNativeLaunch }) => {
+        if (!prepareAgentNativeLaunch) throw new Error('Expected the host Project service');
+        preparation.resolve(prepareAgentNativeLaunch);
+        return createUnavailablePluginServices();
+      },
+    });
+    const signal = new AbortController().signal;
+    const attribution = { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' };
+    const admission = { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
+      role: 'use' as const, encryptionMode: mode === 'plain' ? 'plain' as const : 'e2ee' as const };
+    const host = adapter!.runtimeCore.createExecutionRunBackend({ scope: 'detached', cwd: '/repo', runId: 'guest-step-run', backendId: AGENT_ID,
+      controllerOccurrenceId: 'guest-step-controller', callId: 'guest-step-call', sidechainId: 'guest-step-sidechain',
+      permissionMode: 'read_only', start: { intent: 'agent', runClass: 'bounded', retentionPolicy: 'ephemeral' },
+      projectLaunchContext: { isCurrent: () => true,
+        ingress: { signal, machineAdmission: admission, localActionContext: { executionRunWorkflowRunId: 'workflow-run' },
+          // The claim of a started Run carries its material; a guest left no sign-in on this computer.
+          admittedHostWorkflowRequester: bindClaimedWorkflowBootstrap(admission, 'workflow-run', { attribution, credentials: mode === 'plain'
+            ? { pressedWorkflowRun: { runId: 'workflow-run', requesterAccountId: accountId } }
+            : { heldWorkflowRun: { runId: 'workflow-run', birth: { runDataKey: 'key', dataEncryptionKey: 'sealed',
+              launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+                allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } } } }) },
+        resolveRuntime: async ingress => {
+          const refused = readProjectFiniteIngressRefusal(ingress);
+          throw createRpcCallError({ error: refused?.error ?? 'own Project', errorCode: refused?.errorCode ?? 'own_project' });
+        } },
+    });
+    if (!host) throw new Error('Expected the step Run');
+    try {
+      const { runtimeId } = await host.provisionRuntime();
+      const delivered = host.deliverInput(runtimeId, { text: 'Work on this step.' });
+      const prepare = await preparation.promise;
+      const prepared = prepare(signal, '/repo', {});
+      if (accountId === 'owner') await expect(prepared).rejects.toMatchObject({ code: 'own_project' });
+      // The launch is prepared with the guest's own Git identity, which is none here, never the custodian's.
+      else await expect(prepared).resolves.toMatchObject({ gitIdentity: { person: null } });
+      await expect(delivered).resolves.toMatchObject({ status: 'admitted' });
+    } finally { await host.dispose(); }
   });
 
   it.each([

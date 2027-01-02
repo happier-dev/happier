@@ -628,20 +628,26 @@ export function registerTeamCredentialResourceRoutes(
         const signedModel = opensModel ? signedStart?.requesterRunTeamModel : undefined;
         const signedAccount = opensModel ? undefined : signedStart?.requesterRunTeamCredential;
         const signedChoice = signedModel ?? signedAccount;
-        if (requesterRunStart && (!signedStart || signedStart.restrictedTarget || !signedChoice || consumer.kind !== "execution_run"
-            || signedChoice.expiresAt <= Date.now()
-            || (signedModel ? !startsOneDetachedRunV1(signedStart.actionId) : signedStart.actionId !== EXECUTION_RUN_START_ACTION_ID_V1)
+        // A Workflow started on somebody else's Restricted computer names every model its steps may use. The member's device
+        // opens the Direct ones for that Run, as it does for a Session there.
+        const workflowModels = opensModel && !signedChoice && signedStart?.restrictedWorkflowStart
+            ? signedStart.workflowRequesterConfirmation?.lentTeamModels?.flatMap(model => model.deliveryMode === "direct"
+                && model.resourceId === body.data.resourceId && model.teamId === params.data.teamId ? [model] : []) ?? [] : [];
+        if (requesterRunStart && (!signedStart || consumer.kind !== "execution_run"
+            || (signedChoice ? signedStart.restrictedTarget || signedChoice.expiresAt <= Date.now()
+                || (signedModel ? !startsOneDetachedRunV1(signedStart.actionId) : signedStart.actionId !== EXECUTION_RUN_START_ACTION_ID_V1)
+                : !workflowModels.length)
             || signedStart.accountId !== request.userId || !("authentication" in signedStart)
             || signedStart.authentication.tokenEpoch !== request.authTokenEpoch
             || signedStart.serverIdentityId !== await getOrCreateServerIdentityId(env)
             || signedStart.machineId !== consumer.workerMachineId
             || signedStart.installationId !== requesterRunStart.installationId
             || deriveExecutionRunIdFromActionRequestId(signedStart.requestId) !== consumer.executionRunId
-            || signedChoice.selection.teamId !== params.data.teamId
-            || (signedModel ? signedModel.selection.resourceId !== body.data.resourceId
-                : !("disclosedMember" in body.data) || !sameStrictJsonValue(signedAccount?.selection.use, {
-                    resourceId: body.data.resourceId, slot: body.data.slot, disclosedMember: body.data.disclosedMember,
-                })))) {
+            || (signedChoice && (signedChoice.selection.teamId !== params.data.teamId
+                || (signedModel ? signedModel.selection.resourceId !== body.data.resourceId
+                    : !("disclosedMember" in body.data) || !sameStrictJsonValue(signedAccount?.selection.use, {
+                        resourceId: body.data.resourceId, slot: body.data.slot, disclosedMember: body.data.disclosedMember,
+                    })))))) {
             return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ status: "unavailable", reason: "access_removed" }));
         }
         const run = consumer.kind === "execution_run" && !requesterRunStart
@@ -681,7 +687,7 @@ export function registerTeamCredentialResourceRoutes(
                     || !await isMachineOwnedByAccountInTx(tx, { machineId: consumer.machineId, actorAccountId: request.userId }))) {
                 return { ok: false, outcome: "unavailable", reason: "access_removed" } as const;
             }
-            if (signedStart && signedChoice) {
+            if (signedStart) {
                 const installed = await tx.machine.findUnique({
                     where: { id: signedStart.machineId },
                     select: { installationId: true, accountId: true, revokedAt: true, replacedByMachineId: true },
@@ -703,8 +709,7 @@ export function registerTeamCredentialResourceRoutes(
                 || modelChange.selection.resourceId !== params.data.resourceId || modelChange.selection.teamId !== params.data.teamId)) {
                 return { ok: false, outcome: "unavailable", reason: "access_removed" } as const;
             }
-            const selection = modelChange?.selection ?? signedModel?.selection;
-            return readCurrentTeamCredentialRecipientMaterialInTx(tx, {
+            const read = (selection = modelChange?.selection ?? signedModel?.selection) => readCurrentTeamCredentialRecipientMaterialInTx(tx, {
                 ...(selection ? { admittedDirectModelChange: { v: 1 as const, slot: { kind: 'provider_model' as const },
                     resourceId: selection.resourceId, teamId: selection.teamId, deliveryMode: selection.deliveryMode,
                     expectedResourceRevision: selection.expectedResourceRevision,
@@ -723,10 +728,15 @@ export function registerTeamCredentialResourceRoutes(
                 },
                 expectedResourceRevision: consumer.kind === "provider_model_catalog"
                     ? consumer.expectedResourceRevision
-                    : signedModel?.selection.expectedResourceRevision ?? signedAccount?.selection.resourceRevision,
+                    : consumer.kind === "execution_run" && selection ? selection.expectedResourceRevision : signedAccount?.selection.resourceRevision,
                 sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             });
+            const [firstModel, ...otherModels] = workflowModels;
+            let opened = await read(firstModel);
+            // One key can serve several steps. Each of their models has to be allowed.
+            for (const model of otherModels) if (opened.ok) opened = await read(model);
+            return opened;
         }, { transactionClass: "teams.credentials.direct-material.open", isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
         if (!result.ok) {
             if (result.outcome === "operation_error") return fail(reply, result.error);

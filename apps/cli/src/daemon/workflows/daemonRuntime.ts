@@ -1089,7 +1089,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               credentials: params.credentials, machineId: input.machineId, sessionId, localInputId,
             }),
           },
-          detachedRun: { actionExecutor, startHost, buildActionContext: execution => {
+          detachedRun: { actionExecutor, startHost, ...(pressed ? {
+            openStepTeamModelReads: async (selection, context) => (await import('./heldWorkflowAction')).openPressedStepTeamModelReads({
+              credentials: params.credentials, runId: pressed.runId, serverId, serverIdentityId: input.serverIdentityId,
+              serverHttpBaseUrl: resolveServerHttpBaseUrl(), machineId: input.machineId, admission: input.enrolledRunAdmission,
+            }, selection, context),
+          } : {}), buildActionContext: execution => {
             // Rejoining durable input only observes/settles its accepted work.
             // A policy read (especially on an aborted claim) must not prevent
             // Stop; every new start/send still demands fresh host launch facts.
