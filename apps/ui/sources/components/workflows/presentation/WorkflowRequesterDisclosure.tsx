@@ -27,6 +27,11 @@ type WorkflowRequesterDisclosureModel = RequesterDisclosureModel & Readonly<{
 const selectCustodian = (machine: Machine | null) => machine?.access?.custodian ?? null;
 const selectAccessClass = (machine: Machine | null) => machine?.accessClass;
 
+/** The access this person has on a computer the App already knows. */
+export function useWorkflowMachineAccessClass(serverId: string | null | undefined, machineId: string | null | undefined) {
+    return useServerScopedMachine(serverId, machineId, selectAccessClass);
+}
+
 /**
  * Presents the selected Machine's admitted ownership facts; admission remains with the Action owner.
  * A non-null model is the one "runs on someone else's Machine" fact: surfaces that otherwise say the

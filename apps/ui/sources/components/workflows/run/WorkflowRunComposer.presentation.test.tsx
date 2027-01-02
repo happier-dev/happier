@@ -193,6 +193,47 @@ it.each([
     expect(onRun).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+    ['a Restricted computer', 'locked', true],
+    ['a shared computer that gives this person Restricted access', 'shared', true],
+    ['a computer with Full access', 'open', false],
+    ['the computer the folder is on', 'source', false],
+    ['a cloud computer that the start chooses', undefined, false],
+])('says before Start that Copy once can\'t bring the folder to %s only when it can\'t', async (_name, receiver, refused) => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const computer = (id: string, overrides: Parameters<typeof createAnsweredMachineFixture>[0]) =>
+        createAnsweredMachineFixture({ id, active: true, activeAt: Date.now(), ...overrides });
+    const machines = [
+        computer('source', { accessClass: receiver === 'source' ? 'restricted' : 'full' }),
+        computer('locked', { accessClass: 'restricted' }),
+        computer('open', { accessClass: 'full' }),
+        computer('shared', { accessClass: 'restricted', access: { custodian: { accountId: 'nora', displayName: 'Nora' }, role: 'use',
+            resourceMode: 'plain', accessState: 'ready' } }),
+    ];
+    getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+        machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    const files = { projectFiles: { kind: 'copy_once' as const },
+        projectFilesSource: { target: { serverId, machineId: 'source' }, directory: '/source/app' } };
+    const onRun = vi.fn();
+    const composer = (machineId: string | undefined) => <WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}}
+        serverId={serverId} machineId={machineId}
+        startPlacement={{ machineName: null, testID: 'where', testIDPrefix: 'where', onChange: () => {}, target: machineId
+            ? { machineId, directory: '~', sessionPlacement: { kind: 'machine', target: { serverId, machineId }, ...files } }
+            : { directory: '~', sessionPlacement: { kind: 'preset', homeId: 'srv_home', presetId: 'cloud', ...files } } }} />;
+    const screen = await renderScreen(composer(receiver));
+    const sentence = t('workflows.start.copyNeedsFullAccess');
+    expect(screen.getTextContent().includes(sentence)).toBe(refused);
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    expect(onRun).toHaveBeenCalledTimes(refused ? 0 : 1);
+    if (!refused) return;
+    // The place stays open to change, and a computer with Full access starts.
+    expect(screen.findByTestId('where')?.props.disabled).not.toBe(true);
+    await screen.update(composer('open'));
+    expect(screen.getTextContent()).not.toContain(sentence);
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    expect(onRun).toHaveBeenCalledTimes(1);
+});
+
 it('fills in last month for a Workflow started by hand, and takes another month', async () => {
     const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'period', valueType: 'json', required: true,
         defaultFrom: { kind: 'previous_calendar_month', timeZone: 'UTC' } }] });

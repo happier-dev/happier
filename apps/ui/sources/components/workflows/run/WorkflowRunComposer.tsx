@@ -1,5 +1,6 @@
 import type { preparePrivateWorkflowRunStartV1, PrivateWorkflowRunStartReviewV1, WorkflowRepeatedEffectV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { canCopyWorkflowProjectFilesForCauseV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
@@ -145,7 +146,7 @@ import {
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
-import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
+import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView, useWorkflowMachineAccessClass } from '../presentation/WorkflowRequesterDisclosure';
 import { RequesterDisclosureExplanation, RequesterDisclosureFoot } from '@/components/machines/managed/RequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
@@ -597,7 +598,13 @@ export function WorkflowRunComposer(
     // A Pool's computer isn't known yet; only the files it will get matter here.
     placement: copyPlacement.kind === 'pool' ? { ...copyPlacement, kind: 'managed' } : copyPlacement,
     projectFiles: startPlace.preset?.projectFiles })?.input : undefined;
-  const startRefusal = props.startRefusal;
+  // The start's admission owner refuses this copy again; here it is only said before the press, for a receiver already chosen.
+  const copyReceiver = copyPlacement?.kind === 'machine' ? copyPlacement.target : undefined;
+  const copyReceiverAccess = useWorkflowMachineAccessClass(copyReceiver?.serverId, copyReceiver?.machineId);
+  const copyRefused = copySource !== undefined && copyReceiver !== undefined
+    && (copySource.serverId !== copyReceiver.serverId || copySource.machineId !== copyReceiver.machineId)
+    && !canCopyWorkflowProjectFilesForCauseV1({ causeKind: 'manual', invokedByOwner: true, restricted: copyReceiverAccess === 'restricted' });
+  const startRefusal = props.startRefusal ?? (copyRefused ? t('workflows.start.copyNeedsFullAccess') : undefined);
   // A saved cloud computer or a Pool gets its computer at the start; only a computer already chosen can be offline.
   const runsOnMachineId = retained === null && !canChooseOwnMachine && copyPlacement?.kind !== 'preset' && copyPlacement?.kind !== 'pool'
     ? copyTarget?.machineId ?? reviewedMachineId : null;

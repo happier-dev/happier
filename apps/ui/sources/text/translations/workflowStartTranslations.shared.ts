@@ -26,6 +26,7 @@ export const en = {
     neededNamed: ({ name }: { name: string }) => `Inputs · ${name} needed`,
     inputNeeded: ({ name }: { name: string }) => `${name} needed`,
     minimumItems: ({ name, count }: { name: string; count: number }) => `${name} (at least ${count})`,
+    copyNeedsFullAccess: 'Copy once can’t bring the folder to a computer with Restricted access. Choose one with Full access, or Git clone if the folder uses Git. Or choose No folder to run with no files.',
     copySourceOffline: ({ machine }: { machine: string }) => `Bring ${machine} online to copy the folder.`,
     computerOffline: ({ machine }: { machine: string }) => `${machine} is offline. You can start this once it’s back online.`,
     tests: {
