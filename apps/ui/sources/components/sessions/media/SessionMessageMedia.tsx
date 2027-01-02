@@ -12,6 +12,11 @@ import type { MessageInlinePictures } from '@/components/sessions/transcript/ref
 import { SessionMediaInlineImages } from './SessionMediaInlineImages';
 import { HomeSessionMessagePictures } from './HomeSessionMessagePictures';
 
+/** The attachments a message names as files, because they are not shown as pictures. */
+export function listMessageFiles(attachments: AttachmentsMessageMetaV1 | null) {
+    return attachments?.attachments.filter((attachment) => resolveSessionMediaInlineRenderableImageMimeType(attachment) == null) ?? [];
+}
+
 /**
  * The media a user utterance carries: its picture thumbnails (uploaded attachments and session
  * media) and its non-image attachment chips. One owner for the committed transcript row and the
@@ -35,9 +40,7 @@ export const SessionMessageMedia = React.memo(function SessionMessageMedia(props
 }>) {
     const parts = props.parts ?? 'all';
     const attachments = props.attachments;
-    const nonImageAttachments = React.useMemo(() => attachments
-        ? attachments.attachments.filter((attachment) => resolveSessionMediaInlineRenderableImageMimeType(attachment) == null)
-        : [], [attachments]);
+    const nonImageAttachments = React.useMemo(() => listMessageFiles(attachments), [attachments]);
     const numbering = props.pictureNumbering;
     const showPictures = parts !== 'files';
     const showFiles = parts !== 'pictures';

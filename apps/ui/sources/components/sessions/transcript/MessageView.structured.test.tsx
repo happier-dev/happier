@@ -412,6 +412,48 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         expect(open).toHaveBeenCalledOnce();
     });
 
+    it('draws no bubble under the pieces of a message without words', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { TranscriptComposerAttachmentDisplayContext } = await import('./composerAttachments/messageComposerAttachments');
+        const { UserMessageBubble } = await import('./UserMessageBubble');
+        const message = (text: string): UserTextMessage => ({
+            kind: 'user-text' as const, id: 'piece', localId: 'piece', createdAt: 0, text,
+            meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{
+                v: 1, instanceId: 'prices', attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+                key: 'prices', value: {}, presentation: { typeLabel: 'Office selection', label: 'Prices, column B' },
+            }] } },
+        });
+        const show = (text: string, withPiece: boolean) => renderScreen(
+            <TranscriptComposerAttachmentDisplayContext.Provider value={() => withPiece ? { content: React.createElement('Piece') } : undefined}>
+                <MessageView message={message(text)} metadata={null} sessionId="s1" />
+            </TranscriptComposerAttachmentDisplayContext.Provider>,
+        );
+        const alone = await show('', true);
+        expect(alone.findAllByType('Piece' as never)).toHaveLength(1);
+        expect(alone.findAllByType(UserMessageBubble)).toHaveLength(0);
+        // Words, or an attachment that is named instead of shown, still stand in the bubble.
+        expect((await show('Lower these.', true)).findAllByType(UserMessageBubble)).toHaveLength(1);
+        expect((await show('', false)).findAllByType(UserMessageBubble)).toHaveLength(1);
+        expect((await show(' \n', true)).findAllByType(UserMessageBubble)).toHaveLength(0);
+    });
+
+    it.each([
+        ['a picture alone', 'kiln.png', 'image/png', 0],
+        ['a file alone', 'prices.csv', 'text/csv', 1],
+    ])('draws the bubble of a message without words only around what stands in it: %s', async (_name, name, mimeType, bubbles) => {
+        const { MessageView } = await import('./MessageView');
+        const { UserMessageBubble } = await import('./UserMessageBubble');
+        const message: UserTextMessage = {
+            kind: 'user-text' as const, id: 'media', localId: 'media', createdAt: 0, text: '',
+            meta: { happier: { kind: 'attachments.v1', payload: { attachments: [
+                { id: 'one', name, path: `.happier/uploads/${name}`, mimeType, sizeBytes: 3, sha256: 'a'.repeat(64) },
+            ] } } },
+        };
+        const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+        expect(screen.findByTestId('transcript-message-pictures:media')).not.toBeNull();
+        expect(screen.findAllByType(UserMessageBubble)).toHaveLength(bubbles);
+    });
+
     it('renders every persisted composer attachment as host-only transcript context', async () => {
         const { MessageView } = await import('./MessageView');
         const message: UserTextMessage = {

@@ -11,7 +11,7 @@ import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptS
 import { AttachmentCutoutCard } from '@/components/sessions/attachments/AttachmentCutoutCard';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
-import type { TranscriptComposerAttachment } from './messageComposerAttachments';
+import { standsInBubble, type TranscriptComposerAttachment } from './messageComposerAttachments';
 
 export type ComposerAttachmentFallbackRowProps = Readonly<{
     messageId: string;
@@ -64,7 +64,7 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
     const { theme } = useUnistyles();
     const transcript = useOptionalSessionTranscriptSource();
 
-    const attachments = props.attachments.filter(attachment => !attachment.inline && attachment.display?.content == null);
+    const attachments = props.attachments.filter(standsInBubble);
     if (attachments.length === 0) return null;
 
     return (

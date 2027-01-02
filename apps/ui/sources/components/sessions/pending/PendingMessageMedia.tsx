@@ -9,7 +9,7 @@ import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { userMessageBubbleContentPadding } from '@/components/sessions/transcript/UserMessageBubble';
 import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
 import { ComposerAttachmentCutouts, ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
-import { resolveMessageComposerAttachments, TranscriptComposerAttachmentDisplayContext, useMessageComposerExpressions, type RenderPostedComposerAttachment, type RenderTranscriptComposerAttachment, type TranscriptComposerAttachment } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
+import { standsInBubble, resolveMessageComposerAttachments, TranscriptComposerAttachmentDisplayContext, useMessageComposerExpressions, type RenderPostedComposerAttachment, type RenderTranscriptComposerAttachment, type TranscriptComposerAttachment } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { HomeSessionMessagePictures, readHomeSessionPictureUploadIds } from '@/components/sessions/media/HomeSessionMessagePictures';
 import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
@@ -58,11 +58,6 @@ export function pendingMessageHasMedia(message: PendingMessageMediaSource, rende
     const meta = readPendingMessageMeta(message);
     return readTranscriptAttachmentsMeta(meta) !== null || readTranscriptSessionMediaMeta(meta) !== null
         || readPendingAttachments(message, bindAttachmentDisplay(renderPosted, links)).some(standsInBubble);
-}
-
-/** A piece cut out of a file stands above the bubble instead. */
-function standsInBubble(attachment: TranscriptComposerAttachment): boolean {
-    return !attachment.inline && attachment.display?.content == null;
 }
 
 /**

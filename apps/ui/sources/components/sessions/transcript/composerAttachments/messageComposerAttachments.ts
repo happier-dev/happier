@@ -110,3 +110,8 @@ export function useMessageComposerAttachments(meta: unknown, inline?: MessageStr
 export function useMessageComposerExpressions(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly TranscriptComposerExpression[] {
     return React.useMemo(() => resolveMessageComposerExpressions(meta, inline), [meta, inline]);
 }
+
+/** A piece cut out of a file stands above the bubble, and a placed attachment in the words. */
+export function standsInBubble(attachment: TranscriptComposerAttachment): boolean {
+    return !attachment.inline && attachment.display?.content == null;
+}

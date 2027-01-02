@@ -80,7 +80,7 @@ import { StructuredReferencesRow } from '@/components/sessions/transcript/refere
 import { useMessageInlineReferences } from '@/components/sessions/transcript/references/useMessageInlineReferences';
 import { ComposerAttachmentCutouts, ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
 import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
-import { TranscriptComposerAttachmentDisplayContext, useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
+import { standsInBubble, TranscriptComposerAttachmentDisplayContext, useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useTranscriptMotion } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
 import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import { ThinkingTimelineRow } from '@/components/sessions/transcript/thinking/ThinkingTimelineRow';
@@ -112,7 +112,7 @@ import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { readTranscriptDisplaySessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
-import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
+import { listMessageFiles, SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
@@ -1447,6 +1447,27 @@ function UserTextBlock(props: {
             parts={inlineComposition ? 'files' : 'all'}
           />
   );
+  const picturesRow = inlineComposition && (attachmentsMeta || sessionMediaMeta || committedHomePictures) ? (
+    <SessionMessagePicturesRow
+      testID={`transcript-message-pictures:${props.message.id}`}
+      sessionId={props.sessionId}
+      serverId={mediaAddress?.serverId}
+      attachments={attachmentsMeta}
+      sessionMedia={sessionMediaMeta}
+      committedHomePictures={committedHomePictures}
+      onOpenPath={handleOpenAttachmentPath}
+      canOpenFiles={props.canOpenFiles}
+      canPreviewMedia={props.canPreviewMedia}
+      pictureNumbering={inlinePictures}
+    />
+  ) : null;
+  const aboveBubble = <>{attachmentCutouts}{picturesRow}</>;
+  // What stands above may be the whole message: then there is no bubble, rather than an empty one.
+  const hasBubble = (attachmentCutouts === null && picturesRow === null)
+    || renderedMarkdownText.trim().length > 0 || undeliveredLabel !== null || externalLabel !== undefined || unsupportedContentMeta != null
+    || (inlineComposition ? listMessageFiles(attachmentsMeta).length > 0 : Boolean(attachmentsMeta || sessionMediaMeta || committedHomePictures))
+    || composerAttachments.some(standsInBubble) || composerExpressions.length > 0 || structuredReferences.length > 0;
+  const attention = { sessionAddress: transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message), radius: TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS, cursorFocused };
   const bubbleContent = (
           <>
             <TranscriptPassageMarkdownView passageSource={passageSource} destinationSessionId={props.sessionId}
@@ -1524,31 +1545,19 @@ function UserTextBlock(props: {
           </>
           ) : (
           <View style={styles.userMessageBubbleAligner}>
-          {attachmentCutouts}
-          {inlineComposition && (attachmentsMeta || sessionMediaMeta || committedHomePictures) ? (
-            <SessionMessagePicturesRow
-              testID={`transcript-message-pictures:${props.message.id}`}
-              sessionId={props.sessionId}
-              serverId={mediaAddress?.serverId}
-              attachments={attachmentsMeta}
-              sessionMedia={sessionMediaMeta}
-              committedHomePictures={committedHomePictures}
-              onOpenPath={handleOpenAttachmentPath}
-              canOpenFiles={props.canOpenFiles}
-              canPreviewMedia={props.canPreviewMedia}
-              pictureNumbering={inlinePictures}
-            />
-          ) : null}
+          {hasBubble ? aboveBubble : <TranscriptJumpAttention {...attention}>{aboveBubble}</TranscriptJumpAttention>}
+          {hasBubble ? (
           <UserMessageBubble
             {...(externalLabel === undefined ? {} : {
               externalLabel,
               testID: `transcript-external-input:${props.message.id}`,
             })}
             discarded={undeliveredLabel !== null}
-            attention={{ sessionAddress: transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message), radius: TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS, cursorFocused }}
+            attention={attention}
           >
             {bubbleContent}
           </UserMessageBubble>
+          ) : null}
           </View>
           )}
           {workStartNotice}
