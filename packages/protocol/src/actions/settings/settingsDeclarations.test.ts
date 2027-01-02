@@ -620,7 +620,7 @@ it('exposes the Session window Bot rail as one device-local switch', () => {
 it('offers the contracted Notch controls and retires competing preference Actions', () => {
     const controls = BUILT_IN_SETTINGS_DECLARATIONS_V1.filter(value => value.sectionId === 'desktop.overlay');
     expect(controls.map(value => value.anchor)).toEqual(['desktop.enabled', 'desktop.dock', 'desktop.display', 'desktop.idle',
-        'desktop.visibilityMode', 'desktop.notchConversationPresentation', 'desktop.alwaysOnTop']);
+        'desktop.visibilityMode', 'desktop.notchShortcut', 'desktop.notchConversationPresentation', 'desktop.alwaysOnTop']);
     expect(readBuiltInSettingDeclarationV1('desktop.notchConversationPresentation')).toMatchObject({ storage: {
         scope: 'local', key: 'desktopNotchConversationPresentation', allowedValues: ['overlay', 'window'],
     } });
