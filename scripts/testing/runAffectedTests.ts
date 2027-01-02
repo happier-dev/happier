@@ -132,7 +132,7 @@ export async function selectGraphUnitTests(params: Readonly<{
   workspaceDirectories?: readonly string[];
 }>): Promise<{ full: true; reason: string } | { full: false; files: string[]; total: number }> {
   const started = Date.now();
-  const { default: ts } = await import('typescript');
+  const { readImportSpecifiers } = await import('../workspaces/readImportSpecifiers.mjs');
   const { createVitest } = await import('vitest/node');
   const root = resolve(params.rootDir, params.workspaceDir);
   const configPath = resolve(root, params.config);
@@ -162,8 +162,8 @@ export async function selectGraphUnitTests(params: Readonly<{
       while (queue.length) {
         const importer = queue.pop()!;
         if (!CODE_FILE.test(importer)) continue;
-        const { importedFiles } = ts.preProcessFile(await readFile(importer, 'utf8'), true, true);
-        for (const { fileName } of importedFiles) {
+        const { specifiers } = readImportSpecifiers(await readFile(importer, 'utf8'), { file: importer, require: true });
+        for (const fileName of specifiers) {
           const resolved = await project.vite.pluginContainer.resolveId(fileName, importer, { ssr: true }).catch(() => null);
           const id = resolved?.id?.split('?')[0];
           if (!id || !isAbsolute(id) || id.includes(`${sep}node_modules${sep}`) || !existsSync(id)) continue;

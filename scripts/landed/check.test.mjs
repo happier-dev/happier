@@ -467,6 +467,20 @@ test('without the database clients a reading is no result, whatever its compiler
   assert.match(render({ types: without }, { restart: 'R' }), /not run: types of packages\/a: tried \w{11}, interrupted after \d+ s: the database clients could not be generated/u);
 });
 
+test('a reading whose projects do not list the files they read is no result', async t => {
+  const { write, commit, start, types } = repository(t);
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'cat messages; exit 1' } }));
+  write('packages/a/messages', 'src/value.ts(1,1): error TS1: One\n');
+  write('packages/a/src/value.ts', "import 'node:fs';\n");
+  start();
+  const before = await types();
+  write('packages/a/messages', "src/value.ts(3,1): error TS6307: File 'src/other.ts' is not listed within the file list of project 'tsconfig.json'. Projects must list all files.\n");
+  commit('fix: divide the files wrongly', 'ONE');
+  const after = await types();
+  assert.deepEqual(after.failures, before.failures);
+  assert.match(render({ types: after }, { restart: 'R' }), /not run: types of packages\/a: tried \w{11}, interrupted after \d+ s[^\n]*value\.ts\(3\): TS6307/u);
+});
+
 test('a file without a declaration is named once, by its own error, and by those who import it only if it has none', () => {
   const root = '/home/one/.happier-stack/run/runs/large-1/';
   const follows = (from, file) => `${from}(1,1): error TS6305: Output file '${root}out/${file}.d.ts' has not been built from source file '${root}packages/a/${file}.ts'.`;

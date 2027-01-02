@@ -546,6 +546,23 @@ test('dependency partitions keep cycles whole and prerequisites before their con
   await assert.rejects(deriveTypecheckProjects(root, { sourceNames: names.slice(0, -1), testNames: ['test'], check: true }), /need regeneration/);
 });
 
+test('an import after a backtick in a regular expression stays in the same program as its importer', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-compiler-backtick-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'), { recursive: true });
+  for (const [name, text] of Object.entries({
+    shared: 'const quoted = /`/u; export type Typed = import("./typed").Typed; export const load = async () => [quoted, await import("./late")];',
+    late: 'export const late = 1;', typed: 'export type Typed = string;',
+    a: 'import "./b"; import "./shared";', b: 'import "./c";', c: 'import "./a";',
+  })) await writeFile(join(root, `src/${name}.ts`), text);
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { moduleResolution: 'bundler', module: 'esnext', types: [] }, include: ['src/**/*.ts'] }));
+  const names = ['foundation', 'core', 'source', 'test'];
+  for (const name of names) await writeFile(join(root, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: [], include: [] }));
+  const inventory = await deriveTypecheckProjects(root, { sourceNames: names.slice(0, -1), testNames: ['test'] });
+  const foundation = JSON.parse(await readFile(inventory[0].configPath, 'utf8')).files;
+  assert.deepEqual(foundation, ['late', 'shared', 'typed'].map(name => join(root, `src/${name}.ts`)));
+});
+
 test('large dependency edge lists retain exact compiler ownership without variadic calls', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-large-edges-'));
   t.after(() => rm(root, { recursive: true, force: true }));

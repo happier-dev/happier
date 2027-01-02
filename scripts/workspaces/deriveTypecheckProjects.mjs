@@ -6,6 +6,7 @@ import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { readWorkspaceTypecheckSources, resolveTypecheckCacheDirectory, sourceTypecheckCompilerOptions } from './workspaceSourceTypecheck.mjs';
 import { deriveTypecheckSourceOwners } from './deriveTypecheckSourceOwners.mjs';
+import { readImportSpecifiers } from './readImportSpecifiers.mjs';
 
 export function readTypecheckProject(path) {
   const config = ts.readConfigFile(path, ts.sys.readFile);
@@ -146,28 +147,12 @@ function isTypecheckSource(resolved, allowJs) {
       && /\.(?:[cm]?js|jsx)$/.test(resolved.resolvedFileName));
 }
 
-const readImportSpecifiers = oncePerText((file, text) => {
-  // The compiler follows require() only in JavaScript files. Following it in
-  // TypeScript adds roots the program never loads (Metro-only dev shims).
-  const info = ts.preProcessFile(text, true, /\.[cm]?jsx?$/.test(file));
-  const specifiers = new Set(info.importedFiles.map(({ fileName }) => fileName));
-  // TS5's lightweight preprocessor omits `export * as name from` edges.
-  // Read those declarations with its parser; retain only specifiers, not
-  // ASTs, so composite membership includes their source dependency closure.
-  if (/\bexport\s+(?:type\s+)?\*\s*as\b/u.test(text)) {
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
-    for (const statement of source.statements) {
-      if (ts.isExportDeclaration(statement) && statement.exportClause
-        && ts.isNamespaceExport(statement.exportClause) && statement.moduleSpecifier
-        && ts.isStringLiteralLike(statement.moduleSpecifier)) specifiers.add(statement.moduleSpecifier.text);
-    }
-  }
-  return { specifiers: [...specifiers], referencedFiles: info.referencedFiles.map(({ fileName }) => fileName),
-    typeReferences: info.typeReferenceDirectives.map(({ fileName }) => fileName) };
-});
+// The compiler follows require() only in JavaScript files. Following it in
+// TypeScript adds roots the program never loads (Metro-only dev shims).
+const importsOfText = oncePerText((file, text) => readImportSpecifiers(text, { file, require: /\.[cm]?jsx?$/.test(file) }));
 
 function readTypecheckImportEdges(file, text, { options, moduleCache, primary, record, acceptsModule, host = ts.sys }) {
-  const { specifiers, referencedFiles, typeReferences } = readImportSpecifiers(file, text);
+  const { specifiers, referencedFiles, typeReferences } = importsOfText(file, text);
   const dependencies = specifiers.flatMap(fileName => {
     const resolved = ts.resolveModuleName(fileName, file, options, host, moduleCache).resolvedModule;
     record(fileName, resolved?.resolvedFileName);

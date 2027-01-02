@@ -354,7 +354,9 @@ export async function types({ entry, sha, tell, large }) {
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
     const unbuilt = /^\[typecheck-declaration-failure\].*$/mu.exec(run.output)?.[0] ?? /^\[hstack-exec\] (the database clients could not be generated)$/mu.exec(run.output)?.[1];
-    const broken = unbuilt ?? /^\[typecheck-reference-cycle\].*$/mu.exec(run.output)?.[0] ?? /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
+    // A file its project doesn't list is a fault of how the check divides the files, and each file behind it follows.
+    const unlisted = [...found.values()].find(({ text }) => text.includes(': TS6307: '))?.text;
+    const broken = unbuilt ?? unlisted ?? /^\[typecheck-reference-cycle\].*$/mu.exec(run.output)?.[0] ?? /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
     const complete = run.code === 0 || (found.size > 0 && !broken && ![75, 124, 137].includes(run.code));
     const from = entry.packages[folder].sha ?? null;
     for (const failure of found.values()) Object.assign(failure, { folder, from });
