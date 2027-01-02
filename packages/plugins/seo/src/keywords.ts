@@ -145,6 +145,14 @@ export async function removeKeywords({ listId }: ReturnType<typeof removeKeyword
 
 export const normalizePhrase = (phrase: string) => phrase.trim().replace(/\s+/gu, ' ')
     .replace(/[\u2018\u2019]/gu, "'").replace(/[\u201C\u201D]/gu, '"').toLowerCase();
+const TARGET_KEYWORD_UNOBSERVED = 'target_keyword_unobserved';
+const TARGET_KEYWORD_MISSING = 'target_keyword_missing';
+const GSC_KEYWORD_CANNIBALIZATION = 'gsc_keyword_cannibalization';
+
+export function isKeywordAuditFinding(code: string): boolean {
+    return code === TARGET_KEYWORD_UNOBSERVED || code === TARGET_KEYWORD_MISSING || code === GSC_KEYWORD_CANNIBALIZATION;
+}
+
 export async function auditKeywordTargets(site: Site, pages: readonly Page[], context: KeywordReadContext) {
     if (!site.keywordAttachments?.length) return [];
     const lists = await readAttachedKeywordLists(site, context);
@@ -161,13 +169,13 @@ export async function auditKeywordTargets(site: Site, pages: readonly Page[], co
     for (const [url, { keyword }] of targets) {
         const page = byUrl.get(url);
         if (!page?.analysis) {
-            findings.push({ kind: 'review', severity: 'Info', code: 'target_keyword_unobserved',
+            findings.push({ kind: 'review', severity: 'Info', code: TARGET_KEYWORD_UNOBSERVED,
                 message: 'The pinned target has no observed HTML in this crawl.', urls: [url] });
             continue;
         }
         const phrase = normalizePhrase(keyword);
         const missing = (['title', 'h1', 'metaDescription'] as const).filter(field => !normalizePhrase(page[field] ?? '').includes(phrase));
-        if (missing.length) findings.push({ kind: 'review', severity: 'Warning', code: 'target_keyword_missing',
+        if (missing.length) findings.push({ kind: 'review', severity: 'Warning', code: TARGET_KEYWORD_MISSING,
             message: 'The target keyword is missing from: ' + missing.join(', '), urls: [url] });
     }
     return findings;
@@ -193,7 +201,7 @@ export function keywordCannibalizationEvidence(rows: readonly { keyword: string;
 
 export function keywordCannibalization(rows: Parameters<typeof keywordCannibalizationEvidence>[0], tracked: ReadonlySet<string>) {
     return keywordCannibalizationEvidence(rows, tracked).map(({ keyword, urls }) =>
-        seoFindingFor('gsc_keyword_cannibalization',
+        seoFindingFor(GSC_KEYWORD_CANNIBALIZATION,
             'Multiple pages share search impressions for "' + keyword.slice(0, 200) + '".', urls));
 }
 

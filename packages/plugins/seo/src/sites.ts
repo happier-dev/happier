@@ -20,7 +20,10 @@ const boolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocol
 const workspaceTarget = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, { policy: 'closed' });
 const triggerRef = defineProtocolObject({ automationId: text, triggerId: text,
     placementKind: defineProtocolUnion([defineProtocolLiteral('machine'), defineProtocolLiteral('cloud')]).optional() }, { policy: 'closed' });
-const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily: triggerRef.optional() }, { policy: 'closed' });
+const triggerFields = { deploy: triggerRef.optional(), daily: triggerRef.optional() };
+const triggerRefs = defineProtocolObject({
+    ...triggerFields, retiring: defineProtocolObject(triggerFields, { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
 export const cloudGscSecret = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' });
 export const brokerGscSiteCredential = defineProtocolObject({ accountId: text, custody: defineProtocolLiteral('broker') }, { policy: 'closed' });
 const keywordTarget = defineProtocolObject({ termId: text, targetUrl: text }, { policy: 'closed' });
@@ -245,12 +248,15 @@ export function requireCloudDailySyncSecret(site: Site): NonNullable<Site['cloud
     return site.cloudGscSecret;
 }
 
+type SavedSiteTriggers = SiteTriggers & { retiring?: SiteTriggers };
+
 export function siteTriggersNeedRebinding(site: Site, placementKind: 'cloud' | 'machine'): boolean {
-    return triggerKinds.some(kind => !matchesSiteTriggerPlacement(site, kind, site.workflowTriggers?.[kind], placementKind));
+    return Boolean(site.workflowTriggers?.retiring)
+        || triggerKinds.some(kind => !matchesSiteTriggerPlacement(site, kind, site.workflowTriggers?.[kind], placementKind));
 }
 
 export function hasSiteTriggerWork(site: Site, refs = site.workflowTriggers): boolean {
-    return Boolean(site.crawlAfterDeploy || site.syncGscDaily || refs?.deploy || refs?.daily);
+    return Boolean(site.crawlAfterDeploy || site.syncGscDaily || refs?.deploy || refs?.daily || refs?.retiring);
 }
 async function removeTrigger(ref: TriggerRef, context: SiteActionContext) {
     const { signal, services: { actions } } = context;
@@ -291,12 +297,14 @@ function siteWriteWasRefused(error: unknown): boolean {
         || error.code === 'collection_quota_exceeded' || error.code === 'collection_quota_incompatible');
 }
 
-export function unreferencedTriggers(candidates: SiteTriggers, saved: SiteTriggers | undefined): SiteTriggers {
+export function unreferencedTriggers(candidates: SiteTriggers, saved: SavedSiteTriggers | undefined): SiteTriggers {
     const unused: SiteTriggers = {};
     for (const kind of triggerKinds) {
         const ref = candidates[kind];
-        const retained = saved?.[kind];
-        if (ref && (ref.automationId !== retained?.automationId || ref.triggerId !== retained.triggerId)) unused[kind] = ref;
+        if (!ref) continue;
+        const retained = [saved?.[kind], saved?.retiring?.[kind]].some(candidate =>
+            candidate?.automationId === ref.automationId && candidate.triggerId === ref.triggerId);
+        if (!retained) unused[kind] = ref;
     }
     return unused;
 }
@@ -305,14 +313,18 @@ export async function cleanUpSiteTriggers(refs: SiteTriggers, context: SiteActio
     try {
         await retireSiteTriggers(refs, context);
     } catch (error) {
-        // These are ordinary Account Triggers and remain removable there if cleanup is refused.
-        const details = {
-            code: isPluginError(error) ? error.code : 'unknown',
-            triggers: Object.values(refs).map(({ automationId, triggerId }) => ({ automationId, triggerId })),
-        };
-        if ('logger' in context.services) context.services.logger.warn('SEO site trigger cleanup failed', details);
-        else console.warn('SEO site trigger cleanup failed', details);
+        warnSiteTriggerCleanup(error, refs, context);
     }
+}
+
+function warnSiteTriggerCleanup(error: unknown, refs: SiteTriggers, context: SiteActionContext) {
+    // These are ordinary Account Triggers and remain removable there if cleanup is refused.
+    const details = {
+        code: isPluginError(error) ? error.code : 'unknown',
+        triggers: Object.values(refs).map(({ automationId, triggerId }) => ({ automationId, triggerId })),
+    };
+    if ('logger' in context.services) context.services.logger.warn('SEO site trigger cleanup failed', details);
+    else console.warn('SEO site trigger cleanup failed', details);
 }
 
 export async function putSiteWithTriggerCleanup(desired: Site, previous: Awaited<ReturnType<typeof readSite>> | null,
@@ -332,9 +344,14 @@ export async function putSiteWithTriggerCleanup(desired: Site, previous: Awaited
             // revision consumed the expected revision and establishes which refs survived.
             if (saved && (!previous || saved.revision > previous.revision)) {
                 const retained = saved.value.workflowTriggers;
+                const retiring = retained?.retiring;
                 await Promise.all([
                     cleanUpSiteTriggers(unreferencedTriggers(added, retained), context),
                     cleanUpSiteTriggers(unreferencedTriggers(superseded, retained), context),
+                    Object.keys(superseded).length && retiring
+                        ? retireSavedSiteTriggers(saved, context, () => false)
+                            .catch(retirementError => warnSiteTriggerCleanup(retirementError, retiring, context))
+                        : undefined,
                 ]);
             }
         }
@@ -343,10 +360,11 @@ export async function putSiteWithTriggerCleanup(desired: Site, previous: Awaited
 }
 
 export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: SiteActionContext,
-    update: (refs: SiteTriggers) => Promise<void>) {
+    update: (refs: SavedSiteTriggers) => Promise<void>) {
     const { value } = row;
     const refs = { ...value.workflowTriggers };
-    const persist = () => triggerKinds.some(kind => refs[kind] !== value.workflowTriggers?.[kind])
+    const persist = () => (refs.retiring !== value.workflowTriggers?.retiring
+        || triggerKinds.some(kind => refs[kind] !== value.workflowTriggers?.[kind]))
         ? putSiteWithTriggerCleanup({ ...value, workflowTriggers: refs, updatedAt: Date.now() }, row, {}, context)
         : Promise.resolve(row);
     try {
@@ -358,9 +376,20 @@ export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof rea
     return persist();
 }
 
-export function retireSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: PluginAccountActionContext,
+export function retireSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: SiteActionContext,
     shouldRetire?: TriggerRetirement) {
-    return updateSavedSiteTriggers(row, context, refs => retireSiteTriggers(refs, context, shouldRetire));
+    return updateSavedSiteTriggers(row, context, async refs => {
+        if (refs.retiring) {
+            const retiring = { ...refs.retiring };
+            try {
+                await retireSiteTriggers(retiring, context);
+            } finally {
+                if (triggerKinds.every(kind => !retiring[kind])) delete refs.retiring;
+                else if (triggerKinds.some(kind => retiring[kind] !== refs.retiring?.[kind])) refs.retiring = retiring;
+            }
+        }
+        await retireSiteTriggers(refs, context, shouldRetire);
+    });
 }
 
 export async function saveSiteLearningArtifact(siteId: string, artifactId: string, context: PluginInvocationContext) {

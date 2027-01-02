@@ -30,6 +30,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { SeoCountryChoices, SeoDeployComparisonReport } from '../gsc.js';
+import { isKeywordAuditFinding } from '../keywords.js';
 import type { Site, TriggerKind } from '../sites.js';
 import { matchesSiteTriggerPlacement } from '../siteTriggerPlacement.js';
 import { bingServiceRef, gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -75,7 +76,8 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
-import { latestSuccessfulSeoCrawl, mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeCrawls, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
+import { keywordListChanges, latestSuccessfulSeoCrawl, mergeCrawlDiff, parseSeoHistory, useSeoAccountDataChanges,
+  useSeoHistory, useSeoHomeCrawls, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
 import { seoSearchReportIdentity, useSeoSites } from './siteReads.js';
 import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
@@ -392,11 +394,19 @@ export function SeoSiteSurface(
     true,
     { identityKey: JSON.stringify([connectedReportIdentity, country, device]) },
   );
+  const invalidateKeywordAudit = React.useCallback(() => {
+    setHistoryBaseline(current => ({ ...current, auditRevision: current.auditRevision + 1 }));
+  }, []);
+  useSeoAccountDataChanges(site?.keywordAttachments?.length ? keywordListChanges : null, invalidateKeywordAudit);
+  const auditIdentity = JSON.stringify([connectedReportIdentity, site?.keywordAttachments]);
+  // The Site can reuse the crawl across mounts. Search and keyword evidence needs this view's inputs.
+  const auditInputs = React.useMemo(() => ({ identity: auditIdentity, revision: historyBaseline.auditRevision }),
+    [auditIdentity, historyBaseline.auditRevision]);
   const [auditRead, retryAudit] = useSeoRead(
     site && canReadPlaced && (cloud || !machinePending)
-      ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
+      ? async signal => ({ inputs: auditInputs, audit: await exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal) })
       : null,
-    [exec, site?.id, historyBaseline.auditRevision, historyReadmission],
+    [exec, auditInputs, historyReadmission],
     false,
     { retainKey: site && JSON.stringify([SEO_ACTION_IDS.audit, site.serverId, siteId]) },
   );
@@ -408,9 +418,23 @@ export function SeoSiteSurface(
   );
   const { result: diffRead, retry: retryDiff } = diffPaging;
 
-  const baselineAudit = auditRead.kind === 'ready' ? auditRead.value : null;
+  const settledAudit = auditRead.kind === 'ready' ? auditRead.value : null;
+  const refreshingAuditInputs = settledAudit !== null && settledAudit.inputs !== auditInputs;
+  const baselineAudit = React.useMemo((): SeoAuditRead | null => {
+    const value = settledAudit?.audit ?? null;
+    if (!value?.crawl || !refreshingAuditInputs) return value;
+    return {
+      ...value,
+      findings: value.findings.filter(finding => !isKeywordAuditFinding(finding.code)),
+      sourceErrors: value.sourceErrors.filter(({ source }) => source !== gscServiceRef.localId),
+    };
+  }, [settledAudit, refreshingAuditInputs]);
   const audit = React.useMemo(() => baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
-    ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
+    ? {
+      ...baselineAudit,
+      extensions: extensions.extensions,
+      sourceErrors: [...baselineAudit.sourceErrors, ...extensions.sourceErrors.filter(({ source }) => source !== gscServiceRef.localId)],
+    }
     : baselineAudit, [baselineAudit, extensions]);
   const finishedCrawl = audit?.crawl ?? latest;
   const confirmedNoFinishedCrawl = baselineAudit !== null && finishedCrawl === null;
@@ -841,8 +865,9 @@ export function SeoSiteSurface(
                 ? text('plugins.seo.ui.notCrawledYet', 'Not crawled yet') : null
           }
           issues={issues}
-          noIssues={audit?.crawl ? <Text tone="secondary" value={text('plugins.seo.ui.noIssuesEveryPageReads', 'No issues. Every page reads well.')} />
-            : auditRead.kind === 'loading' ? <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={3} />
+          noIssues={auditRead.kind === 'loading' || refreshingAuditInputs
+            ? <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={3} />
+            : audit?.crawl ? <Text tone="secondary" value={text('plugins.seo.ui.noIssuesEveryPageReads', 'No issues. Every page reads well.')} />
             : auditRead.kind === 'failed' ? <Action.Failure layout="centered" execution={auditRead.failure}
                 title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} onRetry={retryAudit} />
             : confirmedNoFinishedCrawl ? <Text tone="secondary" value={text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.')} /> : null}

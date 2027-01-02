@@ -552,6 +552,112 @@ describe('the site surface', () => {
     expect(clicks()).toContain('654');
   });
 
+  it('refreshes Site Audit after a Search property and keyword target change without a new crawl', async () => {
+    const boundary = handlers(false, []);
+    const scope = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('machine');
+    const original = SITES[0]!;
+    const propertyB = original.baseUrl;
+    const url = (path: string) => new URL(path, original.baseUrl).href;
+    const lists = new Map([
+      ['a', { id: 'a', name: 'Orchards', terms: [{ id: 'a', keyword: 'orchards', priority: 1, source: 'manual' }] }],
+      ['b', { id: 'b', name: 'Gardens', terms: [{ id: 'b', keyword: 'gardens', priority: 1, source: 'manual' }] }],
+    ]);
+    const attachments = (termId: string) => [
+      { listId: termId, targets: [{ termId, targetUrl: url('/target-' + termId) }] },
+    ];
+    let site = { ...original, keywordAttachments: attachments('a') };
+    const inventory = liveSites(() => [site]);
+    const window = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+    const crawlId = 'unchanged-crawl';
+    const broken = url('/broken');
+    const retained: GrowthRow[] = [
+      { kind: 'crawl', id: crawlId, value: {
+        header: { trigger: 'manual', servingUrl: original.baseUrl, startedAt: NOW - 1, finishedAt: NOW },
+        summary: { state: 'succeeded', pagesTotal: 1, truncated: false },
+      } },
+      { kind: 'crawlPage', id: JSON.stringify([crawlId, broken]), value: { crawlId, page: {
+        url: broken, statusCode: 404, fetchedAt: NOW, fetchError: null, redirectUrl: null, title: null,
+        metaDescription: null, canonicalUrl: null, h1: null, robotsMeta: null, inSitemap: false,
+        ogTitle: null, ogDescription: null, ogImage: null, schemaTypes: [], jsonLd: '[]', canonicalStatus: null, ttfbMs: null,
+      } } },
+    ];
+    for (const [property, keyword] of [[original.gscProperty!, 'orchards'], [propertyB, 'gardens']] as const) {
+      retained.push({ kind: 'site', id: growthGscSyncStateRowId(property), value: {
+        ...window, property, latestFinalDate: window.windowEnd, syncedAt: NOW, queryPageWindow: window,
+      } });
+      for (const page of ['guide', 'overview']) {
+        const key = JSON.stringify([keyword, url('/' + keyword + '-' + page)]);
+        retained.push({ kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query_page', window), key),
+          value: { ...window, property, dimension: 'query_page', key, clicks: 4, impressions: 32, position: 11, ctr: 0.125, syncedAt: NOW } });
+      }
+    }
+    type Placement = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
+    const services = {
+      storage: { account: { collection: (definition: { id: string }) => ({
+        async get(id: string) {
+          if (definition.id === sites.id && id === site.id) return { rowId: id, revision: 1, value: site };
+          if (definition.id === keywordLists.id && lists.has(id)) return { rowId: id, revision: 1, value: lists.get(id) };
+          return null;
+        },
+      }) } },
+      growthPlacement: {
+        async read() { return { revision: 1, placement: { kind: 'cloud' } }; },
+        async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Parameters<Placement['listSiteRows']>[2]) {
+          expect(siteId).toBe(site.id);
+          return retained.filter(row => row.kind === kind && ('ids' in page
+            ? page.ids.includes(row.id) : !page.idPrefix || row.id.startsWith(page.idPrefix)));
+        },
+      },
+    } as unknown as PluginTestServicesFixture;
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
+    onTestFinished(() => owner.dispose());
+    const nextAudit = Promise.withResolvers<void>();
+    let holdAudit = false;
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput) => {
+      const id = (call.action as { localId?: string }).localId;
+      if (id === SEO_ACTION_IDS.audit && holdAudit) await nextAudit.promise;
+      if (id === SEO_ACTION_IDS.audit || id === SEO_ACTION_IDS.crawlsList || id === SEO_ACTION_IDS.sitePlacement) {
+        return owner.invokeAction(id, call.input as JsonValue, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+      }
+      return boundary.executeAction(call);
+    };
+    const open = async () => {
+      mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...inventory.host, executeAction },
+        { siteId: site.id }, 'e2ee', true, undefined, scope);
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+      mounted.measure('seo-audit:stage', 1200);
+    };
+    const findIssues = async (query: string) => {
+      await act(async () => changeResearchField('Search issues and pages', query));
+      return mounted!.byTestId('seo-audit-tab')?.textContent ?? '';
+    };
+    await open();
+    await vi.waitFor(() => expect(mounted!.text()).toContain('Broken pages'));
+    await mounted!.pressByName('Show, Info');
+    expect(await findIssues('/orchards-guide')).toContain('Two pages compete for one search');
+    expect(await findIssues('/target-a')).toContain('The pinned target has no observed HTML in this crawl.');
+
+    holdAudit = true;
+    site = { ...site, gscProperty: propertyB, keywordAttachments: attachments('b') };
+    await inventory.publish(mounted!);
+    expect.soft(await findIssues('/orchards-guide')).not.toContain('Two pages compete for one search');
+    expect.soft(await findIssues('/target-a')).toContain('No issues match');
+    expect.soft(await findIssues('/broken')).toContain('Broken pages');
+    await mounted!.dispose();
+    await open();
+    expect.soft(await findIssues('/target-a')).toContain('No issues match');
+    expect.soft(await findIssues('/broken')).toContain('Broken pages');
+
+    await act(async () => nextAudit.resolve());
+    await vi.waitFor(async () => {
+      await findIssues('/gardens-guide');
+      expect(await mounted!.queryByRole('button', { name: 'Show, Info' })).toBeTruthy();
+    });
+    await mounted!.pressByName('Show, Info');
+    expect(await findIssues('/gardens-guide')).toContain('Two pages compete for one search');
+    expect(await findIssues('/target-b')).toContain('The pinned target has no observed HTML in this crawl.');
+  });
+
   it('never shows the numbers of all devices under a device that is loading or failed', async () => {
     const boundary = handlers(false, []);
     const mobileReads = [Promise.withResolvers<JsonValue>(), Promise.withResolvers<JsonValue>()];

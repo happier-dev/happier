@@ -181,6 +181,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         refuseExpectedRevision: undefined as number | undefined,
         commitBeforeError: false,
         afterScheduleEnrollment: undefined as (() => Promise<void>) | undefined,
+        restoreReadback() { readbackUnavailable = false; },
         refuseReadback: false,
     };
     const cleanupWarnings = vi.fn();
@@ -3934,6 +3935,35 @@ describe('SEO daemon Actions', () => {
         expect(siteReads.slice(reads)).toEqual([site.id, site.id]);
         expect(triggers.has(old)).toBe(refuseReadback);
         expect(triggers.size).toBe(refuseReadback ? 2 : 1);
+    });
+
+    it('turns off both daily schedules after reopening a Site whose replacement reply was lost', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, siteStore, triggers, hostServices } = await hostFixture(baseUrl, {
+            siteOptions: { syncGscDaily: true, workspaceTarget: { machineId: 'history', directory: '/old-workspace' } },
+        });
+        const settings = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            workspaceTarget: { machineId: 'history', directory: '/new-workspace' } };
+        const refusal = new PluginError({ code: 'plugin_collection_outcome_unknown' });
+        Object.assign(siteStore, { putError: refusal, commitBeforeError: true, refuseReadback: true });
+        await expect(action(SEO_ACTION_IDS.siteSave, { ...settings, syncGscDaily: true })).rejects.toMatchObject({ code: refusal.code });
+        const schedules = [...triggers.keys()];
+        expect(schedules).toHaveLength(2);
+
+        siteStore.restoreReadback();
+        const second = await createSeoTestHost(hostServices);
+        const reopened = await second.invokeAction(SEO_ACTION_IDS.sitesList, { siteId: site.id }, { ...placement, surface: 'ui' });
+        expect(reopened).toMatchObject({ items: [{ id: site.id, syncGscDaily: true, workspaceTarget: settings.workspaceTarget,
+            workflowTriggers: { daily: { automationId: schedules[1] } } }] });
+        await expect(second.invokeAction(SEO_ACTION_IDS.siteSave, { ...settings, syncGscDaily: false }, { ...placement, surface: 'ui' }))
+            .resolves.toMatchObject({ site: { syncGscDaily: false, workflowTriggers: {} } });
+        expect(schedules.filter(id => triggers.has(id))).toEqual([]);
+
+        await expect(second.invokeAction(SEO_ACTION_IDS.siteSave, { ...settings, syncGscDaily: true }, { ...placement, surface: 'ui' }))
+            .resolves.toMatchObject({ site: { syncGscDaily: true } });
+        expect(triggers.size).toBe(1);
+        expect(schedules.some(id => triggers.has(id))).toBe(false);
     });
 
     it('keeps the original sites/save refusal if compensating removal fails', async () => {
