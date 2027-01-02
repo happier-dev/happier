@@ -14,7 +14,7 @@ import { readSessionHandoffAgentBundleRecords } from '../agentBundle/records';
 import { resolveSessionHandoffExportMetadata } from './runtimeLocalSessionHandoffMetadata';
 
 describe('resolveSessionHandoffExportMetadata', () => {
-    it('exports the persisted Claude transcript from the runner launch root on the same Machine', async () => {
+    it.each(['persisted', 'direct'] as const)('exports the %s Claude transcript from the runner launch root on the current Machine', async (storage) => {
         const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-persisted-launch-'));
         const runtime = await createAdmittedPluginRuntimeFixture({
             controller: pluginReloadController,
@@ -33,9 +33,14 @@ describe('resolveSessionHandoffExportMetadata', () => {
             }
             vi.stubEnv('CLAUDE_CONFIG_DIR', daemonConfig);
 
+            const linkedSession = (machineId: string, configDir: string) => ({
+                v: 1 as const, agentId: 'claude' as const, machineId, remoteSessionId: 'native-claude',
+                source: { kind: 'claudeConfig' as const, projectId, configDir }, linkedAtMs: 1,
+            });
             const startup = {
                 machineId: 'machine-source', host: 'source', path: workspace, flavor: 'claude',
                 claudeSessionId: 'native-claude',
+                ...(storage === 'direct' ? { externalSessionV1: linkedSession('machine-previous', daemonConfig) } : {}),
                 runtimeDescriptorV1: { v: 1 as const, agentId: 'claude', agent: { backendMode: 'agentSdk' } },
             };
             const localMetadata = await buildHandoffSessionMetadataFromTrackedSession({
@@ -48,6 +53,7 @@ describe('resolveSessionHandoffExportMetadata', () => {
                 localMetadata,
                 remoteMetadata: {
                     ...startup,
+                    ...(storage === 'direct' ? { externalSessionV1: linkedSession('machine-source', launchConfig) } : {}),
                     runtimeDescriptorV1: {
                         ...startup.runtimeDescriptorV1, agent: { backendMode: 'agentSdk', configDir: launchConfig },
                     },

@@ -1,5 +1,6 @@
-import { access, mkdir, stat } from 'node:fs/promises';
+import { access, lstat, mkdir, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { placeArrivingFile, type ArrivingFileContent, type ArrivingFileState } from '@happier-dev/plugin-sdk/fs';
@@ -15,12 +16,16 @@ import {
     classifyClaudeTranscriptLookupError,
     inspectClaudeProjectPath,
     inspectClaudeProjectsRoot,
+    isSafeClaudeJsonlPathSegment,
+    resolveClaudeLogCompanionPath,
     lookupClaudeJsonlSessionFile,
 } from '../external/files.js';
 import type { ClaudeExternalSessionSource } from '../external/source.js';
 import { getClaudeProjectPath, readClaudeRuntimeConfigDir, resolveClaudeProjectId } from './path.js';
 import {
     ClaudeSessionBundleSchema,
+    isClaudeHandoffSubagentFileName,
+    type ClaudeSubagentHandoffFile,
     type ClaudeSessionBundle,
     type ImportedClaudeSessionHandoffBundle,
 } from './types.js';
@@ -152,9 +157,7 @@ async function resolveReadableTranscriptPath(params: Readonly<{
 function isSafeClaudeHandoffRemoteSessionId(remoteSessionId: string): boolean {
     // This protects the transcript filename boundary only. It is not identity
     // normalization: every accepted byte is still persisted and resumed exactly.
-    return hasClaudeProviderIdentityValue(remoteSessionId)
-        && !remoteSessionId.includes('/')
-        && !remoteSessionId.includes('\\');
+    return hasClaudeProviderIdentityValue(remoteSessionId) && isSafeClaudeJsonlPathSegment(remoteSessionId);
 }
 
 function resolveClaudeTranscriptPath(projectDir: string, remoteSessionId: string): string {
@@ -224,6 +227,99 @@ async function placeClaudeTranscript(params: Readonly<{
     }
 }
 
+async function readSubagentDirectory(path: string): Promise<boolean> {
+    const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    if (!entry) return false;
+    if (!entry.isDirectory()) throw new ClaudeTranscriptImportConflict('root_mismatch', 'transcript_file');
+    return true;
+}
+
+async function exportClaudeSubagents(transcriptPath: string, remoteSessionId: string, signal?: AbortSignal): Promise<
+    Pick<ClaudeSessionBundle, 'subagentFiles' | 'subagentFilesIncomplete'>
+> {
+    const companion = resolveClaudeLogCompanionPath(transcriptPath, remoteSessionId);
+    const directory = join(companion, 'subagents');
+    try {
+        if (!await readSubagentDirectory(companion) || !await readSubagentDirectory(directory)) return {};
+        const files: ClaudeSubagentHandoffFile[] = [];
+        for (const name of await readdir(directory)) {
+            throwIfAborted(signal);
+            if (!isClaudeHandoffSubagentFileName(name)) continue;
+            const filePath = join(directory, name);
+            const entry = await lstat(filePath).catch(() => null);
+            files.push({
+                name,
+                contentFile: entry?.isFile()
+                    ? { t: 'happier.handoff.file.v1', filePath, offsetBytes: 0, sizeBytes: entry.size, optionalSnapshot: true }
+                    : null,
+            });
+        }
+        return files.length ? { subagentFiles: files } : {};
+    } catch {
+        throwIfAborted(signal);
+        return { subagentFilesIncomplete: true };
+    }
+}
+
+function equalSubagentMetadata(existing: Uint8Array, arriving: Uint8Array): boolean {
+    try {
+        const previous: unknown = JSON.parse(Buffer.from(existing).toString('utf8'));
+        const incoming: unknown = JSON.parse(Buffer.from(arriving).toString('utf8'));
+        return previous !== null && typeof previous === 'object' && !Array.isArray(previous)
+            && isDeepStrictEqual(previous, incoming);
+    } catch {
+        return false;
+    }
+}
+
+async function importClaudeSubagents(
+    bundle: ClaudeSessionBundle,
+    transcriptPath: string,
+    signal?: AbortSignal,
+): Promise<boolean> {
+    let incomplete = bundle.subagentFilesIncomplete === true;
+    if (!bundle.subagentFiles?.length) return incomplete;
+    const companion = resolveClaudeLogCompanionPath(transcriptPath, bundle.remoteSessionId);
+    const directory = join(companion, 'subagents');
+    try {
+        for (const path of [companion, directory]) {
+            throwIfAborted(signal);
+            if (!await readSubagentDirectory(path)) {
+                await mkdir(path, { recursive: true });
+                await readSubagentDirectory(path);
+            }
+        }
+    } catch {
+        throwIfAborted(signal);
+        return true;
+    }
+
+    for (const { name, contentFile } of bundle.subagentFiles) {
+        throwIfAborted(signal);
+        if (!contentFile) {
+            incomplete = true;
+            continue;
+        }
+        try {
+            const state = await placeArrivingFile({
+                path: join(directory, name),
+                content: contentFile,
+                signal,
+                // Claude can reorder the metadata keys when it resumes the same child.
+                ...(name.endsWith('.meta.json') ? { equalContent: equalSubagentMetadata } : {}),
+            });
+            if (state !== 'same') incomplete = true;
+        } catch {
+            throwIfAborted(signal);
+            incomplete = true;
+        }
+    }
+    return incomplete;
+}
+
 export async function exportClaudeSessionBundle(params: Readonly<{
     metadata: HandoffExportSessionMetadata;
     remoteSessionId: string;
@@ -239,7 +335,9 @@ export async function exportClaudeSessionBundle(params: Readonly<{
         throw new ClaudeTranscriptExportRefusal(code, pathKind);
     });
     throwIfAborted(params.signal);
+    const subagents = await exportClaudeSubagents(transcriptPath, params.remoteSessionId, params.signal);
     return {
+        ...subagents,
         agentId: 'claude',
         remoteSessionId: params.remoteSessionId,
         transcriptFile: {
@@ -258,18 +356,7 @@ export async function importClaudeSessionBundle(params: Readonly<{
     signal?: AbortSignal;
 }>): Promise<ImportedClaudeSessionHandoffBundle> {
     throwIfAborted(params.signal);
-    const parsedBundle = ClaudeSessionBundleSchema.parse(params.bundle);
-    const bundle: ClaudeSessionBundle = parsedBundle.transcriptFile
-        ? {
-            agentId: 'claude',
-            remoteSessionId: parsedBundle.remoteSessionId,
-            transcriptFile: parsedBundle.transcriptFile,
-        }
-        : {
-            agentId: 'claude',
-            remoteSessionId: parsedBundle.remoteSessionId,
-            transcriptBase64: parsedBundle.transcriptBase64 ?? '',
-        };
+    const bundle = ClaudeSessionBundleSchema.parse(params.bundle);
     const resolvedClaudeConfigDir = resolveClaudeConfigDir(params.env);
     const projectId = resolveClaudeProjectId(params.targetPath);
     const projectDir = getClaudeProjectPath(params.targetPath, resolvedClaudeConfigDir);
@@ -283,10 +370,15 @@ export async function importClaudeSessionBundle(params: Readonly<{
         transcript,
         signal: params.signal,
     });
+    const subagentsIncomplete = await importClaudeSubagents(bundle, transcriptPath, params.signal);
     throwIfAborted(params.signal);
 
     return {
         providerSessionId: bundle.remoteSessionId,
+        ...(subagentsIncomplete ? { warning: {
+            code: 'native_subagent_files_incomplete',
+            message: 'Some of this conversation’s Claude subagent files could not be moved.',
+        } } : {}),
         directSource: {
             kind: 'claudeConfig',
             configDir: resolvedClaudeConfigDir,

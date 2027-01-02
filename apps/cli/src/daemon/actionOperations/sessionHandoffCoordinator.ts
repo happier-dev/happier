@@ -1,3 +1,4 @@
+import { SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { SessionHandoffPrepareTargetResponseSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema, SessionHandoffAbortResponseSchema, SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { SESSION_HANDOFF_CANCELLATION_UNCONFIRMED_CODE, SessionHandoffSourceStoppedV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { isSessionStartOutcomeUnknownV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -640,7 +641,11 @@ export async function coordinateTrackedSessionHandoff(
     }
   };
   const [workspace, cleanupWarning] = await Promise.all([commitWorkspace(completionSignal), cleanupSource()]);
-  const warning = cleanupWarning ?? committedResponse.data.warning;
+  const cutoverWarning = cleanupWarning ?? committedResponse.data.warning;
+  const importWarning = prepared.data.warning;
+  const warning = importWarning && cutoverWarning
+    ? { ...importWarning, message: `${importWarning.message} ${cutoverWarning.message}`.slice(0, SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH) }
+    : importWarning ?? cutoverWarning;
   committedWorkspaceOutcome = usesManagedSeed
     ? { kind: 'copied', operationId: workspaceOperationId }
     : workspace.outcome;

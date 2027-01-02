@@ -1,8 +1,4 @@
 import { readSessionHandoffGuestRefusal } from '@/session/handoff/agentBundle/import';
-import {
-  type RuntimeDescriptorV1,
-  type SessionHandoffResumePlan,
-} from '@happier-dev/protocol';
 
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import {
@@ -45,12 +41,7 @@ export type RegisterSessionHandoffPrepareTargetRpcHandlerInput = Readonly<{
     sessionStorageMode: 'direct' | 'persisted',
     sessionId?: string,
     context?: RpcHandlerContext,
-  ) => Promise<Readonly<{
-    remoteSessionId: string;
-    directSource: Record<string, unknown>;
-    runtimeDescriptorV1?: RuntimeDescriptorV1;
-    resume: SessionHandoffResumePlan;
-  }>>;
+  ) => ReturnType<RunSessionHandoffPrepareTargetJobInput['importSessionBundle']>;
 }>;
 
 export type RegisterSessionHandoffPrepareTargetRpcHandlerResult = Readonly<{

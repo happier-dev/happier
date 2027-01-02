@@ -10,7 +10,7 @@ import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectiv
 import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { SESSION_HANDOFF_GUEST_UNSUPPORTED, SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCode } from '../../../session/handoff/agentBundle/import';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
-import type { RuntimeDescriptorV1, SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
+import type { SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffStatus } from '@happier-dev/protocol';
 
 import { readSessionHandoffAgentBundleFile } from '../../../session/handoff/agentBundle/file';
 import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
@@ -23,8 +23,7 @@ import {
   releaseSessionHandoffPrepareTargetJobLease,
   tryAcquireSessionHandoffPrepareTargetJobLease,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobLease';
-import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
-import type { ImportedSessionHandoffBundle } from '../../../session/handoff/types';
+import type { ImportedSessionHandoffBundle, SessionHandoffAgentBundle } from '../../../session/handoff/types';
 import type { MemberSessionHandoffImport } from '../../../session/handoff/agentBundle/memberImport';
 import { ensureSessionHandoffWorkspaceCwd } from '../../../session/handoff/paths/sessionHandoffWorkspaceCwd';
 import { expandHomeDirPath } from '../../../utils/path/expandHomeDirPath';
@@ -68,11 +67,8 @@ export type RunSessionHandoffPrepareTargetJobInput = Readonly<{
     targetPath: string,
     sessionStorageMode: 'direct' | 'persisted',
     sessionId?: string,
-  ) => Promise<Readonly<{
-    remoteSessionId: string;
+  ) => Promise<Omit<ImportedSessionHandoffBundle, 'directSource'> & Readonly<{
     directSource: Record<string, unknown>;
-    runtimeDescriptorV1?: RuntimeDescriptorV1;
-    resume: SessionHandoffResumePlan;
   }>>;
 }>;
 
@@ -338,6 +334,7 @@ export async function runSessionHandoffPrepareTargetJob(
         status: readyForCutoverStatus,
         remoteSessionId: imported.remoteSessionId,
         directSource,
+        ...(imported.warning ? { warning: imported.warning } : {}),
         ...(imported.runtimeDescriptorV1 ? { runtimeDescriptorV1: imported.runtimeDescriptorV1 } : {}),
         resume: managedIdentity ? { ...imported.resume, directory: targetPath, directoryKind: 'managed' } : imported.resume,
       };

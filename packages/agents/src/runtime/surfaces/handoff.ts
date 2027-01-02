@@ -120,6 +120,7 @@ export type HandoffExistingStateRequestV1 = Readonly<{
 export type HandoffImportResultV1 = Readonly<{
   providerSessionId: string;
   source?: Readonly<{ kind: string }>;
+  warning?: Readonly<{ code: string; message: string }>;
   launch: AgentSessionLaunchHintsV1;
 }>;
 

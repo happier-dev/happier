@@ -226,6 +226,7 @@ function projectNativeSessionHandoffState(params: Readonly<{
   return {
     remoteSessionId: params.value.providerSessionId,
     directSource: source,
+    ...(params.value.warning ? { warning: params.value.warning } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
     resume: {
       // The source Agent may report its original machine-local cwd. Target

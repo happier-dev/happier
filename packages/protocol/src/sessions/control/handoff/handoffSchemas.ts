@@ -395,6 +395,7 @@ export const SessionHandoffPrepareTargetResponseSchema = lazyZodSchema(() => z.l
     directSource: z.optional(ExternalSessionsSourceSchema),
     runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
     resume: z.optional(SessionHandoffResumePlanSchema),
+    warning: z.optional(SessionHandoffWarningSchema),
   }).check(z.superRefine(rejectLegacyInlineTransferFields)));
 export type SessionHandoffPrepareTargetResponse = z.infer<typeof SessionHandoffPrepareTargetResponseSchema>;
 
@@ -405,6 +406,7 @@ export const SessionHandoffPrepareTargetResultGetSuccessResponseSchema = lazyZod
     directSource: ExternalSessionsSourceSchema,
     runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
     resume: SessionHandoffResumePlanSchema,
+    warning: z.optional(SessionHandoffWarningSchema),
   }));
 export type SessionHandoffPrepareTargetResultGetSuccessResponse = z.infer<
   typeof SessionHandoffPrepareTargetResultGetSuccessResponseSchema

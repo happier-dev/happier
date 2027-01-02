@@ -1,6 +1,7 @@
 import type {
   ExternalSessionsSource,
   RuntimeDescriptorV1,
+  SessionHandoffActionResultV1,
   SessionHandoffResumePlan,
 } from '@happier-dev/protocol';
 
@@ -17,4 +18,5 @@ export type ImportedSessionHandoffBundle = Readonly<{
   directSource: ExternalSessionsSource;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   resume: HandoffResumePlan;
+  warning?: NonNullable<SessionHandoffActionResultV1['warning']>;
 }>;

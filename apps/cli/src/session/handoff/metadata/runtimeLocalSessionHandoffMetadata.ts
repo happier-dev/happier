@@ -3,7 +3,11 @@ import {
     pickSessionRuntimeLocalMetadata,
     type SessionRuntimeLocalMetadata,
 } from '@/agent/runtime/identity';
-import { normalizeLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import {
+    buildLinkedExternalSessionMetadataV1,
+    normalizeLinkedExternalSessionMetadataV1,
+    resolveLinkedExternalSessionMetadataV1,
+} from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
 type MetadataRecord = Record<string, unknown>;
@@ -125,5 +129,12 @@ export function resolveSessionHandoffExportMetadata(input: Readonly<{
         ...cloneSessionRuntimeLocalMetadata(runtimeLocalMetadata),
         ...(publishedRuntimeDescriptor ? { runtimeDescriptorV1: publishedRuntimeDescriptor } : {}),
     };
+    // The daemon's startup snapshot can still link to the previous Machine after a handoff.
+    const publishedLink = remoteIsOnSource
+        ? resolveLinkedExternalSessionMetadataV1(input.remoteMetadata, 'stored')
+        : null;
+    if (publishedLink?.ok && publishedLink.linkedSession.machineId === preferredLocalExportMachineId) {
+        return buildLinkedExternalSessionMetadataV1(mergedMetadata, publishedLink.linkedSession);
+    }
     return normalizeLinkedExternalSessionMetadataV1(mergedMetadata, 'stored') ?? mergedMetadata;
 }

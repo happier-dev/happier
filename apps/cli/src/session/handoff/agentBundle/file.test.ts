@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   readSessionHandoffAgentBundleFile,
   writeSessionHandoffAgentBundleArtifact,
+  writeSessionHandoffAgentBundleArtifactContents,
 } from './file';
 import type { SessionHandoffAgentBundle } from '../types';
 
@@ -160,6 +161,50 @@ describe('session handoff provider bundle file ABI', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform !== 'linux')('keeps required files and stable optional files when member files disappear, grow or escape their home', async ({ onTestFinished }) => {
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), 'happier-handoff-optional-')));
+    onTestFinished(() => rm(scratch, { recursive: true, force: true }));
+    const root = join(scratch, 'member');
+    await mkdir(root);
+    await writeFile(join(root, 'main'), 'main');
+    await writeFile(join(root, 'stable'), 'good');
+    await writeFile(join(root, 'changed'), 'changed');
+    await writeFile(join(scratch, 'foreign'), 'leak');
+    await symlink(join(scratch, 'foreign'), join(root, 'link'));
+    const sourceFile = (name: string) => ({
+      t: 'happier.handoff.file.v1',
+      filePath: join(root, name),
+      offsetBytes: 0,
+      sizeBytes: 4,
+    });
+    const chunks: Buffer[] = [];
+    await writeSessionHandoffAgentBundleArtifactContents({
+      agentBundle: {
+        agentId: 'claude',
+        transcriptFile: sourceFile('main'),
+        subagentFiles: ['stable', 'missing', 'changed', 'link'].map(name => ({
+          name,
+          contentFile: { ...sourceFile(name), optionalSnapshot: true },
+        })),
+      },
+      sourceRoot: root,
+      write: async bytes => { chunks.push(Buffer.from(bytes)); },
+    });
+    const artifactPath = join(scratch, 'artifact');
+    const artifact = Buffer.concat(chunks);
+    await writeFile(artifactPath, artifact);
+    const received = await readSessionHandoffAgentBundleFile(artifactPath);
+    expect(received.subagentFiles).toEqual([
+      { name: 'stable', contentFile: { t: 'happier.handoff.file.v1', filePath: artifactPath,
+        offsetBytes: artifact.length - 4, sizeBytes: 4 } },
+      { name: 'missing', contentFile: null },
+      { name: 'changed', contentFile: null },
+      { name: 'link', contentFile: null },
+    ]);
+    expect(artifact.subarray(-8).toString()).toBe('maingood');
+    expect(artifact.includes(Buffer.from('leak'))).toBe(false);
   });
 
   it('packs large handoff files as raw artifact entries without serializing source paths or base64', async () => {

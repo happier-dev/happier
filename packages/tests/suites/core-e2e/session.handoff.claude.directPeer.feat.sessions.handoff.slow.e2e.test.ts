@@ -27,7 +27,7 @@ import { createUserScopedSocketCollector, type SocketCollector } from '../../src
 import { createTestAccountMachineRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { activateLinkedDirectSession } from '../../src/testkit/directSessions/activateLinkedDirectSession';
-import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
+import { resolveClaudeProjectId } from '../../../plugins/claude/src/agent/surfaces/sessions/handoff/path';
 import { waitForDaemonSessionWebhookMarker } from '../../src/testkit/daemon/waitForDaemonSessionWebhookMarker';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -192,7 +192,8 @@ describe('core e2e: session handoff via direct peer', () => {
     const sourceWorkspaceDir = resolve(join(testDir, 'workspace-source'));
     const targetWorkspaceDir = resolve(join(testDir, 'workspace-target'));
     const sourceClaudeConfigDir = resolve(join(testDir, 'source-claude-config'));
-    const sourceClaudeProjectDir = resolve(join(sourceClaudeConfigDir, 'projects', 'proj-handoff-direct'));
+    const sourceProjectId = resolveClaudeProjectId(sourceWorkspaceDir);
+    const sourceClaudeProjectDir = resolve(join(sourceClaudeConfigDir, 'projects', sourceProjectId));
     const sourceClaudeSessionFile = resolve(join(sourceClaudeProjectDir, 'sess-handoff-direct.jsonl'));
     const targetClaudeConfigDir = resolve(join(targetHomeDir, '.claude'));
     const targetFakeClaudeLog = resolve(join(testDir, 'fake-claude-target.jsonl'));
@@ -228,6 +229,19 @@ describe('core e2e: session handoff via direct peer', () => {
       ].join('\n') + '\n',
       'utf8',
     );
+
+    const sourceChildren = join(sourceClaudeProjectDir, 'sess-handoff-direct', 'subagents');
+    const agentFileName = 'agent-a8bf.jsonl';
+    const metaFileName = 'agent-a8bf.meta.json';
+    const childTranscript = '{"type":"assistant","isSidechain":true}\n';
+    const childMetadata = '{"agentType":"general-purpose","finished":true}';
+    await mkdir(sourceChildren, { recursive: true });
+    await writeFile(join(sourceChildren, agentFileName), childTranscript);
+    await writeFile(join(sourceChildren, metaFileName), childMetadata);
+    await writeFile(join(sourceChildren, 'tool-results.jsonl'), 'not part of this conversation bundle');
+    if (!returnAfterRestart) {
+      await mkdir(join(sourceChildren, 'agent-aaa.jsonl'));
+    }
 
     server = await startServerLight({
       testDir,
@@ -316,7 +330,7 @@ describe('core e2e: session handoff via direct peer', () => {
         source: {
           kind: 'claudeConfig',
           configDir: sourceClaudeConfigDir,
-          projectId: 'proj-handoff-direct',
+          projectId: sourceProjectId,
         },
       }),
       'source direct session link',
@@ -367,6 +381,13 @@ describe('core e2e: session handoff via direct peer', () => {
     const targetImportedTranscriptPath = resolve(
       join(targetClaudeConfigDir, 'projects', targetProjectId, 'sess-handoff-direct.jsonl'),
     );
+    const targetChildren = join(targetClaudeConfigDir, 'projects', targetProjectId, 'sess-handoff-direct', 'subagents');
+    await expect(readFile(join(targetChildren, agentFileName), 'utf8')).resolves.toBe(childTranscript);
+    await expect(readFile(join(targetChildren, metaFileName), 'utf8')).resolves.toBe(childMetadata);
+    await expect(readFile(join(targetChildren, 'tool-results.jsonl'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    if (!returnAfterRestart) {
+      expect(started).toMatchObject({ warning: { code: 'native_subagent_files_incomplete' } });
+    }
     await expect(readFile(targetImportedTranscriptPath, 'utf8')).resolves.toContain('source direct reply');
     await expect(readFile(resolve(join(targetWorkspaceRootPath, 'README.md')), 'utf8')).resolves.toBe('session handoff test\n');
     await expect(readFile(resolve(join(targetWorkspaceRootPath, 'deleted-after-first-handoff.txt')), 'utf8')).resolves.toBe(
@@ -420,6 +441,10 @@ describe('core e2e: session handoff via direct peer', () => {
       machineId: targetSeed.machineId,
     });
 
+    const childAfterContinuation = childTranscript + '{"type":"user","isSidechain":true}\n';
+    await writeFile(join(targetChildren, agentFileName), childAfterContinuation);
+    await writeFile(join(targetChildren, metaFileName), '{"finished":true,"agentType":"general-purpose"}');
+
     if (returnAfterRestart) {
       sourceDaemon = await replaceTestDaemonWithoutStoppingSessions({ ...sourceDaemonOptions, originalDaemon: sourceDaemon });
       targetDaemon = await replaceTestDaemonWithoutStoppingSessions({ ...targetDaemonOptions, originalDaemon: targetDaemon });
@@ -470,6 +495,8 @@ describe('core e2e: session handoff via direct peer', () => {
       intervalMs: 100,
       context: 'source daemon session active after handoff-back resume',
     });
+    await expect(readFile(join(sourceChildren, agentFileName), 'utf8')).resolves.toBe(childAfterContinuation);
+    await expect(readFile(join(sourceChildren, metaFileName), 'utf8')).resolves.toBe(childMetadata);
     if (returnAfterRestart) {
       await expect(readFile(join(sourceWorkspaceDir, 'README.md'), 'utf8')).resolves.toBe('session handoff test\n');
       await expect(readFile(join(sourceWorkspaceDir, 'deleted-after-first-handoff.txt'), 'utf8')).resolves.toBe('delete me after first handoff\n');

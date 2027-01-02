@@ -134,6 +134,7 @@ export const claudeHandoffSurface = {
                 value: {
                     providerSessionId: imported.providerSessionId,
                     source: imported.directSource,
+                    ...(imported.warning ? { warning: imported.warning } : {}),
                     launch: {
                         ...imported.launch,
                         sessionStateUpdates,

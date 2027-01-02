@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { constants as bufferConstants } from 'node:buffer';
 import { constants as fsConstants } from 'node:fs';
-import { open, readFile, rename, rm, type FileHandle } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { lstat, mkdtemp, open, readFile, realpath, rename, rm, type FileHandle } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, parse, relative } from 'node:path';
 
 import {
   resolveTransferPayloadManifestHash,
@@ -25,8 +26,9 @@ type HandoffSourceFile = Readonly<{
   filePath: string;
   offsetBytes: number;
   sizeBytes: number;
+  optionalSnapshot?: true;
 }>;
-type ArtifactEntry = Readonly<{ source: HandoffSourceFile }>;
+type ArtifactEntry = Readonly<{ source: HandoffSourceFile; staged?: true }>;
 type ArtifactManifest = Readonly<{
   t: 'session_handoff_bundle_artifact_v1';
   bundle: unknown;
@@ -42,32 +44,41 @@ function readSourceFile(value: unknown): HandoffSourceFile | null {
   const record = value as Record<string, unknown>;
   if (record.t !== SOURCE_FILE_KIND) return null;
   if (
-    Object.keys(record).some((key) => !['t', 'filePath', 'offsetBytes', 'sizeBytes'].includes(key))
+    Object.keys(record).some((key) => !['t', 'filePath', 'offsetBytes', 'sizeBytes', 'optionalSnapshot'].includes(key))
     || typeof record.filePath !== 'string'
     || record.filePath.length === 0
     || !isNonNegativeInteger(record.offsetBytes)
     || !isNonNegativeInteger(record.sizeBytes)
+    || (record.optionalSnapshot !== undefined && record.optionalSnapshot !== true)
   ) throw new Error('Invalid session handoff file reference');
   return {
     t: SOURCE_FILE_KIND,
     filePath: record.filePath,
     offsetBytes: record.offsetBytes,
     sizeBytes: record.sizeBytes,
+    ...(record.optionalSnapshot === true ? { optionalSnapshot: true } : {}),
   };
 }
 
-function projectBundleFiles(value: unknown): Readonly<{
+function projectBundleFiles(
+  value: unknown,
+  snapshots?: ReadonlyMap<number, HandoffSourceFile | null>,
+): Readonly<{
   bundle: unknown;
   entries: readonly ArtifactEntry[];
 }> {
   const entries: ArtifactEntry[] = [];
   const active = new WeakSet<object>();
+  let sourceIndex = 0;
   const visit = (current: unknown, inArray: boolean): unknown => {
     const source = readSourceFile(current);
     if (source) {
+      const snapshot = snapshots?.get(sourceIndex++);
+      if (snapshot === null) return null;
+      const included = snapshot ?? source;
       const entry = entries.length;
-      entries.push({ source });
-      return { t: ARTIFACT_ENTRY_KIND, entry, sizeBytes: source.sizeBytes };
+      entries.push({ source: included, ...(snapshot ? { staged: true } : {}) });
+      return { t: ARTIFACT_ENTRY_KIND, entry, sizeBytes: included.sizeBytes };
     }
     if (current === null || typeof current === 'string' || typeof current === 'boolean') return current;
     if (typeof current === 'number') return Number.isFinite(current) ? current : null;
@@ -141,26 +152,44 @@ async function appendFile(
   signal: AbortSignal | undefined,
   onBytesWritten?: (bytesWritten: number) => void,
 ): Promise<void> {
-  if (!sourceRoot) {
-    return await copySource(source.filePath, 'r');
+  if (source.optionalSnapshot && !isAbsolute(source.filePath)) throw new Error('Invalid session handoff file reference');
+  const confinementRoot = sourceRoot ?? (
+    source.optionalSnapshot && process.platform === 'linux' ? parse(source.filePath).root : undefined
+  );
+  if (confinementRoot) {
+    if (!isAbsolute(source.filePath)) throw new Error('Invalid session handoff file reference');
+    return await withConfinedWorkspaceSyncParent({
+      rootPath: confinementRoot,
+      relativePath: relative(confinementRoot, source.filePath),
+      run: ({ parentHandlePath, finalName }) => copySource(join(parentHandlePath, finalName),
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK),
+    });
   }
-  if (!isAbsolute(source.filePath)) throw new Error('Invalid session handoff file reference');
-  await withConfinedWorkspaceSyncParent({
-    rootPath: sourceRoot,
-    relativePath: relative(sourceRoot, source.filePath),
-    run: ({ parentHandlePath, finalName }) => copySource(join(parentHandlePath, finalName),
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK),
-  });
+  if (source.optionalSnapshot && await realpath(source.filePath) !== source.filePath) {
+    throw new Error('Invalid session handoff file reference');
+  }
+  await copySource(source.filePath, source.optionalSnapshot
+    ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK
+    : 'r');
 
   async function copySource(path: string, flags: string | number): Promise<void> {
     const input = await open(path, flags);
     try {
       const stats = await input.stat();
       if (source.offsetBytes + source.sizeBytes > stats.size
-        || sourceRoot && (!stats.isFile() || stats.uid !== process.getuid?.())) {
+        || sourceRoot && (!stats.isFile() || stats.uid !== process.getuid?.())
+        || source.optionalSnapshot && (!stats.isFile() || source.offsetBytes !== 0 || stats.size !== source.sizeBytes)) {
         throw new Error('Invalid session handoff file reference');
       }
       await appendSlice(write, input, source, signal, onBytesWritten);
+      if (source.optionalSnapshot) {
+        const after = await lstat(path);
+        if (!after.isFile() || after.dev !== stats.dev || after.ino !== stats.ino
+          || after.size !== stats.size || after.mtimeMs !== stats.mtimeMs || after.ctimeMs !== stats.ctimeMs
+          || (!confinementRoot && await realpath(path) !== path)) {
+          throw new Error('Session handoff source file changed during export');
+        }
+      }
     } finally {
       await input.close().catch(() => logger.warnLocalFile('[Session handoff] Source file close failed'));
     }
@@ -231,35 +260,72 @@ export async function writeSessionHandoffAgentBundleArtifactContents(params: Rea
   const normalized = parseCanonicalSessionHandoffAgentBundle(agentBundle);
   const predecessor = projectSessionHandoffAgentBundleForPredecessor(normalized);
   const projected = projectBundleFiles(predecessor);
-  const manifest: ArtifactManifest = {
-    t: 'session_handoff_bundle_artifact_v1',
-    bundle: projected.bundle,
-    entries: projected.entries.map((entry) => ({ sizeBytes: entry.source.sizeBytes })),
-  };
-  const manifestBytes = Buffer.from(JSON.stringify(manifest), 'utf8');
-
-  const totalBytes = projected.entries.reduce((sum, entry) => sum + entry.source.sizeBytes, 0);
-  let currentBytes = 0;
-  let lastReportedBytes = 0;
-  const reportProgress = (force = false) => {
-    if (!params.onProgress) return;
-    if (!force && currentBytes - lastReportedBytes < 16 * 1024 * 1024) return;
-    lastReportedBytes = currentBytes;
-    params.onProgress({ currentBytes, totalBytes });
-  };
-  reportProgress(true);
-  const length = Buffer.alloc(ARTIFACT_LENGTH_BYTES);
-  length.writeBigUInt64BE(BigInt(manifestBytes.length));
-  await write(ARTIFACT_MAGIC);
-  await write(length);
-  await write(manifestBytes);
-  for (const entry of projected.entries) {
-    await appendFile(write, entry.source, params.sourceRoot, params.signal, (bytesWritten) => {
-      currentBytes += bytesWritten;
-      reportProgress();
-    });
+  if (!projected.entries.some(({ source }) => source.optionalSnapshot)) {
+    await writeProjected(projected);
+    return;
   }
-  reportProgress(true);
+
+  // The manifest comes before its bytes. Snapshot optional files first so a
+  // disappearance, replacement or read failure cannot strand a declared slice.
+  const snapshots = new Map<number, HandoffSourceFile | null>();
+  const scratch = await mkdtemp(join(tmpdir(), 'happier-handoff-')).catch(() => undefined);
+  try {
+    for (const [index, { source }] of projected.entries.entries()) {
+      if (!source.optionalSnapshot) continue;
+      params.signal?.throwIfAborted();
+      snapshots.set(index, null);
+      if (!scratch) continue;
+      const filePath = join(scratch, String(index));
+      try {
+        const file = await open(filePath, 'wx', 0o600);
+        try {
+          await appendFile(bytes => file.writeFile(bytes), source, params.sourceRoot, params.signal);
+        } finally {
+          await file.close();
+        }
+        snapshots.set(index, { t: SOURCE_FILE_KIND, filePath, offsetBytes: 0, sizeBytes: source.sizeBytes });
+      } catch {
+        params.signal?.throwIfAborted();
+        await rm(filePath, { force: true }).catch(() => logger.warnLocalFile('[Session handoff] Optional snapshot cleanup failed'));
+      }
+    }
+    await writeProjected(projectBundleFiles(predecessor, snapshots));
+  } finally {
+    if (scratch) await rm(scratch, { recursive: true, force: true })
+      .catch(() => logger.warnLocalFile('[Session handoff] Optional staging cleanup failed'));
+  }
+
+  async function writeProjected(projected: ReturnType<typeof projectBundleFiles>): Promise<void> {
+    const manifest: ArtifactManifest = {
+      t: 'session_handoff_bundle_artifact_v1',
+      bundle: projected.bundle,
+      entries: projected.entries.map((entry) => ({ sizeBytes: entry.source.sizeBytes })),
+    };
+    const manifestBytes = Buffer.from(JSON.stringify(manifest), 'utf8');
+
+    const totalBytes = projected.entries.reduce((sum, entry) => sum + entry.source.sizeBytes, 0);
+    let currentBytes = 0;
+    let lastReportedBytes = 0;
+    const reportProgress = (force = false) => {
+      if (!params.onProgress) return;
+      if (!force && currentBytes - lastReportedBytes < 16 * 1024 * 1024) return;
+      lastReportedBytes = currentBytes;
+      params.onProgress({ currentBytes, totalBytes });
+    };
+    reportProgress(true);
+    const length = Buffer.alloc(ARTIFACT_LENGTH_BYTES);
+    length.writeBigUInt64BE(BigInt(manifestBytes.length));
+    await write(ARTIFACT_MAGIC);
+    await write(length);
+    await write(manifestBytes);
+    for (const entry of projected.entries) {
+      await appendFile(write, entry.source, entry.staged ? undefined : params.sourceRoot, params.signal, (bytesWritten) => {
+        currentBytes += bytesWritten;
+        reportProgress();
+      });
+    }
+    reportProgress(true);
+  }
 }
 
 export async function writeSessionHandoffAgentBundleArtifact(params: Readonly<{

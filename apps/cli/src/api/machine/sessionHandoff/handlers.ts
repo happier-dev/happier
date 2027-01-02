@@ -6,7 +6,7 @@ import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actio
 import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
+import type { SessionHandoffStatus } from '@happier-dev/protocol';
 import {
   exportSessionHandoffState,
 } from '../../../session/handoff/exportSessionHandoffState';
@@ -146,12 +146,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     agentBundle: SessionHandoffAgentBundle;
     targetPath: string;
   }>>;
-  importSessionBundle?: (bundle: SessionHandoffAgentBundle, targetPath: string, sessionStorageMode: 'direct' | 'persisted') => Promise<Readonly<{
-    remoteSessionId: string;
-    directSource: Record<string, unknown>;
-    runtimeDescriptorV1?: RuntimeDescriptorV1;
-    resume: SessionHandoffResumePlan;
-  }>>;
+  importSessionBundle?: (bundle: SessionHandoffAgentBundle, targetPath: string, sessionStorageMode: 'direct' | 'persisted') => ReturnType<Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['importSessionBundle']>;
   clearHandoffExport?: (transferId: string) => void;
   acquirePayloadTransport?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['acquirePayloadTransport'];
   localInstallationId?: string;

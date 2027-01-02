@@ -39,7 +39,13 @@ async function* readChunks(content: ArrivingFileContent, limit: number): AsyncGe
 const isUnchanged = (before: Stats, after: Stats): boolean =>
   before.dev === after.dev && before.ino === after.ino && before.size === after.size && before.mtimeMs === after.mtimeMs;
 
-async function inspect(path: string, content: ArrivingFileContent): Promise<Readonly<{ state: ArrivingFileState; entry?: Stats }>> {
+type EqualContent = (existing: Uint8Array, arriving: Uint8Array) => boolean;
+
+async function inspect(
+  path: string,
+  content: ArrivingFileContent,
+  equalContent?: EqualContent,
+): Promise<Readonly<{ state: ArrivingFileState; entry?: Stats }>> {
   const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? 'absent' as const : 'unreadable' as const);
   if (typeof entry === 'string') return { state: entry };
   if (!entry.isFile()) return { state: 'not_a_file' };
@@ -55,7 +61,18 @@ async function inspect(path: string, content: ArrivingFileContent): Promise<Read
         if (bytesRead === 0) return { state: 'different' };
         read += bytesRead;
       }
-      if (!here.equals(chunk)) return { state: 'different' };
+      if (!here.equals(chunk)) {
+        if (!equalContent || !isUnchanged(entry, await existing.stat())) return { state: 'different' };
+        const arriving = Buffer.alloc(size);
+        let copied = 0;
+        for await (const part of readChunks(content, size)) {
+          arriving.set(part, copied);
+          copied += part.byteLength;
+        }
+        const sameContent = equalContent(await existing.readFile(), arriving);
+        const now = await lstat(path).catch(() => null);
+        return { state: sameContent && now && isUnchanged(entry, now) ? 'same' : 'different' };
+      }
       offset += chunk.byteLength;
     }
   } finally {
@@ -78,10 +95,13 @@ export async function placeArrivingFile(input: Readonly<{
   path: string;
   content: ArrivingFileContent;
   signal?: AbortSignal;
+  /** Recognize equivalent representations without replacing the existing file. */
+  equalContent?: EqualContent;
 }>): Promise<ArrivingFileState> {
-  const { path, content, signal } = input;
+  const { path, content, signal, equalContent } = input;
   signal?.throwIfAborted();
-  const found = await inspect(path, content);
+  const found = await inspect(path, content, equalContent);
+  signal?.throwIfAborted();
   if (found.state !== 'absent' && found.state !== 'beginning') return found.state;
   signal?.throwIfAborted();
   await mkdir(dirname(path), { recursive: true });
@@ -107,7 +127,7 @@ export async function placeArrivingFile(input: Readonly<{
         await link(copy, path).catch(async () => await copyFile(copy, path, constants.COPYFILE_EXCL));
       } catch (error) {
         // Somebody else was first: only an equal file counts as in place.
-        const { state } = await inspect(path, content);
+        const { state } = await inspect(path, content, equalContent);
         if (state === 'absent') throw error;
         return state;
       }

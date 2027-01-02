@@ -1,9 +1,9 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { access, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentRuntimeHandoffSurface } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ClaudeHandoffTargetImportDiagnosticV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 
@@ -90,6 +90,115 @@ describe('Claude handoff bundle leaf', () => {
         }
     });
 
+    it('moves only native subagent files for this conversation and brings appended messages back', async ({ onTestFinished }) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-child-handoff-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const workspace = join(root, 'workspace');
+        const remoteSessionId = 'private-session';
+        const sourceEnv = { CLAUDE_CONFIG_DIR: join(root, 'source') };
+        const targetEnv = { CLAUDE_CONFIG_DIR: join(root, 'target') };
+        const sourceProject = getClaudeProjectPath(workspace, sourceEnv.CLAUDE_CONFIG_DIR);
+        const targetProject = getClaudeProjectPath(workspace, targetEnv.CLAUDE_CONFIG_DIR);
+        const source = join(sourceProject, remoteSessionId, 'subagents');
+        const target = join(targetProject, remoteSessionId, 'subagents');
+        await mkdir(source, { recursive: true });
+        await mkdir(join(sourceProject, 'other-session', 'subagents'), { recursive: true });
+        await writeFile(join(sourceProject, `${remoteSessionId}.jsonl`), '{"type":"user"}\n');
+        await writeFile(join(source, 'agent-a8bf.jsonl'), '{"type":"assistant"}\n');
+        await writeFile(join(source, 'agent-a8bf.meta.json'), '{"agentType":"general-purpose","finished":true}');
+        await writeFile(join(source, 'attachment.jsonl'), 'keep on the source');
+        await writeFile(join(sourceProject, 'other-session', 'subagents', 'agent-f00.jsonl'), 'foreign');
+        await symlink(join(sourceProject, 'other-session', 'subagents', 'agent-f00.jsonl'), join(source, 'agent-f00.jsonl'));
+
+        const exported = await exportClaudeSessionBundle({ metadata: { path: workspace }, remoteSessionId, env: sourceEnv });
+        const imported = await importClaudeSessionBundle({ bundle: exported, targetPath: workspace, env: targetEnv });
+        expect(imported).toMatchObject({ providerSessionId: remoteSessionId, warning: { code: 'native_subagent_files_incomplete' } });
+        expect((await readdir(target)).sort()).toEqual(['agent-a8bf.jsonl', 'agent-a8bf.meta.json']);
+        expect(await readFile(join(target, 'agent-a8bf.meta.json'), 'utf8')).toBe('{"agentType":"general-purpose","finished":true}');
+        expect(existsSync(join(targetProject, 'other-session'))).toBe(false);
+
+        const grown = '{"type":"assistant"}\n{"type":"user"}\n';
+        await writeFile(join(target, 'agent-a8bf.jsonl'), grown);
+        // Claude may reorder keys when it writes the metadata after resuming the child.
+        await writeFile(join(target, 'agent-a8bf.meta.json'), '{"finished":true,"agentType":"general-purpose"}');
+        const returning = await exportClaudeSessionBundle({ metadata: { path: workspace }, remoteSessionId, env: targetEnv });
+        const returned = await importClaudeSessionBundle({ bundle: returning, targetPath: workspace, env: sourceEnv });
+        expect(returned.warning).toBeUndefined();
+        expect(await readFile(join(source, 'agent-a8bf.jsonl'), 'utf8')).toBe(grown);
+        expect(await readFile(join(source, 'agent-a8bf.meta.json'), 'utf8'))
+            .toBe('{"agentType":"general-purpose","finished":true}');
+    });
+
+    it.each(['transcript', 'metadata'] as const)('warns about a conflicting child %s and moves the remaining files', async (kind) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-child-conflict-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const workspace = join(root, 'workspace');
+        const remoteSessionId = 'private-session';
+        const sourceEnv = { CLAUDE_CONFIG_DIR: join(root, 'source') };
+        const targetEnv = { CLAUDE_CONFIG_DIR: join(root, 'target') };
+        const sourceProject = getClaudeProjectPath(workspace, sourceEnv.CLAUDE_CONFIG_DIR);
+        const targetProject = getClaudeProjectPath(workspace, targetEnv.CLAUDE_CONFIG_DIR);
+        const source = join(sourceProject, remoteSessionId, 'subagents');
+        const target = join(targetProject, remoteSessionId, 'subagents');
+        const leadTranscript = '{"type":"user"}\n';
+        const transcriptName = 'agent-a8bf.jsonl';
+        const metadataName = 'agent-a8bf.meta.json';
+        const conflictName = kind === 'transcript' ? transcriptName : metadataName;
+        const existing = kind === 'transcript' ? '{"type":"user","content":"elsewhere"}\n' : '{"finished":false}';
+        await mkdir(source, { recursive: true });
+        await mkdir(target, { recursive: true });
+        await writeFile(join(sourceProject, `${remoteSessionId}.jsonl`), leadTranscript);
+        await writeFile(join(source, transcriptName), '{"type":"assistant"}\n');
+        await writeFile(join(source, metadataName), '{"finished":true}');
+        await writeFile(join(source, 'agent-b914.jsonl'), '{"type":"assistant","content":"other child"}\n');
+        await writeFile(join(target, conflictName), existing);
+
+        const bundle = await exportClaudeSessionBundle({ metadata: { path: workspace }, remoteSessionId, env: sourceEnv });
+        const imported = await importClaudeSessionBundle({ bundle, targetPath: workspace, env: targetEnv });
+        expect(imported).toMatchObject({ providerSessionId: remoteSessionId, warning: { code: 'native_subagent_files_incomplete' } });
+        expect(await readFile(join(targetProject, `${remoteSessionId}.jsonl`), 'utf8')).toBe(leadTranscript);
+        expect(await readFile(join(target, conflictName), 'utf8')).toBe(existing);
+        const remainingName = kind === 'transcript' ? metadataName : transcriptName;
+        expect(await readFile(join(target, remainingName), 'utf8')).toBe(await readFile(join(source, remainingName), 'utf8'));
+        expect(await readFile(join(target, 'agent-b914.jsonl'), 'utf8')).toBe('{"type":"assistant","content":"other child"}\n');
+    });
+
+    it.each(['symbolic link', 'file'] as const)('warns when the target subagents folder is a %s and still moves the lead transcript', async (kind) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-child-folder-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const workspace = join(root, 'workspace');
+        const remoteSessionId = 'private-session';
+        const sourceEnv = { CLAUDE_CONFIG_DIR: join(root, 'source') };
+        const targetEnv = { CLAUDE_CONFIG_DIR: join(root, 'target') };
+        const sourceProject = getClaudeProjectPath(workspace, sourceEnv.CLAUDE_CONFIG_DIR);
+        const targetProject = getClaudeProjectPath(workspace, targetEnv.CLAUDE_CONFIG_DIR);
+        const source = join(sourceProject, remoteSessionId, 'subagents');
+        const target = join(targetProject, remoteSessionId, 'subagents');
+        const foreign = join(root, 'foreign');
+        const leadTranscript = '{"type":"user"}\n';
+        await mkdir(source, { recursive: true });
+        await mkdir(join(targetProject, remoteSessionId), { recursive: true });
+        await writeFile(join(sourceProject, `${remoteSessionId}.jsonl`), leadTranscript);
+        await writeFile(join(source, 'agent-a8bf.jsonl'), '{"type":"assistant"}\n');
+        if (kind === 'symbolic link') {
+            await mkdir(foreign);
+            await symlink(foreign, target, 'junction');
+        } else {
+            await writeFile(target, 'foreign file');
+        }
+
+        const bundle = await exportClaudeSessionBundle({ metadata: { path: workspace }, remoteSessionId, env: sourceEnv });
+        const imported = await importClaudeSessionBundle({ bundle, targetPath: workspace, env: targetEnv });
+        expect(imported).toMatchObject({ providerSessionId: remoteSessionId, warning: { code: 'native_subagent_files_incomplete' } });
+        expect(await readFile(join(targetProject, `${remoteSessionId}.jsonl`), 'utf8')).toBe(leadTranscript);
+        if (kind === 'symbolic link') {
+            expect((await lstat(target)).isSymbolicLink()).toBe(true);
+            expect(await readdir(foreign)).toEqual([]);
+        } else {
+            expect(await readFile(target, 'utf8')).toBe('foreign file');
+        }
+    });
+
     it('derives project paths from the Happier config root when it is the only override', () => {
         vi.stubEnv('CLAUDE_CONFIG_DIR', '');
         vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', '/tmp/claude-happier-only');
@@ -116,7 +225,7 @@ describe('Claude handoff bundle leaf', () => {
                     configDir: '/tmp/native-claude',
                 },
             },
-        }, handoffContext());
+        });
 
         expect(result).toEqual({
             externalSessionSource: {
@@ -160,7 +269,7 @@ describe('Claude handoff bundle leaf', () => {
         expect(claudeHandoffSurface.buildRuntimeLocalMetadata?.({
             identity,
             runtimeDescriptorV1,
-        }, handoffContext())).toBeNull();
+        })).toBeNull();
     });
 
     it('exports the exact host-admitted Session id instead of a stale generic metadata id', async () => {
@@ -173,12 +282,10 @@ describe('Claude handoff bundle leaf', () => {
         await writeFile(transcriptPath, '{"type":"assistant","text":"current"}\n', 'utf8');
         vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
 
+        const metadata = { path: workspace, providerSessionId: 'stale-other-agent-session' };
         const result = await claudeHandoffSurface.exportBundle({
             sessionId: 'current-session',
-            metadata: {
-                path: workspace,
-                providerSessionId: 'stale-other-agent-session',
-            },
+            metadata,
             directory: '/active-server',
         }, handoffContext());
 
@@ -202,12 +309,13 @@ describe('Claude handoff bundle leaf', () => {
         await writeFile(staleTranscriptPath, '{"type":"assistant","text":"stale"}\n', 'utf8');
         await writeFile(liveTranscriptPath, '{"type":"assistant","text":"live"}\n', 'utf8');
 
+        const metadata = {
+            path: join(root, 'workspace'),
+            claudeTranscriptPath: staleTranscriptPath,
+            externalSessionSource: { kind: 'claudeConfig' as const, configDir, projectId: 'project-live' },
+        };
         const bundle = await exportClaudeSessionBundle({
-            metadata: {
-                path: join(root, 'workspace'),
-                claudeTranscriptPath: staleTranscriptPath,
-                externalSessionSource: { kind: 'claudeConfig', configDir, projectId: 'project-live' },
-            },
+            metadata,
             remoteSessionId: 'session-1',
             env: {},
         });
@@ -308,11 +416,9 @@ describe('Claude handoff bundle leaf', () => {
         await writeFile(derivedTranscriptPath, '{"type":"assistant","text":"derived"}\n', 'utf8');
         await writeFile(staleTranscriptPath, '{"type":"assistant","text":"stale"}\n', 'utf8');
 
+        const metadata = { path: workspace, claudeTranscriptPath: staleTranscriptPath };
         const bundle = await exportClaudeSessionBundle({
-            metadata: {
-                path: workspace,
-                claudeTranscriptPath: staleTranscriptPath,
-            },
+            metadata,
             remoteSessionId: 'session-derived',
             env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir },
         });
