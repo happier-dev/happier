@@ -194,6 +194,22 @@ describe('useSessionAgentActivity — the narrow width', () => {
         expect(hook.getCurrent().entries.map((entry) => entry.status)).toEqual(['cancelled']);
     });
 
+    it('keeps the helpers of a running Session that is only watched, before its Home has said that it is online', async () => {
+        const openedAt = Date.now() - 5 * 60_000;
+        // A page reads the Session from its Home: running, with the last activity time and no presence. Nothing more is sent while it stays online.
+        const session = { ...sessionWithHeadline(openedAt), serverId: 'home', active: true, activeAt: openedAt };
+        sourceMessagesState.current = [toolCallMessage({ id: 'm1', toolId: 'toolu_1', state: 'running', createdAt: openedAt })];
+        sessionState.current = session;
+        const hook = await renderHook(() => useSessionAgentActivity({ sessionId: 's1', serverId: 'home' }));
+        expect(hook.getCurrent().entries[0]?.status).toBe('running');
+        expect(hook.getCurrent().counts.live).toBe(1);
+
+        sessionState.current = { ...session, active: false, presence: openedAt };
+        await hook.rerender();
+        expect(hook.getCurrent().entries[0]?.status).toBe('unknown');
+        expect(hook.getCurrent().counts.live).toBe(0);
+    });
+
     it('keeps two same-id Homes independently usable through the scoped list projection', async () => {
         // Multi-Home list rows intentionally permit equal raw Session ids.  The
         // raw transcript cache is active-Home scoped, while the concurrent list

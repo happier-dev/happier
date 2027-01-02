@@ -310,7 +310,8 @@ export function projectSessionAwarenessRuntimeV1(
     : currentnessObservedAtMs === null
       ? runtimeObservedAtMs
       : Math.min(runtimeObservedAtMs, currentnessObservedAtMs);
-  const lostSinceMs = live || lastObservedAtMs === null
+  // A running Session whose presence this device hasn't heard yet is not lost, however old its activity time is.
+  const lostSinceMs = potentiallyLive || lastObservedAtMs === null
     ? null
     : nowMs - lastObservedAtMs > SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS
       ? lastObservedAtMs
