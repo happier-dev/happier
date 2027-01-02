@@ -329,7 +329,7 @@ it.runIf(process.platform === 'linux').each([false, true])(
     const sourceRef = { serverId: machine.target.serverId, sourceId };
     const expected = locked
       ? { status: 'available', source: 'policy', value: { afterMinutes: 15 }, lock: { organization: 'Example Company' } }
-      : { status: 'unavailable', source: 'project', failure: { ok: false, errorCode: 'source_unavailable' } };
+      : { status: 'unavailable', source: 'team', failure: { ok: false, errorCode: 'source_unavailable' } };
     const cli = await member.actionsFromAccountCli();
     const result = await cli.execute('execution.run.start', { ...selectedKey, sessionId: null, intent: 'agent',
       backendTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude },
