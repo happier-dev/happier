@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "Für beide Vergleichszeiträume fehlen noch endgültige Daten der Search Console.",
   "plugins.seo.ui.comparedWith3": "{before} verglichen mit {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "Mindestens ein Zeitraum enthält nur die gemeldeten Top-Seiten.",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "Die Google-Suche meldete in beiden Zeiträumen weder Klicks noch Impressionen.",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "Auf den verglichenen Seiten wurden keine Rückgänge bei den Impressionen beobachtet.",
   "plugins.seo.ui.outsideTheReportedTopPages": "Außerhalb der gemeldeten Top-Seiten",
   "plugins.seo.ui.notReportedByGoogle": "Veröffentlichte Seiten, die in den Zahlen von Google fehlen. Google meldet nur die Top-Seiten, deshalb können diese trotzdem Impressionen gehabt haben.",

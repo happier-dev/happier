@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "兩個比較期間都還需要 Search Console 最終資料。",
   "plugins.seo.ui.comparedWith3": "{before} 對照 {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "至少有一個期間只包含回報的熱門頁面。",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "兩個期間內，Google 搜尋均無點擊和曝光。",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "在比較的頁面上未觀測到曝光次數下降。",
   "plugins.seo.ui.outsideTheReportedTopPages": "不在回報的熱門頁面之列",
   "plugins.seo.ui.notReportedByGoogle": "已上線但不在 Google 所傳數據中的頁面。Google 只回報熱門頁面，因此這些頁面仍可能有曝光。",

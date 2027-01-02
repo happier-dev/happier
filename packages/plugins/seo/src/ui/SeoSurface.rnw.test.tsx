@@ -720,6 +720,27 @@ describe('the site surface', () => {
     }]]);
   });
 
+  it('says so when Google Search reported nothing in both finished periods', async () => {
+    const boundary = handlers(false, []);
+    const site = liveSites(() => SITES);
+    const executeAction = async (call: Parameters<typeof boundary.executeAction>[0]) => {
+      if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.gscReport
+        || !(call.input as { comparisonOnly?: boolean }).comparisonOnly) return boundary.executeAction(call);
+      return json({ deployComparison: { status: 'comparable', incomplete: false, changes: [],
+        before: { startDate: '2026-11-25', endDate: '2026-12-01', clicks: 0, impressions: 0 },
+        after: { startDate: '2026-12-02', endDate: '2026-12-08', clicks: 0, impressions: 0 },
+      } });
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...site.host, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    mounted.measure('seo-overview-chart', 900);
+    await mounted.pressByName('4f2a91c');
+    await mounted.pressByName('Search impact');
+    await settle(mounted, 'no clicks or impressions in either period');
+    expect(mounted.text()).toContain('no clicks or impressions in either period');
+    expect(mounted.text()).not.toContain('No declines in impressions');
+  });
+
   it('refreshes an open deploy’s Search impact when Search Console sync supplies final days', async () => {
     const boundary = handlers(false, []);
     const deploy = CRAWLS[0]!;

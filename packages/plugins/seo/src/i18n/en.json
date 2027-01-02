@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "Final Search Console data is still needed for both comparison periods.",
   "plugins.seo.ui.comparedWith3": "{before} compared with {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "At least one period contains only the reported top pages.",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "Google Search reported no clicks or impressions in either period.",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "No declines in impressions were observed on the compared pages.",
   "plugins.seo.ui.outsideTheReportedTopPages": "Outside the reported top pages",
   "plugins.seo.ui.notReportedByGoogle": "Live pages that Google left out of the numbers it sent. Google reports only the top pages, so these may still have had impressions.",

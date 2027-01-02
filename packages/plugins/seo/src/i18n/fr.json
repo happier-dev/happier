@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "Il manque encore des données finales de Search Console pour les deux périodes comparées.",
   "plugins.seo.ui.comparedWith3": "{before} comparé à {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "Au moins une période ne contient que les principales pages rapportées.",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "La recherche Google n’a signalé aucun clic ni aucune impression sur les deux périodes.",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "Aucune baisse d’impressions n’a été observée sur les pages comparées.",
   "plugins.seo.ui.outsideTheReportedTopPages": "Hors des principales pages rapportées",
   "plugins.seo.ui.notReportedByGoogle": "Pages en ligne absentes des chiffres envoyés par Google. Google ne rapporte que les principales pages, celles-ci ont donc pu avoir des impressions.",

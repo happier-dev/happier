@@ -153,7 +153,9 @@ function DeploySearchImpact({ crawlId, read, syncedAt, hasGoogle, hasBing, bingS
             : <Stack gap="small">
               <Text variant="meta" value={periods(value.before, value.after)} />
               {value.incomplete ? <Text variant="meta" value={text('plugins.seo.ui.atLeastOnePeriodContains', 'At least one period contains only the reported top pages.')} /> : null}
-              {value.changes.length === 0 ? <Text value={text('plugins.seo.ui.noDeclinesInImpressionsWere', 'No declines in impressions were observed on the compared pages.')} /> : null}
+              {value.changes.length === 0 ? <Text value={value.before.impressions === 0 && value.after.impressions === 0
+                ? text('plugins.seo.ui.noClicksOrImpressionsInEither', 'Google Search reported no clicks or impressions in either period.')
+                : text('plugins.seo.ui.noDeclinesInImpressionsWere', 'No declines in impressions were observed on the compared pages.')} /> : null}
               {value.changes.map(change => (
                 <Row key={change.url} gap="small" wrap>
                   <Text variant="label" value={pagePath(change.url)} />

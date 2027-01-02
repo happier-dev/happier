@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "两个比较时段都还需要 Search Console 最终数据。",
   "plugins.seo.ui.comparedWith3": "{before} 对比 {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "至少有一个时段只包含报告的热门页面。",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "两个时间段内，Google 搜索均无点击和展示。",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "在比较的页面上未观测到展示次数下降。",
   "plugins.seo.ui.outsideTheReportedTopPages": "不在报告的热门页面之列",
   "plugins.seo.ui.notReportedByGoogle": "已上线但不在 Google 所发数据中的页面。Google 只报告热门页面，因此这些页面仍可能有展示。",

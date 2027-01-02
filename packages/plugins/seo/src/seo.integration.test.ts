@@ -3572,6 +3572,96 @@ describe('SEO backend with SQLite and HTTP', () => {
         }
     });
 
+    describe('Cloud deploy Search impact with retained observations', () => {
+        const property = 'https://periods.example.test';
+        const url = property + '/guide';
+        const before = { startDate: '2026-11-13', endDate: '2026-11-19' };
+        const after = { startDate: '2026-11-20', endDate: '2026-11-26' };
+        const zero = { clicks: 0, impressions: 0 };
+        const observedAt = Date.parse('2026-11-20T12:00:00Z');
+
+        async function retainedComparison(beforePages: number | 'empty' | 'missing', afterPages: number | 'empty' | 'missing',
+            googleAvailable = false) {
+            const emptyDeployPageStarts: string[] = [];
+            const cloudRows: GrowthRow[] = [
+                { kind: 'crawl', id: 'release', value: { header: { trigger: 'manual', deploymentId: 'release',
+                    servingUrl: property, startedAt: observedAt, deploymentObservedAt: observedAt, finishedAt: observedAt + 1 },
+                    summary: { state: 'succeeded', truncated: false, pagesTotal: 0 } } },
+                { kind: 'gscDay', id: `${property}:2026-11-28`, value: { property, date: '2026-11-28',
+                    clicks: 1, impressions: 6, ctr: 1 / 6, position: 5 } },
+            ];
+            for (const [{ startDate: windowStart, endDate: windowEnd }, pages] of [[before, beforePages], [after, afterPages]] as const) {
+                if (pages === 'empty') emptyDeployPageStarts.push(windowStart);
+                if (typeof pages !== 'number') continue;
+                const period = { windowStart, windowEnd };
+                cloudRows.push({
+                    kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'page', period), url),
+                    value: { property, ...period, dimension: 'page', key: url, clicks: 1, impressions: pages, ctr: 1 / pages, position: 5 },
+                });
+            }
+            cloudRows.push({ kind: 'site', id: growthGscSyncStateRowId(property),
+                value: { property, latestFinalDate: '2026-11-28', windowStart: '2026-11-01', windowEnd: '2026-11-28',
+                    syncedAt: 123, ...(emptyDeployPageStarts.length ? { emptyDeployPageStarts } : {}) } });
+            const requests: Array<{ startDate: string; dimensionFilterGroups?: unknown }> = [];
+            const { host, site } = await hostFixture(property, { cloudPlacement: true, cloudRows,
+                vendorRequest: async request => {
+                    const input = JSON.parse(new TextDecoder().decode(request.body));
+                    requests.push(input);
+                    if (!googleAvailable) return webResponse(request.url, '{}', 503);
+                    const impressions = input.startDate === before.startDate ? 11 : 4;
+                    return webResponse(request.url, JSON.stringify({
+                        rows: [{ keys: [url], clicks: 1, impressions, ctr: 1 / impressions, position: 5 }],
+                    }));
+                },
+            });
+            const report = (options: Record<string, JsonValue> = { comparisonOnly: true }) => host.invokeAction(SEO_ACTION_IDS.gscReport, {
+                siteId: site.id, compareDeployCrawlId: 'release',
+                connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' }, ...options,
+            }, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+            return { report, requests };
+        }
+
+        it.each([
+            { beforePages: 'empty', afterPages: 'empty', expectedBefore: { ...before, ...zero }, expectedAfter: { ...after, ...zero }, changes: [] },
+            { beforePages: 17, afterPages: 'empty', expectedBefore: before, expectedAfter: { ...after, ...zero }, changes: [{ url, impressionsDelta: -17 }] },
+            { beforePages: 'empty', afterPages: 7, expectedBefore: { ...before, ...zero }, expectedAfter: after, changes: [] },
+            { beforePages: 19, afterPages: 7, expectedBefore: before, expectedAfter: after, changes: [{ url, impressionsDelta: -12 }] },
+        ] as const)('compares retained periods ($beforePages before, $afterPages after) without Google',
+            async ({ beforePages, afterPages, expectedBefore, expectedAfter, changes }) => {
+                const { report, requests } = await retainedComparison(beforePages, afterPages);
+                for (const options of [{ comparisonOnly: true }, {}] as const) {
+                    await expect.soft(report(options)).resolves.toMatchObject({ deployComparison: {
+                        status: 'comparable', before: expectedBefore, after: expectedAfter, incomplete: false, changes,
+                    } });
+                }
+                expect(requests).toEqual([]);
+            });
+
+        it('returns the provider failure for a period with no completed observation', async () => {
+            const { report, requests } = await retainedComparison('empty', 'missing');
+            await expect(report()).rejects.toMatchObject({ code: 'gsc_unavailable' });
+            expect(requests.map(input => input.startDate)).toEqual([after.startDate]);
+        });
+
+        it('uses the live provider for a country and device selection', async () => {
+            const { report, requests } = await retainedComparison('empty', 'empty');
+            await expect(report({ comparisonOnly: true, country: 'USA', device: 'mobile' }))
+                .rejects.toMatchObject({ code: 'gsc_unavailable' });
+            expect(requests.map(input => input.startDate).sort()).toEqual([before.startDate, after.startDate]);
+            expect(requests.every(input => input.dimensionFilterGroups)).toBe(true);
+            expect(gscReportInput.safeParse({ siteId: 'site', page: url }).success).toBe(false);
+            expect(gscReportInput.safeParse({ siteId: 'site', query: 'guide' }).success).toBe(false);
+        });
+
+        it('continues to compare live observations for periods absent from history', async () => {
+            const { report, requests } = await retainedComparison('missing', 'missing', true);
+            await expect(report()).resolves.toEqual({ deployComparison: {
+                status: 'comparable', before, after, incomplete: false, changes: [{ url, impressionsDelta: -7 }],
+            } });
+            expect(requests.map(input => input.startDate).sort()).toEqual([before.startDate, after.startDate]);
+        });
+    });
+
     it('keeps the daily rows and the other comparison when one deploy comparison cannot be read', async () => {
         const signal = new AbortController().signal;
         const http = { async request({ url, body }: Parameters<HttpService['request']>[0]) {

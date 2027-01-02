@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "Encara falten les dades finals de Search Console dels dos períodes comparats.",
   "plugins.seo.ui.comparedWith3": "{before} en comparació amb {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "Com a mínim un període només conté les pàgines principals notificades.",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "La Cerca de Google no va registrar clics ni impressions en cap dels dos períodes.",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "No s’ha observat cap descens d’impressions a les pàgines comparades.",
   "plugins.seo.ui.outsideTheReportedTopPages": "Fora de les pàgines principals notificades",
   "plugins.seo.ui.notReportedByGoogle": "Pàgines en línia que Google no ha inclòs en les xifres que ha enviat. Google només informa de les pàgines principals, així que aquestes poden haver tingut impressions.",

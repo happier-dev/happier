@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "Nadal brakuje ostatecznych danych Search Console dla obu porównywanych okresów.",
   "plugins.seo.ui.comparedWith3": "{before} w porównaniu z {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "Co najmniej jeden okres zawiera tylko zgłoszone najważniejsze strony.",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "W żadnym z tych okresów wyszukiwarka Google nie odnotowała kliknięć ani wyświetleń.",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "Na porównanych stronach nie zaobserwowano spadku wyświetleń.",
   "plugins.seo.ui.outsideTheReportedTopPages": "Poza zgłoszonymi najważniejszymi stronami",
   "plugins.seo.ui.notReportedByGoogle": "Opublikowane strony, których zabrakło w danych od Google. Google podaje tylko najważniejsze strony, więc te mogły mieć wyświetlenia.",

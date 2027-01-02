@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "Для обоих сравниваемых периодов ещё нужны окончательные данные Search Console.",
   "plugins.seo.ui.comparedWith3": "{before} в сравнении с {after}",
   "plugins.seo.ui.atLeastOnePeriodContains": "Как минимум один период содержит только страницы из верхней части отчёта.",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "Google Поиск не зафиксировал ни кликов, ни показов ни в одном из периодов.",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "На сравниваемых страницах снижения показов не замечено.",
   "plugins.seo.ui.outsideTheReportedTopPages": "Вне верхних страниц отчёта",
   "plugins.seo.ui.notReportedByGoogle": "Опубликованные страницы, которых нет в данных от Google. Google сообщает только о верхних страницах, поэтому у этих показы всё же могли быть.",

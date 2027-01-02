@@ -406,6 +406,7 @@
   "plugins.seo.ui.finalSearchConsoleDataIs": "比較する両方の期間で、Search Console の確定データがまだ必要です。",
   "plugins.seo.ui.comparedWith3": "{before} と {after} の比較",
   "plugins.seo.ui.atLeastOnePeriodContains": "少なくとも 1 つの期間には、報告された上位ページしか含まれていません。",
+  "plugins.seo.ui.noClicksOrImpressionsInEither": "どちらの期間も、Google 検索でのクリックと表示回数はありませんでした。",
   "plugins.seo.ui.noDeclinesInImpressionsWere": "比較したページで表示回数の減少は見られませんでした。",
   "plugins.seo.ui.outsideTheReportedTopPages": "報告された上位ページの圏外",
   "plugins.seo.ui.notReportedByGoogle": "Google から届いた数値に含まれていない公開中のページです。Google が報告するのは上位ページだけなので、表示されていた可能性はあります。",
