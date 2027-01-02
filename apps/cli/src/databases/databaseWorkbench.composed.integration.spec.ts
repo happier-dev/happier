@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
@@ -8,7 +6,7 @@ import { delimiter, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { act } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture,
     type PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -38,6 +36,14 @@ import { renderSurface as renderDatabasesPanel } from '../../../../packages/plug
 import { readPluginAppPageLocation } from '../../../ui/sources/components/plugins/pages/pluginPageRoute';
 import { decodeWorkbenchSubPath } from '../../../../packages/plugins/database-workbench/src/ui/surface/subPath';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../packages/plugins/database-workbench/src/ui/surface/views';
+
+// Load the Home fixtures with Node's SSR resolver and give Workbench a real DOM
+// before its web renderer imports. The jsdom docblock selects Vite's client resolver.
+const workbenchDom = await vi.hoisted(async () => {
+    const { builtinEnvironments } = await import('vitest/runtime');
+    return await builtinEnvironments.jsdom.setup(globalThis, {});
+});
+afterAll(() => workbenchDom.teardown(globalThis));
 
 // The test runs the real Workbench in RNW without a root UI theme.
 vi.mock('react-native-unistyles', async () => (
