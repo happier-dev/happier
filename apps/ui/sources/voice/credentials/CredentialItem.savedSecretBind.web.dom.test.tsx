@@ -431,6 +431,37 @@ await import('@/sync/domains/settings/settings');
 const CASE_TIMEOUT_MS = 180_000;
 
 describe('Voice credential row → Connect → account-settings write', () => {
+    it('keeps the typed key and Save available when the real sheet shows and hides it', async () => {
+        await renderRow({ mode: 'plain', initialRawSettings: { secrets: [] } });
+        await openConnectSheet();
+        if (!query('saved-secret-create-value')) await chooseKeyMode('new');
+        await waitForTestEvent(subscribeDomMutations, () => query('saved-secret-create-value'), node => node !== null);
+
+        const fixture = 'synthetic-key-for-reveal';
+        const readInput = () => requireNode('saved-secret-create-value') as HTMLInputElement;
+        const pressReveal = () => pressWithPointer(requireNode('saved-secret-create-value.reveal'));
+        const input = readInput();
+        expect(input.type).toBe('password');
+        await act(async () => {
+            input.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, fixture);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(input.value === fixture).toBe(true);
+        expect(requireNode('saved-secret-create-submit').getAttribute('aria-disabled')).not.toBe('true');
+
+        await act(async () => { input.blur(); pressReveal(); });
+        expect(readInput().type).toBe('text');
+        expect(readInput().value === fixture).toBe(true);
+        expect(requireNode('saved-secret-create-submit').getAttribute('aria-disabled')).not.toBe('true');
+
+        await act(async () => { pressReveal(); });
+        expect(readInput().type).toBe('password');
+        expect(readInput().value === fixture).toBe(true);
+        expect(account!.creations).toHaveLength(0);
+        expect(account!.settingsWrites).toHaveLength(0);
+    }, CASE_TIMEOUT_MS);
+
     it.each(['saved', 'not-required', 'executed', 'canceled'] as const)('updates a dormant binding without changing the Connected Account source (%s)', async approval => {
         const approvalRequired = approval === 'executed' || approval === 'canceled';
         const onChanged = vi.fn();

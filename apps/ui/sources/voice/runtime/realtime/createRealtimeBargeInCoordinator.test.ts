@@ -611,6 +611,39 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     expect(conversation.browser.micTrack.stop).toHaveBeenCalled();
   });
 
+  it('retires OpenAI capture when the held turn cannot clear during private entry', async () => {
+    const { browser, lifecycle } = await startActualOpenAiConversation(true);
+    if (!lifecycle) throw new Error('Expected the Voice lifecycle');
+    const hold = lifecycle.beginHoldToTalk(VOICE_AGENT_GLOBAL_SESSION_ID);
+    if (!hold) throw new Error('The active OpenAI call did not admit Hold');
+    expect(await hold.ready).toBe(true);
+    const { usePrivateEntry } = await import('@/components/ui/forms/privateEntry');
+    function PrivateEntry() {
+      usePrivateEntry(true);
+      return null;
+    }
+    const { channel } = browser.peer;
+    const send = channel.send.bind(channel);
+    let clearCommands = 0;
+    channel.send = (value: string) => {
+      // Let the private-entry buffer discard through. Fail only the next clear,
+      // which belongs to the existing held turn cancellation.
+      if (JSON.parse(value).type === 'input_audio_buffer.clear' && ++clearCommands === 2) throw new Error('clear_failed');
+      send(value);
+    };
+    const form = await renderScreen(createElement(PrivateEntry));
+    try {
+      expect(clearCommands).toBe(2);
+      await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.status === 'error');
+      expect(lifecycle.getSnapshot()).toMatchObject({
+        status: 'error', canStop: false, errorCode: 'voice_webrtc_data_channel_send_failed',
+      });
+      expect(browser.micTrack.stop).toHaveBeenCalled();
+    } finally {
+      await form.unmount();
+    }
+  });
+
   it('cancels the idle response requested before the final Stop transcript', async () => {
     const conversation = await startActualOpenAiConversation();
     conversation.startSpeech();
