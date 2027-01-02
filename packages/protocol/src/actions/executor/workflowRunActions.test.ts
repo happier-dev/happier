@@ -6327,7 +6327,7 @@ definition:
     let access: 'owner' | 'view' = 'owner';
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation !== 'list') throw new Error('unexpected_storage_operation');
-      return { runs: [run], acceptedEnvelopesByRunId: { [run.id]: null },
+      return { runs: [run], acceptedEnvelopesByRunId: {},
         keyCensusByRunId: { [run.id]: { ...snapshot.keyCensus, access } }, rootProgressByRunId: {} };
     } }));
     const list = () => owner.execute({ actionId: 'workflow.run.list', input: { runIds: [run.id] }, context: {} });
@@ -6341,7 +6341,7 @@ definition:
     const snapshot = runSnapshot();
     const run = WorkflowRunSummaryV1Schema.parse({ ...snapshot.run, state: 'waiting_for_review', workflowCustodyState: 'pending' });
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => ({ runs: [run],
-      acceptedEnvelopesByRunId: { [run.id]: null }, keyCensusByRunId: { [run.id]: snapshot.keyCensus }, rootProgressByRunId: {} }) }));
+      acceptedEnvelopesByRunId: {}, keyCensusByRunId: { [run.id]: snapshot.keyCensus }, rootProgressByRunId: {} }) }));
     const page = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
     expect(page).toMatchObject({ runs: [{ id: run.id, state: 'waiting_for_review' }] });
     expect(page).toHaveProperty('metadataByRunId', {});

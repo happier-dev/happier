@@ -112,7 +112,7 @@ describe("W10-A server Workflow SQL cost and portable-bind contracts (sqlite)", 
         expect(chunked.accountIds).toContain(ownerId);
     });
 
-    it("reads accepted programs only for addressed or summaryless Runs", async () => {
+    it("reads accepted programs only for addressed Runs", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "test", metadataVersion: 1 } });
         const runId = randomUUID();
@@ -167,18 +167,18 @@ describe("W10-A server Workflow SQL cost and portable-bind contracts (sqlite)", 
 
                 prepare.mockClear();
                 const mixed = await listWorkflowRuns({ ...request, ...variant, runIds: [runId, summarylessRunId] });
-                expect.soft(readProgramSelects()).toHaveLength(1);
+                expect.soft(readProgramSelects()).toHaveLength(0);
                 expect.soft(mixed.runs.map(run => run.id).sort()).toEqual([runId, summarylessRunId].sort());
-                expect.soft(Object.keys(mixed.acceptedEnvelopesByRunId)).toEqual([summarylessRunId]);
-                expect.soft(mixed.acceptedEnvelopesByRunId[summarylessRunId] === summaryless.acceptedEnvelope).toBe(true);
+                expect.soft(Object.keys(mixed.acceptedEnvelopesByRunId)).toHaveLength(0);
                 expect.soft(mixed.displayEnvelopesByRunId?.[runId] === displayEnvelope).toBe(true);
             }
 
             prepare.mockClear();
-            const addressed = await listWorkflowRuns({ ...request, addressedSummaries: true });
+            const addressed = await listWorkflowRuns({ ...request, runIds: [runId, summarylessRunId], addressedSummaries: true });
             expect(readProgramSelects()).toHaveLength(1);
-            expect(addressed.runs.map(run => run.id)).toEqual([runId]);
+            expect(addressed.runs.map(run => run.id).sort()).toEqual([runId, summarylessRunId].sort());
             expect(addressed.acceptedEnvelopesByRunId[runId] === acceptedEnvelope).toBe(true);
+            expect(addressed.acceptedEnvelopesByRunId[summarylessRunId] === summaryless.acceptedEnvelope).toBe(true);
         } finally {
             prepare.mockRestore();
         }

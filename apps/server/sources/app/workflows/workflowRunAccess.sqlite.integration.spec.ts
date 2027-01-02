@@ -564,7 +564,8 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(membershipSelects).not.toContain('"workflowAcceptedSnapshotEnvelope":true');
             await db.automationRun.update({ where: { id: f.runId }, data: { workflowDisplaySummaryEnvelope: null } });
             const legacy = await listWorkflowRuns({ ...query, projection: "activity" });
-            expect(legacy.acceptedEnvelopesByRunId).toEqual({ [f.runId]: f.acceptedEnvelope });
+            expect(legacy.runs.map(run => run.id)).toEqual(page.runs.map(run => run.id));
+            expect(legacy.acceptedEnvelopesByRunId).toEqual({});
         } finally {
             stop();
         }
@@ -740,7 +741,8 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             // A person stopped it while its cloud computer was being made.
             { id: crypto.randomUUID(), state: 'cancelled', machineId: null },
         ] as const;
-        await db.automationRun.update({ where: { id: f.runId }, data: { state: 'failed', startedAt: now, finishedAt: now } });
+        await db.automationRun.update({ where: { id: f.runId }, data: { state: 'failed', startedAt: now, finishedAt: now,
+            workflowDisplaySummaryEnvelope: f.displayEnvelope } });
         const placement = (run: Readonly<{ machineId?: null }>) => run.machineId === null ? {}
             : { assignments: { create: { machineId: f.machine.id, priority: 0 } } };
         for (const { machineId, ...outcome } of outcomes.map(outcome => ({ machineId: undefined, ...outcome }))) {
@@ -796,9 +798,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             };
             const { page: history, storagePage } = await read(f.owner.id);
             expect(history.runs).toEqual(expect.arrayContaining(unsealed.map(run => expect.objectContaining(run))));
-            expect(storagePage).toHaveProperty(['acceptedEnvelopesByRunId', unreadableRunId], null);
+            expect(history.runs.map(run => run.id)).toContain(unreadableRunId);
+            expect(storagePage).toHaveProperty('acceptedEnvelopesByRunId', {});
             for (const { id } of unsealed) {
-                expect(storagePage).not.toHaveProperty(['acceptedEnvelopesByRunId', id]);
                 expect(storagePage).not.toHaveProperty(['displayEnvelopesByRunId', id]);
                 expect(history.metadataByRunId[id]).toBeUndefined();
                 expect(history.callerAccessByRunId?.[id]).toBeDefined();
@@ -810,7 +812,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 expect(page.callerAccessByRunId?.[id]).toBeDefined();
             }
             expect(page.metadataByRunId[f.runId]).toMatchObject({ kind: 'available' });
-            expect(page.metadataByRunId[unreadableRunId]).toEqual({ kind: 'unavailable', reason: 'content_unavailable' });
+            expect(page.metadataByRunId[unreadableRunId]).toBeUndefined();
             const { page: shared } = await read(f.viewer.id, 'activity');
             expect(shared.runs.map(run => run.id)).toEqual([f.runId]);
         });
@@ -1147,12 +1149,11 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.owner.id, runId: f.runId },
             envelope: parseWorkflowStoredContentEnvelopeV1(f.acceptedEnvelope) });
         if (opened.kind !== 'available') throw new Error('fixture accepted snapshot unavailable');
-        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.owner.id, runId: f.runId },
-            acceptedSnapshot: { ...opened.content, origin },
-        }));
+        const sealed = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: 'plain', accountId: f.owner.id, runId: f.runId, acceptedSnapshot: { ...opened.content, origin },
+        });
         const input = { accountId: f.owner.id, runId: f.runId, origin, machineId: f.machine.id,
-            acceptedEnvelope, discussionTargetSessionIds: [target.id],
+            ...sealed, discussionTargetSessionIds: [target.id],
             resultDelivery: { kind: 'originating_discussion' as const },
             accountCurrentness: { mode: 'plain' as const, version: f.owner.seq, contentKeyFingerprint: null },
             discussionAuthentication: authentication,
@@ -1427,8 +1428,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
             envelope: parseWorkflowStoredContentEnvelopeV1(source.workflowAcceptedSnapshotEnvelope!) });
         if (opened.kind !== 'available') throw new Error('Expected the source Workflow');
-        const project = opened.content.workspaceTarget?.project;
-        if (!project) throw new Error('Expected the source Workflow workspace');
+        expect(opened.content.workspaceTarget?.project).toBeDefined();
         const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId, runId,
             acceptedSnapshot: { ...opened.content, metadata: { title },
                 authoredDefinition: { ...opened.content.authoredDefinition, starterOrigin } } });
@@ -1598,26 +1598,14 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                         runs: Array<{ id: string; starterOrigin?: string }>;
                         acceptedEnvelopesByRunId: Record<string, string>;
                         displayEnvelopesByRunId?: Record<string, string>;
-                        keyCensusByRunId: Record<string, unknown>;
                     }>();
                     expect(page.runs).toMatchObject([{ id: runId, starterOrigin }]);
                     expect(page.displayEnvelopesByRunId?.[runId]).toBeUndefined();
-                    const listedCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(page.keyCensusByRunId[runId]);
-                    const key = await resolveWorkflowRunDataKeyV1({
-                        census: listedCensus, encryption: encryptionFor(listedCensus.ownerAccountCurrentness),
-                    });
-                    if (key.kind !== 'available') throw new Error('Expected the converted Workflow key');
-                    const envelope = page.acceptedEnvelopesByRunId[runId];
-                    if (!envelope) throw new Error('Expected the converted Workflow program in the list');
-                    const listedProgram = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
-                        ...key.encryption.runCrypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
-                        envelope: parseWorkflowStoredContentEnvelopeV1(envelope),
-                    });
-                    expect(listedProgram).toMatchObject({ kind: 'available', content: {
-                        metadata: { title },
-                        workspaceTarget: { project: { machineId: project.machineId, directory: project.directory } },
-                        authoredDefinition: { starterOrigin },
-                    } });
+                    expect(page.acceptedEnvelopesByRunId).toEqual({});
+                    const projected = await actionOwner.execute({ actionId: 'workflow.run.list',
+                        input: { runIds: [runId] }, context: { surface: 'ui', authority: 'present_user' } });
+                    expect(projected).toMatchObject({ runs: [{ id: runId, starterOrigin, where: null }] });
+                    expect(projected).toHaveProperty('metadataByRunId', {});
                 }
 
                 const reopened = await download();
@@ -2006,7 +1994,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(await owner.execute({ actionId: "workflow.run.summaries", input: statusRequest, context: {} })).toEqual(expectedStatus);
             const full = await storage.execute({ operation: "list", request: { attention: "required" }, pageByteLimit: 1_000_000 });
             expect(full).not.toHaveProperty("projection");
-            expect(full.acceptedEnvelopesByRunId[f.runId]).toBe(f.acceptedEnvelope);
+            expect(full.acceptedEnvelopesByRunId).toEqual({});
             expect(raw.runs).toEqual(full.runs);
             const fullBytes = Buffer.byteLength(JSON.stringify(full), "utf8");
             const membershipBytes = Buffer.byteLength(JSON.stringify(raw), "utf8");
@@ -2030,7 +2018,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             const lockedFull = await storage.execute({ operation: "list", request: { attention: "required" }, pageByteLimit: 1_000_000 });
             expect(lockedFull.runs).toEqual(raw.runs);
             expect(lockedFull.keyCensusByRunId[f.runId].callerDataEncryptionKey).toBeNull();
-            expect(lockedFull.acceptedEnvelopesByRunId[f.runId]).toBeNull();
+            expect(lockedFull.acceptedEnvelopesByRunId).toEqual({});
             expect(await owner.execute({ actionId: "workflow.run.summaries", input: statusRequest, context: {} })).toEqual(expectedStatus);
             await db.artifactGrant.deleteMany({ where: { principalKind: 'team', artifactId: f.artifact.id, teamId: f.team.id } });
             expect(await owner.execute({ actionId: "workflow.run.list", input: request, context: {} }))
@@ -3096,10 +3084,11 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const { input, runDataKey } = await start();
         await expect(admitWorkflowRun(input)).resolves.toMatchObject({ kind: "created" });
         await expect(admitWorkflowRun(input)).resolves.toMatchObject({ kind: "existing" });
-        // Without a display summary a list gives the sealed snapshot itself, on a page of answered Reviews too.
+        // A Run with no display summary still carries its key census on ordinary and answered-Review pages.
         for (const reading of [{}, { includeAnsweredReviews: true as const }]) {
             const page = await listWorkflowRuns({ accountId: owner.accountId, pageByteLimit: 1_000_000, ...reading });
-            expect(page.acceptedEnvelopesByRunId[input.runId]).toBe(input.acceptedEnvelope);
+            expect(page.runs.map(run => run.id)).toContain(input.runId);
+            expect(page.acceptedEnvelopesByRunId).toEqual({});
             expect(page.keyCensusByRunId[input.runId]?.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);
         }
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await inTx(tx =>

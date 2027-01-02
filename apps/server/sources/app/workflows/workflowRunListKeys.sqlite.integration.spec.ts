@@ -274,7 +274,7 @@ it("filters trigger history before paging and binds continuation to that trigger
         const linked = await read(selected);
         expect(linked.statusCode, linked.body).toBe(200);
         const expected = { [runId]: resultEnvelope };
-        expect(linked.json().acceptedEnvelopesByRunId).toEqual({ [runIds[2]!]: null });
+        expect(linked.json().acceptedEnvelopesByRunId).toEqual({});
         expect(linked.json().assignmentResultEnvelopesByRunId).toEqual(expected);
         expect((await read({ ...selected, runIds: [runId] })).json()).toMatchObject({
             runs: [{ id: runId }], assignmentResultEnvelopesByRunId: expected,
@@ -1012,7 +1012,7 @@ it.each((["mode", "change-cursor", "deletion"] as const).flatMap(change => [
         expect(materializationLeases, "validation and page serialization must run without a native lease").toEqual([0]);
         expect(nativeTransactions.leases).toBe(0);
         expect(result).toMatchObject([{ status: "fulfilled", value: {
-            runs: [{ id: runId }], acceptedEnvelopesByRunId: projection ? {} : { [runId]: null },
+            runs: [{ id: runId }], acceptedEnvelopesByRunId: {},
             keyCensusByRunId: projection ? {} : { [runId]: { encryptionMode: "plain" } },
         } }]);
         const next = listWorkflowRuns({ accountId: owner.id, runIds: [runId], pageByteLimit: 1_000_000,
@@ -1098,7 +1098,7 @@ it.each([undefined, "membership"] as const)("keeps %s exact list continuation ac
         expect(second.nextCursor).toBeUndefined();
         expect([...first.runs, ...second.runs]).toEqual(whole.runs);
         expect(new Set(whole.runs.map(run => run.id))).toEqual(new Set(runIds));
-        expect(Object.values(whole.acceptedEnvelopesByRunId)).toEqual(projection ? [] : Array.from({ length: 129 }, () => null));
+        expect(whole.acceptedEnvelopesByRunId).toEqual({});
         // Whole-page capture crosses the native batch boundary; both CPU phases
         // must release it, as must each of the two separately continued pages.
         expect(materializationLeases).toEqual([0, 0, 0, 0]);

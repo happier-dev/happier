@@ -2536,13 +2536,6 @@ function workflowRunVisibilityWhere(accountId: string,
     ] };
 }
 
-/** A missing pair marks a Run that has yet to produce content or settled without it. A null snapshot slot preserves a content read refusal. */
-function shipsAcceptedEnvelope(row: Readonly<{
-    workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; noPrivateContent: boolean;
-}>): boolean {
-    return !row.noPrivateContent && (row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null);
-}
-
 /** SQL adaptation of `workflowActivityDisplayRunIdsV1`: only terminal Runs with `finishedAt` or activity-eligible lifecycle triggers produce Events. */
 function workflowRunActivityWhere(): Prisma.AutomationRunWhereInput {
     return {
@@ -2584,6 +2577,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const activity = params.projection === "activity";
     const publicSelection = membershipOnly || activity;
     const addressed = params.addressedSummaries === true;
+    /** A missing pair marks a Run that has yet to produce content or settled without it. A null snapshot slot preserves a content read refusal. */
+    function shipsAcceptedEnvelope(row: Readonly<{
+        workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; noPrivateContent: boolean;
+    }>): boolean {
+        return addressed && !row.noPrivateContent && (row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null);
+    }
     const includeHeld = !addressed && !publicSelection && (params.attention === "required" || params.runId !== undefined || params.runIds !== undefined);
     const includeInvocationProgress = addressed || params.includeActiveWaits || params.invocationProvenance || params.includeAnsweredReviews;
     const { subjectIndex: subject } = params;
@@ -2735,11 +2734,6 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const isPrivateRow = (row: WorkflowRunListCapturedRow) => row.workflowCustodyState !== null
             && (displayIds === null || displayIds.has(row.id));
         const privateRows = workflowRows.filter(isPrivateRow);
-        // An Account encryption switch also clears the display summary, so keep the accepted snapshot for those Runs.
-        const summaryless = membershipOnly || addressed ? [] : privateRows.filter(row => row.workflowDisplaySummaryEnvelope == null);
-        const snapshots = summaryless.length === 0 ? null : new Map((await tx.automationRun.findMany({
-            where: { id: { in: summaryless.map(row => row.id) } }, select: { id: true, workflowAcceptedSnapshotEnvelope: true },
-        })).map(row => [row.id, row.workflowAcceptedSnapshotEnvelope]));
         const candidateIds = new Set(workflowRows.map(row => row.id));
         const selectedReferences = params.invocationProvenance?.filter(ref => candidateIds.has(ref.runId)
             && ref.invocationRecordIds.length > 0) ?? [];
@@ -2749,11 +2743,6 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             publicSelection || addressed ? "membership" : includeHeld ? "held" : "root", accountId, index);
         const selectedInvocations = retained?.invocations ?? await readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds);
         const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, workflowRows);
-        if (snapshots !== null) {
-            for (const row of privateRows) {
-                if (snapshots.has(row.id)) row.workflowAcceptedSnapshotEnvelope = snapshots.get(row.id) ?? null;
-            }
-        }
         const pageKeys = readPageKeys && privateRows.length > 0
             ? await withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : null;
         const handoffRunIds = params.includeAssignmentLinks && pageKeys
@@ -2851,7 +2840,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                             && (candidate.state === "queued" || candidate.state === "claimed");
                         const settledBeforeContent = candidate.originKind === "automation" && candidate.startedAt === null
                             && candidate.workflowCustodyState === "settled";
-                        const noPrivateContent = (pendingBeforeSeal || settledBeforeContent)
+                        const noPrivateContent = addressed && (pendingBeforeSeal || settledBeforeContent)
                             && candidate.workflowAcceptedSnapshotEnvelope == null && candidate.workflowDisplaySummaryEnvelope == null;
                         const readable = (raw: string | null, purpose: "accepted_snapshot" | "display_summary" | "final_result") => {
                             if (raw === null) return null;
@@ -2867,7 +2856,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         };
                         return Object.assign(candidate, {
                             assignmentResult: readable(assignmentResults.get(candidate.id) ?? null, "final_result"),
-                            workflowAcceptedSnapshotEnvelope: readable(candidate.workflowAcceptedSnapshotEnvelope ?? null, "accepted_snapshot"),
+                            workflowAcceptedSnapshotEnvelope: addressed
+                                ? readable(candidate.workflowAcceptedSnapshotEnvelope ?? null, "accepted_snapshot") : null,
                             workflowDisplaySummaryEnvelope: readable(addressed && candidate.starterOrigin === null
                                 ? null : candidate.workflowDisplaySummaryEnvelope ?? null, "display_summary"),
                             noPrivateContent, invocationAttentionRequired: attentionIds.has(candidate.id),
@@ -2884,8 +2874,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                                 ...row, assignmentResult: null,
                                 ...(params.includeAnsweredReviews && !addressed && row.invocationProgress?.length ? { invocationProgress: null } : {}),
                             }) : undefined,
-                        // Each Run occupies the `runs` array and the private accepted
-                        // sidecar object, so it contributes both exact members.
+                        // Count each Run and every sidecar member emitted for it.
                         serializeMembers: (row) => !row.keyCensus ? [
                             JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId)),
                             ...(row.repositoryWorkflowLookupKey == null ? [] : [`${JSON.stringify(row.id)}:${JSON.stringify(row.repositoryWorkflowLookupKey)}`]),

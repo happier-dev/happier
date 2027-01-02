@@ -5942,7 +5942,7 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
-    it.each(["mode", "binding", "malformed"])("projects an unavailable list sidecar for a wrong accepted envelope %s without losing the row or cursor", async (mismatch) => {
+    it.each(["mode", "binding", "malformed"])("keeps the list row and cursor when an exact Run rejects a wrong accepted envelope %s", async (mismatch) => {
         const seeded = await seed();
         const runId = randomUUID();
         const otherId = randomUUID();
@@ -5956,11 +5956,11 @@ describe("workflowRunService (integration)", () => {
         await expect(getWorkflowRun({ accountId: seeded.accountId, runId })).rejects.toMatchObject({ code: mismatch === "mode" ? "content_unavailable" : "invalid_input" });
         const page = await listWorkflowRuns({ accountId: seeded.accountId, limit: 1, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(page.runs.map((run) => run.id)).toEqual([runId]);
-        expect(page.acceptedEnvelopesByRunId).toEqual({ [runId]: null });
+        expect(page.acceptedEnvelopesByRunId).toEqual({});
         expect(page.nextCursor).toBeTypeOf("string");
         const next = await listWorkflowRuns({ accountId: seeded.accountId, cursor: page.nextCursor, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(next.runs.map((run) => run.id)).toEqual([otherId]);
-        expect(next.acceptedEnvelopesByRunId[otherId]).toBe(await acceptedEnvelope({ ...seeded, runId: otherId }));
+        expect(next.acceptedEnvelopesByRunId).toEqual({});
         expect(await db.automationRun.findUnique({ where: { id: runId }, select: { workflowAcceptedSnapshotEnvelope: true } })).toEqual({ workflowAcceptedSnapshotEnvelope: invalid });
     });
 
@@ -7286,7 +7286,7 @@ describe("workflowRunService (integration)", () => {
         // The exact selection returns the lean row and exact opaque sidecars:
         // no child invocation pages, no usage scan, no cursor to follow.
         expect(page.runs.map((run) => run.id)).toEqual([runId]);
-        expect(Object.keys(page.acceptedEnvelopesByRunId)).toEqual([runId]);
+        expect(page.acceptedEnvelopesByRunId).toEqual({});
         expect(page.nextCursor).toBeUndefined();
         await expect(listWorkflowRuns({
             accountId: seeded.accountId,
@@ -7406,7 +7406,7 @@ describe("workflowRunService (integration)", () => {
         expect(independentPage.invocationProgressByRunId).toEqual({ [independentRunId]: [] });
     });
 
-    it("lists a summarized Run by its sealed display summary and a pre-summary Run by its accepted snapshot", async () => {
+    it("lists Runs with and without a display summary without reading accepted snapshots", async () => {
         const seeded = await seed();
         const summarized = [randomUUID(), randomUUID(), randomUUID()];
         const presummary = randomUUID();
@@ -7421,16 +7421,15 @@ describe("workflowRunService (integration)", () => {
             acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId: presummary }) });
 
         const page = await listWorkflowRuns({ accountId: seeded.accountId, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
-        expect(page.runs).toHaveLength(4);
-        // One opaque row source per member: the summary, or the snapshot for a Run admitted before summaries.
-        expect(Object.keys(page.acceptedEnvelopesByRunId)).toEqual([presummary]);
+        expect(page.runs.map(run => run.id).sort()).toEqual([...summarized, presummary].sort());
+        expect(page.acceptedEnvelopesByRunId).toEqual({});
         expect(page.displayEnvelopesByRunId).toEqual(displayByRunId);
 
         const named = await listWorkflowRuns({ accountId: seeded.accountId, runIds: [...summarized, presummary],
             invocationProvenance: [{ runId: summarized[0]!, invocationRecordIds: ["missing-step"] }],
             pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(named.runs.map(run => run.id)).toEqual(page.runs.map(run => run.id));
-        expect(Object.keys(named.acceptedEnvelopesByRunId)).toEqual([presummary]);
+        expect(named.acceptedEnvelopesByRunId).toEqual({});
         expect(named.displayEnvelopesByRunId).toEqual(displayByRunId);
     });
 

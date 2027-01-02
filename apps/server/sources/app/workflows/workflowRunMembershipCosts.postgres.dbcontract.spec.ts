@@ -222,7 +222,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
                 return { ids: page.runs.map(run => run.id).sort(), keys: Object.keys(page.keyCensusByRunId),
                     envelopes: Object.keys(page.acceptedEnvelopesByRunId) };
             };
-            expect(await read()).toEqual({ ids: [finishedRunId], keys: [finishedRunId], envelopes: [finishedRunId] });
+            expect(await read()).toEqual({ ids: [finishedRunId], keys: [finishedRunId], envelopes: [] });
             await db.artifactGrant.deleteMany({ where: { principalKind: 'team', artifactId: f.artifact.id, teamId: f.teamIds[0]! } });
             expect(await read()).toEqual({ ids: [], keys: [], envelopes: [] });
         } finally { await app.close(); }
