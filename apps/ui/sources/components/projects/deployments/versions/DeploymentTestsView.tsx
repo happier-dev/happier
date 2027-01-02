@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -21,12 +22,12 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { testAnswer, type DeploymentTestReading, type TestAnswer } from './testReading';
 import { DoneTestRow, ReadyTestCard, RunningTestCard, WaitingTestCard } from './TestListCards';
 import { todayWords } from './testFallback';
-import { testPaused, testProgressWords, testWaits, versionsKeptUntil } from './testNow';
+import { testEndedAtMs, testPaused, testProgressWords, testWaits, versionsKeptUntil } from './testNow';
 import { TestRow } from './TestRow';
 import { comparedVersionChoices } from './testVersionChoices';
 import { useDeploymentTestReadings, type DeploymentTestReadSource } from './useDeploymentTestReadings';
 import { VersionsEmpty } from './VersionsEmpty';
-import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from './versionWords';
+import { changeTitle, testPagePath, versionLetter, versionTestRuns, versionValueWords } from './versionWords';
 
 export type DeploymentTestEntry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView }>;
 
@@ -78,14 +79,18 @@ function groupTitle(group: TestGroup): string {
     }
 }
 
-/** The page a test is on, as the filter names it. */
-function testPagePath({ pageAddress }: DeploymentVersionView): string | null {
-    return pageAddress ? new URL(pageAddress).pathname : null;
+/** One page of one site, whatever its address carries behind the path. */
+function testPage({ pageAddress }: DeploymentVersionView): string | null {
+    if (!pageAddress) return null;
+    const { host, pathname } = new URL(pageAddress);
+    return host + pathname;
 }
 
 /** More tests than this are searched and compared as a list. */
 const LARGE_TESTS = 9;
 const LARGE_RUNNING = 3;
+/** So many finished tests are shown first. */
+const FIRST_DONE = 6;
 
 /** All tests of one Environment. */
 export const DeploymentTestsView = React.memo(function DeploymentTestsView({ entries, readingSource, readings, nowMs, visible, onOpen, onNew, onChangePage, onTakeOut, removable }: Readonly<{
@@ -111,6 +116,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const [person, setPerson] = React.useState<string | null>(null);
     const [app, setApp] = React.useState<string | null>(null);
     const [page, setPage] = React.useState<string | null>(null);
+    const [allDone, setAllDone] = React.useState(false);
     const wanted = query.trim().toLocaleLowerCase();
     const found = React.useMemo(() => entries.filter(({ change, version }) => {
         if (person !== null && version.changedByName !== person) return false;
@@ -133,6 +139,18 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const groups: Record<TestGroup, DeploymentTestEntry[]> = { waits: [], running: [], planned: [], done: [] };
     for (const entry of found) groups[deploymentTestGroup(entry.version)].push(entry);
     const { waits, running, planned, done } = groups;
+    // Counted over all tests: a search narrows what is shown, not what runs.
+    const onPage = new Map<string, number>();
+    if (many) {
+        for (const { version } of entries) {
+            const place = deploymentTestGroup(version) === 'running' ? testPage(version) : null;
+            if (place) onPage.set(place, (onPage.get(place) ?? 0) + 1);
+        }
+        const ends = ({ version }: DeploymentTestEntry) => version.test?.newVisitorsUntilMs ?? Number.MAX_SAFE_INTEGER;
+        running.sort((a, b) => ends(a) - ends(b));
+        done.sort((a, b) => testEndedAtMs(b.version) - testEndedAtMs(a.version));
+    }
+    const narrowed = wanted !== '' || state !== null || person !== null || app !== null || page !== null;
     const people = [...new Set(entries.flatMap(({ version }) => version.changedByName ?? []))].sort((a, b) => a.localeCompare(b));
     const apps = [...new Set(entries.flatMap(({ version }) => version.askedBy ?? []))];
     const pages = [...new Set(entries.flatMap(({ version }) => testPagePath(version) ?? []))].sort((a, b) => a.localeCompare(b));
@@ -149,7 +167,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
             <PageHeader title={t('visitorVersions.tests')} {...(phone ? {} : { alwaysShowTitle: true, actionsPlacement: 'page' as const })}
                 {...(onChangePage && !phone ? { actions: <RoundButton testID="visitor-tests.changePage" display="secondary" leading={<Icon name="lightning" size={14} />} title={t('visitorVersions.changePage')} onPress={onChangePage} /> } : {})}
                 {...(onNew ? { primaryAction: { title: t('visitorVersions.newTest'), icon: 'plus', testID: 'visitor-tests.new', onPress: onNew } } : {})} />
-            <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.list}>
+            <ItemGroup surface="none" header="none"><BareSectionContent><View style={many ? styles.manyList : styles.list}>
                 {many ? <VersionsToolbar testID="visitor-tests" query={query} onQueryChange={setQuery} placeholder={t('visitorVersions.searchTests')} anyLabel={t('visitorVersions.all')} filters={[
                     { id: 'app', title: t('visitorVersions.filterApp'), value: app, onChange: setApp, choices: apps.map((id) => ({ id, title: flagAppName(id) })) },
                     { id: 'page', title: t('visitorVersions.whyPage'), value: page, onChange: setPage, choices: pages.map((path) => ({ id: path, title: path })) },
@@ -161,13 +179,16 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
                 {many ? GROUPS.map((id) => {
                     const rows = groups[id];
                     if (rows.length === 0) return null;
-                    return <View key={id}>
+                    const cut = id === 'done' && !allDone && !narrowed && rows.length > FIRST_DONE;
+                    return <View key={id} style={styles.group}>
                         <View style={styles.groupHead} accessibilityRole="header">
                             {id === 'waits' ? <View style={styles.waits} /> : null}
                             <Text variant="heading" emphasis="semiBold" style={styles.title}>{groupTitle(id)}</Text>
-                            <Text variant="heading" style={styles.words}>{rows.length}</Text>
+                            <Text variant="heading" emphasis="regular" style={styles.words}>{rows.length}</Text>
                         </View>
-                        {rows.map((entry) => <TestRow key={entry.change.key} {...partsOf(entry)} phone={phone} />)}
+                        {(cut ? rows.slice(0, FIRST_DONE) : rows).map((entry, index) => <TestRow key={entry.change.key} {...partsOf(entry)} nowMs={nowMs} done={id === 'done'} first={index === 0} phone={phone}
+                            moreHere={id === 'running' ? (onPage.get(testPage(entry.version) ?? '') ?? 1) - 1 : 0} />)}
+                        {cut ? <View style={styles.all}><TextLinkButton testID="visitor-tests.all.done" label={t('visitorVersions.showAllCount', { count: rows.length })} onPress={() => setAllDone(true)} /></View> : null}
                     </View>;
                 }) : <>
                     {waiting.length > 0 ? <View style={phone ? styles.waitingPhone : styles.waiting}>{waiting.map((entry) => <View key={entry.change.key} style={phone ? null : styles.waitingCard}><WaitingTestCard {...partsOf(entry)} /></View>)}</View> : null}
@@ -188,6 +209,9 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
 
 const styles = StyleSheet.create((theme) => ({
     list: { gap: theme.space.s32, paddingTop: theme.space.s20, paddingBottom: theme.space.s40 },
+    manyList: { paddingTop: theme.space.s20, paddingBottom: theme.space.s40 },
+    group: { marginTop: theme.space.s2, marginBottom: theme.space.s32 },
+    all: { flexDirection: 'row', marginTop: theme.space.s8 },
     ready: { gap: theme.space.s16 },
     waitingPhone: { gap: theme.space.s32 },
     waiting: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: theme.space.s32 },

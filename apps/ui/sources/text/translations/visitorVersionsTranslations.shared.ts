@@ -478,6 +478,11 @@ export type VisitorVersionsCopy = Readonly<{
     asItIsSince: string;
     hasItSince: string;
     showAllCount: string;
+    moreHere: CountedTranslation;
+    moreHereWhy: string;
+    daysLeft: CountedTranslation;
+    keptVersion: string;
+    noDifferenceShort: string;
     filterApp: string;
     filterClear: string;
     appWebsite: string;
@@ -1059,6 +1064,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             asItIsSince: fillTranslation<{ when: string }>(copy.asItIsSince),
             hasItSince: fillTranslation<{ when: string }>(copy.hasItSince),
             showAllCount: fillTranslation<{ count: number }>(copy.showAllCount),
+            keptVersion: fillTranslation<{ version: string }>(copy.keptVersion),
             backToShare: fillTranslation<{ count: number }>(copy.backToShare),
             unversionedPrompt: fillTranslation<{ event: string; test: string }>(copy.unversionedPrompt),
             eventVersionPrompt: fillTranslation<{ capture: string; read: string; confirm: string; answer: string; context: string }>(copy.eventVersionPrompt),

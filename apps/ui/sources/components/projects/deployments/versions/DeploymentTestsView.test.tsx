@@ -115,6 +115,78 @@ it('narrows many tests by app, page, state and person, in this order', async () 
     }
 });
 
+/** Many tests, each told apart only by what the case names. */
+const manyTests = (tests: readonly Readonly<{ key: string; version?: Partial<DeploymentVersionView>; test: Partial<NonNullable<DeploymentVersionView['test']>> & { state: NonNullable<DeploymentVersionView['test']>['state'] } }>[]) =>
+    tests.map(({ key, version, test }) => ({ change: { ...createVisitorChanges()[1]!, key, title: `Example ${key}`, sentence: null },
+        version: createVisitorVersion({ key, ...version, test: { ...createVisitorTest(test.state), ...test } }) }));
+const DAY = 86_400_000;
+const endsIn = (days: number) => ({ state: 'running' as const, startedAtMs: VISITOR_VERSIONS_NOW - 10 * DAY, newVisitorsUntilMs: VISITOR_VERSIONS_NOW + days * DAY, resultOnMs: VISITOR_VERSIONS_NOW + (days + 7) * DAY });
+
+it('puts the running test that ends first at the top of many, and the last finished first', async () => {
+    const entries = manyTests([
+        { key: 'later', test: endsIn(18) }, { key: 'undated', test: { state: 'running' } }, { key: 'soon', test: endsIn(1) }, { key: 'middle', test: endsIn(4) },
+        { key: 'old', test: { state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW - 90 * DAY } }, { key: 'new', test: { state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW - DAY } },
+    ]);
+    const screen = await renderScreen(<DeploymentTestsView entries={entries} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+    const words = screen.getTextContent();
+    expect(words.match(/Example \w+?(?=Example|[^a-z])/g)).toEqual(['soon', 'middle', 'later', 'undated', 'new', 'old'].map((key) => `Example ${key}`));
+    expect(words).toContain(t('visitorVersions.daysLeft', { count: 1 }));
+    expect(words).toContain(t('visitorVersions.daysLeft', { count: 18 }));
+});
+
+it('shows six of many finished tests until somebody asks for all, and searches through all of them', async () => {
+    const entries = manyTests(Array.from({ length: 12 }, (_, index) => ({ key: `done-${index}`, version: { changedByName: index === 11 ? 'Ada Woods' : 'Sam Lee' }, test: { state: 'stopped' as const, endedAtMs: VISITOR_VERSIONS_NOW - index * DAY } })));
+    const screen = await renderScreen(<DeploymentTestsView entries={entries} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+    const shown = () => entries.filter(({ change: { key } }) => screen.findByTestId(`visitor-tests.${key}`) !== null).map(({ change: { key } }) => key);
+    const first = [0, 1, 2, 3, 4, 5].map((index) => `done-${index}`);
+    expect(shown()).toEqual(first);
+    expect(screen.getTextContent()).toContain(t('visitorVersions.showAllCount', { count: 12 }));
+    await act(async () => { screen.changeTextByTestId('visitor-tests.search', 'done-11'); });
+    expect(shown()).toEqual(['done-11']);
+    await act(async () => { screen.changeTextByTestId('visitor-tests.search', 'Sam Lee'); });
+    expect(shown()).toHaveLength(11);
+    await act(async () => { screen.changeTextByTestId('visitor-tests.search', ''); });
+    expect(shown()).toEqual(first);
+    await screen.pressByTestIdAsync('visitor-tests.all.done');
+    expect(shown()).toHaveLength(12);
+});
+
+it('says of many tests where each one is, and how many others run on the same page', async () => {
+    const page = (path: string, askedBy: DeploymentVersionView['askedBy'] = ['website']) => ({ pageAddress: `https://shop.example${path}`, askedBy });
+    const entries = manyTests([
+        { key: 'one', version: page('/teapot'), test: endsIn(3) }, { key: 'two', version: page('/teapot?from=mail'), test: { ...endsIn(4), enrollmentPaused: true } }, { key: 'three', version: page('/teapot'), test: endsIn(5) },
+        { key: 'alone', version: page('/basket', ['phone']), test: endsIn(6) }, { key: 'over', version: page('/teapot'), test: { state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW } },
+        { key: 'elsewhere', version: { ...page('/teapot'), pageAddress: 'https://help.example/teapot' }, test: endsIn(7) },
+    ]);
+    const screen = await renderScreen(<DeploymentTestsView entries={entries} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}}
+        readings={Object.fromEntries(entries.map(({ change }) => [change.key, createVisitorReading('collecting', ['original', 'a'])]))} />);
+    const label = (key: string) => String(screen.findByTestId(`visitor-tests.${key}`)?.props.accessibilityLabel);
+    const more = t('visitorVersions.moreHere', { count: 2 });
+    for (const key of ['one', 'two', 'three']) expect.soft(label(key), key).toContain(more);
+    for (const key of ['alone', 'over', 'elsewhere']) expect.soft(label(key), key).not.toContain(t('visitorVersions.moreHereWhy'));
+    expect(screen.getTextContent().split(more)).toHaveLength(4);
+    expect(screen.getTextContent()).toContain(`${t('visitorVersions.appPhone')} · /basket · ${t('visitorVersions.ofHundredPlain')}`);
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.appWebsite'));
+    // A search narrows what is shown, not what runs.
+    await act(async () => { screen.changeTextByTestId('visitor-tests.search', 'Example one'); });
+    expect(label('one')).toContain(more);
+});
+
+it('says of many finished tests what was kept and when, not which version was better', async () => {
+    const entries = manyTests([...Array.from({ length: 8 }, (_, index) => ({ key: `filler-${index}`, test: { state: 'planned' as const } })),
+        { key: 'kept', test: { state: 'kept', keptVersionId: 'a', endedAtMs: VISITOR_VERSIONS_NOW } },
+        { key: 'stayed', test: { state: 'kept', keptVersionId: 'original', endedAtMs: VISITOR_VERSIONS_NOW } },
+        { key: 'same', test: { state: 'kept', keptVersionId: 'original', endedAtMs: VISITOR_VERSIONS_NOW } },
+    ]);
+    const screen = await renderScreen(<DeploymentTestsView entries={entries} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} readings={{
+        kept: createVisitorReading('one-winner', ['original', 'a']), stayed: createVisitorReading('one-winner', ['original', 'a']), same: createVisitorReading('too-close', ['original', 'a']) }} />);
+    const label = (key: string) => String(screen.findByTestId(`visitor-tests.${key}`)?.props.accessibilityLabel);
+    expect(label('kept')).toContain(t('visitorVersions.keptVersion', { version: 'A' }));
+    expect(label('stayed')).toContain(t('visitorVersions.stayedTitle'));
+    expect(label('same')).toContain(t('visitorVersions.noDifferenceShort'));
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.resWinner', { version: 'A' }));
+});
+
 it('lets someone take the old code out from a finished test', async () => {
     const change = createVisitorChanges()[1]!;
     const version = change.environments[0]!;

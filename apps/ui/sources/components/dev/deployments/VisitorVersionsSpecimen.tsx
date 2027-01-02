@@ -211,6 +211,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
         {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: state === 'guard-rise' ? GUARD_HISTORY : state === 'flag-scoped' ? SCOPED_HISTORY : page ? HISTORY.slice(-1) : FLAG_STEPS[state] ? STEP_HISTORY : HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: state === 'flag-scoped' ? answerScopedWhy : answerWhy }) })}
         onTryWithVisitors={tryIt} {...(state === 'flag-old' ? { onRemoveFromCode: NOOP } : {})}
         onOpenPage={NOOP} onOpenTest={NOOP} onOpenApproval={NOOP} actions={{
+            moveStep: answer.moveStep,
             setAudience: async (input) => {
                 const result: DeploymentVersionEffectResult = stepCheckRefused(state) && input.steps?.guards ? STEP_CHECK_REFUSED : await answer.setAudience(input);
                 const version = change.environments.find((candidate) => candidate.environmentId === input.environmentId)!;

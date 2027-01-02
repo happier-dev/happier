@@ -24,6 +24,11 @@ export function versionLetter(index: number): string {
     return String.fromCharCode(64 + index);
 }
 
+/** The page a test is on, as the list and its filter name it. */
+export function testPagePath({ pageAddress }: Pick<DeploymentVersionView, 'pageAddress'>): string | null {
+    return pageAddress ? new URL(pageAddress).pathname : null;
+}
+
 /** An experiment calls what it makes in the code by its ID. */
 export function versionCodeIsId({ id, value }: Pick<DeploymentVersionChoiceView, 'id' | 'value'>): boolean {
     return value.kind === 'branch' && value.name === id;

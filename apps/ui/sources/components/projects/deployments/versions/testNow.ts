@@ -50,6 +50,18 @@ export function testWaits(test: DeploymentVersionTestView | null): boolean {
 export const testWeekdayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 export const testDayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
 
+/** The days a running test takes new visitors, and how many of them are over; null without dates and after the last one. */
+export function testDays({ startedAtMs, newVisitorsUntilMs: until }: DeploymentVersionTestView, nowMs: number): Readonly<{ gone: number; all: number }> | null {
+    if (startedAtMs === null || until === null || nowMs < startedAtMs || nowMs >= until) return null;
+    const all = Math.max(1, Math.round((until - startedAtMs) / DAY_MS));
+    return { gone: Math.min(all, Math.floor((nowMs - startedAtMs) / DAY_MS)), all };
+}
+
+/** When a finished test was over: when somebody ended it, or when its result came. */
+export function testEndedAtMs({ test, changedAtMs }: DeploymentVersionView): number {
+    return test?.endedAtMs ?? (test?.state === 'decide' ? test.resultOnMs : null) ?? changedAtMs;
+}
+
 /** How far a running test is and when it ends: "9 of 28 days. New visitors until 9 June, result on 16 June." A row says only how far. A planned one says when it starts. Null without dates. */
 export function testProgressWords(test: DeploymentVersionTestView, serving: DeploymentVersionView['serving'], nowMs: number, row = false, anew = false): string | null {
     const { startedAtMs, newVisitorsUntilMs: until, resultOnMs } = test;
@@ -62,7 +74,7 @@ export function testProgressWords(test: DeploymentVersionTestView, serving: Depl
     if (starts) return [starts, t('visitorVersions.untilStart'), ends].join(' ');
     if (nowMs >= until) return row ? t('visitorVersions.untilWithResult', { last: result }) : t('visitorVersions.lastVisitorsLine', { last, result, version: fallbackWords(serving) });
     const number = (days: number) => formatWithCachedNumberFormatter(days);
-    const all = Math.max(1, Math.round((until - startedAtMs) / DAY_MS)), gone = Math.min(all, Math.max(0, Math.floor((nowMs - startedAtMs) / DAY_MS)));
+    const { gone, all } = testDays(test, nowMs) ?? { gone: 0, all: 1 };
     const far = gone === 0 ? t(anew ? 'visitorVersions.startedAnew' : 'visitorVersions.justStarted') : t('visitorVersions.daysGone', { gone: number(gone), all: number(all) });
     return row ? far : `${far} ${ends}`;
 }

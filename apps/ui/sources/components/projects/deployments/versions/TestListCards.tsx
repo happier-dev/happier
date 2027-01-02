@@ -10,7 +10,7 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
 import { fallsBehindToday, testFallbackId } from './testFallback';
-import { testJustBegun, testPaused } from './testNow';
+import { testEndedAtMs, testJustBegun, testPaused } from './testNow';
 import type { DeploymentTestReading, TestAnswer } from './testReading';
 import { sharesAreEven, uncountedWords, visitorsPerWeek } from './testReading';
 import { VersionFigure } from './VersionFigure';
@@ -123,10 +123,9 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
     onTakeOut?: (key: string) => void;
 }>) {
     const { theme } = useUnistyles();
-    const { test, choices } = version;
+    const { choices } = version;
     const kept = keptOf(version);
     const line = doneTestLine({ version, reading, answer, words });
-    const endedAtMs = test?.endedAtMs ?? version.changedAtMs;
     const wentBack = !kept || kept.original;
     const several = wentBack && choices.filter((choice) => !choice.original).length > 1;
     return (
@@ -141,7 +140,7 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
                     </View>
                     {reading ? <View style={phone ? null : styles.doneNumbers}><VersionStrip choices={choices} reading={reading} winnerId={kept && !kept.original ? kept.id : null} replaced={kept !== undefined && !kept.original} /></View> : null}
                 </View>
-                {phone ? null : <Text variant="meta" style={styles.quiet}>{formatWithCachedDateTimeFormatter(endedAtMs, undefined, { month: 'short' })}</Text>}
+                {phone ? null : <Text variant="meta" style={styles.quiet}>{formatWithCachedDateTimeFormatter(testEndedAtMs(version), undefined, { month: 'short' })}</Text>}
             </Pressable>
             {onTakeOut ? (
                 <View style={[styles.left, phone ? styles.leftPhone : null]}>

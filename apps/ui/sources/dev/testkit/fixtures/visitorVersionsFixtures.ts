@@ -327,16 +327,29 @@ export function createManyVisitorFlags(): readonly DeploymentChangeView[] {
     ];
 }
 
-/** Fourteen tests with their numbers. */
+/** So many tests that they need a search: two wait, six run on four pages, one is planned and eight are over. */
 export function createManyVisitorTests(): Readonly<{ changes: readonly DeploymentChangeView[]; readings: Readonly<Record<string, DeploymentTestReading>> }> {
-    const titles = ['Reviews below the price', 'What should people see first?', 'Answers in steps, or in one text?', 'A photo of the workshop', 'Pay with one press', 'A smaller letter at the end', 'Bigger pictures', 'Free delivery above'];
+    const at = (days: number) => VISITOR_VERSIONS_NOW + days * DAY;
+    const dates = (from: number, until: number) => ({ startedAtMs: at(from), newVisitorsUntilMs: at(until), resultOnMs: at(until + 7) });
+    const over = (days: number, keptVersionId: string) => ({ ...createVisitorTest('kept'), ...dates(days - 35, days - 7), keptVersionId, endedAtMs: at(days) });
+    const rows: readonly Readonly<{ title: string; page: string; app?: 'phone'; choices?: readonly DeploymentVersionChoiceView[]; test: DeploymentVersionTestView; found?: Parameters<typeof createVisitorReading>[0] }>[] = [
+        { title: 'Reviews below the price', page: '/shop/teapot', test: { ...createVisitorTest('decide'), ...createVisitorTestDates(true) }, found: 'one-winner' },
+        { title: 'What should people see first?', page: '/', test: { ...createVisitorTest('decide'), ...createVisitorTestDates(true) }, found: 'too-close' },
+        { title: 'Three pictures, or one?', page: '/shop/teapot', test: { ...createVisitorTest('running'), ...dates(-5, 23) }, found: 'collecting' },
+        { title: 'A table, or white behind the teapot?', page: '/shop/teapot', test: { ...createVisitorTest('running'), ...dates(-23, 5) }, found: 'collecting' },
+        { title: 'Which sign-up page gets more readers?', page: '/newsletter', choices: FOUR, test: { ...createVisitorTest('running', FOUR), ...dates(-9, 19) }, found: 'collecting' },
+        { title: 'Show who made the piece', page: '/shop/teapot', test: { ...createVisitorTest('running'), ...dates(-17, 11), enrollmentPaused: true }, found: 'collecting' },
+        { title: 'Pay with one press', page: '/checkout', app: 'phone', test: { ...createVisitorTest('running'), ...dates(0, 28) } },
+        { title: 'Wrapped sets, or one by one?', page: '/presents', test: { ...createVisitorTest('running'), ...dates(-27, 1) }, found: 'collecting' },
+        { title: 'Free delivery above', page: '/basket', test: { ...createVisitorTest('planned'), ...dates(6, 34) } },
+        ...['A larger picture on the first page', 'A shorter headline', 'Prices with sending', 'Fewer questions', 'A line about the workshop', 'Opening hours at the top', 'A smaller letter at the end', 'Night colours'].map((title, index) =>
+            ({ title, page: index % 3 ? '/' : '/about', test: over(-3 - index * 19, index % 2 ? 'original' : 'a'), found: index % 2 ? 'too-close' as const : 'one-winner' as const })),
+    ];
     const readings: Record<string, DeploymentTestReading> = {};
-    const changes = titles.map((title, index) => {
+    const changes = rows.map(({ title, page, app = 'website' as const, choices = BASKET_WORDS, test, found }, index) => {
         const key = title.toLowerCase().replaceAll(' ', '-');
-        const state = index < 2 ? 'decide' as const : index < 7 ? 'running' as const : 'kept' as const;
-        readings[key] = createVisitorReading(state === 'running' ? 'collecting' : index === 1 ? 'too-close' : 'one-winner', ['original', 'a']);
-        return createVisitorChange({ key, title, environments: [createVisitorVersion({ key, changedByName: index % 2 ? 'Sam' : 'Nora', askedBy: [index === 2 ? 'phone' : 'website'], pageAddress: `https://shop.example${['/', '/basket', '/stories'][index % 3]}`, test: { ...createVisitorTest(state), ...createVisitorTestDates(state !== 'running'),
-            ...(state === 'kept' ? { keptVersionId: 'a', endedAtMs: VISITOR_VERSIONS_NOW - 86_400_000 } : {}) } })] });
+        if (found) readings[key] = createVisitorReading(found, choices.map(({ id }) => id));
+        return createVisitorChange({ key, title, environments: [createVisitorVersion({ key, choices, changedByName: index % 2 ? 'Sam' : 'Nora', askedBy: [app], pageAddress: `https://shop.example${page}`, test })] });
     });
     return { changes, readings };
 }
