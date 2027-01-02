@@ -2071,7 +2071,15 @@ it.each([
   { name: 'account reads are off', readsEnabled: false, providerRetryMs: null },
   { name: 'the reader fails temporarily', readsEnabled: true, providerRetryMs: null },
   { name: 'the reader reports a retry date', readsEnabled: true, providerRetryMs: 180_000 },
-])('recovers a dated one-account pool when $name', async ({ readsEnabled, providerRetryMs }) => {
+  { name: 'the timer reads the quota after two failures', readsEnabled: true, providerRetryMs: null, finishOnTimer: true },
+  { name: 'the quota target lookup fails at reset', readsEnabled: true, providerRetryMs: null, failQuotaTargetLookup: true, finishOnTimer: true },
+  { name: 'the quota target lookup fails at reset in a wait-only pool', readsEnabled: true, providerRetryMs: null,
+    failQuotaTargetLookup: true, finishOnTimer: true, waitOnly: true },
+  { name: 'the quota target lookup fails while a backup has a later reset', readsEnabled: true, providerRetryMs: null,
+    failQuotaTargetLookup: true, backupExhausted: true },
+])('handles a dated pool refusal when $name', async ({
+  readsEnabled, providerRetryMs, finishOnTimer, failQuotaTargetLookup, waitOnly, backupExhausted,
+}) => {
   let now = 1_000_000;
   const resetAtMs = now + 60_000;
   const probeIntervalMs = 90_000;
@@ -2085,7 +2093,14 @@ it.each([
     credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
     providerIdentity: { accountId: 'provider-work' }, scopes: [],
   } satisfies QualifiedConnectedAccountProfileV4;
-  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { scriptedObservation: true });
+  const backupResetAtMs = resetAtMs + 4 * 60 * 60_000;
+  const backupProfile = {
+    ...profile,
+    ref: { service, accountId: 'backup' },
+    providerIdentity: { accountId: 'provider-backup' },
+  };
+  const profiles = backupExhausted ? [profile, backupProfile] : [profile];
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { scriptedObservation: true, profiles });
   const readUsageDays = vi.spyOn(axios, 'get').mockImplementation(async url => {
     expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/provider-account-usage/day-summaries');
     return { status: 200, data: { summaries: [], missingDays: [] } };
@@ -2093,7 +2108,15 @@ it.each([
   onTestFinished(() => readUsageDays.mockRestore());
   const accountUsageStore = createProviderAccountUsageStore();
   let group = buildQualifiedConnectedAccountGroupV4Fixture({
-    service, groupId, activeProfileId: profileId, memberProfileIds: [profileId],
+    service, groupId, activeProfileId: profileId, memberProfileIds: profiles.map(entry => entry.ref.accountId),
+    ...(backupExhausted ? { memberStatesByProfileId: { [backupProfile.ref.accountId]: {
+      lastFailureKind: 'usage_limit',
+      lastFailureProviderLimitId: 'weekly',
+      lastObservedAtMs: now - 60_000,
+      quotaExhaustedUntilMs: backupResetAtMs,
+      providerResetsAtMs: backupResetAtMs,
+    } } } : {}),
+    ...(waitOnly ? { policy: { recoveryMode: 'wait_until_reset' } } : {}),
   });
   const readGroup = async () => group;
   const updateGroup = async (memberStates: readonly Readonly<{
@@ -2108,6 +2131,9 @@ it.each([
       }) };
     return group;
   };
+  const listGroupQuotaTargets = vi.fn(async ({ accountIds }: { accountIds?: readonly string[] }) => profiles
+    .filter(entry => !accountIds || accountIds.includes(entry.ref.accountId))
+    .map(profile => ({ profile, groupGeneration: group.generation })));
   const quotas = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null },
@@ -2116,8 +2142,8 @@ it.each([
     qualifiedConnectedAccountRuntime: {
       resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
       resolveAccountStatusConsent: async () => ({ service, agents: [], consent: null }),
-      listScheduledAccounts: async () => [profile], listAccounts: async () => [profile],
-      listGroupQuotaTargets: async () => [{ profile, groupGeneration: group.generation }],
+      listScheduledAccounts: async () => profiles, listAccounts: async () => profiles,
+      listGroupQuotaTargets,
       readGroup, listGroups: async () => [group], updateGroupRuntimeState: ({ runtimeState }) => updateGroup(runtimeState.memberStates),
       readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }),
     },
@@ -2126,8 +2152,8 @@ it.each([
   const switchCoordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
     token: fixture.credentials.token, nowMs: () => now, accountUsageStore,
     api: {
-      readGroup, listAccounts: async () => ({ service, accounts: [profile] }),
-      setActiveAccount: async () => { throw new Error('The one-account pool must keep its account'); },
+      readGroup, listAccounts: async () => ({ service, accounts: profiles }),
+      setActiveAccount: async () => { throw new Error('No other account can take over during this recovery'); },
       updateRuntimeState: async ({ patch }) => updateGroup(patch.runtimeState.memberStates ?? []),
     },
     probeQuotaSnapshotsForGroup: args => quotas.probeGroupQuotaSnapshots({ ...args, serviceId }),
@@ -2158,9 +2184,20 @@ it.each([
   };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   parkedTimers.active = true;
+  const scheduledRecoveries: number[] = [];
   const scheduler = new RuntimeAuthRecoveryScheduler({
-    nowMs: () => now, recover: ({ classification: failure }) => recover(failure, true),
+    nowMs: () => now,
+    recover: ({ classification: failure }) => {
+      scheduledRecoveries.push(now);
+      return recover(failure, true);
+    },
   });
+  const advanceToTimer = async (atMs: number) => {
+    const delayMs = atMs - now;
+    now = atMs;
+    await vi.advanceTimersByTimeAsync(delayMs);
+    expect(scheduledRecoveries.at(-1)).toBe(atMs);
+  };
   const wakes: Promise<void>[] = [];
   const unsubscribe = subscribeRuntimeAuthQuota({
     store: accountUsageStore, now: () => now, isQuiescing: () => false, readGroup,
@@ -2187,6 +2224,7 @@ it.each([
 
   const failure = providerRetryMs === null ? { status: 503 } : { status: 429, retryAfterMs: providerRetryMs };
   await writeFile(fixture.observationScript, JSON.stringify({ failure }));
+  if (failQuotaTargetLookup) listGroupQuotaTargets.mockRejectedValueOnce(new Error('Home quota target lookup failed'));
   now = resetAtMs;
   await scheduler.wake({ sessionId, reason: 'timer', attemptId: intake.attemptId });
   if (!readsEnabled) {
@@ -2194,8 +2232,55 @@ it.each([
     expect(continuations).toEqual([profileId]);
     return;
   }
-  await expect(readFile(fixture.marker, 'utf8')).resolves.toBe(`${profileId}\n`);
   expect(continuations).toEqual([]);
+  if (backupExhausted) {
+    expect(listGroupQuotaTargets).toHaveBeenCalledWith(expect.objectContaining({ accountIds: [profileId] }));
+    await expect(readFile(fixture.marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(scheduler.read(sessionId)).toMatchObject({
+      status: 'waiting', lastError: 'no_eligible_member', nextRetryAtMs: backupResetAtMs,
+    });
+    return;
+  }
+  if (finishOnTimer) {
+    const nextRetryAtMs = scheduler.read(sessionId)?.nextRetryAtMs;
+    if (failQuotaTargetLookup) {
+      expect(listGroupQuotaTargets).toHaveBeenCalledTimes(1);
+      await expect(readFile(fixture.marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(scheduler.read(sessionId)).toMatchObject({
+        status: 'waiting', lastError: 'quota_proof_unavailable', nextRetryAtMs: expect.any(Number),
+      });
+      expect(nextRetryAtMs).toBeGreaterThan(now);
+    }
+    const firstReaderRetryAtMs = resetAtMs + probeIntervalMs;
+    if (typeof nextRetryAtMs !== 'number') throw new Error('Expected the pool to have a retry date');
+    let successfulReadAtMs = nextRetryAtMs;
+    if (!failQuotaTargetLookup) {
+      await expect(readFile(fixture.marker, 'utf8')).resolves.toBe(`${profileId}\n`);
+      expect(nextRetryAtMs).toBe(firstReaderRetryAtMs);
+      await advanceToTimer(firstReaderRetryAtMs);
+      successfulReadAtMs = firstReaderRetryAtMs + probeIntervalMs;
+      await vi.waitFor(() => expect(scheduler.read(sessionId)).toMatchObject({
+        status: 'waiting', nextRetryAtMs: successfulReadAtMs,
+      }));
+      await expect(readFile(fixture.marker, 'utf8')).resolves.toBe(`${profileId}\n`.repeat(2));
+      expect(continuations).toEqual([]);
+    }
+    await writeFile(fixture.observationScript, JSON.stringify({
+      observedAtMs: successfulReadAtMs, limits: [{ id: 'weekly', used: 20, remaining: 80, resetsAtMs: successfulReadAtMs + probeIntervalMs }],
+    }));
+    await advanceToTimer(successfulReadAtMs);
+    await vi.waitFor(() => expect(scheduler.read(sessionId)).toMatchObject({ status: 'resumed_awaiting_proof', nextRetryAtMs: null }));
+    await expect(readFile(fixture.marker, 'utf8')).resolves.toBe(`${profileId}\n`.repeat(failQuotaTargetLookup ? 1 : 3));
+    await Promise.all(wakes);
+    const recoveryTimes = failQuotaTargetLookup
+      ? [resetAtMs, successfulReadAtMs] : [resetAtMs, firstReaderRetryAtMs, successfulReadAtMs];
+    expect(scheduledRecoveries).toEqual(recoveryTimes);
+    expect(continuations).toEqual([profileId]);
+    await vi.advanceTimersByTimeAsync(probeIntervalMs);
+    expect(continuations).toEqual([profileId]);
+    return;
+  }
+  await expect(readFile(fixture.marker, 'utf8')).resolves.toBe(`${profileId}\n`);
   const retryAtMs = resetAtMs + (providerRetryMs ?? probeIntervalMs);
   expect.soft(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: retryAtMs });
 

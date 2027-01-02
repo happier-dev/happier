@@ -2493,15 +2493,28 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 lease.completeResult(recovery.policyResult, loaded);
                 return recovery.policyResult;
             }
+            const nowMs = this.deps.nowMs();
+            const recordedRefusalWait = selected.selected ? null : resolveConnectedServiceAuthGroupQuotaProbeWait({
+                probeResult: recordedUsageRefusalProbe, hasSelectedProfile: false, nowMs,
+            });
             const probeWait = quotaProbeIsAdvisory ? null : resolveConnectedServiceAuthGroupQuotaProbeWait({
                 probeResult: probeResult?.status === 'incomplete' && selected.selected ? undefined
                     : probeResult?.status === 'complete' ? { ...probeResult, deferredProfiles: probeResult.deferredProfiles?.filter(member =>
                     selected.excluded.some(excluded => excluded.profileId === member.profileId && excluded.reason === 'quota_probe_deferred')) } : probeResult,
-                hasSelectedProfile: Boolean(selected.selected), nowMs: this.deps.nowMs(),
+                hasSelectedProfile: Boolean(selected.selected), nowMs,
             });
-            if (probeWait) {
+            const probeRetryAtMs = recordedRefusalWait?.retryAtMs;
+            const poolRetryAtMs = selected.selected ? null : resolveEarliestRetryAtMs(
+                probeRetryAtMs === undefined ? selected.excluded : [...selected.excluded, { retryAtMs: probeRetryAtMs }], nowMs,
+            );
+            const hasFuturePoolDate = (poolRetryAtMs !== null && poolRetryAtMs > nowMs)
+                || (selected.nextQuotaResetAtMs !== undefined && selected.nextQuotaResetAtMs > nowMs);
+            const quotaProofWait = probeWait ?? (
+                recordedRefusalWait?.retryAtMs === undefined && !hasFuturePoolDate ? recordedRefusalWait : null
+            );
+            if (quotaProofWait) {
                 const result = { status: 'quota_proof_unavailable' as const, activeProfileId: loaded.activeProfileId,
-                    generation: loaded.generation, ...probeWait,
+                    generation: loaded.generation, ...quotaProofWait,
                     diagnostics: buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace }) };
                 this.emitSwitchResult({ request: input, loaded, resultStatus: result.status,
                     toProfileId: loaded.activeProfileId, toGeneration: loaded.generation, success: false, startedAtMs,
@@ -2570,19 +2583,11 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     startedAtMs,
                     decisionTrace: selected.decisionTrace,
                 });
-                const nowMs = this.deps.nowMs();
-                const probeRetryAtMs = resolveConnectedServiceAuthGroupQuotaProbeWait({
-                    probeResult: recordedUsageRefusalProbe, hasSelectedProfile: false, nowMs,
-                })?.retryAtMs;
-                const retryAtMs = resolveEarliestRetryAtMs(
-                    probeRetryAtMs === undefined ? selected.excluded : [...selected.excluded, { retryAtMs: probeRetryAtMs }], nowMs,
-                );
                 const result = {
                     status: 'no_eligible_member',
                     generation: loaded.generation,
-                    groupExhausted: retryOnlyProfileId === null || (retryAtMs !== null && retryAtMs > nowMs)
-                        || (selected.nextQuotaResetAtMs !== undefined && selected.nextQuotaResetAtMs > nowMs),
-                    retryAtMs,
+                    groupExhausted: retryOnlyProfileId === null || hasFuturePoolDate,
+                    retryAtMs: poolRetryAtMs,
                     ...(selected.nextQuotaResetAtMs === undefined ? {} : { resetsAtMs: selected.nextQuotaResetAtMs }),
                     excluded: selected.excluded,
                     diagnostics: buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace }),
