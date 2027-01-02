@@ -353,9 +353,10 @@ run_here() {
     fi
     exec 8>&- ;;
   esac
-  # All runs share the modules Vitest transformed, one folder per installed set of dependencies. The folder in
-  # place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
-  VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum 2>/dev/null <"$root/node_modules/.pnpm/lock.yaml" | tr ' ' -)"
+  # All runs share the modules Vitest transformed, one folder per installed versions of foreign packages: our own in
+  # `importers` come and go about twice a day. The folder in place of _metadata.json stops Vitest from emptying the
+  # cache when a test runs a Vitest of its own.
+  VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(foreign_versions "$root/node_modules/.pnpm/lock.yaml")"
   export VITEST_FS_MODULE_CACHE_PATH
   mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   # Also of the tests started without this launcher, which use Vitest's own folder: it had 22 GB after one day.
@@ -467,6 +468,8 @@ free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 # Keeps so many bytes of the folders, what was read last, every ten minutes and beside the run. A file with several names
 # counts once. Vitest makes a missing entry anew. The disk records only the first time a file is read after a change; the change of mode, which changes nothing,
 # makes the next time count again.
+foreign_versions() { awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$1" 2>/dev/null | cksum | tr ' ' -; } # lockfile
+
 trim_cache() { # mark bytes folders...
   local mark=$1 bytes=$2; shift 2
   [ -z "$(find "$mark" -mmin -10 2>/dev/null)" ] || return 0
@@ -795,7 +798,7 @@ serve() { # checkout-id folder size places needs command...
     "$list/files" | grep -vE ' packages/tests/|\.(test|spec)\.' | LC_ALL=C sort | cksum | tr ' ' -).tar.gz" >"$run/.git/declarations"
   rm -rf "$list"; mkdir "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
-  packages=$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
+  packages=$(foreign_versions "$run/pnpm-lock.yaml")
   # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
   # leaves the two folders named here out of it; a checkout from before that patch keeps nothing. Other versions of foreign
   # packages may translate differently and get a cache of their own, and so do the installations from before `nested`: a
@@ -917,7 +920,7 @@ run_there() {
   [ -w "$answers" ] || { say "cannot write into $answers, where runs wait for a worker; start this outside the sandbox that forbids it"; exit 73; }
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
   tree=$base asked=$(date +%s)
-  functions=$(declare -p test_files elsewhere tree asked; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb needed_disk trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p test_files elsewhere tree asked; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb needed_disk foreign_versions trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   # Those for a worker by name have a line of their own: without one they took every place there the moment it got free, and on
   # 2 January 2027 held 11 of 16 large ones while others waited six hours.

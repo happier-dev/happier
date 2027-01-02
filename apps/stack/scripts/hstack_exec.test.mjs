@@ -1473,6 +1473,20 @@ test('only a single named file goes ahead of batches and package typechecks', { 
   assert.deepEqual(order, ['a.test.mjs', '1.test.mjs 2.test.mjs 3.test.mjs 4.test.mjs', 'x.test.mjs z.test.mjs', '--dir packages/b typecheck']);
 });
 
+test('local runs keep what Vitest translated when one of our own packages comes, and not with other foreign versions', { skip }, t => {
+  const { repo, run, write } = checkout(t);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
+  const cache = (own, foreign) => {
+    write('node_modules/.pnpm/lock.yaml', `lockfileVersion: '9.0'\n\nimporters:\n\n  ${own}: {}\n\npackages:\n\n  ${foreign}: {}\n`);
+    return run('--local', '--', 'sh', '-c', 'echo "$VITEST_FS_MODULE_CACHE_PATH"').stdout;
+  };
+  const kept = cache('packages/a', 'react@1');
+  assert.match(kept, /\/cache\/\d+-\d+\n$/u);
+  assert.equal(cache('packages/b', 'react@1'), kept);
+  assert.notEqual(cache('packages/b', 'react@2'), kept);
+});
+
 test('all runs on a worker share what Vitest translated, and a run has few threads', { skip }, async t => {
   const { repo, run, worker, write } = checkout(t);
   const locked = readFileSync(join(repo, 'pnpm-lock.yaml'), 'utf8');
