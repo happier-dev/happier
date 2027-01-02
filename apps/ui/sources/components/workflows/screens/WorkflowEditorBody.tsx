@@ -2020,11 +2020,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         if (blockId !== null && openBlockId !== null && blockId !== openBlockId) openStepIoBlock(blockId);
     });
 
+    const listPresented = !hasPageCommands || !stepsHidden;
     // The workflow's Result: the spine's last node at the document's foot (round 1116).
     const resultFoot = React.useMemo(() => (
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
-            onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} testIDPrefix={testIDPrefix} />
-    ), [documentEditable, draftStore, hasPageCommands, onChange, openReportSettings, props.resultDecides, testIDPrefix]);
+            onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} presented={listPresented} testIDPrefix={testIDPrefix} />
+    ), [documentEditable, draftStore, hasPageCommands, listPresented, onChange, openReportSettings, props.resultDecides, testIDPrefix]);
     const blockListProps = React.useMemo(() => ({
             onCopyBlockYaml: copyBlockYaml,
             draftStore,
@@ -2085,7 +2086,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         documentEditable,
         useExample,
     ]);
-    const blockList = <WorkflowEditorBlockList {...blockListProps} presented={!hasPageCommands || !stepsHidden} rootFoot={resultFoot} rootAddRow
+    const blockList = <WorkflowEditorBlockList {...blockListProps} presented={listPresented} rootFoot={resultFoot} rootAddRow
         {...(!detailsPaneAvailable ? { onOpenStep: openStep } : {})} />;
 
     // The Sentence view (round 1116c): the same draft, triggers, Where, step cards and Result owners.

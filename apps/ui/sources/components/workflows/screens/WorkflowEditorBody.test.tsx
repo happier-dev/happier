@@ -5804,7 +5804,7 @@ describe('the Sentence view (round 1116c)', () => {
         await screen.unmount();
     });
 
-    it('writes the Result through the page-foot Result owner, which then shows the same value', async () => {
+    it('shows the Result chosen in Sentence the first time List opens', async () => {
         const harness = await loadHarness();
         let current: WorkflowEditorDraft | null = null;
         const screen = await renderScreen(<Controlled harness={harness} initial={buildDraft(harness)} onDraft={(draft) => { current = draft; }} />);
@@ -5815,6 +5815,8 @@ describe('the Sentence view (round 1116c)', () => {
         await settle();
         expect(current!.finalOutput).toEqual({ kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [] });
         const sentenceLabel = screen.findHostByTestId('workflow-editor-sentence-result-final-output-trigger')?.props.accessibilityLabel;
+        await selectColumnTab('main', 'steps');
+        await flushHookEffects();
         const footLabel = screen.findHostByTestId('workflow-editor-result-final-output-trigger')?.props.accessibilityLabel;
         expect(sentenceLabel).toBe(footLabel);
         await screen.unmount();
@@ -5916,6 +5918,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         bindingBoundaries.push(() => home.dispose());
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const rowPresentation = await import('../editor/workflowActionRowPresentation');
+        const authoring = await import('@/sync/domains/workflows/workflowAuthoring');
         const { WorkflowBlockHeading } = await import('../editor/WorkflowBlockHeading');
         const { WorkflowStepPrompt } = await import('../editor/WorkflowStepEditor');
         const prompt = 'Analyze the repository';
@@ -5943,6 +5946,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         // This projection visits every unselected step in the List, including on phone.
         // Count only this consumer. The actual row projection still executes.
         const visits = vi.spyOn(rowPresentation, 'projectWorkflowStepRowPresentation');
+        const reports = vi.spyOn(authoring, 'listWorkflowFinalOutputOptions');
         const screen = await renderScreen(<Editor />);
         try {
             await vi.waitFor(() => expect(bound).toBe(true));
@@ -5960,6 +5964,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             const stepInput = () => screen.findHostByTestId('workflow-editor-step-io-step-prompt')!.findAll(node =>
                 node.props.testID === 'new-session-composer-input' && typeof node.props.onComposerChange === 'function').at(-1)!;
             visits.mockClear();
+            reports.mockClear();
             const suffix = ' now';
             for (let index = 1; index <= suffix.length; index += 1) {
                 const text = prompt + suffix.slice(0, index);
@@ -5971,9 +5976,14 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             const hiddenVisits = visits.mock.calls.length;
             console.info(`Canvas typing at ${width}px, ${count} steps: ${hiddenVisits} hidden List row projections over ${suffix.length} edits`);
             expect(hiddenVisits).toBe(0);
+            expect(reports).toHaveBeenCalledTimes(width === 390 ? 0 : suffix.length);
             await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+            reports.mockClear();
             await screen.pressByTestIdAsync('workflow-editor-view:steps');
             expect(steps()?.props.accessibilityElementsHidden).toBeUndefined();
+            expect(reports).toHaveBeenCalledWith(store.get());
+            await screen.pressByTestIdAsync('workflow-editor-result-final-output-trigger');
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-result-final-output-option-analyze')).not.toBeNull());
             expect(selected).toBe(selectedId);
             if (width === 390) {
                 await screen.pressByTestIdAsync('workflow-editor-step-analyze-open');
@@ -5989,6 +5999,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             }
         } finally {
             visits.mockRestore();
+            reports.mockRestore();
             await screen.unmount();
         }
     });
