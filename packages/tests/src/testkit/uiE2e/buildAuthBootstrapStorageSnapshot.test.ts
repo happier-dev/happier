@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
     deriveAccountMachineKeyFromRecoverySecret,
 } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import tweetnacl from 'tweetnacl';
 
 import type { TestAuth } from '../auth';
@@ -73,6 +74,7 @@ describe('buildAuthBootstrapStorageSnapshot', () => {
                     ).publicKey,
                 ).toString('base64'),
                 machineKey: Buffer.from(auth.accountMachineKey).toString('base64'),
+                contentRoot: Buffer.from(deriveAccountContentRootV2(auth.accountSigningSeed)).toString('base64'),
             },
         });
         expect(snapshot.localStorage.auth_credentials).toBe(
