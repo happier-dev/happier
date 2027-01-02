@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
+import { SessionFollowSessionPendingObservationV1Schema, SessionFollowObserveSourceRoutesRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SessionFollowRuleSourceOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
@@ -144,4 +146,90 @@ it.each([['no-rules', false], ['personal-rule', false], ['no-rules', true], ['pe
       expect(personal).toEqual([sourceSessionId]);
     }
   } finally { dispatcher.dispose(); }
+});
+
+const sourceId = 'c111111111111111111111111';
+const zero = SESSION_FOLLOW_ZERO_FRONTIER_V1;
+
+function followSourceWave(followers: number, rowCount: number) {
+  const destinations = Array.from({ length: followers }, (_, i) => `c${String(i + 2).padStart(23, '0')}`);
+  const observation = (destinationSessionId: string, observed = rowCount, delivered = 0) =>
+    SessionFollowSessionPendingObservationV1Schema.parse({
+      sourceSessionId: sourceId, destinationSessionId, relation: 'follower', policy: { preset: 'everything' },
+      delivered: { ...zero, transcriptSeq: delivered }, observed: { ...zero, transcriptSeq: observed },
+    });
+  const pending = new Map<string, unknown[]>();
+  const count = { detail: 0, messages: 0, routes: 0 };
+  const metadata = JSON.stringify({ machineId: 'machine', path: '/work', host: 'host' });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const request = new URL(String(url));
+    const path = request.pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+    if (path === '/v2/account/session-follow-preferences') return { status: 200, data: { assigned: false, direct: false, team: false, group: false } };
+    if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    if (path === `/v2/sessions/${sourceId}`) {
+      count.detail++;
+      return { status: 200, data: { session: createSessionRecordFixture({
+        id: sourceId, ownerAccountId: 'account-1', encryptionMode: 'plain', dataEncryptionKey: null,
+        metadata, seq: rowCount, archivedAt: null, origin: { kind: 'none' },
+      }) } };
+    }
+    if (path === `/v1/sessions/${sourceId}/messages`) {
+      count.messages++;
+      const after = Number(request.searchParams.get('afterSeq'));
+      const messages = Array.from({ length: rowCount }, (_, index) => {
+        const seq = index + 1;
+        return { id: `row-${seq}`, localId: `original-${seq}`, seq, createdAt: seq + 200, updatedAt: seq + 200,
+          messageRole: 'agent', sidechainId: null, content: { t: 'plain', v: { role: 'agent',
+            content: { type: 'event', id: `goal-${seq}`, data: { type: 'goal-changed' } },
+          } } };
+      }).filter(row => row.seq > after);
+      return { status: 200, data: { messages, hasMore: false } };
+    }
+    const id = path.slice('/v2/sessions/'.length);
+    if (destinations.includes(id)) return { status: 200, data: { session: {
+      ...createSessionNotificationContextFixture(id), ownerAccountId: 'account-1', encryptionMode: 'plain', active: true, metadata,
+    } } };
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/follows/occurrence-routes')) {
+      count.routes++;
+      const request = SessionFollowObserveSourceRoutesRequestV1Schema.parse(body);
+      const receivers = request.destinationSessionId ? [request.destinationSessionId] : destinations;
+      if (receivers.some(id => !destinations.includes(id))) throw new Error('Expected the receiver admission boundary');
+      return { status: 200, data: { ok: true, v: 1, sourceSessionId: sourceId,
+        originalCreatedAt: 200, routes: receivers.map(id => observation(id)) } };
+    }
+    const id = destinations.find(destination => path === `/v2/sessions/${destination}/pending`);
+    if (!id) throw new Error(`Unexpected POST ${path}`);
+    const rows = pending.get(id) ?? [];
+    rows.push(body);
+    pending.set(id, rows);
+    return { status: 200, data: { didWrite: true } };
+  });
+  const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials: {
+    token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null,
+  }, serverId: 'home', serverHttpBaseUrl: channel.serverUrl, machineId: 'machine',
+    installationId: 'installation', signal: new AbortController().signal, isCurrent: async () => true,
+    subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
+    isPersonalCurrent: () => false, dispatchPersonal: async () => {} });
+  return { dispatcher, destinations, pending, count };
+}
+
+it.each([1, 3])('reuses committed route evidence before ordered ordinary publisher catch-up for %i receivers', async (followers) => {
+  const wave = followSourceWave(followers, 1);
+  try {
+    await wave.dispatcher.dispatch(SessionFollowRuleSourceOccurrenceV1Schema.parse({
+      sourceSessionId: sourceId, sourcePublisher: { machineId: 'machine', publisherGeneration: '1', committedFenceMs: 1 },
+      sourceMessage: { seq: 1, localId: 'original-1' },
+      evidence: { v: 1, ownerAccountId: 'account-1', event: { kind: 'goal_changed' },
+        facts: { serverId: 'home', kind: 'session' } },
+    }));
+    expect([...wave.pending.keys()]).toEqual(wave.destinations);
+    for (const id of wave.destinations) expect(wave.pending.get(id)).toHaveLength(1);
+    expect(wave.count).toEqual({ detail: followers, messages: followers, routes: followers + 1 });
+  } finally { wave.dispatcher.dispose(); }
 });

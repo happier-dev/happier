@@ -599,10 +599,10 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
             hasPersistentFollow: ordinary.currentAccountFacts.hasPersistentFollow } } : {}),
           ...(ordinary.currentAccountFacts ? { personalFollowSuppressed: ordinary.currentAccountFacts.personalFollowSuppressed } : {}),
         };
-        // The source row and its list facts serve only an ordinary edge, an
-        // assigned handler, or a rule/default that matches against them. With
-        // none, no receiver can be selected, so reading them is work for nobody.
-        const readsSource = !scoped && (ordinary.routes.length > 0 || managerHandler !== undefined
+        // The committed route proves the original on publication. Each ordinary receiver
+        // still reads its fresh source range. Selection opens source facts only when it needs them.
+        const readsSource = !scoped && (managerHandler !== undefined
+          || ((receiverSessionId !== undefined || 'sourceRequests' in original) && ordinary.routes.length > 0)
           || sessionFollowRuleOccurrenceReadsCurrentFactsV1({ ...evaluation, serverId: input.serverId }));
         if (readsSource) {
           ruleFacts ??= await prepareRuleFacts(opened);

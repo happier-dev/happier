@@ -9234,6 +9234,8 @@ export class ApiMachineClient {
         let automationWorkNeedsCatchUp = false;
         let assignmentResidencyChanged = false;
         const residencyChangeEntityId = buildMachineAutomationAssignmentResidencyChangeEntityIdV1(this.machine.id);
+        const liveFollowReceivers = new Set<string>();
+        let queuedLivePages: QueuedPushedChangesPage[] | undefined;
         const automationWorkRunIds = new Set<string>();
         const automationWorkIds = new Set<string>();
         const automationDefinitionIds = new Set<string>();
@@ -9245,7 +9247,8 @@ export class ApiMachineClient {
                 // The server authorized this socket's page at fan-out: apply it directly. Reconnect
                 // catch-up, a gap, a full page or no pushed page reads the feed.
                 const pushed = reason === 'live'
-                    ? takePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration) : null;
+                    ? takePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration)
+                        ?? takePushedChangesPage(queuedLivePages ?? [], after, transportGeneration) : null;
                 const result = pushed ? { status: 'ok' as const, response: pushed.page }
                     : await fetchChanges({ token: this.token, after, limit: CHANGES_PAGE_LIMIT,
                         kinds: MACHINE_ACCOUNT_CHANGE_KINDS, signal });
@@ -9328,6 +9331,7 @@ export class ApiMachineClient {
                     await this.notifyManagedMachinePolicyInvalidated(signal);
                     signal.throwIfAborted();
                     this.lifecycleDependencies.onPublicProfileChanged?.();
+                    liveFollowReceivers.clear();
                     after = result.currentCursor;
                     consumedPage = true;
                     automationWorkNeedsCatchUp = true;
@@ -9417,7 +9421,11 @@ export class ApiMachineClient {
                 // Follow's reconnect Pending read still owns Follow work recovery.
                 const receiverSessionIds = changes.flatMap(change => {
                     const receiver = readSessionFollowReceiverChangeV1(change);
-                    return receiver === null ? [] : [receiver];
+                    if (receiver === null) return [];
+                    if (opts.reason !== 'live') return [receiver];
+                    // Live Follow demand can settle independently of other page consumers.
+                    liveFollowReceivers.add(receiver);
+                    return [];
                 });
                 if (followSourcesFull || workflowRunIds.length || discussionIds.length || receiverSessionIds.length) {
                     const serverId = discussionIds.length ? this.lifecycleDependencies.resolveCurrentServerIdentityId?.() : undefined;
@@ -9425,7 +9433,7 @@ export class ApiMachineClient {
                         ...(reason !== 'live' ? { continuityReset: true as const } : {}),
                         ...(receiverSessionIds.length ? {
                             receiverSessionIds,
-                            ...(opts.reason !== 'live' ? { replayedReceivers: true as const } : {}),
+                            replayedReceivers: true as const,
                         } : {}) }, serverId ? Object.freeze({ serverId, accountId }) : undefined);
                 }
                 if (reason !== 'live' || pageFull) {
@@ -10007,8 +10015,18 @@ export class ApiMachineClient {
                         phase: 'settled', ...connectedServicesPageDiagnostic,
                     });
                 }
+                // Include the contiguous backlog already queued on this transport before the
+                // receiver read starts. A page enqueued during that read stays a new demand.
+                if (liveFollowReceivers.size && !queuedLivePages) {
+                    const queued = this.pendingChangesSyncDemand;
+                    if (queued?.reason === 'live' && queued.requestedCursor !== undefined
+                        && queued.requestedCursor > after && queued.pushedPages?.length) {
+                        queuedLivePages = queued.pushedPages;
+                    }
+                }
                 if (!pageFull
-                    && !hasUsablePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration)) {
+                    && !hasUsablePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration)
+                    && !hasUsablePushedChangesPage(queuedLivePages ?? [], after, transportGeneration)) {
                     // Receivers named above were not checked one by one. Their one read has to follow
                     // the changes: before them it misses work that arrives in between.
                     if (opts.reason !== 'live') await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiversCaughtUp: true });
@@ -10021,6 +10039,28 @@ export class ApiMachineClient {
             passFailed = true;
             throw error;
         } finally {
+            if (liveFollowReceivers.size) {
+                try {
+                    signal.throwIfAborted();
+                    if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) {
+                        after = persistedCursor;
+                        consumedPage = false;
+                    } else {
+                        await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], discussionIds: [],
+                            receiverSessionIds: [...liveFollowReceivers] });
+                        signal.throwIfAborted();
+                        if (!this.isActiveTransportGeneration(transportGeneration)) {
+                            after = persistedCursor;
+                            consumedPage = false;
+                        }
+                    }
+                } catch (error) {
+                    // Replay from before these receiver invalidations if they could not settle.
+                    after = persistedCursor;
+                    consumedPage = false;
+                    if (!passFailed) throw error;
+                }
+            }
             // Retain work demand before acknowledging a consumed prefix, even
             // when a later page fails. The incumbent feed retry owns refusal.
             if ((assignmentResidencyChanged || automationWorkNeedsCatchUp || automationWorkRunIds.size > 0 || automationWorkIds.size > 0)

@@ -5142,6 +5142,128 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         });
     });
 
+    it.each([1, 3])('reconciles %i live Follow receivers once for queued pages before acknowledging, then handles later demand', async (count) => {
+        await withRealCheckpoint(async storage => {
+            const accountId = 'coalesce-account';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+            const destinations = Array.from({ length: count }, (_, index) => `follow-receiver-${index}`);
+            const machine: Machine = { id: 'follow-batch-machine', encryptionMode: 'plain', metadata: null,
+                metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+            const page = (after: number) => ({
+                v: 1 as const, after, page: { changes: destinations.map((id, index) => ({
+                    cursor: after + index + 1, kind: 'account' as const,
+                    entityId: buildSessionFollowReceiverChangeEntityIdV1(id), changedAt: after + index + 1, hint: null,
+                })), nextCursor: after + count },
+            });
+            mockAccountGet(async url => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+                throw new Error(`Unexpected Account HTTP read: ${path}`);
+            });
+            admitAccountSnapshot(token);
+            const client = new ApiMachineClient(token, machine);
+            type Demand = { reason: 'live'; requestedCursor: number; pushedPages: Array<{
+                transportGeneration: number; pushed: ReturnType<typeof page>;
+            }> };
+            const api = client as unknown as {
+                syncChangesOnConnect: (options: Demand) => Promise<void>;
+                startChangesSyncWithRetry: (options: Demand) => void;
+                connectedServicesProjectionRetry: { waitForIdle: () => Promise<void> };
+            };
+            const demand = (...after: number[]): Demand => ({ reason: 'live', requestedCursor: after.at(-1)! + count,
+                pushedPages: after.map(cursor => ({ transportGeneration: 0, pushed: page(cursor) })) });
+            const seen: Array<{ ids: readonly string[]; cursor: number | null }> = [];
+            const started = createDeferred<void>();
+            const release = createDeferred<void>();
+            const refusal = new Error('ordinary_receiver_unavailable');
+            let fail = true;
+            const dispose = client.onSessionFollowRulesChanged(async change => {
+                if (!change?.receiverSessionIds) return;
+                seen.push({ ids: change.receiverSessionIds, cursor: await storage.readAccountChangesCursor(accountId) });
+                if (fail) throw refusal;
+                started.resolve();
+                await release.promise;
+            });
+            try {
+                await expect(api.syncChangesOnConnect(demand(10, 10 + count))).rejects.toBe(refusal);
+                expect(await storage.readAccountChangesCursor(accountId)).toBe(10);
+                fail = false;
+                seen.length = 0;
+                api.startChangesSyncWithRetry(demand(10, 10 + count));
+                await started.promise;
+                const next = 10 + 2 * count;
+                // The receiver read is held while a new Account wake reaches the actual feed scheduler.
+                api.startChangesSyncWithRetry(demand(next));
+                expect(await storage.readAccountChangesCursor(accountId)).toBe(10);
+                release.resolve();
+                await api.connectedServicesProjectionRetry.waitForIdle();
+                expect(await storage.readAccountChangesCursor(accountId)).toBe(next + count);
+                expect(seen).toEqual([{ ids: destinations, cursor: 10 }, { ids: destinations, cursor: next }]);
+            } finally { release.resolve(); dispose(); await client.shutdown(); }
+        });
+    });
+
+    it.each(['named share 503', 'unretained Machine read error'] as const)(
+        'wakes Follow behind a failed envelope row on the first pass (%s)', async failure => {
+        await withRealCheckpoint(async storage => {
+            const accountId = 'coalesce-account';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+            const machine: Machine = { id: 'follow-envelope-machine', encryptionKey: new Uint8Array(32).fill(7),
+                encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+            const stored = vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue({
+                token, encryption: { type: 'legacy', secret: machine.encryptionKey },
+            });
+            const shareUnavailable = failure === 'named share 503';
+            const machineFailure = new Error('recipient Machine read failed before retention');
+            const receiverSessionId = 'follow-envelope-receiver';
+            const order: string[] = [];
+            mockAccountGet(async url => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+                if (path === '/v2/changes') return { status: 200, data: {
+                    changes: [
+                        { cursor: 11, kind: shareUnavailable ? 'share' : 'machineRecipientAccess',
+                            entityId: shareUnavailable ? 'shared-session' : 'shared-machine', changedAt: 11, hint: null },
+                        { cursor: 12, kind: 'account', entityId: buildSessionFollowReceiverChangeEntityIdV1(receiverSessionId),
+                            changedAt: 12, hint: null },
+                    ], nextCursor: 12,
+                } };
+                if (shareUnavailable && path === '/v2/sessions/shared-session/data-key/envelopes') {
+                    order.push('share envelope read');
+                    return { status: 503, data: { error: 'service_unavailable' }, headers: {} };
+                }
+                throw new Error(`Unexpected Account HTTP read: ${path}`);
+            });
+            axiosPost.mockImplementation(async (url: string, body: unknown) => {
+                expect(shareUnavailable).toBe(false);
+                expect(new URL(url).pathname).toBe('/v1/machines/read-batch');
+                expect(body).toEqual({ machineIds: ['shared-machine'] });
+                order.push('Machine envelope read');
+                throw machineFailure;
+            });
+            admitAccountSnapshot(token);
+            const client = new ApiMachineClient(token, machine);
+            const observed: Array<{ ids: readonly string[]; cursor: number | null }> = [];
+            const dispose = client.onSessionFollowRulesChanged(async change => {
+                if (!change?.receiverSessionIds) return;
+                order.push('Follow wake');
+                observed.push({ ids: change.receiverSessionIds, cursor: await storage.readAccountChangesCursor(accountId) });
+            });
+            const sync = () => (client as unknown as { syncChangesOnConnect: (opts: { reason: 'live' }) => Promise<void> })
+                .syncChangesOnConnect({ reason: 'live' });
+            try {
+                if (shareUnavailable) {
+                    await expect(sync()).rejects.toMatchObject({ code: 'service_unavailable', response: { status: 503 } });
+                } else {
+                    await expect(sync()).rejects.toBe(machineFailure);
+                }
+                expect(await storage.readAccountChangesCursor(accountId)).toBe(10);
+                expect(observed).toEqual([{ ids: [receiverSessionId], cursor: 10 }]);
+                expect(order).toEqual([shareUnavailable ? 'share envelope read' : 'Machine envelope read', 'Follow wake']);
+            } finally { dispose(); stored.mockRestore(); await client.shutdown(); }
+        });
+    });
+
     it('delivers exact changed Session ids before cursor acknowledgement and retains failed Follow wake work', async () => {
         const machine: Machine = { id: 'machine-follow-changes', encryptionKey: new Uint8Array(32).fill(7),
             encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
