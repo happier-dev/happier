@@ -156,41 +156,68 @@ describe('VoiceHoldControl with a web pointer', () => {
 });
 
 describe('VoiceHoldButton on native touch', () => {
-    it.each([
-        { platform: 'android', place: 'outside', secondFinger: false },
-        { platform: 'ios', place: 'outside', secondFinger: false },
-        { platform: 'android', place: 'inside', secondFinger: false },
-        { platform: 'ios', place: 'inside', secondFinger: false },
-        { platform: 'android', place: 'inside', secondFinger: true },
-        { platform: 'ios', place: 'inside', secondFinger: true },
-    ] as const)('settles once on $platform, $place with second finger $secondFinger', async ({ platform, place, secondFinger }) => {
+    it.each(['android', 'ios'] as const)('settles only the owning contact on %s', async platform => {
         const previousPlatform = Platform.OS;
         Platform.OS = platform;
         const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
         const tap = vi.fn();
         const screen = await renderScreen(
             <VoiceHoldButton testID="native-hold" accessibilityLabel="Hold to talk" icon={null} onPress={tap} beginHoldToTalk={() => held} />,
+            {
+                createNodeMock: ({ props }) => props.testID === 'native-hold-gesture' ? {
+                    measure: (measured: (...bounds: number[]) => void) => measured(0, 0, 32, 32, 0, 0),
+                } : null,
+            },
         );
         try {
             const gesture = screen.findHostByTestId('native-hold-gesture')!.props;
             const button = screen.findHostByTestId('native-hold')!.props;
             const finger = { identifier: 7, pageX: 16, pageY: 16 };
-            const resting = secondFinger ? [{ identifier: 8, pageX: 70, pageY: 60 }] : [];
-            const active = { nativeEvent: { ...finger, touches: [finger, ...resting], changedTouches: [finger] } };
-            const released = { nativeEvent: { ...finger, touches: resting, changedTouches: [finger] } };
-            await act(async () => { button.onPressIn(active); button.onLongPress(active); });
-            // The native responder reports deactivation via Pressable. Its synthetic
-            // event has touch lists and no DOM event type.
-            if (place === 'outside') {
-                const moved = { ...finger, pageX: 160 };
-                await act(async () => button.onPressOut({ nativeEvent: { ...moved, touches: [moved], changedTouches: [moved] } }));
-            }
-            await act(async () => {
-                if (place === 'inside') button.onPressOut(released);
-                gesture.onTouchEnd(released);
+            const other = { identifier: 8, pageX: 15, pageY: 15 };
+            const touch = (changed: (typeof finger)[], remaining: (typeof finger)[]) => ({
+                nativeEvent: { ...changed[0]!, touches: remaining, changedTouches: changed },
             });
-            expect(held.cancel).toHaveBeenCalledTimes(place === 'outside' ? 1 : 0);
-            expect(held.release).toHaveBeenCalledTimes(place === 'inside' ? 1 : 0);
+            const hold = async () => {
+                await act(async () => {
+                    const initial = touch([finger], [finger]);
+                    button.onPressIn(initial);
+                    button.onLongPress(initial);
+                });
+            };
+            await hold();
+            await act(async () => {
+                gesture.onTouchEnd(touch([other], [finger]));
+                gesture.onTouchCancel(touch([other], [finger]));
+                button.onPressOut(touch([{ ...other, pageX: 70 }], [other, finger]));
+            });
+            expect(held.release).not.toHaveBeenCalled();
+            expect(held.cancel).not.toHaveBeenCalled();
+
+            // The other contact may still be down when the owner's raw touch ends.
+            await act(async () => {
+                gesture.onTouchEnd(touch([finger], [other]));
+                gesture.onTouchEnd(touch([other], []));
+                button.onPressOut(touch([other], []));
+            });
+            expect(held.release).toHaveBeenCalledTimes(1);
+
+            await hold();
+            // The first active touch is not necessarily the one that moved.
+            const moved = { ...finger, pageX: 160 };
+            await act(async () => {
+                gesture.onTouchMove(touch([moved], [other, moved]));
+                gesture.onTouchEnd(touch([moved], [other]));
+            });
+            expect(held.cancel).toHaveBeenCalledTimes(1);
+            expect(held.release).toHaveBeenCalledTimes(1);
+
+            await hold();
+            await act(async () => {
+                gesture.onTouchCancel(touch([other, finger], []));
+                gesture.onTouchEnd(touch([finger], []));
+            });
+            expect(held.cancel).toHaveBeenCalledTimes(2);
+            expect(held.release).toHaveBeenCalledTimes(1);
             expect(tap).not.toHaveBeenCalled();
         } finally {
             Platform.OS = previousPlatform;

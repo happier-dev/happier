@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, View, type GestureResponderEvent } from 'react-native';
 import type { HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -9,8 +9,16 @@ import { readHostActivelyFocused, useHostActivelyFocusedEffect } from '@/utils/r
 
 const isActivationKey = (key: string | undefined): boolean => key === 'Enter' || key === ' ' || key === 'Spacebar';
 
-function isOutsideMark({ clientX, clientY }: PointerEvent, { left, right, top, bottom }: DOMRect): boolean {
-    return clientX < left || clientX > right || clientY < top || clientY > bottom;
+type MarkBounds = Readonly<{ left: number; right: number; top: number; bottom: number }>;
+
+function isOutsideMark(x: number, y: number, { left, right, top, bottom }: MarkBounds): boolean {
+    return x < left || x > right || y < top || y > bottom;
+}
+
+function readTouchIdentifier(touch: unknown): string | undefined {
+    if (!touch || typeof touch !== 'object' || !('identifier' in touch)) return undefined;
+    const { identifier } = touch;
+    return typeof identifier === 'string' || typeof identifier === 'number' ? String(identifier) : undefined;
 }
 
 type VoiceHoldPressProps = Pick<HappierPressableProps, 'onPress' | 'onPressIn' | 'onPressOut' | 'onFocusChange' | 'onKeyDown' | 'onLongPress'>;
@@ -43,9 +51,12 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     const heldInput = React.useRef<VoiceHeldInput | null>(null);
     const secondaryGesture = React.useRef(false);
     const moved = React.useRef(false);
+    const nativeMark = React.useRef<View>(null);
+    const nativeTouch = React.useRef<{ id: string; place?: MarkBounds } | null>(null);
     const webPointer = React.useRef<Readonly<{ id: number; type: string; mark: HTMLElement; place: DOMRect }> | null>(null);
     const cancel = React.useCallback(() => {
         webPointer.current = null;
+        nativeTouch.current = null;
         moved.current = true;
         const held = heldInput.current;
         heldInput.current = null;
@@ -54,17 +65,25 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
         onHoldChange?.(false);
     }, [onHoldChange]);
     const release = React.useCallback(() => {
+        nativeTouch.current = null;
         const held = heldInput.current;
         heldInput.current = null;
         if (!held) return;
         fireAndForget(held.release(), { tag: 'VoiceHoldButton.releaseHold' });
         onHoldChange?.(false);
     }, [onHoldChange]);
-    const hold = React.useCallback(() => {
+    const hold = React.useCallback((nativeTouchId?: string) => {
         secondaryGesture.current = true;
         if (moved.current || heldInput.current || (isActivelyFocused ?? readHostActivelyFocused()) === false) return;
         heldInput.current = beginHoldToTalk?.() ?? null;
         if (!heldInput.current) return;
+        if (nativeTouchId !== undefined) {
+            const touch: NonNullable<typeof nativeTouch.current> = { id: nativeTouchId };
+            nativeTouch.current = touch;
+            nativeMark.current?.measure((_x, _y, width, height, left, top) => {
+                touch.place = { left, right: left + width, top, bottom: top + height };
+            });
+        }
         const pointer = webPointer.current;
         if (pointer?.type === 'mouse') pointer.mark.setPointerCapture(pointer.id);
         onHoldChange?.(true);
@@ -91,29 +110,39 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
         onPress: () => { if (!secondaryGesture.current) onPress(); },
         onPressIn: () => { secondaryGesture.current = false; moved.current = false; },
         onPressOut: Platform.OS === 'web' ? undefined : (event) => {
+            const touch = nativeTouch.current;
             const native = event?.nativeEvent;
-            // Native Pressability deactivates outside its region while the same finger is still down.
-            if (native && typeof native === 'object'
-                && 'identifier' in native && 'touches' in native && Array.isArray(native.touches)) {
-                const touches: readonly unknown[] = native.touches;
-                if (touches.some(touch => touch !== null && typeof touch === 'object'
-                    && 'identifier' in touch && touch.identifier === native.identifier)) {
-                    cancel();
-                    return;
-                }
-            }
-            const type = event && 'type' in event && typeof event.type === 'string' ? event.type
-                : native && typeof native === 'object' && 'type' in native && typeof native.type === 'string' ? native.type : null;
-            if (type && ['touchmove', 'mousemove', 'pointermove', 'touchcancel', 'pointercancel', 'responderterminate'].includes(type.toLowerCase())) cancel();
+            if (!touch || !native || typeof native !== 'object'
+                || !('touches' in native) || !Array.isArray(native.touches)
+                || !('changedTouches' in native) || !Array.isArray(native.changedTouches)) return;
+            // Pressability checks the first active contact on a move. A different
+            // contact can deactivate it without moving or ending the held finger.
+            if (readTouchIdentifier(native.touches[0]) === touch.id
+                && native.changedTouches.some((changed: unknown) => readTouchIdentifier(changed) === touch.id)) cancel();
         },
         onFocusChange: (focused) => { if (!focused) cancel(); },
         onKeyDown,
-        onLongPress: beginHoldToTalk ? hold : undefined,
+        onLongPress: beginHoldToTalk ? (event) => {
+            if (Platform.OS === 'web') hold();
+            else {
+                const id = readTouchIdentifier(event?.nativeEvent);
+                if (id !== undefined) hold(id);
+            }
+        } : undefined,
     });
+    const onNativeTouch = (event: GestureResponderEvent, phase: 'move' | 'end' | 'cancel') => {
+        const owner = nativeTouch.current;
+        const touch = owner && event.nativeEvent.changedTouches.find(changed => readTouchIdentifier(changed) === owner.id);
+        if (!owner || !touch) return;
+        // The responder can remain active until every contact on the mark ends.
+        // Raw touch events carry the particular contact that moved or ended.
+        if (phase === 'cancel' || (owner.place && isOutsideMark(touch.pageX, touch.pageY, owner.place))) cancel();
+        else if (phase === 'end') release();
+    };
     // Successful release is distinct from press-out (which also fires for cancellation).
     // The host handle, not this gesture adapter, owns currentness and exactly one commit.
     return (
-        <View testID={`${testID}-gesture`}
+        <View ref={Platform.OS === 'web' ? undefined : nativeMark} testID={`${testID}-gesture`}
             {...(Platform.OS === 'web' ? {
                 onPointerDown: ({ nativeEvent, currentTarget }: React.PointerEvent<HTMLElement>) => {
                     if (!beginHoldToTalk || webPointer.current || heldInput.current) return;
@@ -128,7 +157,7 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
                 onPointerMove: ({ nativeEvent }: React.PointerEvent<HTMLElement>) => {
                     const pointer = webPointer.current;
                     if (heldInput.current && pointer?.type === 'mouse' && pointer.id === nativeEvent.pointerId
-                        && isOutsideMark(nativeEvent, pointer.place)) cancel();
+                        && isOutsideMark(nativeEvent.clientX, nativeEvent.clientY, pointer.place)) cancel();
                 },
                 onPointerUp: ({ nativeEvent }: React.PointerEvent<HTMLElement>) => {
                     const pointer = webPointer.current;
@@ -136,7 +165,7 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
                     webPointer.current = null;
                     if (!heldInput.current) return;
                     // Implicit touch capture can deliver this event to the mark from outside it.
-                    if (isOutsideMark(nativeEvent, pointer.place)) cancel();
+                    if (isOutsideMark(nativeEvent.clientX, nativeEvent.clientY, pointer.place)) cancel();
                     else release();
                 },
                 onPointerCancel: cancelWebPointer,
@@ -145,8 +174,9 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
                     if (!webPointer.current && isActivationKey(event.key ?? event.nativeEvent?.key)) release();
                 },
             } as object : {
-                onTouchEnd: release, onTouchCancel: cancel,
-                onPointerUp: release, onPointerCancel: cancel, onPointerLeave: cancel,
+                onTouchMove: (event: GestureResponderEvent) => onNativeTouch(event, 'move'),
+                onTouchEnd: (event: GestureResponderEvent) => onNativeTouch(event, 'end'),
+                onTouchCancel: (event: GestureResponderEvent) => onNativeTouch(event, 'cancel'),
             })}>
             {control}
         </View>
