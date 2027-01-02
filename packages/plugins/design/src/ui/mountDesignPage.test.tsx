@@ -685,6 +685,22 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
     facts.delete('owner');
     await pushThread();
     expect(readerSheet.querySelector('button[aria-label="Remove reaction 👍, 1"]')).not.toBeNull();
+
+    // The answer to a saved reaction arrives after a newer page already shows somebody else's.
+    let deliverAnswer = () => {};
+    const heldAnswer = new Promise<void>(resolve => { deliverAnswer = resolve; });
+    mutateReaderReaction.mockImplementationOnce(async () => {
+        facts.delete('reader');
+        const answer = reactions();
+        await heldAnswer;
+        return { ok: true, reactions: answer };
+    });
+    await press(readerSheet, 'Remove reaction 👍, 1');
+    facts.add('owner');
+    await pushThread();
+    expect(readerSheet.querySelector('button[aria-label="Add reaction 👍, 1"]')).not.toBeNull();
+    await act(async () => { deliverAnswer(); });
+    expect(readerSheet.querySelector('button[aria-label="Add reaction 👍, 1"]')).not.toBeNull();
 });
 
 it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as const)('follows System discussion changes (%s)', async scenario => {

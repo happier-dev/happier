@@ -43,6 +43,8 @@ export function DesignSystemComments(props: Props) {
   const [opened, setOpened] = useState<OpenedThread>();
   const created = useRef<OpenedThread>(undefined);
   const savedReactions = useRef(0);
+  const shownReads = useRef(0);
+  const readAgain = useRef<() => void>(undefined);
   const posting = selection === 'new';
   const showingList = selection === null;
 
@@ -78,6 +80,7 @@ export function DesignSystemComments(props: Props) {
           invalidated = true;
           return;
         }
+        shownReads.current += 1;
         setOpened(current => {
           // A local reply acknowledged during this read can be newer than its snapshot.
           const newer = current?.source.id === source.id
@@ -109,6 +112,7 @@ export function DesignSystemComments(props: Props) {
         }
       });
     };
+    readAgain.current = refresh;
     let subscription: Awaited<ReturnType<NonNullable<Props['watchDiscussion']>>> | undefined;
     const watch = discussionId ? watchDiscussion?.(discussionId, refresh, { signal: active })
       : watchDiscussions?.(artifactId, () => {
@@ -157,11 +161,17 @@ export function DesignSystemComments(props: Props) {
   const mutateReaction = props.presentation.expressionHost.mutateDiscussionReaction;
   const changeReaction = accountId && opened?.source.resolved === false && mutateReaction
     ? async (discussionId: string, messageId: string, change: DesignReactionChange) => {
+        const readsBefore = shownReads.current;
         try {
           const result = await mutateReaction({ discussionId, messageId, change }, { signal });
           if (signal.aborted) return;
           if (!result.ok) throw new PluginError({ code: result.errorCode });
           savedReactions.current += 1;
+          if (readsBefore !== shownReads.current) {
+            // A page shown during this save can be newer than its answer: read which one holds.
+            readAgain.current?.();
+            return;
+          }
           setOpened(current => current?.source.id === discussionId ? {
             ...current, messages: current.messages.map(message => message.id === messageId
               ? { ...message, reactions: result.reactions } : message),
