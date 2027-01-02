@@ -1426,6 +1426,52 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
+    it.each([
+        { invalidatedForViewRevision: 1, artifactVersion: 1, needsNewView: false },
+        { invalidatedForViewRevision: 2, artifactVersion: 2, needsNewView: true },
+        { invalidatedForViewRevision: 1, artifactVersion: 2, needsNewView: true },
+    ])('distinguishes a stopped Broker schedule after conversion from an edited View (publication marker $invalidatedForViewRevision, body version $artifactVersion)', async ({
+        invalidatedForViewRevision, artifactVersion, needsNewView,
+    }) => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const owner = await createRecipient('e2ee', 39);
+        const accountId = owner.id;
+        const artifact = await db.artifact.create({ data: {
+            id: randomUUID(), accountId, bodyVersion: artifactVersion,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+        } });
+        const view = await db.dataView.create({ data: {
+            id: randomUUID(), accountId, viewArtifactId: artifact.id, revision: 1,
+            sourceKind: 'broker_delivery', sourceRef: {}, hostedSourceCiphertext: new Uint8Array(),
+            rowLimit: 1, outputBytesLimit: 1024, consentedAt: new Date(),
+            invalidatedAt: new Date(), invalidatedForViewRevision,
+        } });
+        const brokerDelivery = {
+            brokerId: 'schedule-broker',
+            permission: { permissionId: randomUUID(), permissionDigest: privacyKit.encodeBase64(new Uint8Array(32).fill(22), 'base64url').replace(/=+$/u, '') },
+        };
+        const definition = AutomationObservationOnlyDefinitionV1Schema.parse({ kind: 'observationOnly', templateVersion: 1, brokerDelivery });
+        const automation = await db.automation.create({ data: {
+            accountId, name: 'Stopped Pageviews check', enabled: false, cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            templateVersion: definition.templateVersion, templateCiphertext: JSON.stringify(definition),
+        } });
+        const app = createTestApp();
+        try {
+            registerAutomationV3Routes(app);
+            const review = await app.inject({ method: 'GET', url: `/v3/automations/${automation.id}?dataViewReview=1`,
+                headers: { 'x-test-user-id': accountId } });
+            expect(review.statusCode, review.body).toBe(200);
+            expect(review.json()).toMatchObject({ enabled: false, observationOnly: { brokerDelivery } });
+            expect(review.json().observationOnly.brokerDelivery).not.toHaveProperty('input');
+            if (needsNewView) {
+                expect(review.json()).toMatchObject({ hostedDataViewDeliveryReview: { kind: 'view_changed' } });
+            } else {
+                expect(review.json()).not.toHaveProperty('hostedDataViewDeliveryReview');
+            }
+        } finally { await app.close(); }
+    });
+
     it('requires renewed consent for a scheduled hosted Data View alert after switching to encrypted', async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',

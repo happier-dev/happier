@@ -1733,9 +1733,17 @@ it.each([
                     });
                     const freshDraft = newHostedDataViewAutomationDraft(artifactId, revisedDelivery);
                     freshDraft.brokerAttempt = { reviewed: { schedule: nextPrivateSchedule, startsAt: nextPrivateStart }, target, prepared: freshApproval };
+                    const restoredPublications: AutomationCloudDataViewTarget[] = [];
+                    home.answer(serverId, `POST ${HOSTED_DATA_VIEW_PUBLISH_PATH_V1}`, { select: raw => {
+                        const { id, viewRevision, viewArtifactId } = HostedDataViewBrokerPublishInputV1Schema.parse(raw);
+                        expect(viewArtifactId).toBe(artifactId);
+                        restoredPublications.push({ dataViewId: id, revision: viewRevision });
+                        return { body: { ok: true, id, revision: viewRevision } };
+                    } });
                     const saveAgain = () => renewHostedDataViewAutomation(privateTarget, freshDraft, encryptedOperation, true,
                         { expectedRevision: retired.templateVersion, schedule: nextPrivateSchedule, name: newName });
                     await expect(saveAgain()).resolves.toBe(true);
+                    expect(restoredPublications).toEqual([target]);
                     await expect(saveAgain()).resolves.toBe(true);
                     expect(automations.reconciles.at(-1)?.input).toMatchObject({
                         triggers: [{ triggerId: privateIdentity.triggerId, intervalStartsAt: nextPrivateStart }],

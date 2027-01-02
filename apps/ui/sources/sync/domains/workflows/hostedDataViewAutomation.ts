@@ -562,7 +562,13 @@ export async function renewHostedDataViewAutomation(
                     scheduleCredential: historicalReview.scheduleCredential,
                 } : undefined, name);
             if (!attempt) return false;
-            const { prepared } = attempt;
+            const { target: approvedTarget, prepared } = attempt;
+            if (withdrawnPin) {
+                await writeHostedDataViewPublication(account, operation, {
+                    id: approvedTarget.dataViewId, viewArtifactId: draft.artifactId,
+                    viewRevision: approvedTarget.revision, source: { kind: 'broker_delivery' },
+                }, approvedTarget);
+            }
             const predecessor = brokerReview && selection?.stop && { brokerDelivery: brokerReview.brokerDelivery, brokerDeliveryReview: brokerReview.brokerDeliveryReview };
             const rearmReceipt = withdrawnPin ? true
                 : !predecessor ? { saved: true, brokerPermissionWithdrawal: 'not_withdrawn' } as const : undefined;
