@@ -548,6 +548,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/specs/catalog',
     '@happier-dev/protocol/actions/specs/common',
     '@happier-dev/protocol/actions/specs/communityIndex',
+    '@happier-dev/protocol/actions/specs/computeProviderFields',
     '@happier-dev/protocol/actions/specs/computer',
     '@happier-dev/protocol/actions/specs/connectedServices',
     '@happier-dev/protocol/actions/specs/context',

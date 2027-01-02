@@ -3314,6 +3314,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.built.built'
     | 'plugins.design.built.builtFrom'
     | 'plugins.design.built.changeTheDesign'
+    | 'plugins.design.built.changedMarkOpen'
     | 'plugins.design.built.clearedCommentPin'
     | 'plugins.design.built.commentCleared'
     | 'plugins.design.built.commentIsThere'
@@ -16380,6 +16381,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.built.built",
   "plugins.design.built.builtFrom",
   "plugins.design.built.changeTheDesign",
+  "plugins.design.built.changedMarkOpen",
   "plugins.design.built.clearedCommentPin",
   "plugins.design.built.commentCleared",
   "plugins.design.built.commentIsThere",
