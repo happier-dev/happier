@@ -871,4 +871,6 @@ export type AgentSessionRuntimeContext = AgentRuntimeContext & Readonly<{
     services: AgentSessionHostServices;
   }>;
   workState: WorkStateService;
+  /** Lends an opening Agent its transport until an already running turn has handled the person's Stop. */
+  registerOpeningStop?(interrupt: () => Promise<unknown> | undefined): () => void;
 }>;

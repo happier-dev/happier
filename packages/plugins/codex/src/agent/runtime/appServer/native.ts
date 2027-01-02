@@ -654,6 +654,7 @@ export function createCodexNativeAppServerSessionRuntime(
   onDispose?: () => void | Promise<void>,
   initialMcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'],
   resumedProviderSessionId?: string,
+  registerOpeningStop?: AgentSessionRuntimeContext['registerOpeningStop'],
 ): AgentSessionRuntime {
   const { usageLimitRecovery, ...sessionCapabilities } = AGENT_DEFINITION.core.sessionCapabilities;
   return {
@@ -664,6 +665,7 @@ export function createCodexNativeAppServerSessionRuntime(
       onDispose,
       initialMcpToolPolicy,
       resumedProviderSessionId,
+      registerOpeningStop,
     ) as AgentSessionRuntime,
     ...(appServer.managedSessionHooks ? { managedSessionHooks: appServer.managedSessionHooks } : {}),
     ...(appServer.controlNativeSubagent ? { controlNativeSubagent: appServer.controlNativeSubagent.bind(appServer) } : {}),
@@ -700,6 +702,7 @@ function createCodexNativeAppServerConversationRuntime(
   onDispose?: () => void | Promise<void>,
   initialMcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'],
   resumedProviderSessionId?: string,
+  registerOpeningStop?: AgentSessionRuntimeContext['registerOpeningStop'],
 ): AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1 {
   const providerIdentityEvent = (providerSessionId: string) => ({ kind: 'provider-session-id' as const, providerSessionId,
     ...(resumedProviderSessionId && resumedProviderSessionId !== providerSessionId
@@ -710,10 +713,14 @@ function createCodexNativeAppServerConversationRuntime(
   let sequence = 0;
   let disposed = false;
   let release: Promise<void> | null = null;
-  let bufferedEvents: AgentSessionPreAdmissionBuffer<Readonly<{
-    event: NativeSessionEventInput;
-    emittedAtMs: number;
-  }>> | null = null;
+  type BufferedEvent = Readonly<{ event: NativeSessionEventInput; emittedAtMs: number }>;
+  let bufferedEvents: AgentSessionPreAdmissionBuffer<BufferedEvent> | null = null;
+  let openingTurnId = '';
+  let openingEvents: AgentSessionPreAdmissionBuffer<BufferedEvent> | null =
+    createAgentSessionPreAdmissionBuffer<BufferedEvent>({
+      get turnId() { return openingTurnId; },
+      readEvent: ({ event }) => event,
+    });
   let pendingProviderIdentity: Readonly<{
     event: Extract<NativeSessionEventInput, { kind: 'provider-session-id' }>;
     emittedAtMs: number;
@@ -731,10 +738,23 @@ function createCodexNativeAppServerConversationRuntime(
     for (const listener of listeners) listener(published);
   });
 
+  let openingCancellation: Promise<unknown> | undefined;
+  const unregisterOpeningStop = registerOpeningStop?.(() => {
+    if (!openingTurnId) return undefined;
+    openingCancellation ??= appServer.cancel?.(openingTurnId, 'user');
+    return openingCancellation;
+  });
   const subscription = appServer.events.subscribe((event) => {
     const reported = mapCodexAppServerEvent(event);
     if (!reported) return;
     const mapped = reported.kind === 'provider-session-id' ? providerIdentityEvent(reported.providerSessionId) : reported;
+    if (openingEvents) {
+      if (mapped.kind === 'turn-start') {
+        openingTurnId = mapped.turnId;
+      }
+      openingEvents.admit({ event: mapped, emittedAtMs: event.emittedAtMs });
+      return;
+    }
     if (mapped.kind === 'provider-session-id' && listeners.size === 0) {
       pendingProviderIdentity = { event: mapped, emittedAtMs: event.emittedAtMs };
       return;
@@ -751,10 +771,10 @@ function createCodexNativeAppServerConversationRuntime(
     appServer.identity.read().providerSessionId,
   ) ?? undefined;
   if (initialProviderSessionId) {
-    pendingProviderIdentity = {
+    openingEvents.admit({
       event: providerIdentityEvent(initialProviderSessionId),
       emittedAtMs: Date.now(),
-    };
+    });
   }
 
   const nativeRuntime: NativeConversationRuntimeCore = {
@@ -977,6 +997,10 @@ function createCodexNativeAppServerConversationRuntime(
       event: AgentSessionRuntimeEvent | NativeExecutionRunConversationEvent,
     ) => void) {
       listeners.add(listener);
+      unregisterOpeningStop?.();
+      const replay = prepareReplay(openingEvents, ({ event, emittedAtMs }) => emit(event, emittedAtMs));
+      openingEvents = null;
+      replay();
       if (pendingProviderIdentity) {
         const pending = pendingProviderIdentity;
         pendingProviderIdentity = null;
@@ -988,11 +1012,15 @@ function createCodexNativeAppServerConversationRuntime(
       disposed = true;
       bufferedEvents?.dispose();
       bufferedEvents = null;
+      openingEvents?.dispose();
+      openingEvents = null;
       // A release in progress is shared, a finished one isn't repeated, and one that failed can be tried again.
       release ??= (async () => {
         try {
           await onDispose?.();
         } finally {
+          unregisterOpeningStop?.();
+          await openingCancellation?.catch(() => undefined);
           await appServer.dispose('session_closed');
           subscription();
           listeners.clear();
@@ -1252,6 +1280,19 @@ export async function openCodexNativeAppServerConversation(
         }
       : {}),
   });
+  let releaseCatalog: (() => void | Promise<void>) | undefined;
+  const sessionRuntime = session && createCodexNativeAppServerSessionRuntime(
+    runtime,
+    session.request.sessionId,
+    runtime.realtimeConversation,
+    () => releaseCatalog?.(),
+    session.request.mcpToolPolicy,
+    providerSessionId ?? undefined,
+    session.request.kind === 'resume' ? session.context.registerOpeningStop : undefined,
+  );
+  const runRuntime = admission.scope === 'execution_run'
+    ? createCodexNativeAppServerExecutionRunConversationRuntime(runtime, admission.request.runId)
+    : null;
   let startupStage: 'configuration' | 'skills' | 'native_session' = 'configuration';
   try {
     await applyCodexConfigurationOptions(runtime.updateConfig, request.configuration?.options ?? {});
@@ -1281,22 +1322,18 @@ export async function openCodexNativeAppServerConversation(
     }
   } catch (error) {
     const sanitized = logCodexNativeStartupFailure(error, context.services.logger, startupStage, openingPlan);
-    // Ends the shared app-server and the private one alike.
-    await runtime.dispose().catch(() => undefined);
+    try {
+      if (sessionRuntime) await sessionRuntime.dispose('runtime_recovery');
+      else await runRuntime?.dispose();
+    } catch {
+      // Preserve the startup error.
+    }
     throw sanitized;
   }
-  if (admission.scope === 'execution_run') {
-    return createCodexNativeAppServerExecutionRunConversationRuntime(runtime, admission.request.runId);
-  }
+  if (runRuntime) return runRuntime;
+  if (admission.scope !== 'session' || !sessionRuntime) throw new Error('Missing Codex Session runtime');
   const sessionRequest = admission.request;
-  const sessionRuntime = createCodexNativeAppServerSessionRuntime(
-    runtime,
-    sessionRequest.sessionId,
-    runtime.realtimeConversation,
-    bindSessionCatalog?.(sessionRequest.sessionId, runtime.readCatalog),
-    sessionRequest.mcpToolPolicy,
-    providerSessionId ?? undefined,
-  );
+  releaseCatalog = bindSessionCatalog?.(sessionRequest.sessionId, runtime.readCatalog);
   // A daemon-proxied resume reuses a server this open did not launch.
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
   const activeServerDir = session?.context.session.services.activeServerDir;

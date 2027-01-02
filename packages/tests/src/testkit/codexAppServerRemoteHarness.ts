@@ -122,6 +122,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   terminalCommand?: string;
   /** A turn whose input contains `text` stays at work until this file exists. */
   holdTurn?: Readonly<{ text: string; untilFile: string }>;
+  resumeGoalUntilFile?: string;
   /**
    * A turn whose input contains `text` asks every client of the shared server before it runs `command`.
    * The first answer counts. Every answer is kept in the request log as `permission/answer`.
@@ -160,6 +161,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'if (process.argv[2] === "features" || process.argv[2] === "login") process.exit(0);',
     `const terminalCommand = ${JSON.stringify(params.terminalCommand ?? null)};`,
     `const holdTurn = ${JSON.stringify(params.holdTurn ?? null)};`,
+    `const resumeGoalUntilFile = ${JSON.stringify(params.resumeGoalUntilFile ?? null)};`,
     `const asyncQuestionPrompt = ${JSON.stringify(params.asyncQuestionPrompt ?? null)};`,
     `const askPermission = ${JSON.stringify(params.askPermission ?? null)};`,
     'let permissionRequests = 0;',
@@ -450,6 +452,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    write(JSON.stringify({ id: msg.id, result: { config: { features: { code_mode: { excluded_tool_namespaces: excluded } }, mcp_servers: {} } } }) + "\\n");',
     '    return;',
     '  }',
+    '  if (msg.method === "thread/settings/update") { write(JSON.stringify({ id: msg.id, result: {} }) + "\\n"); return; }',
     '  if (msg.method === "thread/name/set") {',
     '    write(JSON.stringify({ id: msg.id, result: {} }) + "\\n");',
     '    return;',
@@ -500,6 +503,29 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      const sessions = join(process.env.CODEX_HOME, "sessions");',
     '      const kept = (await readdir(sessions, { recursive: true })).find((name) => name.endsWith(`-${requestedThreadId}.jsonl`));',
     '      if (kept) rollouts.set(requestedThreadId, join(sessions, kept));',
+    '    }',
+    '    if (resumeGoalUntilFile && currentGoal?.status === "active" && currentGoal.threadId === requestedThreadId) {',
+    '      const threadId = requestedThreadId;',
+    '      const turnId = "resumed-goal-turn";',
+    '      const notify = (method, params) => write(JSON.stringify({ method, params: { threadId, ...params } }) + "\\n");',
+    '      const reply = (id, text) => ({ id, type: "agentMessage", text, phase: null });',
+    '      const early = reply("goal-early", "goal-output-before-resume-answer");',
+    '      const command = { id: "goal-cmd", type: "commandExecution", command: "printf goal-tool-output", cwd: process.cwd(), status: "inProgress" };',
+    '      activeTurnId = turnId;',
+    '      notify("turn/started", { turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") });',
+    '      notify("item/agentMessage/delta", { turnId, itemId: early.id, delta: early.text });',
+    '      notify("item/completed", { turnId, item: early });',
+    '      notify("item/started", { turnId, item: command });',
+    '      void (async () => {',
+    '        while (activeTurnId === turnId && !(await stat(resumeGoalUntilFile).catch(() => null))) await new Promise(resolve => setTimeout(resolve, 50));',
+    '        if (activeTurnId !== turnId) return;',
+    '        const tool = { ...command, status: "completed", aggregatedOutput: "result-from-resumed-goal", exitCode: 0 };',
+    '        const answer = reply("goal-answer", "final-autonomous-goal-answer");',
+    '        notify("item/completed", { turnId, item: tool });',
+    '        notify("item/completed", { turnId, item: answer });',
+    '        activeTurnId = null;',
+    '        notify("turn/completed", { turn: projectTurn(turnId, turnId, "completed", "full", [early, tool, answer]) });',
+    '      })();',
     '    }',
     '    const resumed = rollouts.has(requestedThreadId) ? { thread: { id: requestedThreadId, path: rollouts.get(requestedThreadId) } } : {};',
     '    write(JSON.stringify({ id: msg.id, result: { threadId: msg.params?.threadId ?? null, ...resumed, model: "gpt-5.4", serviceTier: null } }) + "\\n");',
@@ -858,6 +884,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
   metadataOverrides?: Record<string, unknown>;
   waitForPublishedMetadata?: boolean;
   holdTurn?: Readonly<{ text: string; untilFile: string }>;
+  resumeGoalUntilFile?: string;
   serverRequestProxy?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
 }>): Promise<StartedCodexAppServerRemoteHarness> {
   const startedAt = new Date().toISOString();
@@ -912,6 +939,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     goalSetBehavior: params.goalSetBehavior,
     supportGoalThreadSettings: params.supportGoalThreadSettings,
     holdTurn: params.holdTurn,
+    resumeGoalUntilFile: params.resumeGoalUntilFile,
   });
 
   writeTestManifestForServer({

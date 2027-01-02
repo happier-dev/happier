@@ -3661,6 +3661,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 invokedAtMs,
                 sessionId,
                 sessionServices: nativeHostSessionServices,
+                registerOpeningStop: hostRuntimeParams.registerOpeningStop,
                 signal,
                 services,
                 ui: createPluginInvocationPresentation({
@@ -4364,7 +4365,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 {
                     readAppliedTeamCredentialModel: () => appliedTeamCredentialModel,
                     ...(observeProviderSessionId ? { observeProviderSessionId } : {}),
-                    ...(daemonObservesConversation ? { observeProviderSessionIdOnStartup: true } : {}),
+                    // The attestation already carries this retained identity. Attach the
+                    // lifecycle listener before draining the provider's opening events.
+                    ...(daemonObservesConversation && (resumedId === undefined
+                        || admittedOpenedDescriptor?.agent.providerSessionId !== resumedId)
+                        ? { observeProviderSessionIdOnStartup: true } : {}),
                     scmCommandRunner: params.scmCommandRunner,
                     ...(params.scmCheckpointPhaseRunner ? { scmCheckpointPhaseRunner: params.scmCheckpointPhaseRunner } : {}),
                     ...(params.managedProviderRunServices ? { managedProviderRunServices: params.managedProviderRunServices } : {}),

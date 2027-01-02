@@ -93,6 +93,7 @@ export type RuntimeTurnSessionOpenIntent =
   }>);
 
 export type RuntimeTurnCompletionOptions = Readonly<{
+  signal?: AbortSignal;
   timeoutMs?: number | null;
 }>;
 
@@ -260,6 +261,7 @@ export type RuntimeTurnOperations = Readonly<{
   readSessionCompactionCapability?: () => import('@happier-dev/protocol/plugins/agents').AgentSessionCompactionCapability | null;
   compact?: AgentSessionRuntime['compact'];
   steerInFlightTurn: (message: string, meta?: RuntimeTurnPromptMeta) => Promise<void>;
+  readActiveTurnId?: () => string | null;
   waitForTurnCompletion: (opts?: RuntimeTurnCompletionOptions) => Promise<void>;
   subscribeRuntimeEvents: (handler: RuntimeTurnMessageHandler) => () => void;
   /**

@@ -22,6 +22,7 @@ export function composeNativeAgentSessionRuntimeContext(params: Readonly<{
     ui: AgentSessionRuntimeContext['ui'];
     protocols: AgentSessionRuntimeContext['protocols'];
     workState: AgentSessionRuntimeContext['workState'];
+    registerOpeningStop?: AgentSessionRuntimeContext['registerOpeningStop'];
 }>): AgentSessionRuntimeContext {
     const { readInvocation } = params;
     const invocation = readInvocation ? {
@@ -54,6 +55,7 @@ export function composeNativeAgentSessionRuntimeContext(params: Readonly<{
         agent: Object.freeze({ id: params.identity.agentId }),
         protocols: params.protocols,
         workState: params.workState,
+        ...(params.registerOpeningStop ? { registerOpeningStop: params.registerOpeningStop } : {}),
     };
     if (invocation) Object.defineProperties(context, Object.getOwnPropertyDescriptors(invocation));
     return Object.freeze(context);

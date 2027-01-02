@@ -63,6 +63,7 @@ import type {
   AgentSessionModesSource,
   AgentSessionRuntime,
   AgentSessionRuntimeAuthControl,
+  AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -627,6 +628,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   metadata: Metadata;
   /** Ends an open that still waits, for example for an answer about the Project's setup steps. It never aborts once the Agent opened. */
   openStopSignal?: AbortSignal;
+  registerOpeningStop?: AgentSessionRuntimeContext['registerOpeningStop'];
   /** Retire retained Keep going before applying a native Goal transition. */
   prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   /** Actual host protocol selected while the admitted Agent opens its Session. */
@@ -1169,6 +1171,7 @@ async function runHostedSessionRuntime(
   const startupStop = new AbortController();
   const agentOpenStop = new AbortController();
   let agentOpening = false;
+  let interruptOpeningAgent: (() => Promise<unknown> | undefined) | undefined;
   let sessionAccountRuntime: RetainedAccountExecutionRuntime | undefined;
   let workerUpdatePublication: ReturnType<typeof createHostWorkerUpdatePublication> | null = null;
   let currentSessionPresentationHost: CurrentSessionPresentationHost | null = null;
@@ -1195,10 +1198,20 @@ async function runHostedSessionRuntime(
   };
   const requestRuntimeStop = (): Promise<void> => {
     const attempt = runtimeStopCompletion ??= Promise.withResolvers<void>();
+    const firstRequest = !runtimeStopRequested;
     runtimeStopRequested = true;
     startupStop.abort();
+    // Keep an opening Agent's transport usable for its already running native turn.
     // Once the Agent opened, the loop ends it in order.
-    if (agentOpening) agentOpenStop.abort();
+    if (firstRequest && agentOpening) {
+      const interrupt = interruptOpeningAgent;
+      if (interrupt) {
+        const abortOpen = () => agentOpenStop.abort();
+        void Promise.resolve().then(interrupt).then(abortOpen, abortOpen);
+      } else {
+        agentOpenStop.abort();
+      }
+    }
     dispatchRuntimeStop();
     return attempt.promise;
   };
@@ -4115,6 +4128,10 @@ async function runHostedSessionRuntime(
       }).prepareNativeGoalOwner(signal);
     },
     openStopSignal: agentOpenStop.signal,
+    registerOpeningStop(interrupt) {
+      interruptOpeningAgent = interrupt;
+      return () => { if (interruptOpeningAgent === interrupt) interruptOpeningAgent = undefined; };
+    },
     onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
     ...(sessionIsNew === false ? { restoreSavedModel: true as const } : {}),
     onUnavailableSavedModel: (model, updatedAt) => { unavailableSavedModel = { ...model, updatedAt }; },
@@ -4326,6 +4343,7 @@ async function runHostedSessionRuntime(
     throw error;
   } finally {
     agentOpening = false;
+    interruptOpeningAgent = undefined;
   }
   const {
     runtime,

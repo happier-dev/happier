@@ -2789,6 +2789,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
         },
         async waitForTurnCompletion(opts?: RuntimeTurnCompletionOptions): Promise<void> {
+            const signal = opts?.signal;
+            signal?.throwIfAborted();
             const completion = turnCompletion ?? ensureTurnCompletion();
             if (completion.settled) {
                 if (completion.error) throw completion.error;
@@ -2802,33 +2804,44 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         ? Math.max(0, Math.trunc(requestedTimeoutMs))
                         : null
                 );
-            await new Promise<void>((resolve, reject) => {
-                const waiter = {
-                    resolve: () => {
+            let abortWait: (() => void) | undefined;
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    const waiter = {
+                        resolve: () => {
+                            completion.waiters.delete(waiter);
+                            resolve();
+                        },
+                        reject: (error: Error) => {
+                            completion.waiters.delete(waiter);
+                            reject(error);
+                        },
+                        cancelDeadline: null as (() => void) | null,
+                    };
+                    abortWait = () => {
                         completion.waiters.delete(waiter);
-                        resolve();
-                    },
-                    reject: (error: Error) => {
-                        completion.waiters.delete(waiter);
-                        reject(error);
-                    },
-                    cancelDeadline: null as (() => void) | null,
-                };
-                completion.waiters.add(waiter);
-                if (timeoutMs !== null) {
-                    waiter.cancelDeadline = armDeadlineTimer(Date.now() + timeoutMs, () => {
-                        completion.waiters.delete(waiter);
-                        const turnIds = [...completion.observedTurnIds];
-                        reject(
-                            new Error(
-                                `Native Agent session turn did not complete within ${timeoutMs}ms${
-                                    turnIds.length > 0 ? ` (${turnIds.join(', ')})` : ''
-                                }`,
-                            ),
-                        );
-                    }, { unref: true });
-                }
-            });
+                        waiter.cancelDeadline?.();
+                        reject(signal?.reason);
+                    };
+                    signal?.addEventListener('abort', abortWait, { once: true });
+                    completion.waiters.add(waiter);
+                    if (timeoutMs !== null) {
+                        waiter.cancelDeadline = armDeadlineTimer(Date.now() + timeoutMs, () => {
+                            completion.waiters.delete(waiter);
+                            const turnIds = [...completion.observedTurnIds];
+                            reject(
+                                new Error(
+                                    `Native Agent session turn did not complete within ${timeoutMs}ms${
+                                        turnIds.length > 0 ? ` (${turnIds.join(', ')})` : ''
+                                    }`,
+                                ),
+                            );
+                        }, { unref: true });
+                    }
+                });
+            } finally {
+                if (abortWait) signal?.removeEventListener('abort', abortWait);
+            }
         },
         ...(typeof session.prepareTerminalPresentation === 'function'
             ? {

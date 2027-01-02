@@ -2731,7 +2731,21 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : {}),
       resolveFreshSessionSystemPrompt: Object.assign(async (args: NonNullable<Parameters<SessionPromptPlanResolver>[0]> & { signal: AbortSignal }) => {
         const prompt = await resolveFreshSessionSystemPrompt(args);
-        await params.prepareSessionRolePromptPolicy?.();
+        for (;;) {
+          const blockingTurn = hookRuntimeForCallbacks.readActiveTurnId?.();
+          try {
+            await params.prepareSessionRolePromptPolicy?.();
+            break;
+          } catch (error) {
+            if (!blockingTurn || !error || typeof error !== 'object'
+              || !('code' in error) || error.code !== 'role_policy_restart_required') throw error;
+            // Keep the queued input while the provider finishes with the old sandbox.
+            if (hookRuntimeForCallbacks.readActiveTurnId?.() === blockingTurn) {
+              await hookRuntimeForCallbacks.waitForTurnCompletion({ signal: args.signal }).catch(() => undefined);
+            }
+            args.signal.throwIfAborted();
+          }
+        }
         resolveFreshSessionSystemPrompt.assertPreparedPlanCurrent?.();
         return prompt;
       }, {

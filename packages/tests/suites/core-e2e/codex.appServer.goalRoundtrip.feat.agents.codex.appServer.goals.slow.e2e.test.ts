@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readSessionWorkStateV1FromMetadata, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol';
 
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { fetchTranscriptSemanticPage } from '../../../../apps/cli/src/session/services/transcript/fetchTranscriptSemanticPage';
 import { tryDecryptSessionOwnerMetadataView } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 
 import {
@@ -13,6 +17,7 @@ import {
   type FakeCodexAppServerRequest,
   type StartedCodexAppServerRemoteHarness,
 } from '../../src/testkit/codexAppServerRemoteHarness';
+import { decryptLegacyBase64Normalized } from '../../src/testkit/decryptLegacyBase64Normalized';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -282,6 +287,107 @@ describe('core e2e: Codex app-server goal session controls', () => {
       }),
     ]));
   }, 240_000);
+
+  it('stores the autonomous turn that starts before resume replies, then takes the waiting input once', async () => {
+    const testDir = run.testDir('codex-app-server-goal-before-resume');
+    const resumeGoalUntilFile = join(testDir, 'finish-goal');
+    harness = await startCodexAppServerRemoteHarness({
+      testDir,
+      runId: run.runId,
+      testName: 'codex-app-server-goal-before-resume',
+      resumeGoalUntilFile,
+    });
+    const { auth, requestLogPath, secret, serverBaseUrl, sessionId } = harness;
+    const connection = { baseUrl: serverBaseUrl, token: auth.token, sessionId };
+    await enqueuePromptAndWaitForTranscript({
+      ...connection, secret, afterSeq: 0, requestLogPath, text: 'open the native goal thread',
+    });
+    const socket = await connectUserSocket(connection);
+    const goal = await callLegacyEncryptedSessionRpc({
+      ui: socket,
+      sessionId,
+      method: SESSION_RPC_METHODS.SESSION_GOAL_SET,
+      req: { objective: 'continue after the computer restarts' },
+      secret,
+      schema: SessionWorkStateGetResponseV1Schema,
+      timeoutMs: 45_000,
+    }).finally(() => socket.close());
+    expect(goal.workState?.items).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'active' })]));
+
+    await harness.stopRuntime();
+    const before = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
+    const localId = randomUUID();
+    const waitingText = 'person waiting for resumed goal';
+    const queued = await enqueuePendingQueueV2({
+      ...connection,
+      localId,
+      ciphertext: encryptLegacyBase64({
+        role: 'user', content: { type: 'text', text: waitingText }, localId,
+        meta: { source: 'ui', sentFrom: 'e2e' },
+      }, secret),
+      timeoutMs: 20_000,
+    });
+    expect(queued.status).toBe(200);
+    await harness.resumeSession('thread-started');
+    const readTranscript = async () => (await fetchMessagesSince({ ...connection, afterSeq: before.seq ?? 0 }))
+      .map(row => decryptLegacyBase64Normalized(row.content.c, secret))
+      .map(record => JSON.stringify(record));
+    const readWaitingSends = async () => (await readFakeCodexAppServerRequestLog(requestLogPath))
+      .filter(request => request.method === 'turn/start' && JSON.stringify(request.params).includes(waitingText));
+    const findWaitingAnswer = (rows: string[]) => rows.findIndex(row =>
+      row.includes('reply:') && row.includes(waitingText) && row.includes(':done'));
+
+    try {
+      await waitForApi(async () => (await readTranscript()).some(row => row.includes('goal-output-before-resume-answer')), {
+        timeoutMs: 45_000, context: 'Home stores the autonomous output sent before thread/resume replied',
+      });
+      const pending = await listPendingQueueV2({ ...connection, timeoutMs: 20_000 });
+      expect(pending.status).toBe(200);
+      expect(pending.data?.pending).toEqual(expect.arrayContaining([expect.objectContaining({ localId })]));
+      expect(await readWaitingSends()).toHaveLength(0);
+    } finally {
+      await writeFile(resumeGoalUntilFile, '');
+    }
+
+    try {
+      await waitForApi(async () => findWaitingAnswer(await readTranscript()) >= 0, {
+        timeoutMs: 45_000, context: 'Home stores the reply to the waiting input',
+      });
+    } catch (error) {
+      const pending = await listPendingQueueV2({ ...connection, timeoutMs: 20_000 });
+      const methods = (await readFakeCodexAppServerRequestLog(requestLogPath)).map(request => request.method);
+      throw new Error(JSON.stringify({
+        waitingSends: (await readWaitingSends()).length,
+        waitingInputs: pending.data?.pending?.filter(row => row.localId === localId),
+        methods,
+        transcript: await readTranscript(),
+      }), { cause: error });
+    }
+    const rows = await readTranscript();
+    const goalAnswer = rows.findIndex(row => row.includes('final-autonomous-goal-answer'));
+    const waitingAnswer = findWaitingAnswer(rows);
+    expect(rows.some(row => row.includes('goal-tool-output'))).toBe(true);
+    const transcript = await runWithServerHttpBaseUrl(serverBaseUrl, () => fetchTranscriptSemanticPage({
+      token: auth.token,
+      sessionId,
+      contentContext: { mode: 'e2ee', ctx: { encryptionVariant: 'legacy', encryptionKey: secret } },
+      direction: 'after',
+      cursor: String(before.seq ?? 0),
+      limit: 100,
+      rawPageLimit: 100,
+      maxRawRowsToScan: 100,
+      scope: 'all',
+      mode: 'events',
+      includeTools: true,
+      includeRaw: true,
+      includeStructuredPayload: true,
+      includeToolOutput: true,
+    }));
+    expect(JSON.stringify(transcript.items)).toContain('result-from-resumed-goal');
+    expect(goalAnswer).toBeGreaterThanOrEqual(0);
+    expect(waitingAnswer).toBeGreaterThan(goalAnswer);
+    expect(await readWaitingSends()).toHaveLength(1);
+  }, 300_000);
 
   it('mutates inactive native goal controls without starting a continuation turn', async () => {
     const testDir = run.testDir('codex-app-server-inactive-goal-controls');

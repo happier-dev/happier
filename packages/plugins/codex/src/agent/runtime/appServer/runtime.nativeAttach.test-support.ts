@@ -157,6 +157,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   turnStartModel?: string;
   clientStartFailure?: Error;
   initiallyMaterialized?: boolean;
+  recordedTurns?: readonly Readonly<{ id: string; status: string; items: readonly unknown[] }>[];
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
   goalSetEcho?: boolean;
@@ -187,6 +188,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   disconnectBeforeTurnStartResponse?: boolean;
   dropSuccessfulTurnStartResponse?: boolean;
   beforeThreadResumeResponse?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown> }>) => void | Promise<void>;
+  beforeThreadReadResponse?: (params: Readonly<Record<string, unknown>>) => Promise<void>;
   ignoreThreadRead?: boolean;
   turnIdForStart?: (occurrence: number) => string;
   nativeMcpServers?: Readonly<Record<string, Readonly<{ enabled: boolean }>>>;
@@ -269,7 +271,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       socket.send(JSON.stringify({ id, method, params }));
     });
   };
-  const turns: Array<{ id: string; status: string }> = [];
+  const turns: Array<{ id: string; status: string }> = options.recordedTurns?.map(turn => ({ ...turn })) ?? [];
   const emitNotification = (method: string, params: Record<string, unknown>) => {
     if (method === 'thread/goal/cleared') goal = null;
     if (method === 'thread/goal/updated' && params.goal && typeof params.goal === 'object') {
@@ -467,6 +469,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         error = options.threadOpenFailure?.(params) ?? error;
       }
       if (message.method === 'thread/resume') await options.beforeThreadResumeResponse?.({ socket, params });
+      if (message.method === 'thread/read') await options.beforeThreadReadResponse?.(params);
       if (message.method === 'thread/goal/set') await options.beforeGoalSetResponse?.();
       if (message.method === 'turn/start') await options.beforeTurnStartResponse?.();
       if (message.method === 'turn/interrupt') await options.beforeTurnInterruptResponse?.();

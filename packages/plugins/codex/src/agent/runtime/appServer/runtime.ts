@@ -1,3 +1,4 @@
+import { codexNativeHistoryItemNotification } from './projection/historyItems.js';
 import { RoleWorkspaceWritesV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { agentSessionMcpStreamableHttp, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
@@ -352,6 +353,7 @@ type PendingTurn = {
   answerItemsInterruptedBySteer?: Set<string>;
   /** The turn has done something, so text arriving now did not start it. */
   hasActivity?: true;
+  reopeningFromMidTurn?: true;
   startUserMessageSeq: number | null;
   userMessageSeqs: number[];
   reportedSkillNames?: Set<string>;
@@ -2219,11 +2221,16 @@ export function createCodexAppServerRuntime(
       ?? readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
       ?? readTurnId(notificationParams);
     for (const item of terminalTurn.items) {
-      observeAssistantReasoningNotification('item/completed', {
+      const itemNotification = {
         threadId: readThreadId(notificationParams) ?? activeTurn.threadId,
         ...(terminalTurnId ? { turnId: terminalTurnId } : {}),
         item,
-      }, undefined, { terminalSummary: true });
+      };
+      observeAssistantReasoningNotification('item/completed', itemNotification, undefined, { terminalSummary: true });
+      const storedItem = readRecord(item);
+      if (activeTurn.reopeningFromMidTurn && storedItem) {
+        publishToolEventsFromNotification(codexNativeHistoryItemNotification(storedItem), itemNotification);
+      }
     }
   };
 
@@ -2386,6 +2393,18 @@ export function createCodexAppServerRuntime(
 
   type LengthStop = Extract<CodexAppServerEventInput, { kind: 'turn-complete' }>['lengthStop'];
 
+  const readRetainedNativeTurn = async (
+    appServerClient: DisposableCodexAppServerClient,
+    threadId: string,
+    agentTurnId: string,
+  ): Promise<ReturnType<typeof readRecord>> => {
+    const response = await appServerClient.request('thread/read', { threadId, includeTurns: true });
+    const thread = readRecord(readRecord(response)?.thread);
+    return thread?.id === threadId && Array.isArray(thread.turns)
+      ? thread.turns.map(readRecord).find(turn => turn?.id === agentTurnId) ?? null
+      : null;
+  };
+
   const settleStoppedSteers = (
     activeTurn: PendingTurn,
     agentTurnId: string | null,
@@ -2404,11 +2423,7 @@ export function createCodexAppServerRuntime(
     const readRetainedTurn = async () => {
       if (!client || !agentTurnId || historyAlreadyRead || reportedTurn?.itemsView === 'full') return reportedTurn;
       try {
-        const response = await client.request('thread/read', { threadId: activeTurn.threadId, includeTurns: true });
-        const thread = readRecord(readRecord(response)?.thread);
-        if (thread?.id === activeTurn.threadId && Array.isArray(thread.turns)) {
-          return thread.turns.map(readRecord).find(turn => turn?.id === agentTurnId) ?? reportedTurn;
-        }
+        return await readRetainedNativeTurn(client, activeTurn.threadId, agentTurnId) ?? reportedTurn;
       } catch {
         // With no retained view, only a positively correlated item can settle delivery.
       }
@@ -2569,6 +2584,10 @@ export function createCodexAppServerRuntime(
       null,
     );
     const startedAt = readRecord(readRecord(notificationParams)?.turn)?.startedAt;
+    if (!options.nativeStarted && turnSeq === 1
+      && notificationThreadId === readExactCodexProviderSessionId(params.initialProviderSessionId)) {
+      providerTurn.reopeningFromMidTurn = true;
+    }
     providerTurn.promptCache = {};
     if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt >= 0) {
       providerTurn.promptCache = { turnStartedAtMs: startedAt * 1000 };
@@ -3230,6 +3249,30 @@ export function createCodexAppServerRuntime(
       const childNotification = nativeChildren.observe('turn/completed', notificationParams);
       if (childNotification) return childNotification;
       if (deferTerminalNotificationUntilTurnStartAcknowledged('turn/completed', notificationParams)) return;
+      const reportedTurn = readRecord(readRecord(notificationParams)?.turn);
+      const observedThreadId = readThreadId(notificationParams);
+      const agentTurnId = trimStringValue(reportedTurn?.id);
+      // A completion can be the first notification on an attached thread.
+      // Only a live receipt of this exact retained thread can establish the turn.
+      if (!pendingTurn && turnSeq === 0 && observedThreadId && agentTurnId
+        && observedThreadId === readExactCodexProviderSessionId(params.initialProviderSessionId)
+        && reportedTurn?.status === 'completed') {
+        adoptProviderTurnFromActivity(notificationParams, { allowUnownedAdoption: true });
+      }
+      const turn = pendingTurn;
+      if (turn?.reopeningFromMidTurn && turn.threadId === observedThreadId && turn.agentTurnId === agentTurnId
+        && agentTurnId && reportedTurn?.status === 'completed' && reportedTurn.itemsView !== 'full') {
+        // Settle this turn before the next notification can adopt its successor.
+        return readRetainedNativeTurn(nextClient, turn.threadId, agentTurnId).catch(error => {
+          params.host.logger.warn('Codex opening turn history could not be read', buildCodexAppServerSafeErrorIdentity(error));
+          return null;
+        }).then(retained => {
+          if (pendingTurn !== turn) return;
+          handleTurnCompletedNotification(retained?.status === 'completed'
+            ? { threadId: turn.threadId, turn: retained }
+            : notificationParams, true);
+        });
+      }
       handleTurnCompletedNotification(notificationParams);
     });
     nextClient.registerNotificationHandler('turn/interrupted', (notificationParams): void | Promise<void> => {

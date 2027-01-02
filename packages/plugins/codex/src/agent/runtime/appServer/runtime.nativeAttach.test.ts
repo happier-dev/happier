@@ -49,6 +49,114 @@ import { projectAgentExternalSessionSourceToCodex } from '../../surfaces/session
 import { CodexExternalTranscriptSourceUnavailableError, pageCodexExternalSessionTranscript } from '../../surfaces/sessions/external/transcriptSource.js';
 
 describe('native Codex attachment preparation', () => {
+  it('recovers the exact retained opening turn when the first notification is its unloaded completion', async () => {
+    const reply = { id: 'recorded-answer', type: 'agentMessage', text: 'Recovered from the retained turn' };
+    const tool = { id: 'retained-command', type: 'commandExecution', command: 'pwd',
+      cwd: '/fixture', status: 'completed', exitCode: 0, aggregatedOutput: 'fixture directory' };
+    let notify!: (method: string, params: Record<string, unknown>) => void;
+    const historyRead = Promise.withResolvers<void>();
+    const historyReply = Promise.withResolvers<void>();
+    const completion = {
+      threadId: 'fresh-thread',
+      turn: { id: 'resumed-goal', status: 'completed', itemsView: 'notLoaded', items: [] },
+    };
+    const successor = { id: 'next-goal', status: 'inProgress' };
+    const successorReply = { id: 'next-answer', type: 'agentMessage', text: 'Next autonomous answer' };
+    await withFixture(async ({ openConfiguredSession, emitNotification, requests }) => {
+      notify = emitNotification;
+      const session = await openConfiguredSession('fresh-thread');
+      const events: AgentSessionRuntimeEvent[] = [];
+      const watch = session.watch(event => events.push(event));
+      try {
+        await historyRead.promise;
+        historyReply.resolve();
+        await vi.waitFor(() => {
+          expect(events.filter(event => event.kind === 'turn-complete').map(event => event.agentTurnId))
+            .toEqual(['resumed-goal', 'next-goal']);
+        });
+        expect(events.filter(event => event.kind === 'turn-start').map(event => [event.startedBy, event.agentTurnId]))
+          .toEqual([['provider', 'resumed-goal'], ['provider', 'next-goal']]);
+        const transcript = JSON.stringify(events);
+        expect(transcript).toContain(reply.text);
+        expect(transcript).toContain(successorReply.text);
+        expect(transcript).toContain(tool.aggregatedOutput);
+        expect(transcript).not.toContain('Unrelated historical answer');
+        expect(requests.filter(request => request.method === 'thread/read' && request.params.includeTurns === true))
+          .toEqual([expect.objectContaining({ params: { threadId: 'fresh-thread', includeTurns: true } })]);
+      } finally {
+        historyReply.resolve();
+        watch.dispose();
+        await session.dispose();
+      }
+    }, {
+      initiallyMaterialized: true,
+      recordedTurns: [
+        { id: 'older-turn', status: 'completed', items: [{ ...reply, text: 'Unrelated historical answer' }] },
+        { id: 'resumed-goal', status: 'completed', items: [tool, reply] },
+      ],
+      beforeThreadResumeResponse: async () => {
+        notify('turn/completed', { ...completion, threadId: 'another-thread' });
+        notify('turn/completed', completion);
+        notify('turn/completed', completion);
+      },
+      beforeThreadReadResponse: async params => {
+        if (params.includeTurns !== true) return;
+        notify('turn/started', { threadId: completion.threadId, turn: successor });
+        notify('item/completed', { threadId: completion.threadId, turnId: successor.id, item: successorReply });
+        notify('turn/completed', { threadId: completion.threadId,
+          turn: { ...successor, status: 'completed', itemsView: 'full', items: [successorReply] },
+        });
+        historyRead.resolve();
+        await historyReply.promise;
+      },
+    });
+  });
+
+  it('interrupts the retained goal turn when Stop arrives before the resume reply', async () => {
+    const stop = new AbortController();
+    let interruptOpening: (() => Promise<unknown> | undefined) | undefined;
+    const resumeReply = Promise.withResolvers<void>();
+    let startGoalTurn!: () => string;
+    let goalTurnId: string | undefined;
+    await withFixture(async ({ openConfiguredSession, startGoalTurn: nativeStart, requests }) => {
+      startGoalTurn = () => nativeStart('fresh-thread').turnId;
+      const opening = openConfiguredSession('fresh-thread');
+      void opening.catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(goalTurnId).toBeDefined());
+        const cancellation = interruptOpening?.();
+        expect(cancellation).toBeDefined();
+        await cancellation;
+        stop.abort();
+        expect(requests.filter(request => request.method === 'turn/interrupt')).toEqual([
+          { method: 'turn/interrupt', params: { threadId: 'fresh-thread', turnId: goalTurnId } },
+        ]);
+      } finally {
+        resumeReply.resolve();
+        const session = await opening.catch(() => undefined);
+        await session?.dispose();
+      }
+    }, {
+      initiallyMaterialized: true,
+      sessionFactory: {
+        open(request, context) {
+          return openCodexNativeAppServerConversation(request, {
+            ...context,
+            signal: stop.signal,
+            registerOpeningStop(interrupt) {
+              interruptOpening = interrupt;
+              return () => { interruptOpening = undefined; };
+            },
+          });
+        },
+      },
+      beforeThreadResumeResponse: async () => {
+        goalTurnId = startGoalTurn();
+        await resumeReply.promise;
+      },
+    });
+  });
+
   it('uses the launch environment for the native fork MCP startup timeout', async () => {
     await withFixture(async ({ openConfiguredSession, requests }) => {
       const session = await openConfiguredSession();

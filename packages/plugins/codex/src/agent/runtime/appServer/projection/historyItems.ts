@@ -4,6 +4,10 @@ import { stripCodexCitationMarkers } from '../../../assistantText.js';
 import { isCodexHarnessUserRecord } from '../../../rollout/projection/harnessRecord.js';
 import type { CodexProjectedRolloutEvent } from '../../../rollout/projection/messages.js';
 
+export function codexNativeHistoryItemNotification(item: Readonly<Record<string, unknown>>): 'item/started' | 'item/completed' {
+  return item.status === 'inProgress' ? 'item/started' : 'item/completed';
+}
+
 /**
  * Projects one native history item, or returns `null` for a shape this version
  * cannot project (a newer item family or unsupported content). The caller retains a safe placeholder
@@ -25,7 +29,7 @@ export function projectCodexNativeHistoryItem(item: Readonly<Record<string, unkn
     return text ? [{ type: 'assistant-text', text, sidechainId: null }] : [];
   }
   // A tool still running has no result yet. Its call keeps the same place when the result follows.
-  const method = item.status === 'inProgress' ? 'item/started' : 'item/completed';
+  const method = codexNativeHistoryItemNotification(item);
   const events = projectCodexAppServerToolEventsFromNotification({ method, notificationParams: { item } });
   if (events.length) return events;
   if (item.type === 'reasoning' || item.type === 'hookPrompt' || item.type === 'contextCompaction') return [];
