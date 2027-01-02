@@ -96,15 +96,14 @@ function describeReviewRound(row: OpenedReviewListRow, ordinal: number): Readonl
 /** A Review as it stands now. */
 export const readReviewReference = (row: OpenedReviewListRow) => describeReviewRound(row, row.currentRoundOrdinal).reference;
 
-/** The finished rounds of one Review, newest first. While somebody's answer is owed, the newest round isn't back yet. */
-export function readFinishedRounds(row: OpenedReviewListRow, serverId: string): FinishedReviewRound[] {
+/** The finished rounds of one Review, newest first. In Overviews an owed answer takes precedence over the newest round. */
+export function readFinishedRounds(row: OpenedReviewListRow, serverId: string, surface: 'overview' | 'allResults'): FinishedReviewRound[] {
     // A Review this device can't open says only how its newest round stands.
     const rounds: readonly Pick<NonNullable<OpenedReviewListRow['rounds']>[number], 'ordinal' | 'state' | 'finishedAt' | 'subject'>[] = row.rounds ?? [{ ordinal: row.currentRoundOrdinal, state: row.state, finishedAt: row.finishedAt }];
-    const answerOwed = row.needsYou.needsYou || row.needsYou.waitingForRequiredPerson === true;
+    const skipCurrent = surface === 'overview' && (row.needsYou.needsYou || row.needsYou.waitingForRequiredPerson === true);
     return rounds.flatMap(({ ordinal, state, finishedAt, subject }) => {
         if ((state !== 'completed' && state !== 'partial') || finishedAt === null) return [];
-        const current = ordinal === row.currentRoundOrdinal;
-        if (current && answerOwed) return [];
+        if (skipCurrent && ordinal === row.currentRoundOrdinal) return [];
         return [{
             key: `review:${row.reviewId}:${ordinal}`,
             ...describeReviewRound(row, ordinal),
@@ -165,7 +164,7 @@ function usePlacedReviews(serverId: string, placeId: string, conversations: Revi
     const rows = shows ? opened.items ?? NO_ROWS : NO_ROWS;
     const placed = React.useMemo(() => ({
         waiting: rows.filter(row => row.needsYou.needsYou).map(row => readWaitingReview(row, serverId)),
-        rounds: rows.flatMap(row => readFinishedRounds(row, serverId)).sort((left, right) => right.at - left.at),
+        rounds: rows.flatMap(row => readFinishedRounds(row, serverId, 'overview')).sort((left, right) => right.at - left.at),
     }), [rows, serverId]);
     const listsPending = isReviewReadPending(newest) || isReviewReadPending(attention);
     const listsFailed = isReviewReadFailed(newest) || isReviewReadFailed(attention);

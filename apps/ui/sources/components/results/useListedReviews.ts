@@ -69,7 +69,7 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
 
     const toRows = React.useCallback((items: readonly OpenedReviewListRow[]) => items.flatMap(row => {
         if (row.subjectKind === 'document' && !row.rounds) return [];
-        const newest = readFinishedRounds(row, serverId)[0];
+        const newest = readFinishedRounds(row, serverId, 'allResults')[0];
         return newest && !(newest.subject && documents.has(newest.subject.artifactId)) ? [{ row, round: newest }] : [];
     }), [documents, serverId]);
     // Conversations that join ask anew. What was read stays until that answer reaches as far.
@@ -90,7 +90,7 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
     const documentReviews = React.useMemo(() => {
         const newest = new Map<string, DocumentReviewAddress>();
         for (const row of ofDocuments.items ?? NO_ROWS) {
-            for (const round of readFinishedRounds(row, serverId)) {
+            for (const round of readFinishedRounds(row, serverId, 'allResults')) {
                 if (!round.subject) continue;
                 const { artifactId, bodyVersion } = round.subject;
                 if (documents.get(artifactId)?.returnedVersion !== bodyVersion) continue;
@@ -127,7 +127,7 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
             const { reviewId, roundOrdinal, bodyVersion, at } = reviewAddress;
             const row = byId.get(reviewId);
             const facts = row?.addressedRoundFacts?.find(fact => fact.roundOrdinal === roundOrdinal);
-            const round = row && readFinishedRounds(row, serverId).find(round => round.ordinal === roundOrdinal);
+            const round = row && readFinishedRounds(row, serverId, 'allResults').find(round => round.ordinal === roundOrdinal);
             if (!row || !facts || round?.subject?.artifactId !== artifactId || round.subject.bodyVersion !== bodyVersion) {
                 if (addressed.items !== null && addressed.error === null) known.set(artifactId, { bodyVersion, outcome: null, at, reviewAddress });
                 continue;

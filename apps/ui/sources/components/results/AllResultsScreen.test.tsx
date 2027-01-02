@@ -752,7 +752,10 @@ describe('/projects/results', () => {
 
     it.each([1440, 390])('lists the finished Reviews of a conversation that gave nothing else back, at width %i', async width => {
         holdReviews([
-            code('prices', 50, { toDecide: 2 }),
+            { ...code('prices', 50), rounds: [
+                { state: 'completed', finishedAt: 20 },
+                { state: 'completed', finishedAt: 50, toDecide: 1 },
+            ] },
             { ...code('letter', 40), rounds: [{ state: 'completed', finishedAt: 30 }, { state: 'completed', finishedAt: 40 }] },
             { ...code('labels', 60), rounds: [{ state: 'running', finishedAt: null }] },
             code('boxes', 70, { asksYou: true }),
@@ -763,9 +766,15 @@ describe('/projects/results', () => {
         await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('letter', 2))).not.toBeNull());
         const letter = textOf(page.findHostByTestId(reviewRow('letter', 2))!);
         for (const words of ['Look at letter', 'Review', 'Count the teapots', 'Round 2', 'Nothing to fix']) expect(letter).toContain(words);
-        // Once, at its newest finished round; one that runs or waits for an answer isn't back yet.
-        for (const other of [reviewRow('letter'), reviewRow('labels'), reviewRow('foreign')]) expect(page.findHostByTestId(other)).toBeNull();
-        expect(page.findHostByTestId(reviewRow('boxes'))).toBeNull();
+        const prices = page.findHostByTestId(`${reviewRow('prices', 2)}:standing`);
+        expect(prices ? textOf(prices) : null).toBe(t('reviewWalkthrough.detail.glanceToDecide', { count: 1 }));
+        const boxes = page.findHostByTestId(`${reviewRow('boxes')}:standing`);
+        expect(boxes ? textOf(boxes) : null).toBe(t('reviewWalkthrough.detail.requestedFromYou'));
+        for (const other of [reviewRow('letter'), reviewRow('prices'), reviewRow('labels'), reviewRow('foreign')]) {
+            expect(page.findHostByTestId(other)).toBeNull();
+        }
+        await page.pressByTestIdAsync(reviewRow('prices', 2));
+        expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(reviewViewRoute('prices', { serverId: serverId(), roundOrdinal: 2 }));
         expect(page.findHostByTestId('results:empty')).toBeNull();
         // The conversation whose work was reviewed didn't make the Review.
         expect(page.getTextContent()).not.toContain(t('sessionWork.allResults.madeBy'));
@@ -804,12 +813,14 @@ describe('/projects/results', () => {
             { ...document(2, 'Prices', { returned: { ...returned, bodyVersion: 2 } }, 2), acceptedVersions: [] },
             { ...document(3, 'Labels', { returned }, 1), acceptedVersions: [] },
             { ...document(4, 'Budget', { returned }, 1), acceptedVersions: [] },
+            { ...document(5, 'Notice', { returned }, 2), acceptedVersions: [] },
         ];
         const asked = holdReviews([
             ofDocument('r-letter', id(1), 1, saved + 10), ofDocument('r-letter-before', id(1), 1, saved + 5, { toDecide: 3 }),
             { ...ofDocument('r-prices', id(2), 1, saved + 20), sourceSessionId: sessionId },
             ofDocument('r-other', id(9), 1, saved + 30),
             { ...ofDocument('r-budget', id(4), 1, saved + 40), canReadEvidence: false },
+            { ...ofDocument('r-notice', id(5), 1, saved + 50, { toDecide: 1 }), sourceSessionId: sessionId },
         ]);
         const page = await openPage({ serverId: serverId(), sessionId }, width);
         const standing = (index: number) => page.findHostByTestId(`${row(index)}:standing`)!.findAll(node => typeof node.type === 'string'
@@ -819,8 +830,11 @@ describe('/projects/results', () => {
         // Nobody reviewed it, or this reader may not know: the page says neither.
         expect(standing(3)).toEqual(['Not accepted yet']);
         expect(standing(4)).toEqual(['Not accepted yet']);
-        for (const reviewId of ['r-letter', 'r-prices', 'r-other']) expect(page.findHostByTestId(reviewRow(reviewId))).toBeNull();
+        const finding = t('reviewWalkthrough.detail.glanceToDecide', { count: 1 });
+        expect(standing(5)).toEqual(['Not accepted yet', t('sessionWork.allResults.reviewed', { version: 1, outcome: finding })]);
+        for (const reviewId of ['r-letter', 'r-prices', 'r-other', 'r-notice']) expect(page.findHostByTestId(reviewRow(reviewId))).toBeNull();
         expect(asked).toHaveLength(3);
+        expect(asked.find(query => query.reviewIds)?.includeRoundEvidence).toContainEqual({ reviewId: 'r-notice', roundOrdinal: 1 });
     });
 
     it('shows the returned edition’s own Review when later editions have been reviewed', async () => {
