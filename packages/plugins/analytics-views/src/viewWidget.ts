@@ -80,6 +80,7 @@ const directSourceLabel = { key: 'plugins.analyticsViews.category.direct', fallb
 
 function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart,
     axis: 'period' | 'category' | 'referrer',
+    noticeFirst: boolean,
     statementCompleteness?: DatabaseCompletenessV1,
     resultCompleteness?: DatabaseCompletenessV1,
 ) {
@@ -92,7 +93,9 @@ function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiD
     // Reserve room for the source coverage label before filling rows.
     const more: PluginUiDeclarativeNodeV2 = sourceHasMore
         ? { kind: 'text', text: 'More results are available from the source.' } : incompleteViewRows(cut);
-    const children: PluginUiDeclarativeNodeV2[] = [title, chartNode(label, chart.style, rows, partial, axis === 'period' ? 'period' : 'category'), more, ...about];
+    const node = chartNode(label, chart.style, rows, partial, axis === 'period' ? 'period' : 'category');
+    // A card may show nothing below its chart without scrolling. The saved page places the sentence itself.
+    const children: PluginUiDeclarativeNodeV2[] = [title, ...(noticeFirst ? [more, node] : [node, more]), ...about];
     const document = widgetDocument(children);
     let { bytesRemaining, valuesRemaining } = documentBudget(document);
     for (const point of chart.rows) {
@@ -209,7 +212,7 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
             const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Product Analytics' }];
             const observation = addSourceObservation(about, observedAtMs);
             const axis = query.operation !== 'breakdown' ? 'period' : query.input.dimension.kind === 'referrer' ? 'referrer' : 'category';
-            const { document, page } = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, axis);
+            const { document, page } = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, axis, !detailPage);
             if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, { title: value.title, ...page }, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
@@ -263,7 +266,7 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
                 : result && projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
             if (projection) {
                 const { document, page } = projection.chart
-                    ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period', projection.statementCompleteness, completeness)
+                    ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period', !detailPage, projection.statementCompleteness, completeness)
                     : { page: { data: 0, notice: 'unavailable' as const }, document: definePluginDeclarativeDocumentV1(widgetDocument([
                         title, { kind: 'status', label: 'Unavailable', value: 'Some results are unavailable.', tone: 'warning' },
                         ...about,
@@ -275,7 +278,12 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
                 }, canEditChart);
             }
         }
-        if (incomplete) about.unshift(incompleteViewRows(isCutAnswer(completeness)));
+        const heading: PluginUiDeclarativeNodeV2[] = [title];
+        if (incomplete) {
+            const notice = incompleteViewRows(isCutAnswer(completeness));
+            if (detailPage) about.unshift(notice);
+            else heading.push(notice);
+        }
         if (!result) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
         // A table whose next page can be read offers that page instead.
         const cutTable = isCutAnswer(completeness)
@@ -290,7 +298,7 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
                 ...(cursor ? { next: viewTablePageInput(viewBinding, revision, cursor) } : {}),
                 ...(!statement.completeness.complete ? { incomplete: true } : {}),
             };
-            const document = widgetDocument([title, table, ...about]);
+            const document = widgetDocument([...heading, table, ...about]);
             // A line stands for the whole result, so a table that is read page by page has none.
             const drawn = detailPage && !incomplete && !tablePage && !cursor && observedAtMs !== undefined ? addDayChart(document, statement, observedAtMs) : 0;
             return resourceContent(definePluginDeclarativeDocumentV1(document), { ...named, data: 1 + drawn, ...cutTable }, { sourceKind: 'database-query', dimensions: [], period: input.range, ...observation });
@@ -311,7 +319,7 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
             } satisfies Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>;
             displayed.push({ table, rows, statement });
         }
-        const document = widgetDocument([title, ...displayed.map(({ table }) => table), ...about]);
+        const document = widgetDocument([...heading, ...displayed.map(({ table }) => table), ...about]);
         let { bytesRemaining, valuesRemaining } = documentBudget(document);
         for (const { table, rows, statement } of displayed) {
             const keys = Array.from({ length: statement.columns.length }, (_, index) => columnKey(index));

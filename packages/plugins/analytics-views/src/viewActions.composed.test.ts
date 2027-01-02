@@ -440,9 +440,20 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                             ok: true, result: await kit.invokeAction(ref.localId, input, reader),
                         }),
                     }))));
-                    expect(cut.root.children).toEqual(expect.arrayContaining([
+                    // Before the chart: a card may show nothing below it without scrolling.
+                    expect(cut.root.children.slice(1, 3)).toEqual([
                         expect.objectContaining({ kind: 'text', text: expect.objectContaining({ fallback: 'Only part of the results is shown.' }) }),
-                    ]));
+                        expect.objectContaining({ kind: 'chart' }),
+                    ]);
+                    const page = JSON.parse(String(await kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID)!.read(createTestResourceInvocationContext({
+                        context: { kind: 'surface', mountInstanceKey: 'page-orders-chart', launchInput: filtered },
+                        readAction: async (ref, input) => ({
+                            ok: true, result: await kit.invokeAction(ref.localId, input, reader),
+                        }),
+                    }))));
+                    // The saved page takes the chart by its place and says the sentence itself.
+                    expect(page).toMatchObject({ page: { data: 1, notice: 'cut' } });
+                    expect(page.document.root.children[1]).toMatchObject({ kind: 'chart' });
                 } finally {
                     sourceCut = false;
                 }
