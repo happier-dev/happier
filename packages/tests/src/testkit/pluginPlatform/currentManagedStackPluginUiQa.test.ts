@@ -617,10 +617,15 @@ describe('current managed Stack Plugin UI QA', () => {
         }] : [] } };
       }
       if (params.path === '/plugins/change/list') return { status: 200, data: { changes: [] } };
+      if (params.path === '/plugins/development/control') {
+        expect(params.body.kind).toBe('registerExplicit');
+        return { status: 200, data: { kind: 'failed', code: 'plugin_dev_reviewRequired',
+          message: 'Source requires local-user review', status: { roots: [], plugins: [] } } };
+      }
       const kind = params.body.kind;
-      if (kind === 'installPath') {
+      if (kind === 'development' && generation === null && typeof params.body.sourceRootPath === 'string') {
         const manifest = PluginManifestV2Schema.parse(JSON.parse(await readFile(
-          join(String(params.body.locator), '.happier-plugin', 'plugin.json'),
+          join(params.body.sourceRootPath, '.happier-plugin', 'plugin.json'),
           'utf8',
         )));
         pluginId = manifest.id;
@@ -773,17 +778,21 @@ describe('current managed Stack Plugin UI QA', () => {
         };
       }
       if (params.path === '/plugins/change/list') return { status: 200, data: { changes: [] } };
+      if (params.path === '/plugins/development/control') {
+        expect(params.body.kind).toBe('registerExplicit');
+        return { status: 200, data: { kind: 'failed', code: 'plugin_dev_reviewRequired',
+          message: 'Source requires local-user review', status: { roots: [], plugins: [] } } };
+      }
       const kind = params.body.kind;
-      if (kind === 'installPath' && typeof params.body.locator === 'string') {
+      if (kind === 'development' && generation === null && typeof params.body.sourceRootPath === 'string') {
         const manifest = PluginManifestV2Schema.parse(
-          JSON.parse(await readFile(join(params.body.locator, '.happier-plugin', 'plugin.json'), 'utf8')),
+          JSON.parse(await readFile(join(params.body.sourceRootPath, '.happier-plugin', 'plugin.json'), 'utf8')),
         );
         admittedManifest = manifest;
         pluginId = manifest.id;
-      }
+        generation = 'generation-v1';
+      } else if (kind === 'development') generation = 'generation-v2';
       if (typeof params.body.pluginId === 'string') pluginId = params.body.pluginId;
-      if (kind === 'installPath') generation = 'generation-v1';
-      if (kind === 'development') generation = 'generation-v2';
       if (kind === 'uninstall') generation = null;
       return {
         status: 200,
@@ -835,13 +844,17 @@ describe('current managed Stack Plugin UI QA', () => {
     await row.cleanup();
     await row.cleanup();
 
+    expect(calls.filter((call) => call.path === '/plugins/development/control').map((call) => call.body)).toEqual([
+      { kind: 'registerExplicit', rootPath: row.pluginRoot },
+      { kind: 'registerExplicit', rootPath: row.pluginRoot },
+    ]);
     expect(calls.filter((call) => call.path === '/plugins/change/request').map((call) => call.body.kind)).toEqual([
-      'installPath',
+      'development',
       'development',
       'disable',
       'enable',
       'uninstall',
-      'installPath',
+      'development',
       'uninstall',
       'uninstall',
     ]);
