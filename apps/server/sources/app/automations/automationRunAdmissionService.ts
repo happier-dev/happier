@@ -1,7 +1,7 @@
 import { resolveAutomationScheduleOccurrenceTimezone } from '@happier-dev/protocol/automations/automationSchedule';
 import { derivePrivateProvisionBrokerIdsV1, namesPrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { Prisma } from "@prisma/client";
-import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
+import { readSchedulesWithoutKeptSignIn } from "@/app/auth/accountSignIns";
 import { storeKeptWorkflowRunAssignment } from "@/app/workflows/pressedWorkflowRunAdmission";
 import { matchesAutomationKeptStartPlacement, readAutomationKeptConversationRecipient, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { prismaRuntime } from "@/storage/prisma";
@@ -1830,19 +1830,27 @@ export async function admitAutomationRunsTx(params: Readonly<{
     // A due schedule waits while a computer lacks the sign-in it was saved with, as its page says. Another start brings its own.
     const scheduledAutomationIds = new Set(placedAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "trigger" && cause.triggerKind === "schedule" ? [request.automationId] : []));
-    const assignmentsWithoutSignIn = new Set<object>();
+    const signInChecks: Array<{
+        assignment: AutomationAdmissionDefinitionRow["assignments"][number];
+        machineId: string;
+        custodianAccountId: string;
+        schedule: Readonly<{ updatedAt: Date; armedWorkflowGrant: unknown }>;
+    }> = [];
     const keptStarts = new Map(automations.map(row => [row.id, readAutomationKeptStartGrant(row.armedWorkflowGrant)]));
     for (const automation of automations) {
         if (!scheduledAutomationIds.has(automation.id) || !workflowRecipes.has(automation.id)) continue;
         const selected = selectedAssignmentsByAutomation.get(automation.id);
         for (const assignment of selected === undefined ? automation.assignments : selected ? [selected] : []) {
             const admission = machineAdmissions.get(assignment.machineId);
-            if (admission?.kind === "admitted" && admission.effectiveAccessClass !== "restricted" && !await hasKeptScheduleSignIn(
-                params.tx, { accountId: params.accountId, machineId: assignment.machineId, custodianAccountId: admission.custodianAccountId,
-                    schedule: keptStarts.get(automation.id) ? { ...automation, armedWorkflowGrant: null } : automation },
-            )) assignmentsWithoutSignIn.add(assignment);
+            if (admission?.kind === "admitted" && admission.effectiveAccessClass !== "restricted") {
+                signInChecks.push({ assignment, machineId: assignment.machineId, custodianAccountId: admission.custodianAccountId,
+                    schedule: { updatedAt: automation.updatedAt,
+                        armedWorkflowGrant: keptStarts.get(automation.id) ? null : automation.armedWorkflowGrant } });
+            }
         }
     }
+    const refusedSignIns = await readSchedulesWithoutKeptSignIn(params.tx, params.accountId, signInChecks);
+    const assignmentsWithoutSignIn = new Set(refusedSignIns.map(({ assignment }) => assignment));
     const selectedScheduleAssignments = new Map([...selectedAssignmentsByAutomation].map(([automationId, assignment]) => {
         const admission = assignment ? machineAdmissions.get(assignment.machineId) : undefined;
         const admitted = assignment && !assignmentsWithoutSignIn.has(assignment) && admission?.kind === "admitted"

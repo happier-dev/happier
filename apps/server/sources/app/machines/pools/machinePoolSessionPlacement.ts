@@ -93,6 +93,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Sessi
  */
 export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: SessionPoolPlacement & Readonly<{
     requestKeys: readonly string[];
+    continueAfterUnplaced?: true;
 }>): Promise<MachinePoolResolveResultV1[]> {
     if (params.requestKeys.length === 0) return [];
     const { poolId, presets, pressPurpose } = params;
@@ -213,8 +214,12 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
     for (const requestKey of params.requestKeys) {
         const outcome = await choose(requestKey);
         results.push(outcome);
-        if (outcome.kind !== 'resolved') break;
-        sessionCounts.set(outcome.machineId, (sessionCounts.get(outcome.machineId) ?? 0) + 1);
+        if (outcome.kind === 'resolved') {
+            sessionCounts.set(outcome.machineId, (sessionCounts.get(outcome.machineId) ?? 0) + 1);
+        } else if (!params.continueAfterUnplaced) {
+            // A Workflow press handles the blocked head before placing its remaining Sessions.
+            break;
+        }
     }
     return results;
 }

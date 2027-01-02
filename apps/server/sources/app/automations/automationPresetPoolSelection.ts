@@ -153,6 +153,7 @@ export async function readAutomationComputerChoiceAccountIdsInTx(tx: Tx, input: 
 export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     accountId: string;
     startOrigin?: 'press';
+    scheduled?: true;
     requests: readonly Readonly<{ automationId: string; requestKey: string;
         /** A just-authored Session birth has not inserted its Automation row yet. */
         executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 }>[];
@@ -179,7 +180,7 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     })) return selected;
     // Machine admission imports the Automation lifecycle. Defer this owner import
     // until preflight runs so Session birth can import the selector without a cycle.
-    const [{ getMachinePreset }, { resolveManagedPresetPool }, { resolveMachinePool }] = await Promise.all([
+    const [{ getMachinePreset }, { resolveManagedPresetPool }, { resolveOwnedMachinePoolSessionComputers }] = await Promise.all([
         import('@/app/machines/managed/machinePresetService'),
         import('@/app/machines/managed/machinePresetPool'),
         import('@/app/machines/pools/machinePoolService'),
@@ -202,32 +203,58 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
             : { kind: 'unavailable', homeId, presetId,
                 code: value.kind === 'unavailable' ? value.code ?? 'controller_unavailable' : 'controller_unavailable' };
     };
-    /** Only this Account's own Pool: another person's, also one a Team shares, is not found. */
-    const selectFromPool = async ({ homeId, poolId }: PoolIdentity, requestKey: string): Promise<AutomationMachinePoolSelection> => {
-        const unavailable = (code: AutomationMachinePoolRefusalCode) => ({ kind: 'pool_unavailable', homeId, poolId, code } as const);
-        if (await readCurrentServerIdentityId(process.env) !== homeId) return unavailable('pool_no_available_machine');
-        const { encryptionMode } = await db.account.findUniqueOrThrow({ where: { id: params.accountId }, select: { encryptionMode: true } });
-        // An encrypted Account's new computer needs one of the person's devices to sign it in.
-        const resolved = await resolveMachinePool({ accountId: params.accountId, input: { poolId, requestKey },
-            existingOnly: encryptionMode !== 'plain', waitForWorkflowComputers: params.startOrigin !== 'press', ...presence });
-        if (!resolved.ok) return unavailable(resolved.error.code === 'pool_not_found' ? 'pool_not_found' : 'pool_no_available_machine');
-        const { value } = resolved;
-        if (value.kind === 'resolved') return { kind: 'pool_computer', homeId, poolId, machineIds: [value.machineId] };
-        if (value.kind === 'waiting_for_capacity' && value.blockers.length > 0) {
-            return { kind: 'pool_computer', homeId, poolId, machineIds: value.blockers.map(({ machineId }) => machineId) };
-        }
-        if (value.kind === 'unavailable') return unavailable(value.reason === 'maximum_reached' ? 'maximum_reached'
-            : value.code ?? 'pool_no_available_machine');
-        if (value.kind !== 'start_preset') return unavailable('pool_no_available_machine');
-        const presetId = value.preset.id;
-        const controller = await selectController({ homeId, presetId }, requestKey);
-        return { kind: 'pool_start', homeId, poolId, presetId, ...(controller ? { controller } : {}) };
-    };
+    type PoolRequest = Readonly<{ automationId: string; requestKey: string; target: PoolIdentity }>;
+    const poolRequests: PoolRequest[] = [];
     for (const [automationId, { executionRecipe, requestKey }] of requestKeys) {
         const recipe = executionRecipe ?? recipes.get(automationId);
-        const selection = recipe?.poolTarget ? await selectFromPool(recipe.poolTarget, requestKey)
-            : recipe?.presetTarget ? await selectController(recipe.presetTarget, requestKey) : undefined;
-        if (selection) selected.set(automationId, selection);
+        if (recipe?.poolTarget) poolRequests.push({ automationId, requestKey, target: recipe.poolTarget });
+        else if (recipe?.presetTarget) {
+            const controller = await selectController(recipe.presetTarget, requestKey);
+            if (controller) selected.set(automationId, controller);
+        }
+    }
+    if (poolRequests.length === 0) return selected;
+    const home = await readCurrentServerIdentityId(process.env);
+    const groups = new Map<string, PoolRequest[]>();
+    const unavailable = ({ homeId, poolId }: PoolIdentity, code: AutomationMachinePoolRefusalCode): AutomationMachinePoolSelection =>
+        ({ kind: 'pool_unavailable', homeId, poolId, code });
+    for (const request of poolRequests) {
+        if (request.target.homeId !== home) {
+            selected.set(request.automationId, unavailable(request.target, 'pool_no_available_machine'));
+            continue;
+        }
+        const key = params.scheduled ? request.target.poolId : request.automationId;
+        const group = groups.get(key);
+        if (group) group.push(request);
+        else groups.set(key, [request]);
+    }
+    if (groups.size === 0) return selected;
+    const { encryptionMode } = await db.account.findUniqueOrThrow({ where: { id: params.accountId }, select: { encryptionMode: true } });
+    for (const group of groups.values()) {
+        const { target } = group[0]!;
+        // Scheduled preflight only selects from this Account's own Pool. Encrypted Accounts
+        // need a device to sign in a new computer, so preflight only uses their existing computers.
+        const resolved = await resolveOwnedMachinePoolSessionComputers({ accountId: params.accountId,
+            poolId: target.poolId, requestKeys: group.map(({ requestKey }) => requestKey),
+            existingOnly: encryptionMode !== 'plain', waitForWorkflowComputers: params.startOrigin !== 'press', ...presence });
+        for (const [index, { automationId, requestKey }] of group.entries()) {
+            const value = resolved.ok ? resolved.value[index] : undefined;
+            if (value?.kind === 'resolved') {
+                selected.set(automationId, { kind: 'pool_computer', ...target, machineIds: [value.machineId] });
+            } else if (value?.kind === 'waiting_for_capacity' && value.blockers.length > 0) {
+                selected.set(automationId, { kind: 'pool_computer', ...target,
+                    machineIds: value.blockers.map(({ machineId }) => machineId) });
+            } else if (value?.kind === 'start_preset') {
+                const presetId = value.preset.id;
+                const controller = await selectController({ homeId: target.homeId, presetId }, requestKey);
+                selected.set(automationId, { kind: 'pool_start', ...target, presetId, ...(controller ? { controller } : {}) });
+            } else {
+                const code = !resolved.ok && resolved.error.code === 'pool_not_found' ? 'pool_not_found'
+                    : value?.kind === 'unavailable' && value.reason === 'maximum_reached' ? 'maximum_reached'
+                    : (value?.kind === 'unavailable' ? value.code : undefined) ?? 'pool_no_available_machine';
+                selected.set(automationId, unavailable(target, code));
+            }
+        }
     }
     return selected;
 }

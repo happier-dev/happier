@@ -58,6 +58,9 @@ import { claimAutomationRun } from './automationClaimService';
 import { cancelAutomationRun } from './automationRunService';
 import { encodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import { emitHostedPresetWake } from './automationScheduleWake';
+import { ensureOtherComputerSignInInTx, readSchedulesWithoutKeptSignIn } from '@/app/auth/accountSignIns';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 
 const homeId = `srv_${'d'.repeat(32)}`;
@@ -145,6 +148,137 @@ describe('a schedule that runs on a Machine Pool', () => {
         return { run, movedOn: after.nextRunAt === null || after.nextRunAt.getTime() > nextRunAt!.getTime() };
     };
 
+    it.each([
+        { count: 2, pairs: 1 }, { count: 20, pairs: 1 },
+        { count: 2, pairs: 2 }, { count: 20, pairs: 2 },
+    ])('reads placement and sign-in state by scope for $count aligned dates across $pairs pairs', async ({ count, pairs }) => {
+        const custodian = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        await makeShareEligibleForTest(custodian, owner);
+        const poolMachines = await Promise.all([computer(), computer()]);
+        const pools = [await savePool(poolMachines.map(machineId => ({ machineId, priorityTier: 0, enabled: true })))];
+        const mixedPoolMachine = pairs > 1 ? await computer() : undefined;
+        if (mixedPoolMachine) pools.push(await savePool([{ machineId: mixedPoolMachine, priorityTier: 0, enabled: true }]));
+        const signIns: { machineId: string; createdAt: Date }[] = [];
+        for (let i = 0; i < pairs; i++) {
+            const machineId = await computer({ accessClass: 'full', metadata: encodePlainMachineStoredContent({
+                host: 'shared-computer', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
+            }) }, custodian);
+            await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+                machineId, actorAccountId: custodian, principal: { kind: 'account', accountId: owner },
+                level: 'view', accessClass: 'full',
+            }))).resolves.toMatchObject({ kind: 'saved' });
+            const id = await inTx(tx => ensureOtherComputerSignInInTx(tx, owner, machineId));
+            const { createdAt } = await db.accountSignIn.findUniqueOrThrow({ where: { id }, select: { createdAt: true } });
+            signIns.push({ machineId, createdAt });
+        }
+        const poolSchedules: string[] = [];
+        const directSchedules: string[] = [];
+        for (let i = 0; i < count; i++) {
+            poolSchedules.push(await schedule(pools[i % pairs]!));
+            const signIn = signIns[i % pairs]!;
+            const saved = await createAutomation({ accountId: owner, input: {
+                automationId: randomUUID(), name: 'Shared computer schedule', enabled: true,
+                assignments: [{ machineId: signIn.machineId }],
+                workflowDefinitionId: 'repo:.happier/workflows/nightly.yaml',
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
+                    executionTarget: { kind: 'session' }, workspace: { directory: '/repo', workspaceRefId: 'nightly-checkout' },
+                    workflowTarget: { workflowDefinitionId: 'repo:.happier/workflows/nightly.yaml', owner: null },
+                } } },
+                triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } }],
+            } });
+            if (i === 0) {
+                await db.automation.update({ where: { id: saved.id }, data: { updatedAt: new Date(signIn.createdAt.getTime() - 1) } });
+            }
+            directSchedules.push(saved.id);
+        }
+        const now = new Date(Date.now() + 60_000);
+        await db.automationTrigger.updateMany({ where: { automationId: { in: [...poolSchedules, ...directSchedules] } },
+            data: { nextRunAt: now } });
+        const reads = { signIn: 0, pool: 0, poolAccount: 0 };
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (model === 'AccountSignIn' && ['findFirst', 'groupBy'].includes(action)) reads.signIn++;
+            if (model === 'MachinePool' && action === 'findFirst') reads.pool++;
+            if (model === 'Account' && action === 'findUniqueOrThrow' && args && typeof args === 'object'
+                && Reflect.get(args, 'select')?.encryptionMode === true) reads.poolAccount++;
+        } });
+        try {
+            expect(await runAutomationScheduleWorkerPass({ now, io })).toMatchObject({ failed: false, progressed: true });
+        } finally {
+            stop();
+        }
+        const runs = await db.automationRun.findMany({ where: { causeScheduledFor: now }, include: { assignments: true } });
+        for (const [index, id] of directSchedules.entries()) {
+            const run = runs.find(row => row.automationId === id);
+            if (index === 0) {
+                expect(run?.assignments ?? []).toHaveLength(0);
+            } else {
+                expect(run).toMatchObject({ state: 'queued', assignments: [{ machineId: signIns[index % pairs]!.machineId }] });
+            }
+        }
+        if (pairs > 1) {
+            for (const id of poolSchedules.filter((_, index) => index % pairs === 1)) {
+                expect(runs.find(run => run.automationId === id)).toMatchObject({
+                    state: 'queued', assignments: [{ machineId: mixedPoolMachine }],
+                });
+            }
+        }
+        const firstPoolSchedules = poolSchedules.filter((_, index) => index % pairs === 0);
+        const placements = firstPoolSchedules.map(id => runs.find(row => row.automationId === id)?.assignments[0]?.machineId);
+        expect(placements.every(id => id !== undefined && poolMachines.includes(id))).toBe(true);
+        const placedOnFirst = placements.filter(id => id === poolMachines[0]).length;
+        expect({
+            reads,
+            placementImbalance: Math.abs(placements.length - 2 * placedOnFirst),
+        }).toEqual({ reads: { signIn: 1, pool: pairs, poolAccount: pairs + 1 }, placementImbalance: placements.length % 2 });
+    });
+
+    it('checks kept sign-ins across the SQLite bind boundary without mixing saved dates', async () => {
+        const custodianAccountId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        // SQLite's legacy bound-variable ceiling is 999. Include real sign-ins on both sides.
+        const scopes = Array.from({ length: 1_000 }, () => ({ machineId: randomUUID(), custodianAccountId }));
+        const first = scopes[0]!;
+        const last = scopes.at(-1)!;
+        const signInIds = await inTx(async tx => [
+            await ensureOtherComputerSignInInTx(tx, owner, first.machineId),
+            await ensureOtherComputerSignInInTx(tx, owner, last.machineId),
+        ]);
+        const signIns = await db.accountSignIn.findMany({ where: { id: { in: signInIds } } });
+        const firstSignIn = signIns.find(row => row.id === signInIds[0])!;
+        const lastSignIn = signIns.find(row => row.id === signInIds[1])!;
+        const newest = new Date(Math.max(firstSignIn.createdAt.getTime(), lastSignIn.createdAt.getTime()));
+        const candidates = scopes.map(scope => ({ ...scope, schedule: { updatedAt: newest, armedWorkflowGrant: null } }));
+        const savedTooEarly = { ...last, schedule: { updatedAt: new Date(lastSignIn.createdAt.getTime() - 1), armedWorkflowGrant: null } };
+        let queries = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === 'AccountSignIn' && (action === 'groupBy' || action === 'findFirst')) queries++;
+        } });
+        try {
+            expect(await inTx(tx => readSchedulesWithoutKeptSignIn(tx, owner, [...candidates, savedTooEarly])))
+                .toEqual([...candidates.slice(1, -1), savedTooEarly]);
+        } finally {
+            stop();
+        }
+        expect(queries).toBe(2);
+    });
+
+    it('counts the earliest kept sign-in of a computer, and the later one once the earlier was withdrawn', async () => {
+        const custodianAccountId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        const machineId = randomUUID();
+        const earlierId = await inTx(tx => ensureOtherComputerSignInInTx(tx, owner, machineId));
+        const { id: _id, createdAt, refreshCredentialHistory: _history, ...signIn } = await db.accountSignIn.findUniqueOrThrow({ where: { id: earlierId } });
+        const laterAt = new Date(createdAt.getTime() + 60_000);
+        await db.accountSignIn.create({ data: { ...signIn, createdAt: laterAt } });
+        const at = (updatedAt: Date) => ({ machineId, custodianAccountId, schedule: { updatedAt, armedWorkflowGrant: null } });
+        const between = at(createdAt);
+        const after = at(laterAt);
+        const read = async () => await inTx(tx => readSchedulesWithoutKeptSignIn(tx, owner, [between, after]));
+
+        expect(await read()).toEqual([]);
+        await db.accountSignIn.delete({ where: { id: earlierId } });
+        expect(await read()).toEqual([between]);
+    });
+
     it('prefers the idle computer for App placement, scheduled starts, and Run now', async () => {
         const left = await computer();
         const right = await computer();
@@ -183,10 +317,12 @@ describe('a schedule that runs on a Machine Pool', () => {
         await db.managedMachine.updateMany({ where: { enrolledMachineId: outside }, data: { machinePoolId: null } });
         await db.machine.update({ where: { id: outside }, data: { managedActivityKind: 'idle', lastActiveAt: new Date() } });
         const [first, second] = [await schedule(poolId), await schedule(poolId)];
+        const { nextRunAt } = await db.automationTrigger.findFirstOrThrow({ where: { automationId: first } });
+        await db.automationTrigger.updateMany({ where: { automationId: second }, data: { nextRunAt } });
         const { run } = await fire(first);
         expect(run).toMatchObject({ state: 'queued', assignments: [], admittedPresetPlacement: { kind: 'hosted', homeId, presetId, poolId } });
         // Due in the same moment: both were promised a place before either computer existed.
-        const waiting = await db.automationRun.findFirst({ where: { automationId: second } }) ?? (await fire(second)).run;
+        const waiting = await db.automationRun.findFirstOrThrow({ where: { automationId: second, causeScheduledFor: nextRunAt } });
 
         const made: string[] = [];
         let broken = true;

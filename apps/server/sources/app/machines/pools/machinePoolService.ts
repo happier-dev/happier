@@ -804,6 +804,21 @@ export async function resolveMachinePool(params: MachinePoolResolveRequest): Pro
     return result.ok ? { ok: true, value: result.value[0]! } : result;
 }
 
+/** Advisory Session placement on an Account's own Pool. */
+export async function resolveOwnedMachinePoolSessionComputers(params: MachineDaemonPresenceSource & Readonly<{
+    accountId: string;
+    poolId: string;
+    requestKeys: readonly string[];
+    existingOnly: boolean;
+    waitForWorkflowComputers: boolean;
+}>): Promise<PoolResult<MachinePoolResolveResultV1[]>> {
+    const [requestKey] = params.requestKeys;
+    if (requestKey === undefined) return { ok: true, value: [] };
+    return await resolveMachinePoolComputers({
+        ...params, input: { poolId: params.poolId, requestKey }, continueAfterUnplaced: true,
+    });
+}
+
 export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCaller & Readonly<{
     input: MachinePoolWorkflowPlacementInputV1;
     io: MachineDaemonPresenceSocketServer;
@@ -947,19 +962,22 @@ async function waitForWorkflowPoolWorker(io: MachineDaemonPresenceSocketServer, 
 
 async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & Readonly<{
     requestKeys: readonly string[];
+    continueAfterUnplaced?: true;
     unavailableMachineIds?: readonly string[];
     admittedWorker?: Readonly<{ requestId: string; machineId: string }>;
     capacityRefusal?: ManagedMachineError['code'];
     checkFunding?: true;
     wait?: Readonly<Pick<Extract<MachinePoolWorkflowPlacementInputV1, { operation: 'wait' }>, 'blockers' | 'code' | 'committed'> & { signal: AbortSignal }>;
 }>): Promise<PoolResult<MachinePoolResolveResultV1[]>> {
-    const outcome = (value: MachinePoolResolveResultV1) => ({ ok: true as const, value: [value] });
     // Connected workers need exact target status from the Action caller.
     if (params.input.purpose === 'service-start' || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "unsupported_action", message: "Worker placement requires the Action resolver." } };
     }
     const purpose = params.input.purpose;
     const pressPurpose = purpose === 'workflow' || purpose === 'run' || purpose === 'review' ? purpose : undefined;
+    const outcome = (value: MachinePoolResolveResultV1) => ({
+        ok: true as const, value: params.continueAfterUnplaced ? params.requestKeys.map(() => value) : [value],
+    });
     const stored = pressPurpose === undefined ? await readOwnedPool(db, params.accountId, params.input.poolId)
         : await inReadSnapshot(async tx => {
             const pool = await tx.machinePool.findUnique({ where: { id: params.input.poolId }, ...poolAggregate });
@@ -1193,6 +1211,7 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     const { startOrigin, repository } = params.input;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputersInTx(tx, {
         ...placement, requestKeys: params.requestKeys, admittedWorker: params.admittedWorker,
+        continueAfterUnplaced: params.continueAfterUnplaced,
         repositoryPresentMachineIds: localRepositoryMachineIds,
         startOrigin, fullMachineIds: pressure?.fullMachineIds, disconnectedWorkflowMemberIds,
         existingOnly, homeCompute, connectedOnly,

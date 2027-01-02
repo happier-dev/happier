@@ -180,7 +180,7 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
         const presence = params.io ? { io: params.io }
             : params.readMachinePresence ? { readMachinePresence: params.readMachinePresence } : undefined;
         const presetPoolSelections = presence ? await resolveAutomationPresetPoolSelections({
-            accountId, ...presence, requests: candidates.map(candidate => ({
+            accountId, ...presence, scheduled: true, requests: candidates.map(candidate => ({
                 automationId: candidate.automationId,
                 requestKey: `${candidate.id}:${candidate.nextRunAt.getTime()}`,
             })),

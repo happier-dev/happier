@@ -148,10 +148,46 @@ export async function hasOtherComputerSignIn(reader: Pick<Tx, "accountSignIn">, 
  * Whether a schedule still has on this computer the sign-in it was saved with. The person's own computer needs none, and
  * neither does a start signed for a controller or Happier.
  */
-export async function hasKeptScheduleSignIn(reader: Pick<Tx, "accountSignIn">, input: Readonly<{ accountId: string; machineId: string;
-    custodianAccountId: string; schedule: Readonly<{ updatedAt: Date; armedWorkflowGrant: unknown }> }>): Promise<boolean> {
-    return input.custodianAccountId === input.accountId || input.schedule.armedWorkflowGrant !== null
+export async function hasKeptScheduleSignIn(reader: Pick<Tx, "accountSignIn">, input: Readonly<{
+    accountId: string;
+}> & KeptScheduleSignIn): Promise<boolean> {
+    return !needsKeptScheduleSignIn(input.accountId, input)
         || await hasOtherComputerSignIn(reader, input.accountId, input.machineId, input.schedule.updatedAt);
+}
+
+type KeptScheduleSignIn = Readonly<{
+    machineId: string;
+    custodianAccountId: string;
+    schedule: Readonly<{ updatedAt: Date; armedWorkflowGrant: unknown }>;
+}>;
+
+function needsKeptScheduleSignIn(accountId: string, { custodianAccountId, schedule }: KeptScheduleSignIn): boolean {
+    return custodianAccountId !== accountId && schedule.armedWorkflowGrant === null;
+}
+
+/** Compare each saved date to the earliest retained sign-in on its computer. */
+export async function readSchedulesWithoutKeptSignIn<T extends KeptScheduleSignIn>(
+    reader: Pick<Tx, "accountSignIn">,
+    accountId: string,
+    schedules: readonly T[],
+): Promise<T[]> {
+    const required = schedules.filter(schedule => needsKeptScheduleSignIn(accountId, schedule));
+    const methods = new Set(required.map(({ machineId }) => otherComputerSignInMethod(machineId)));
+    const signedInAt = new Map<string, Date>();
+    for (const chunk of portableQueryChunks({ values: [...methods], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await reader.accountSignIn.groupBy({
+            by: ["method"],
+            where: { accountId, kind: "terminal", method: { in: [...chunk] } },
+            _min: { createdAt: true },
+        });
+        for (const { method, _min } of rows) {
+            if (method !== null && _min.createdAt !== null) signedInAt.set(method, _min.createdAt);
+        }
+    }
+    return required.filter(({ machineId, schedule }) => {
+        const signIn = signedInAt.get(otherComputerSignInMethod(machineId));
+        return signIn === undefined || signIn > schedule.updatedAt;
+    });
 }
 
 /** The stored `method` names the other computer; the public row carries the two apart. */
