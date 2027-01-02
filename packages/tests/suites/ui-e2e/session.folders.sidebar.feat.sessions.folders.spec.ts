@@ -128,12 +128,12 @@ test.describe('ui e2e: session folders sidebar', () => {
       await page.getByTestId(`dropdown-option-session_section_move_section_${FOLDER_ID}`).click();
       await expectFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: firstSessionId, folderId: FOLDER_ID });
 
-      const sidebarFolder = page.getByTestId(`session-folder-header-${FOLDER_ID}:open`);
+      const sidebarFolderDisclosure = page.getByTestId(`session-folder-header-${FOLDER_ID}:fold`);
       const sidebarRow = page.getByTestId(rowTestId(firstSessionId));
-      await expect(sidebarFolder).toBeVisible();
+      await expect(sidebarFolderDisclosure).toBeVisible();
       await expect(sidebarRow).toBeVisible();
-      await sidebarFolder.click();
-      await expect(sidebarFolder).toHaveAttribute('aria-expanded', 'false');
+      await sidebarFolderDisclosure.click();
+      await expect(sidebarFolderDisclosure).toHaveAttribute('aria-expanded', 'false');
       await expect(sidebarRow).toBeHidden();
 
       await page.getByTestId('app-rail-more.trigger').filter({ visible: true }).click();
@@ -153,7 +153,7 @@ test.describe('ui e2e: session folders sidebar', () => {
       await expect(libraryRow).toBeVisible();
 
       await page.goBack();
-      await expect(sidebarFolder).toHaveAttribute('aria-expanded', 'true');
+      await expect(sidebarFolderDisclosure).toHaveAttribute('aria-expanded', 'true');
       await expect(sidebarRow).toBeVisible();
 
       await openSessionListRowMenu(page, { serverId: rowServerId, sessionId: firstSessionId });
@@ -162,7 +162,7 @@ test.describe('ui e2e: session folders sidebar', () => {
       await page.getByTestId('dropdown-option-session_section_move_project').click();
 
       await expectFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: firstSessionId, folderId: null });
-      await sidebarFolder.click();
+      await sidebarFolderDisclosure.click();
       await expect(sidebarRow).toBeVisible();
     } catch (error) {
       throw appendBrowserDiagnostics(error, diagnostics());
