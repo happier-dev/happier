@@ -2338,6 +2338,8 @@ export async function ackWorkflowRunOriginDelivery(params: Readonly<{ accountId:
 /** The scoped report route supplies a validated revision and owns its transaction. */
 export async function ackWorkflowRunOriginDeliveryInTx(tx: Tx, params: Parameters<typeof ackWorkflowRunOriginDelivery>[0]) {
     await loadAccountModeTx(tx, params.accountId);
+    // Preserve the timestamp under the same Run lock used by custody settlement.
+    await acquireWorkflowRunOwnerPublicationLocksInTx(tx, params);
     const row = await tx.automationRun.findFirst({
         where: workflowRunIdentityWhere(params),
         select: { ...workflowRunSummaryTargetSelect, ...workflowResultRecipientSelect, state: true, revision: true, originDeliveryAckRevision: true, updatedAt: true },
@@ -5451,6 +5453,10 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         const terminalAutomationState = transitionsToTerminal
             && previous.originKind === "automation"
             && !sameTerminalCustodySettlement;
+        // The Run revision identifies the ending. List readers use the timestamp for custody-only updates.
+        const updatedAt = sameTerminalCustodySettlement
+            ? new Date(Math.max(now.getTime(), previous.updatedAt.getTime() + 1))
+            : now;
         const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
         const storedResult = params.resultEnvelope === undefined ? undefined : encodeStoredText(params.resultEnvelope);
         const errorCode = previous.errorCode === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
@@ -5476,7 +5482,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                     : { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] }, workflowCustodyState: { not: null } }),
             },
             data: sameTerminalCustodySettlement
-                ? { workflowCustodyState: "settled", revision: { increment: 1 }, updatedAt: now }
+                ? { workflowCustodyState: "settled", updatedAt }
                 : {
                     state: params.state,
                     ...(errorCode !== undefined ? { errorCode } : {}),
@@ -5593,8 +5599,8 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                         ...(parksForReview ? { claimedByMachineId: null } : {}),
                         ...finished,
                     }),
-                revision: previous.revision + 1,
-                updatedAt: now,
+                revision: sameTerminalCustodySettlement ? previous.revision : previous.revision + 1,
+                updatedAt,
                 _count: {
                     ...previous._count,
                     workflowInvocations: Math.max(0, previous._count.workflowInvocations + (sameTerminalCustodySettlement ? 0 : heldDelta)),

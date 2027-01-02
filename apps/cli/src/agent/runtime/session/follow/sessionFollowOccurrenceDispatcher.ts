@@ -628,6 +628,12 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           if (route.relation === 'manager' && handler && !personHandlesQuestion
             && managerHandler?.sessionId !== route.destinationSessionId) continue;
           if (!resolveFollowDeliveryV1({ policies: [route.policy], event: evidence.event }).selected) continue;
+          if (fromSourceRange && route.relation === 'manager' && 'sourceTurn' in original
+            && original.sourceTurn.status === 'cancelled') {
+            const origin = (scoped?.source.rawSession ?? sourceTransport?.rawSession)?.origin;
+            if (origin?.kind === 'run_step' && origin.runId
+              && await runRoutes.isStoppingWorkflowForRecipient(origin.runId, route.destinationSessionId, input.signal)) continue;
+          }
           const candidate = candidates.get(route.destinationSessionId) ?? { policies: [], witnesses: [], relations: [] };
           if (route.relation === 'manager') candidate.managerPolicy = route.policy;
           else candidate.policies.push(route.policy);

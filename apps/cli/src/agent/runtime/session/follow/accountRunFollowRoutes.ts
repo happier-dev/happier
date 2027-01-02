@@ -1,5 +1,9 @@
 import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import axios from '@/api/client/credentialAxios';
+import { z } from 'zod/mini';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import { WorkflowRunStateV1Schema } from '@happier-dev/protocol/workflows/workflowRunStateV1';
+import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
@@ -23,6 +27,16 @@ type Availability = RunFollowAvailability | DiscussionRequest['source'];
 type DispatchContext = Readonly<{ receiverSessionId?: string; personalOnly?: boolean }>;
 type Demand = { request: Request; contexts: DispatchContext[]; unavailable: boolean; pending: Promise<Routes | null> | null;
   targetMachineId?: string; releaseReason?: SessionFollowRunRouteReleaseReasonV1 };
+
+const workflowStopReadSchema = z.object({
+  run: z.object({
+    state: WorkflowRunStateV1Schema,
+    origin: z.object({ originSessionId: z.optional(z.nullable(z.string())) }),
+    resultRecipientSessionId: z.optional(z.nullable(z.string())),
+    originDeliveryAckRevision: z.nullable(z.int()),
+  }),
+  rootProgress: z.optional(z.nullable(z.object({ index: z.object({ lifecycle: z.string() }) }))),
+});
 
 /** Account-lifetime non-Session source demand. Refusal is not a new publication. */
 export function createAccountRunFollowRoutes(input: Readonly<{
@@ -157,6 +171,17 @@ export function createAccountRunFollowRoutes(input: Readonly<{
     })().catch(() => { if (!disposed && !input.signal.aborted) logger.warn('[Session Follow] Source availability dispatch unavailable'); });
   };
   return {
+    isStoppingWorkflowForRecipient: async (runId: string, recipientSessionId: string, signal: AbortSignal) => {
+      const storage = createWorkflowRunStorageClient({ token: input.credentials.token, serverHttpBaseUrl: input.serverHttpBaseUrl });
+      const response = await storage.execute({ operation: 'get', runId }, { signal }).catch(() => null);
+      const parsed = workflowStopReadSchema.safeParse(response);
+      if (!parsed.success) return false;
+      const { run, rootProgress } = parsed.data;
+      if (run.originDeliveryAckRevision === null || run.origin.originSessionId !== recipientSessionId
+        || (run.resultRecipientSessionId ?? run.origin.originSessionId) !== recipientSessionId) return false;
+      return run.state === 'cancelled'
+        || (!isTerminalAutomationRunStateV3(run.state) && rootProgress?.index.lifecycle === 'cancel_requested');
+    },
     read: async (request: RunRequest, context?: DispatchContext, diagnostic?: SessionFollowRunRouteReleaseReasonV1) => {
       const routes = await read(request, context, diagnostic);
       return routes && 'original' in routes ? routes : null;

@@ -149,27 +149,28 @@ function isScopeAlreadyCovered(
     return true;
 }
 
-async function lockWorkflowRunRowsInTx(tx: Tx, runIds: readonly string[], dialect: ReturnType<typeof resolveDbSqlDialect>): Promise<void> {
+async function lockWorkflowRunRowsInTx(tx: Tx, runIds: readonly string[], dialect: ReturnType<typeof resolveDbSqlDialect>, accountId?: string): Promise<void> {
     if (runIds.length === 0) return;
+    const accountArgs = accountId === undefined ? [] : [accountId];
     if (dialect === "postgres") {
         await tx.$queryRawUnsafe(
-            'SELECT "id" FROM "AutomationRun" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE',
-            runIds,
+            `SELECT "id" FROM "AutomationRun" WHERE "id" = ANY($1::text[])${accountArgs.length ? ' AND "accountId" = $2' : ""} ORDER BY "id" FOR NO KEY UPDATE`,
+            runIds, ...accountArgs,
         );
     } else {
         await tx.$queryRawUnsafe(
-            `SELECT \`id\` FROM \`AutomationRun\` WHERE \`id\` IN (${runIds.map(() => "?").join(", ")}) ORDER BY \`id\` FOR UPDATE`,
-            ...runIds,
+            `SELECT \`id\` FROM \`AutomationRun\` WHERE \`id\` IN (${runIds.map(() => "?").join(", ")})${accountArgs.length ? " AND \`accountId\` = ?" : ""} ORDER BY \`id\` FOR UPDATE`,
+            ...runIds, ...accountArgs,
         );
     }
 }
 
-/** Failure acknowledgement publishes to its owner and shares the existing Account-before-Run order. */
+/** Run acknowledgements publish to the owner in Account-before-Run order. */
 export async function acquireWorkflowRunOwnerPublicationLocksInTx(tx: Tx, scope: Readonly<{ accountId: string; runId: string }>): Promise<void> {
     const provider = getDbProviderFromEnv(process.env, "postgres");
     if (provider === "sqlite") return;
     await acquireAccountChangePublicationLocksInTx(tx, [scope.accountId]);
-    await lockWorkflowRunRowsInTx(tx, [scope.runId], resolveDbSqlDialect(provider));
+    await lockWorkflowRunRowsInTx(tx, [scope.runId], resolveDbSqlDialect(provider), scope.accountId);
 }
 
 /**

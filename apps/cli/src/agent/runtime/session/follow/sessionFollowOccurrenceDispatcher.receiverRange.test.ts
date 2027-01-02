@@ -13,7 +13,7 @@ import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ALL_SESSION_LIST_STARTERS_V1, normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createEncryptedSessionContentFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionFollowOccurrenceDispatcher as createProductionDispatcher } from './sessionFollowOccurrenceDispatcher';
@@ -57,11 +57,28 @@ it.each([
   ['follower', { preset: 'quiet' }, 'next_turn'],
   ['manager', { preset: 'important' }, 'wake'],
   ['manager', { preset: 'important' }, 'wake', true],
-] as const)('admits distinct originals once (%s, %j, %s, report: %s)',
-  async (relation, policy, delivery, withReport: boolean = false) => {
+  ['manager', { preset: 'important' }, 'wake', false, 'stopping'],
+  ['manager', { preset: 'important' }, 'wake', false, 'cancelled'],
+  ['manager', { preset: 'important' }, 'wake', false, 'running'],
+  ['manager', { preset: 'important' }, 'wake', false, 'failed'],
+  ['manager', { preset: 'important' }, 'wake', false, 'unavailable'],
+  ['manager', { preset: 'important' }, 'wake', false, 'standalone'],
+  ['manager', { preset: 'important' }, 'wake', false, 'report-off'],
+  ['manager', { preset: 'important' }, 'wake', false, 'handed-over'],
+  ['manager', { preset: 'important' }, 'wake', false, 'explicit-rule'],
+] as const)('admits distinct originals once (%s, %j, %s, report: %s, parent: %s)',
+  async (relation, policy, delivery, withReport: boolean = false, parent?: string) => {
   const sourceSessionId = 'c111111111111111111111111';
   const destinationSessionId = 'c222222222222222222222222';
-  const sourceTurn = { id: 'one-native-turn', status: 'completed' as const };
+  const runId = 'c333333333333333333333333';
+  const sourceTurn = { id: 'one-native-turn', status: parent ? 'cancelled' as const : 'completed' as const };
+  const event = { kind: parent ? 'failed_or_stopped' as const : 'finished' as const };
+  const suppress = parent === 'stopping' || parent === 'cancelled';
+  const explicitRule = { ...unrelatedFactsRule, ruleId: 'explicit-step-rule',
+    receiver: { kind: 'session' as const, sessionId: destinationSessionId },
+    content: { ...unrelatedFactsRule.content, v: { ...unrelatedFactsRule.content.v,
+      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', startedBy: [...ALL_SESSION_LIST_STARTERS_V1] }),
+    } } };
   let currentTurn = sourceTurn;
   const reportLocalId = 'worker-report:one-native-turn';
   const report = { id: 'report-row', seq: 1, localId: reportLocalId, createdAt: 1,
@@ -73,15 +90,16 @@ it.each([
     observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, turn: sourceTurn, transcriptSeq: withReport ? 1 : 0 } });
   const occurrence = { sourceSessionId, sourceTurn,
     sourcePublisher: { publisherGeneration: '1', machineId: 'machine', committedFenceMs: 1 },
-    evidence: { v: 1 as const, ownerAccountId: 'account-1', event: { kind: 'finished' as const },
+    evidence: { v: 1 as const, ownerAccountId: 'account-1', event,
       facts: { serverId: 'home', kind: 'session' as const, startedBy: 'you' as const } } };
   const rows = new Map<string, unknown>();
   let admissions = 0;
+  let runReads = 0;
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: parent === 'explicit-rule' ? [explicitRule] : [] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
@@ -90,7 +108,7 @@ it.each([
     for (const id of [sourceSessionId, destinationSessionId]) if (path === `/v2/sessions/${id}`) return { status: 200,
       data: { session: { ...createSessionNotificationContextFixture(id), ...createSessionRecordFixture({ id,
         ownerAccountId: 'account-1', encryptionMode: 'plain', dataEncryptionKey: null, active: true, archivedAt: null,
-        metadata: JSON.stringify({ machineId: 'machine', path: '/work', host: 'host' }), origin: { kind: 'none' }, seq: id === sourceSessionId && withReport ? 1 : 0,
+        metadata: JSON.stringify({ machineId: 'machine', path: '/work', host: 'host' }), origin: id === sourceSessionId && parent && parent !== 'standalone' ? { kind: 'run_step', runId } : { kind: 'none' }, seq: id === sourceSessionId && withReport ? 1 : 0,
         ...(id === sourceSessionId ? { latestTurnId: currentTurn.id, latestTurnStatus: currentTurn.status } : {}) }) } } };
     throw new Error(`Unexpected GET ${path}`);
   });
@@ -100,6 +118,18 @@ it.each([
     const path = new URL(String(url)).pathname;
     if (path.endsWith('/follows/occurrence-routes')) return { status: 200,
       data: { ok: true, v: 1, sourceSessionId, routes: [observation] } };
+    if (path === '/v3/automations/runs/workflow-storage') {
+      expect(body).toMatchObject({ operation: 'get', runId });
+      runReads++;
+      if (parent === 'unavailable') throw new Error('Home unavailable');
+      const state = parent === 'stopping' ? 'running' : parent === 'running' || parent === 'failed' ? parent : 'cancelled';
+      return { status: 200, data: { run: { state, origin: { originSessionId: destinationSessionId },
+        originDeliveryAckRevision: parent === 'report-off' ? null : 0,
+        resultRecipientSessionId: parent === 'handed-over' ? 'c444444444444444444444444' : null,
+      }, rootProgress: {
+        index: { lifecycle: parent === 'stopping' || parent === 'failed' ? 'cancel_requested' : 'running' },
+      } } };
+    }
     expect(path).toBe(`/v2/sessions/${destinationSessionId}/pending`);
     if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
       throw new Error('Expected Pending original identity');
@@ -124,11 +154,19 @@ it.each([
     await Promise.all([source.dispatch(occurrence), recover()]);
     const expected = [...(withReport ? [{
       original: { sourceSessionId, sourceMessage: { seq: 1, localId: reportLocalId } }, event: { kind: 'update_posted' },
-    }] : []), { original: { sourceSessionId, sourceTurn }, event: { kind: 'finished' } }];
+    }] : []), ...(suppress ? [] : [{ original: { sourceSessionId, sourceTurn }, event }])];
     expect([...rows.values()]).toEqual(expected.map(event => expect.objectContaining({
       followDeliveryV1: expect.objectContaining({ delivery, ...event }),
     })));
+    if (parent === 'explicit-rule') {
+      const [packet] = rows.values();
+      expect(packet).not.toHaveProperty('followRelations');
+      expect(packet).toHaveProperty('followSources', [expect.objectContaining({
+        rule: { ruleId: explicitRule.ruleId, ruleVersion: explicitRule.version }, sourceTurn,
+      })]);
+    }
     expect(admissions, 'one admission per distinct original').toBe(expected.length);
+    expect(runReads).toBe(parent && parent !== 'standalone' ? 1 : 0);
     source.dispose();
     source = createProductionDispatcher({ ...input, dispatchReceiverRange });
     await Promise.all([source.dispatch(occurrence), recover(), recover()]);
@@ -139,8 +177,8 @@ it.each([
     await Promise.all([source.dispatch({ ...occurrence, sourceTurn: currentTurn }), receiver.dispatchReceiverRange({
       destinationSessionId, sourceSessionId, observations: [nextObservation],
     })]);
-    expect(rows.size, 'a distinct Turn must still reach the receiving Session').toBe(expected.length + 1);
-    expect(admissions).toBe(expected.length + 1);
+    expect(rows.size, 'a distinct Turn has its own delivery decision').toBe(expected.length + (suppress ? 0 : 1));
+    expect(admissions).toBe(expected.length + (suppress ? 0 : 1));
   } finally { source.dispose(); receiver.dispose(); }
 });
 

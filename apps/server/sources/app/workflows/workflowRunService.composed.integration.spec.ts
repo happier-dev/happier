@@ -71,6 +71,14 @@ import { readWorkflowStartRunIdV1 } from "@happier-dev/protocol/workflows/workfl
 
 import { db } from "@/storage/db";
 import { registerSessionWorkTimelineRoute } from "@/app/api/routes/session/registerSessionWorkTimelineRoute";
+import { registerSessionFollowRoutes } from "@/app/api/routes/session/registerSessionFollowRoutes";
+import { registerSessionFollowSourceRoutes } from "@/app/api/routes/session/registerSessionFollowSourceRoutes";
+import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
+import { registerSessionMessageRoutes } from "@/app/api/routes/session/registerSessionMessageRoutes";
+import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
+import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { setSessionManager } from "@/app/session/follow/sessionManagerService";
+import { observePendingSessionFollowForDestinationInTx } from "@/app/session/follow/sessionFollowEdgeService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { commitRuntimeSessionEvent } from "@happier-dev/agent-session-host/publishRuntimeSessionEvent";
 import { createCapturedServerReadTransport } from "../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport";
@@ -287,6 +295,85 @@ async function createReviewStorageApp(accountId: string, authority: "present_use
     registerWorkflowRunStorageRoutes(app);
     return { app, headers: { authorization: `Bearer ${token}`,
         ...(authority === "account_automation" ? { "x-happier-authority-ceiling": "account_automation" } : {}) } };
+}
+
+async function prepareManagedWorkflowStepTurns(
+    seeded: Readonly<{ accountId: string; sessionId: string; runId: string; machineId: string }>,
+    app: Awaited<ReturnType<typeof createReviewStorageApp>>["app"],
+    token: string,
+) {
+    registerSessionFollowRoutes(app);
+    registerSessionFollowSourceRoutes(app);
+    registerSessionListingRoutes(app);
+    registerSessionMessageRoutes(app);
+    registerAccountEncryptionRoutes(app);
+    sessionPendingRoutes(app);
+    let readCount = 0;
+    app.addHook("onResponse", async (request, reply) => {
+        const body = request.body as { operation?: string; runId?: string } | undefined;
+        if (request.url === "/v3/automations/runs/workflow-storage" && reply.statusCode === 200
+            && body?.operation === "get" && body.runId === seeded.runId) readCount++;
+    });
+    const authentication = createPresentUserSessionAccessAuthentication();
+    const steps: { sessionId: string; turnId: string }[] = [];
+    for (const turnId of ["step-one", "step-two"]) {
+        const { id } = await db.session.create({ data: {
+            accountId: seeded.accountId, tag: randomUUID(), originKind: "run_step", originRunId: seeded.runId, originSessionId: seeded.sessionId,
+            encryptionMode: "plain", metadata: JSON.stringify({ machineId: seeded.machineId, path: "/work", host: "fixture" }),
+            latestTurnId: turnId, latestTurnStatus: "running",
+        } });
+        const now = BigInt(Date.now());
+        await db.sessionTurn.create({ data: { sessionId: id, turnId, status: "running", startedAt: now, updatedAt: now } });
+        await expect(setSessionManager({ accountId: seeded.accountId, sessionId: id,
+            managerSessionId: seeded.sessionId, expectedManagerSessionId: null, authentication })).resolves.toMatchObject({ ok: true });
+        steps.push({ sessionId: id, turnId });
+    }
+    const serverHttpBaseUrl = "http://workflow-stop-follow.test";
+    const { installAxiosFastifyAdapter } = await vi.importActual<{
+        installAxiosFastifyAdapter(input: { app: typeof app; origin: string }): () => void;
+    }>("../../../../cli/src/testkit/http/axiosAdapter");
+    const { createSessionFollowOccurrenceDispatcher } = await vi.importActual<
+        typeof import("../../../../cli/src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher")
+    >("../../../../cli/src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher");
+    const { createRequesterCurrentnessSocketHarness } = await vi.importActual<{
+        createRequesterCurrentnessSocketHarness(): Promise<{ close(): Promise<void> }>;
+    }>("../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness");
+    return async () => {
+        for (const { sessionId, turnId } of steps) {
+            const now = BigInt(Date.now());
+            await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId, turnId } },
+                data: { status: "cancelled", updatedAt: now, terminalAt: now } });
+            await db.session.update({ where: { id: sessionId }, data: { latestTurnStatus: "cancelled" } });
+        }
+        const { observations } = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
+            principal: { kind: "destination_runtime", destinationRuntimeAccountId: seeded.accountId, authentication },
+            destinationSessionId: seeded.sessionId, includeManager: true,
+        }));
+        const sessionObservations = observations.filter(observation => "relation" in observation && "sourceSessionId" in observation);
+        const managed = sessionObservations.filter(observation => observation.relation === "manager");
+        expect(managed.map(observation => observation.sourceSessionId).sort()).toEqual(steps.map(step => step.sessionId).sort());
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+        const lifetime = new AbortController();
+        const dispatcher = createSessionFollowOccurrenceDispatcher({
+            accountId: seeded.accountId, credentials: { token, encryption: null },
+            serverId: `composed-${seeded.accountId}`, serverHttpBaseUrl, machineId: seeded.machineId,
+            installationId: seeded.machineId, signal: lifetime.signal, isCurrent: async () => true,
+            isPersonalCurrent: () => false, dispatchPersonal: async () => {},
+            dispatchReceiverRange: async () => {}, subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
+        });
+        try {
+            const readsBeforeDispatch = readCount;
+            await dispatcher.dispatchReceiverRange({ destinationSessionId: seeded.sessionId, observations: managed });
+            expect(readCount - readsBeforeDispatch).toBe(steps.length);
+            await expect(db.sessionPendingMessage.count({ where: { sessionId: seeded.sessionId } })).resolves.toBe(0);
+        } finally {
+            lifetime.abort();
+            dispatcher.dispose();
+            restoreHttp();
+            await channel.close();
+        }
+    };
 }
 
 function observeWorkflowMachineWake(accountId: string, machineId?: string) {
@@ -1708,12 +1795,17 @@ describe("workflowRunService (integration)", () => {
     });
 
     it.each([
-        { offline: false, handedOver: false },
-        { offline: true, handedOver: false },
-        { offline: false, handedOver: true },
-    ])("delivers attention from revision zero and after ack (origin offline: $offline, handed over: $handedOver)", async ({ offline, handedOver }) => {
+        { offline: false, handedOver: false, ending: "succeeded", settleFirst: false },
+        { offline: true, handedOver: false, ending: "succeeded", settleFirst: false },
+        { offline: true, handedOver: false, ending: "succeeded", settleFirst: true },
+        { offline: true, handedOver: false, ending: "failed", settleFirst: false },
+        { offline: true, handedOver: false, ending: "failed", settleFirst: true },
+        { offline: true, handedOver: false, ending: "cancelled", settleFirst: false },
+        { offline: true, handedOver: false, ending: "cancelled", settleFirst: true },
+        { offline: false, handedOver: true, ending: "succeeded", settleFirst: false },
+    ] as const)("delivers attention from revision zero and after ack (origin offline: $offline, handed over: $handedOver, ending: $ending, settle first: $settleFirst)", async ({ offline, handedOver, ending, settleFirst }) => {
         process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = "optional";
-        const seeded = await seedPendingAdmission();
+        const seeded = await seedPendingAdmission(false, undefined, ending === "cancelled");
         await db.session.update({ where: { id: seeded.sessionId }, data: { encryptionMode: "plain" } });
         // Exercise the zero ack boundary independently of unrelated allocation revisions.
         await db.automationRun.update({ where: { id: seeded.runId }, data: {
@@ -1727,6 +1819,8 @@ describe("workflowRunService (integration)", () => {
         expect((await getWorkflowRun(seeded)).run.revision).toBe(0);
         const { app, headers } = await createReviewStorageApp(seeded.accountId);
         registerSessionWorkTimelineRoute(app);
+        const cancelStepTurns = ending === "cancelled"
+            ? await prepareManagedWorkflowStepTurns(seeded, app, headers.authorization.slice("Bearer ".length)) : null;
         const readTransport = createCapturedServerReadTransport({
             serverId: `composed-${seeded.accountId}`, credentials: { token: headers.authorization.slice("Bearer ".length) },
             prepared: { endpointUrl: "https://workflow-timeline.test", generation: 1,
@@ -1839,7 +1933,8 @@ describe("workflowRunService (integration)", () => {
             expect(await origin.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
             await expect(workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId: seeded.runId, revision: 1 }))
                 .resolves.toEqual({ acknowledgedRevision: 3 });
-            await commitWorkflowInvocationFact({ ...seeded.fact, expectedLifecycle: "waiting_for_approval", lifecycle: "completed" });
+            await commitWorkflowInvocationFact({ ...seeded.fact, expectedLifecycle: "waiting_for_approval",
+                lifecycle: ending === "cancelled" ? "running" : "completed" });
             expect(await second[0]!.recheckAdmission(signal)).toBe(false);
             const terminalResult = (runId: string, invocationId: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
                 mode: "plain", binding: { v: 1, purpose: "final_result", accountId: seeded.accountId, runId },
@@ -1847,21 +1942,30 @@ describe("workflowRunService (integration)", () => {
                     producerInvocation: { recordId: invocationId } },
             }));
             const finalCheckpoint = checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 2n);
-            await transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: 4, state: "succeeded", custodyState: offline ? "pending" : "settled",
-                checkpointEnvelope: finalCheckpoint, resultEnvelope: terminalResult(seeded.runId, seeded.invocationId),
-                invocationTransitions: [{ id: seeded.rootId, expectedLifecycle: "pending", lifecycle: "completed" }] });
+            if (ending === "cancelled") {
+                await recordMachineDisconnect(seeded, async () => true, async () => {});
+                const stopped = await cancelWorkflowRun({ ...seeded, expectedRevision: 4 });
+                expect(stopped).toMatchObject({ intent: "cancelled", run: { state: "cancelled", workflowCustodyState: "pending" } });
+                await cancelStepTurns?.();
+            } else {
+                await transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: 4, state: ending,
+                    custodyState: offline ? "pending" : "settled", checkpointEnvelope: finalCheckpoint,
+                    ...(ending === "succeeded" ? { resultEnvelope: terminalResult(seeded.runId, seeded.invocationId) } : { errorCode: "command_failed" }),
+                    invocationTransitions: [{ id: seeded.rootId, expectedLifecycle: "pending", lifecycle: "completed" }] });
+            }
             publishSessionFollowWakeInvalidation(seeded.sessionId);
             if (offline) origin = connectOrigin();
             // Finished is quiet under Important: retain its result for context
             // without starting another origin turn.
-            expect(await origin.take(signal)).toBeNull();
+            if (ending === "succeeded") expect(await origin.take(signal)).toBeNull();
             if (successor) expect(await origin.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
             const recipient = successor ? createWorkflowOriginContextInputPort({ ...originOptions,
                 originSessionId: successor.id }) : origin;
             const terminalUpdates = await recipient.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 });
             expect(terminalUpdates).toHaveLength(1);
             const terminal = terminalUpdates[0]!;
-            expect(terminal.update).toMatchObject({ wake: "finished", result: "done" });
+            expect(terminal.update).toMatchObject(ending === "succeeded" ? { wake: "finished", result: "done" }
+                : { transcriptPointer: { kind: "workflow_run", runId: seeded.runId }, ownerState: ending });
             expect(await terminal.recheckAdmission(signal)).toBe(true);
             const recipientId = successor?.id ?? seeded.sessionId;
             const publishCard = async (card: PreparedUpdate) => {
@@ -1883,19 +1987,34 @@ describe("workflowRunService (integration)", () => {
             expect(beforeAck).toMatchObject({ revision: 5, originDeliveryAckRevision: 3 });
             // The card's own Session change refreshes an open Timeline. The later ack is no Session change.
             const before = await readTimeline([beforeAck]);
-            expect(before.branches.find(branch => branch.key === `run:${seeded.runId}`)?.end).toEqual({
+            if (ending === "succeeded") expect(before.branches.find(branch => branch.key === `run:${seeded.runId}`)?.end).toEqual({
                 kind: "returned", atMs: message.createdAt.getTime(), recipientKey: `session:${recipientId}`,
             });
+            const settle = async () => {
+                if (ending === "cancelled") {
+                    for (const invocationId of [seeded.invocationId, seeded.rootId]) {
+                        const { invocation } = await getWorkflowRunInvocation({ ...seeded, invocationId });
+                        await commitWorkflowInvocationFact({ ...seeded.fact, invocationId, expectedLifecycle: "cancel_requested",
+                            lifecycle: "cancelled", expectedContentRevision: BigInt(invocation.index.contentRevision),
+                            contentEnvelope: invocation.contentEnvelope });
+                    }
+                }
+                return transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: 5,
+                    state: ending, custodyState: "settled", checkpointEnvelope: finalCheckpoint });
+            };
+            if (settleFirst) await settle();
             terminal.acknowledgeAccepted();
-            expect(await recipient.take(signal)).toBeNull();
+            expect(await recipient.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+            if (offline && !settleFirst) await settle();
+            if (offline) expect(await connectOrigin().prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
             const accepted = (await getWorkflowRun(seeded)).run;
-            expect(accepted).toMatchObject({ revision: 5, originDeliveryAckRevision: 5, workflowCustodyState: offline ? "pending" : "settled" });
+            expect(accepted).toMatchObject({ revision: 5, originDeliveryAckRevision: 5, workflowCustodyState: "settled" });
             const { runs } = await workflowRunService.listWorkflowRuns({ accountId: seeded.accountId, workSessionId: seeded.sessionId,
                 authentication: createPresentUserSessionAccessAuthentication(),
                 pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
             expect(runs.map(run => run.id)).toEqual(successor ? [] : [seeded.runId]);
             const timeline = await readTimeline(runs);
-            expect(timeline.branches.find(branch => branch.key === `run:${seeded.runId}`)).toMatchObject({
+            if (ending === "succeeded") expect(timeline.branches.find(branch => branch.key === `run:${seeded.runId}`)).toMatchObject({
                 starterKey: `session:${seeded.sessionId}`,
                 end: { kind: "returned", atMs: message.createdAt.getTime(), recipientKey: `session:${recipientId}` },
             });
@@ -1929,17 +2048,7 @@ describe("workflowRunService (integration)", () => {
                 }
                 return;
             }
-            if (offline) {
-                await transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: 5,
-                    state: "succeeded", custodyState: "settled", checkpointEnvelope: finalCheckpoint });
-                const settled = (await getWorkflowRun(seeded)).run;
-                expect(settled).toMatchObject({ revision: 6, originDeliveryAckRevision: 5, workflowCustodyState: "settled" });
-                const reread = await readTimeline([settled]);
-                expect(reread.branches.find(branch => branch.key === `run:${seeded.runId}`)?.end).toEqual({
-                    kind: "returned", atMs: message.createdAt.getTime(), recipientKey: `session:${recipientId}`,
-                });
-                return;
-            }
+            if (offline) return;
 
             const now = new Date();
             const prepareSettled = async (count: number, state: "succeeded" | "failed") => {
@@ -7074,23 +7183,30 @@ describe("workflowRunService (integration)", () => {
             invocationTransitions: [{ id: rootId, expectedLifecycle: "completed", lifecycle: "needs_attention" }],
         })).rejects.toMatchObject({ code: "currentness_conflict" });
 
-        await expect(transitionWorkflowRun({
-            accountId: seeded.accountId,
-            runId,
-            machineId: seeded.machineId,
-            parentAttempt: 1,
-            expectedRevision: 2,
-            state,
-            checkpointEnvelope: checkpoint,
-            custodyState: "settled",
-            invocationTransitions: [{ id: rootId, expectedLifecycle: "completed", lifecycle: "completed" }],
-        })).resolves.toMatchObject({
-            state,
-            workflowCustodyState: "settled",
-            revision: 3,
+        // The list accepts equal revisions only if their timestamp advances, including within a clock tick.
+        const terminalUpdatedAt = new Date(Date.now() + 60_000);
+        await db.automationRun.update({ where: { id: runId }, data: { updatedAt: terminalUpdatedAt } });
+        const readChange = () => db.accountChange.findFirstOrThrow({
+            where: { accountId: seeded.accountId, kind: "account", entityId: `workflow-run:${runId}` },
         });
-        if (state === "failed") expect((await getWorkflowRun({ accountId: seeded.accountId, runId })).run)
-            .toMatchObject({ state: "failed", revision: 3, failureUnseen: false, attentionRequired: false });
+        const beforeChange = await readChange();
+        const settle = () => transitionWorkflowRun({
+            accountId: seeded.accountId, runId, machineId: seeded.machineId, parentAttempt: 1,
+            expectedRevision: 2, state, checkpointEnvelope: checkpoint, custodyState: "settled",
+            invocationTransitions: [{ id: rootId, expectedLifecycle: "completed", lifecycle: "completed" }],
+        });
+        await expect(settle()).resolves.toMatchObject({
+            state, workflowCustodyState: "settled", revision: 2,
+            updatedAt: new Date(terminalUpdatedAt.getTime() + 1).toISOString(),
+        });
+        const afterChange = await readChange();
+        expect(afterChange.cursor).toBeGreaterThan(beforeChange.cursor);
+        expect(afterChange.hint).toMatchObject({ workflowRun: { previousCursor: Number(beforeChange.cursor) } });
+        await expect(settle()).rejects.toMatchObject({ code: "currentness_conflict" });
+        await expect(readChange()).resolves.toEqual(afterChange);
+        await expect(getWorkflowRun({ accountId: seeded.accountId, runId })).resolves.toMatchObject({
+            run: { state, workflowCustodyState: "settled", revision: 2, failureUnseen: false, attentionRequired: false },
+        });
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: runId },
             select: { workflowCheckpointEnvelope: true, resultEnvelope: true, finishedAt: true },
