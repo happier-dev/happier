@@ -216,12 +216,13 @@ export function telemetryCompareRecoveryReason(code: string): string | undefined
 
 /** The existing capture error and Action envelopes share one diagnostic projection. */
 export function telemetryCaptureFailure(error: unknown): Readonly<{
-  code: string; failureCause?: ActionFailureCauseV1; context: ActionFailureContext;
+  code: string; details?: unknown; failureCause?: ActionFailureCauseV1; context: ActionFailureContext;
 }> {
   const action = parseActionExecuteFailure(error);
   const failure = action ?? (error instanceof HappyError ? error : undefined);
   return {
     code: action?.errorCode ?? (error instanceof HappyError ? error.code : undefined) ?? 'telemetry_unavailable',
+    details: failure?.details,
     failureCause: failure?.failureCause,
     context: {
       ...readSafeFailureDetails(failure?.details),

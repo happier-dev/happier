@@ -353,7 +353,7 @@ import { fetchAccountProfile } from '../../../../../../cli/src/api/accountProfil
 import { createSessionSubagentCustodyKeyV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '../../../../../../cli/src/daemon/externalActions/approvalExecutionAuthorization';
-import { resolveAvailableAccountSettings } from '../../../../../../cli/src/settings/accountSettings/resolveAvailableAccountSettings';
+import { resolveAvailableAccountSettings, resolveAvailableAccountSettingsSnapshot } from '../../../../../../cli/src/settings/accountSettings/resolveAvailableAccountSettings';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -16383,8 +16383,9 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
+        const metadata = createTestMetadata({ machineId: fixture.machine.id });
         const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
-            storedContentMode: 'plain', metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null });
+            storedContentMode: 'plain', metadata, agentState: null });
         const session = await db.session.create({ data: { accountId: fixture.account.id,
             tag: crypto.randomUUID(), active: true, encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
             metadata: fields.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
@@ -16433,6 +16434,7 @@ describe("external Action execution authorization", () => {
                 // Compose the production Session result publisher beside Home and Artifact ports.
                 const executor = createActionExecutor({ ...createCliActionDeps({ token, credentials, serverId,
                     serverIdentityId: homeId, serverHttpBaseUrl, sessionId: session.id, mode: 'plain', ctx: null,
+                    getCurrentSessionMetadata: () => metadata,
                     ...signedTransport }),
                     ...accountDeps, ...artifacts,
                     isApprovalExecutionOriginCurrent: ({ origin, request, signal }) => current({ origin, request, signal }),
@@ -16448,9 +16450,17 @@ describe("external Action execution authorization", () => {
                             installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey,
                             sessionActionOrigin, isCurrent: isCallerCurrent,
                         });
-                        return authorization ? { authorization, target } : null;
+                        if (!authorization) return null;
+                        const admitted = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: homeId,
+                            bootstrap: { credentials, serverHttpBaseUrl, isCurrent: isCallerCurrent, getBoundSessionId: () => session.id,
+                                readAccountSettings: async signal => (await resolveAvailableAccountSettingsSnapshot({
+                                    credentials, publication: 'invocation', signal,
+                                }))?.rawSettings ?? null,
+                                attribution: { serverId, accountId: fixture.account.id, machineId: fixture.machine.id,
+                                    installationId: fixture.machine.installationId! } } });
+                        return admitted ? { authorization: admitted, target } : null;
                     },
-                    createExecutor: () => ({ execute: (actionId, input, context) => executor.execute(actionId, input, {
+                    createExecutor: () => ({ prepare: executor.prepare, execute: (actionId, input, context) => executor.execute(actionId, input, {
                         ...context, serverIdentityId: homeId, runtimeAccountId: fixture.account.id,
                         signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({
                             authorizationToken: args.authorization.token, actionId: args.actionId, input: args.input,
@@ -16473,7 +16483,7 @@ describe("external Action execution authorization", () => {
                     runtimeAccountId: fixture.account.id, actionCaller: { kind: 'host' as const } };
                 const input = { serverId, environmentId: production.id, key };
                 const actions = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
-                const sessionAction = (actionId: Parameters<typeof bindHomeDomainActionHttpRequestV1>[0], args: object) =>
+                const sessionAction = (actionId: Parameters<typeof execute>[0]['actionId'], args: object) =>
                     execute({ kind: 'action.execute', actionId, input: args, requestId: crypto.randomUUID(),
                         witness: { turnId: 'visitors-turn', inputId: crypto.randomUUID(), callerPermissionMode: 'default',
                             userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
@@ -16524,6 +16534,105 @@ describe("external Action execution authorization", () => {
                 const refusedRead = await sessionAction(actions.DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
                     { serverId, projectSourceId: otherSource.source.id });
                 expect.soft(refusedRead, JSON.stringify(refusedRead)).toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
+                const { ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+                const { ActionApprovalRequestCreatedResultAnswerSchema } =
+                    await import('@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1');
+                const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+                const { DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema } =
+                    await import('@happier-dev/protocol/deployments/deploymentVersionsV1');
+                const { createCredentialedAccountArtifactStore } =
+                    await import('../../../../../../cli/src/api/artifacts/accountArtifactStore');
+                const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } =
+                    await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
+                const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+                const draftStore = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId });
+                const content = await draftStore.create({
+                    owner: { kind: 'account', accountId: fixture.account.id },
+                    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Preview' },
+                    body: JSON.stringify(createDeploymentEnvironmentDetailV1().content),
+                });
+                const preview = await db.deploymentEnvironment.create({ data: {
+                    projectSourceId: source.source.id, createdByAccountId: fixture.account.id,
+                    protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                    contentArtifactId: content.artifactId,
+                    contentHeaderVersion: content.revision.headerVersion, contentBodyVersion: content.revision.bodyVersion,
+                } });
+                const draftScope = { serverId, environmentId: preview.id, key: 'welcome-page' };
+                const draft = DeploymentVersionDraftV1Schema.parse({ title: 'Private page draft', sentence: null, choices: [], pageEditor: {
+                    pageAddress: 'https://example.test/welcome', where: 'thisPage', versions: [{ id: 'a', entries: [{
+                        id: 'welcome-text', by: { kind: 'person' }, hidden: false, device: 'both', partKind: null, partName: null,
+                        payload: { kind: 'css', text: 'h1 { color: rebeccapurple; }' },
+                    }] }],
+                } });
+                const seed = bindHomeDomainActionHttpRequestV1(actions.DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
+                    { ...draftScope, expectedRevision: null, draft });
+                const seeded = await app.inject({ method: seed.method, url: seed.path,
+                    headers: { authorization: `Bearer ${token}` }, payload: seed.body });
+                expect(seeded.statusCode, seeded.body).toBe(200);
+
+                const listed = await sessionAction(actions.DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                    { serverId, projectSourceId: source.source.id });
+                if (!listed.ok) throw new Error(JSON.stringify(listed));
+                const version = DeploymentVersionListResultV1Schema.parse(listed.result).items.find(item =>
+                    item.environmentId === preview.id && item.mayChange && item.key === draftScope.key);
+                if (!version?.mayChange || !version.content) throw new Error('Expected the Session to see a private draft reference');
+                const readPath = `/v1/artifacts/${version.content.artifactId}`;
+                const ownerRead = await app.inject({ method: 'GET', url: readPath,
+                    headers: { authorization: `Bearer ${token}` } });
+                expect(ownerRead.statusCode, ownerRead.body).toBe(200);
+                const open = await sessionAction(ARTIFACT_GET_ACTION_ID_V1, { artifactId: version.content.artifactId });
+                expect.soft(open, JSON.stringify(open)).toMatchObject({ ok: true, result: { artifact: { body: expect.any(String) } } });
+
+                const outsiderToken = await auth.createToken(other.account.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                const refusedDraft = await app.inject({ method: 'GET', url: readPath,
+                    headers: { authorization: `Bearer ${outsiderToken}` } });
+                expect(refusedDraft.statusCode).toBe(404);
+
+                if (open.ok) {
+                    const { artifact } = ArtifactActionOutputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(open.result);
+                    if (typeof artifact?.body !== 'string') throw new Error('Expected the private draft body');
+                    const openedDraft = DeploymentVersionDraftV1Schema.parse(JSON.parse(artifact.body));
+                    expect(openedDraft).toEqual(draft);
+                    const pageEditor = openedDraft.pageEditor;
+                    const selected = pageEditor?.versions.find(item => item.id === 'a');
+                    if (!pageEditor || !selected) throw new Error('Expected the selected page draft version');
+                    const cssEdit = { id: 'welcome-size', hidden: false, device: 'both', partKind: null, partName: null,
+                        payload: { kind: 'css', text: 'h1 { font-size: 2rem; }' } };
+                    const writeDraft = { ...draftScope, expectedRevision: version.revision, draft: { ...openedDraft, pageEditor: {
+                        ...pageEditor, versions: pageEditor.versions.map(item => item.id === selected.id
+                            ? { ...item, entries: [...item.entries, cssEdit] } : item),
+                    } } };
+                    const readDraftRow = () => db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                        environmentId: preview.id, key: draftScope.key,
+                    } } });
+                    const approveSave = async () => {
+                        const before = await readDraftRow();
+                        const pending = await sessionAction(actions.DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, writeDraft);
+                        if (!pending.ok) throw new Error(JSON.stringify(pending));
+                        const { artifactId } = ActionApprovalRequestCreatedResultAnswerSchema.parse(pending.result);
+                        const readApproval = async () => ApprovalRequestV2Schema.parse(await artifacts.approvalsGet({ artifactId, serverId }));
+                        expect(await readApproval()).toMatchObject({ actionArgs: { ...draftScope, expectedRevision: version.revision } });
+                        expect(await readDraftRow()).toEqual(before);
+                        const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, ownerContext);
+                        expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+                        return await readApproval();
+                    };
+                    expect((await approveSave()).execution?.errorCode).toBeUndefined();
+                    const current = await readDraftRow();
+                    expect(current).toMatchObject({ revision: 2, serving: null });
+                    expect((await approveSave()).execution?.errorCode).toBe('deployment_conflict');
+                    expect(await readDraftRow()).toEqual(current);
+                    const reopened = await sessionAction(ARTIFACT_GET_ACTION_ID_V1, { artifactId: current.contentArtifactId });
+                    if (!reopened.ok) throw new Error(JSON.stringify(reopened));
+                    const reopenedArtifact = ArtifactActionOutputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(reopened.result).artifact;
+                    if (typeof reopenedArtifact?.body !== 'string') throw new Error('Expected the edited draft body');
+                    const updated = DeploymentVersionDraftV1Schema.parse(JSON.parse(reopenedArtifact.body));
+                    expect(updated.pageEditor?.versions.find(item => item.id === selected.id)?.entries).toEqual([
+                        ...selected.entries, { ...cssEdit, by: { kind: 'agent', sessionId: session.id, agentId: 'codex', turnId: 'visitors-turn' } },
+                    ]);
+                }
+
                 const first = await requestStart(1);
                 expect(await first.approve()).toMatchObject({ ok: true, result: { status: 'executed' } });
                 expect((await first.readApproval()).execution?.errorCode).toBeUndefined();

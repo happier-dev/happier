@@ -24,7 +24,7 @@ import { t } from '@/text';
 
 import { deploymentActionRefusalRemedy, deploymentReadIssue } from '../deploymentPresentation';
 import { deploymentSheetStyles } from '../deploymentSheet';
-import { telemetryCaptureFailureCode } from '../telemetryCaptureReads';
+import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductFunnelEdit, ProductFunnelStepDraft } from './productAnalyticsModel';
 
 const PAGEVIEW = '$pageview';
@@ -99,7 +99,7 @@ export function ProductFunnelEditor(
   });
   const [eventNames, setEventNames] = React.useState<readonly string[]>(NO_EVENT_NAMES);
   const [saving, setSaving] = React.useState(false);
-  const [failure, setFailure] = React.useState<Readonly<{ code: string; operation: 'save' | 'delete' }> | null>(null);
+  const [failure, setFailure] = React.useState<Readonly<{ code: string; details?: unknown; operation: 'save' | 'delete' }> | null>(null);
   const { readEventNames } = props;
   React.useEffect(() => {
     if (!readEventNames) return;
@@ -132,13 +132,18 @@ export function ProductFunnelEditor(
   const contentUnavailable = failure?.code === 'deployment_content_unavailable';
   const unknownOutcomeMessage = failure && isActionOutcomeUnknownErrorCodeV1(failure.code)
     ? resolveActionExecutionFailureMessage({ ok: false, errorCode: failure.code }, t('errors.scmOutcomeUnknown')) : null;
+  const targetUnavailableMessage = failure?.code === 'target_unavailable'
+    ? resolveActionExecutionFailureMessage({ ok: false, errorCode: failure.code, details: failure.details },
+        deploymentActionRefusalRemedy(failure.code))
+    : null;
   const reload = failure?.code === 'deployment_conflict' || contentUnavailable ? onReload : undefined;
   const canSave = parsedSteps.success && !saving && !reload;
   const submit = (operation: 'save' | 'delete', write: () => Promise<void>) => {
     setFailure(null);
     setSaving(true);
     void write().then(onClose, (error: unknown) => {
-      setFailure({ code: telemetryCaptureFailureCode(error), operation });
+      const { code, details } = telemetryCaptureFailure(error);
+      setFailure({ code, details, operation });
       setSaving(false);
     });
   };
@@ -212,7 +217,7 @@ export function ProductFunnelEditor(
           size="line"
           title={unknownOutcomeMessage ?? (deploymentReadIssue(failure.code) === 'homeUnreachable' ? t('projects.deployments.unavailableTitle')
             : failure.operation === 'save' ? t('common.saveError') : t('common.requestFailed'))}
-          reason={unknownOutcomeMessage ? null : contentUnavailable ? t('projects.deployments.environmentErrorTitle') : deploymentActionRefusalRemedy(failure.code)}
+          reason={unknownOutcomeMessage ? null : contentUnavailable ? t('projects.deployments.environmentErrorTitle') : targetUnavailableMessage ?? deploymentActionRefusalRemedy(failure.code)}
           diagnosticCode={failure.code}
           testID={`${testID}.failure`}
           action={reload ? {

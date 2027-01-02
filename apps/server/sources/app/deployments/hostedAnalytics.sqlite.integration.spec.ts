@@ -1605,7 +1605,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         return collector;
     }
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a missing page event', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner at outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
+    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private amount unit', 'count an amount in euros', 'reject a private filter value', 'keep the winner', 'record a missing page event', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner at outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const lateWinner = mode === 'record a winner after outer expiry';
@@ -1679,6 +1679,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 furtherGoals: [], limits: [],
             }, ...(content ? { content } : {}) },
         };
+        if (mode === 'count an amount in euros' || mode === 'reject a private amount unit') {
+            const euros = mode === 'count an amount in euros';
+            const answer = await write('start', { ...startRequest, counted: { ...startRequest.counted, comparison: { ...startRequest.counted.comparison,
+                goal: { id: 'goal', kind: 'amount', unit: euros ? 'EUR' : 'A private unit label', direction: 'higher', windowMs: 60_000, step: { event: 'purchase' }, valueProperty: 'total' } } } });
+            expect(answer.json()).toMatchObject(euros ? { key, revision: 2 } : { ok: false, error: 'deployment_invalid' });
+            const { countedPlan } = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: f.environmentId, key } } });
+            if (euros) expect(countedPlan).toMatchObject({ comparison: { goal: { kind: 'amount', unit: 'EUR', valueProperty: 'total' } } });
+            else expect(countedPlan).toBeNull();
+            return;
+        }
         if (mode.startsWith('reject a private')) {
             const goal = { ...startRequest.counted.comparison.goal, id: 'goal', unit: 'rate' };
             if (mode === 'reject a private measure ID') goal.id = 'My private goal title';

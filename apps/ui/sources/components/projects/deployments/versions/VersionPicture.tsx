@@ -100,8 +100,8 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     if (picture) {
         return (
             <View ref={target} testID={testID} style={[styles.frame, height]}>
-                {/* A page is known by its top, however long it is. */}
-                <SafeExpoImage source={{ uri: picture.uri }} style={styles.image} contentFit="cover" contentPosition="top" />
+                {/* A page is known by its top and where its lines begin. */}
+                <SafeExpoImage source={{ uri: picture.uri }} style={styles.image} contentFit="cover" contentPosition="top left" />
                 <View style={styles.edge} pointerEvents="none" />
             </View>
         );

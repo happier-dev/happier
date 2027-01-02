@@ -20,7 +20,7 @@ import {
     type DeploymentVersionPauseInputV1Schema, type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema, type DeploymentVersionTurnOffInputV1Schema,
 } from '@happier-dev/protocol';
 import type { DeploymentVisitorVersionCandidateV1, DeploymentVisitorVersionEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
+import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, isDeploymentVersionCountedMeasureUnitV1,
     deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestFallbackV1, resolveDeploymentVersionTestRuleV1,
     deploymentVersionEnrollmentClosedV1, deploymentVersionOuterEndIsValidV1, deploymentVersionOuterEndReachedV1, deploymentVersionReadingReachedV1,
     DeploymentVersionHostedCountedPlanV1Schema as hostedCountedPlan,
@@ -40,13 +40,13 @@ import { createHostedAnalyticsService } from './hostedAnalyticsService';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDeployers';
 import {
-    DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, type DeploymentVersionWriteResultV1Schema, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1,
+    DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, type DeploymentVersionWriteResultV1Schema, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1, projectDeploymentVersionAudienceGroupsV1,
     DeploymentVersionStoredStepsV1Schema, DeploymentVersionStepHistoryKindV1Schema, DeploymentVersionAskerV1Schema,
     DeploymentVersionStepGuardReadingV1Schema, type DeploymentVersionStepGuardReadingV1,
     type DeploymentVersionAskerV1, type DeploymentVersionDecisionAudienceV1, type DeploymentVersionHistoryKindV1,
     type DeploymentVersionHistoryInputV1Schema, type DeploymentVersionStepHistoryKindV1, type DeploymentVersionStoredStepsV1,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { activeDeploymentVersionTest, deploymentVersionObservationReset, stopDeploymentVersionTest, turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
+import { activeDeploymentVersionTest, copyDeploymentVersionAudienceGroupsInTx, deploymentVersionObservationReset, stopDeploymentVersionTest, turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
 import { armDeploymentVersionStep, changeDeploymentVersionSteps, deploymentVersionStepRules, projectDeploymentVersionSteps,
     readDeploymentVersionStepJudgment, retainsDeploymentVersionSteps } from './deploymentVersionSteps';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
@@ -474,6 +474,15 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
         return deploymentFailure('deployment_conflict');
     }
 
+    const copyFrom = change.kind === 'setAudience' ? change.input.copyFromEnvironmentId : undefined;
+    const copiedGroupIds = copyFrom && change.kind === 'setAudience'
+        ? [...new Set(change.input.rules.flatMap(rule => rule.kind === 'group' ? rule.groupIds : []))] : [];
+    if (copyFrom && copyFrom !== environmentId && copiedGroupIds.length) {
+        const source = await loadDeploymentEnvironmentInTx(tx, actor, serverId, copyFrom, authentication);
+        if (!source.ok || source.row.deletedAt || source.row.projectSourceId !== loaded.row.projectSourceId
+            || !canDeployDeploymentEnvironment(source.admission, source.row)) return deploymentFailure('deployment_access_denied');
+    }
+
     const activePlan = previous?.countedPlan == null ? null : hostedCountedPlan.safeParse(previous.countedPlan);
     if (activePlan && !activePlan.success) return deploymentFailure('deployment_content_unavailable');
     const active = activePlan?.data;
@@ -637,7 +646,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
             ...furtherGoals.map((measure, index) => ({ measure, id: deploymentVersionCountedMeasureIdV1.exploratory(index) })),
             ...limits.map(({ measure }, index) => ({ measure, id: deploymentVersionCountedMeasureIdV1.limit(index) })),
         ];
-        if (measures.some(({ measure, id }) => measure.id !== id || measure.unit !== deploymentVersionCountedMeasureUnitV1[measure.kind])) {
+        if (measures.some(({ measure, id }) => measure.id !== id || !isDeploymentVersionCountedMeasureUnitV1(measure))) {
             return deploymentFailure('deployment_invalid');
         }
         const filterRefusal = await refuseHostedFilter(requested.comparison);
@@ -720,6 +729,9 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
         ...(publishes ? deploymentVersionObservationReset : {}),
         keptOnPurpose: change.kind === 'save' ? change.input.keepOnPurpose : undefined };
     const versionId = await writeDeploymentVersionRecordInTx(tx, where, actor, previous, data);
+    if (copyFrom && copyFrom !== environmentId && copiedGroupIds.length) {
+        await copyDeploymentVersionAudienceGroupsInTx(tx, copyFrom, environmentId, copiedGroupIds);
+    }
     if (change.kind === 'start' && test?.state === 'running' && countedPlan && 'comparison' in countedPlan) {
         await refreshDeploymentVersionMorningInTx(tx, where, countedPlan.comparison,
             publicationAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]), nowMs);
@@ -1168,7 +1180,7 @@ export class DeploymentVersionEvidenceChangedError extends Error {}
 export class DeploymentVersionConflictError extends Error {}
 
 export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
-    input: z.infer<typeof DeploymentVersionListInputV1Schema>) {
+    input: z.infer<typeof DeploymentVersionListInputV1Schema>): Promise<z.infer<typeof DeploymentVersionListResultV1Schema> | DeploymentFailure> {
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actor, input, authentication);
     if (!source.ok) return source;
     const environments = await tx.deploymentEnvironment.findMany({
@@ -1227,10 +1239,7 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         const published = serving.data;
         const visibleTest = published?.test && projectDeploymentVersionTest(published.test);
         const namesByGroup = groupNames.get(environment.id) ?? new Map<string, string>();
-        const testGroups = visibleTest?.groupIds?.flatMap(id => {
-            const name = namesByGroup.get(id);
-            return name === undefined ? [] : [{ id, name }];
-        });
+        const testGroups = visibleTest?.groupIds && projectDeploymentVersionAudienceGroupsV1(visibleTest.groupIds, namesByGroup);
         const steps = (input.includeSteps || input.includeStepGuards) && published && row.steps !== null
             ? projectDeploymentVersionSteps(DeploymentVersionStoredStepsV1Schema.parse(row.steps), published, input.includeStepGuards) : undefined;
         const item: DeploymentVersionReadableItemV1 = {
@@ -1357,10 +1366,7 @@ export async function explainDeploymentVersionInTx(tx: Tx, environmentId: string
         });
         for (const { id, name } of batch) namesById.set(id, name);
     }
-    const groups = requested.flatMap(id => {
-        const name = namesById.get(id);
-        return name === undefined ? [] : [{ id, name }];
-    });
+    const groups = projectDeploymentVersionAudienceGroupsV1(requested, namesById);
     const selected = decideDeploymentVersionV1({ ...row, serving: serving.data }, {
         path: input.path, visitorId: input.visitorId, consent: input.visitorId ? 'allowed' : 'refused', pins: [],
     }, nowMs, { team: input.team, personId: input.personId, groups });

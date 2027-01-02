@@ -217,7 +217,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         });
         if (confirmed) await run('copy', () => version.off
             ? actions.turnOff({ environmentId: to.environmentId, key, expectedRevision: to.revision })
-            : actions.setAudience({ environmentId: to.environmentId, key, expectedRevision: to.revision, audience }));
+            : actions.setAudience({ environmentId: to.environmentId, key, expectedRevision: to.revision, audience, copyFromEnvironmentId: version.environmentId }));
     };
     const menu: PageHeaderMenuAction[] = [];
     const tidy = flagTidy(change, nowMs, complete);

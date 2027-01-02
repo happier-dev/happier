@@ -67,6 +67,13 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
     });
 
     it.each([false, true])('reports old controller custody accurately when active is %s', async active => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const priorStorage = storage.getState();
+        onTestFinished(() => storage.setState(priorStorage, true));
+        const opened = createMachineFixture({
+            id: hostMachineId, metadata: createMachineMetadataFixture({ displayName: 'Analytics computer' }),
+        });
+        storage.setState({ profileScope: account!.accountLifetime.scope, machines: { [hostMachineId]: opened } });
         const row = { ...createPlainMachineRowFixture({ id: hostMachineId, accountId: guestAccountId,
             machine: createMachineFixture({ id: hostMachineId, presenceProtocolVersion: 1, active, activeAt: active ? Date.now() : 1 }) }),
             installationId: null,
@@ -84,7 +91,8 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         expect(result).toMatchObject(active
             ? { ok: false, errorCode: 'content_unavailable' }
             : { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
-                details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+                details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+                    machineDisplayName: 'Analytics computer' } });
         expect(homes.requestsFor(`/v1/actions/${DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1}`)).toHaveLength(0);
     });
 

@@ -808,6 +808,7 @@ describe('a test with visitors', () => {
             await act(async () => {});
             expect(sheet.findByTestId('visitor-start.rule')?.props.accessibilityLabel).toMatch(/Trade customers$/);
         });
+        expect(sheet.getTextContent()).toContain(`Trade customers, ${t('visitorVersions.spreadEven')}`);
         const startPlan = () => sheet.tree.findAllByType(TestStartPlan)[0]!.props as React.ComponentProps<typeof TestStartPlan>;
         await act(async () => { const { plan, onChange } = startPlan(); onChange({ ...plan, weeks: 2, goal: { ...plan.goal, condition: { key: 'tier', value: 'priority', title: 'Priority tier' } } }); });
         await vi.waitFor(async () => { await act(async () => {}); expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false); });

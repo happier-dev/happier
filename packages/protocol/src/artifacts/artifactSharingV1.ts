@@ -381,7 +381,8 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
   // existing content through the ordinary authenticated grant writer.
   ...[DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1]
     .map(kind => ({ ...privatePolicy, kind, peopleSharingAllowed: true, useKind: 'open' as const, requiresTextBody: true })),
-  { ...privatePolicy, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
+  // Home admits addressed reads through the version's Environment.
+  { ...privatePolicy, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, addressedReadAllowed: true, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: PROJECT_SETUP_ARTIFACT_KIND_V1, peopleSharingAllowed: true,
     registryKind: 'projectSetup', storePublishAllowed: true, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },

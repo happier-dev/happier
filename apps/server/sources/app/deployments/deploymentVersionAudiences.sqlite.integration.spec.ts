@@ -30,6 +30,60 @@ describe('Deployment versions with a tested 10% and another audience', () => {
     }, 180_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); });
 
+    it('copies known group names and explains a group rule even without a saved name', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const bearer = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            const headers = { authorization: `Bearer ${bearer}` };
+            const project = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name: 'Audience copy', audience: [], repository,
+            }));
+            if (!project.ok) throw new Error(project.error);
+            const createEnvironment = () => db.deploymentEnvironment.create({ data: {
+                projectSourceId: project.source.id, createdByAccountId: owner.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const source = await createEnvironment();
+            const target = await createEnvironment();
+            await db.deploymentVersionAudienceGroup.create({ data: { environmentId: source.id, id: 'members', name: 'Members' } });
+            const action = (id: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input: object) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, ...input });
+                return app.inject({ method: 'POST', url: bound.path, headers, payload: bound.body as object });
+            };
+            const rules = [
+                { id: 'group', kind: 'group', groupIds: ['members', 'unlabelled'], versionId: 'b', off: false },
+                { id: 'rollout', kind: 'share', percent: 10, versionId: 'b', off: false },
+            ];
+            const versions = ['a', 'b'].map(id => ({ id, value: { kind: 'text', text: id.toUpperCase() } }));
+            for (const [environment, initialRules] of [[source, rules], [target, rules.slice(1)]] as const) {
+                const saved = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                    environmentId: environment.id, key: answerKey, expectedRevision: null,
+                    serving: { versions, originalVersionId: 'a', rules: initialRules, allowedOrigins: [] },
+                });
+                expect(saved.statusCode, saved.body).toBe(200);
+            }
+            const list = async () => {
+                const response = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: project.source.id });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json<z.infer<typeof DeploymentVersionListResultV1Schema>>().items;
+            };
+            const audience = { groups: [{ id: 'members', name: 'Members' }, { id: 'unlabelled', name: 'unlabelled' }], share: 10 };
+            expect.soft((await list()).find(item => item.environmentId === source.id)).toMatchObject({ audience });
+            const boundCopy = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, {
+                serverId, environmentId: target.id, key: answerKey, expectedRevision: 1, rules,
+            });
+            const copy = await app.inject({ method: 'POST', url: boundCopy.path, headers,
+                payload: { ...(boundCopy.body as object), copyFromEnvironmentId: source.id } });
+            expect.soft(copy.statusCode, copy.body).toBe(200);
+            expect.soft((await list()).find(item => item.environmentId === target.id)).toMatchObject({ audience });
+            const why = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${source.id}/versions/explanation`,
+                headers, payload: { serverId, key: answerKey, path: '/', groupIds: ['unlabelled'] } });
+            expect(why.statusCode, why.body).toBe(200);
+            expect.soft(why.json()).toMatchObject({ versionId: 'b', groupName: 'unlabelled' });
+        }, { authentication: 'real' });
+    });
+
     it('serves both audiences through Stop, Keep, Off, Save, and the two dates', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

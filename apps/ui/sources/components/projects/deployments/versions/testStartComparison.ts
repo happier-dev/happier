@@ -66,7 +66,7 @@ export function prepareDeploymentTestStart(
     const step = { event: plan.goal.event, ...(condition && { propertyFilter: { key: condition.key, value: condition.value } }) };
     const fields = { id: measureId.goal, windowMs, step };
     const goal: Measure = plan.goal.count === 'amount'
-        ? { ...fields, kind: 'amount', unit: plan.goal.unit, direction: plan.goal.direction, valueProperty: plan.goal.valueProperty }
+        ? { ...fields, kind: 'amount', unit: plan.goal.unit === plan.goal.valueProperty ? measureUnit.amount : plan.goal.unit, direction: plan.goal.direction, valueProperty: plan.goal.valueProperty }
         : { ...fields, kind: frequency ? 'frequency' : 'rate', unit: frequency ? measureUnit.frequency : measureUnit.rate, direction: 'higher' };
     const measures: Record<string, DeploymentTestReading['measures'][string]> = { [goal.id]: { kind: goal.kind, title: plan.goal.count === 'amount' ? `${sentenceStart(plan.goal.valueProperty)} (${plan.goal.title})` : plan.goal.title } };
     const furtherGoals = plan.also.map(({ event, title }, index): Measure => {

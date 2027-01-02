@@ -205,6 +205,12 @@ export const deploymentVersionCountedMeasureUnitV1 = {
     amount: 'amount',
     latency: 'ms',
 } as const;
+const currencyCode = /^[A-Z]{3}$/;
+
+/** An amount may name its currency. No other unit is free, so nobody's own words stand in a counted plan. */
+export function isDeploymentVersionCountedMeasureUnitV1({ kind, unit }: Readonly<{ kind: keyof typeof deploymentVersionCountedMeasureUnitV1; unit: string }>): boolean {
+    return unit === deploymentVersionCountedMeasureUnitV1[kind] || (kind === 'amount' && currencyCode.test(unit));
+}
 
 const comparisonDecision = z.enum(['manual', 'automatic']);
 const pageEditorEntry = z.strictObject({
@@ -394,6 +400,7 @@ export const DeploymentVersionStepsViewV1Schema = z.strictObject({
 export type DeploymentVersionStepsViewV1 = z.infer<typeof DeploymentVersionStepsViewV1Schema>;
 export const DeploymentVersionSetAudienceInputV1Schema = z.strictObject({
     ...writeFields, rules: z.array(DeploymentVersionRuleV1Schema), steps: versionStepsInput.optional(),
+    copyFromEnvironmentId: identifier.optional(),
 });
 export const DeploymentVersionWriteResultV1Schema = z.object({
     environmentId: identifier, key: storedText, revision,
@@ -433,12 +440,17 @@ export function projectDeploymentVersionAudiencesV1(
     };
 }
 
+/** A group is known by its ID alone, until the site has sent its name. */
+export function projectDeploymentVersionAudienceGroupsV1(ids: Iterable<string>, names: ReadonlyMap<string, string>): Array<{ id: string; name: string }> {
+    return Array.from(new Set(ids), id => ({ id, name: names.get(id) ?? id }));
+}
+
 function projectDeploymentVersionAudience(
     rules: readonly DeploymentVersionRuleV1[],
     names: ReadonlyMap<string, string>,
 ): z.infer<typeof DeploymentVersionAudienceViewV1Schema> {
     const people = new Set<string>();
-    const groups = new Map<string, string>();
+    const groups = new Set<string>();
     const visitors: DeploymentVersionVisitorSelectionV1[] = [];
     let us = false;
     let share: number | undefined;
@@ -446,16 +458,13 @@ function projectDeploymentVersionAudience(
     for (const rule of rules) {
         if (rule.kind === 'team') us = true;
         if (rule.kind === 'person') for (const id of rule.personIds) people.add(id);
-        if (rule.kind === 'group') for (const id of rule.groupIds) {
-            const name = names.get(id);
-            if (name !== undefined) groups.set(id, name);
-        }
+        if (rule.kind === 'group') for (const id of rule.groupIds) groups.add(id);
         if (rule.kind === 'visitors') visitors.push(rule.visitors);
         if (rule.kind === 'everyone') everyone = true;
         if (rule.kind === 'share') share ??= rule.percent;
     }
     return { us, people: [...people].map(id => ({ id, name: null })),
-        groups: [...groups].map(([id, name]) => ({ id, name })), ...(visitors.length ? { visitors } : {}), share: share ?? (everyone ? 100 : 0) };
+        groups: projectDeploymentVersionAudienceGroupsV1(groups, names), ...(visitors.length ? { visitors } : {}), share: share ?? (everyone ? 100 : 0) };
 }
 
 export { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';

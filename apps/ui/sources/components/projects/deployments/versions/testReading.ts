@@ -1,4 +1,5 @@
 import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
+import { deploymentVersionCountedMeasureUnitV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -78,7 +79,8 @@ export function measureFigure(kind: TestMeasure['kind'], unit: string, value: nu
             : formatWithCachedNumberFormatter(value / 1000, undefined, { style: 'unit', unit: 'second', ...digits });
     }
     if (kind === 'amount' && /^[A-Z]{3}$/.test(unit)) return formatWithCachedNumberFormatter(value, undefined, { style: 'currency', currency: unit });
-    return `${formatWithCachedNumberFormatter(value, undefined, { maximumFractionDigits: 2 })} ${unit}`;
+    const plain = formatWithCachedNumberFormatter(value, undefined, { maximumFractionDigits: 2 });
+    return kind === 'amount' && unit === deploymentVersionCountedMeasureUnitV1.amount ? plain : `${plain} ${unit}`;
 }
 
 /** What stands behind the figure: "of 100", "per visitor", or nothing. */

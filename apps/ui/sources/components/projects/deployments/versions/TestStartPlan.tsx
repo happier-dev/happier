@@ -19,7 +19,7 @@ import { StartLine } from './StartLine';
 import { daysWords, runDays, runWords, TestLength } from './TestLength';
 import { limitOfEvent, LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestEventChoice, type TestGoalPlan, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
 import { measureFigure } from './testReading';
-import { NO_VISITOR_CHOICES, pickedVisitorWords, shareWords, testVisitorItems, type KnownVisitorChoices } from './testVisitorItems';
+import { NO_VISITOR_CHOICES, pickedVisitorWords, shareWords, testVisitorItems, type KnownVisitorChoices, type TestRuleAudience } from './testVisitorItems';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { hasPicturePlace } from './versionPictureBinding';
 import { countWord, sentenceStart, testGroupWords, versionLetter, versionName } from './versionWords';
@@ -45,7 +45,7 @@ export type TestStartFilterRecovery = Readonly<{
 }>;
 
 /** What the test looks for, how long it takes, and one line for everything already decided. */
-export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, today, disabled, notes, filterRecovery, lengthAsked = 0, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
+export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, today, within, disabled, notes, filterRecovery, lengthAsked = 0, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
     plan: TestPlan;
     numbers: TestStartNumbers;
     /** All versions; `taken` are those left out before the start. */
@@ -58,6 +58,8 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     nowMs: number;
     /** What comes back after this test, as people know it. */
     today: string;
+    /** Who the tested rule is for, when that isn't every visitor. */
+    within?: TestRuleAudience;
     disabled: boolean;
     notes: readonly VersionNote[];
     filterRecovery?: TestStartFilterRecovery;
@@ -104,14 +106,14 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
             if (next && !until.aborted) setVisitorChoices((known) => ({ ...known, [dimension]: offset === 0 ? next : { ...next, choices: [...known[dimension].choices, ...next.choices] } }));
         }, () => {});
     };
-    const visitorItems = testVisitorItems(visitorChoices, numbers.groups);
+    const visitorItems = testVisitorItems(visitorChoices, numbers.groups, within);
     const setLimit = (id: string, allowed: number) => onChange({ ...plan, limits: plan.limits.map((limit) => limit.id === id ? { ...limit, allowed } : limit) });
     const conditions = event?.conditions ?? [];
     const conditionId = plan.goal.condition ? `${plan.goal.condition.key}\n${plan.goal.condition.value}` : '';
     const inTest = choices.filter((choice) => !taken.has(choice.id));
     const labelOf = (choice: DeploymentVersionChoiceView) => choice.original ? t('visitorVersions.today') : [versionLetter(choices.indexOf(choice)), versionName(choice)].filter(Boolean).join('. ');
     const even = Math.max(...shares) - Math.min(...shares) <= 1;
-    const group = plan.visitors ? pickedVisitorWords(plan.visitors) : plan.groupIds?.length ? testGroupWords(plan.groupIds, numbers.groups) : t('visitorVersions.withEverybody');
+    const group = plan.visitors ? pickedVisitorWords(plan.visitors) : plan.groupIds?.length ? testGroupWords(plan.groupIds, numbers.groups) : within?.words ?? t('visitorVersions.withEverybody');
     const who = [sentenceStart(group), ...(plan.participation < 100 ? [partWords(plan.participation)] : []), ...(even ? [t('visitorVersions.spreadEven')] : [])].join(', ');
     const nearer = [...numbers.events].sort((a, b) => b.perWeek - a.perWeek).find((candidate) => candidate.name !== plan.goal.event && candidate.perWeek > (event?.perWeek ?? 0) * 1.5);
     const shorter = [

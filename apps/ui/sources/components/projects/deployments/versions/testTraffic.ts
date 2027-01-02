@@ -34,11 +34,11 @@ type VisitorChoiceReads = {
 export async function loadDeploymentTestVisitorChoices(
     reads: VisitorChoiceReads, dimension: TestVisitorDimension, offset: number, limit: number, until: number, signal?: AbortSignal,
 ): Promise<TestVisitorChoices> {
-    const sample = { since: until - weekMs, until, event: '$pageview' };
+    const sample = { since: until - weekMs, until };
     const kind = DEPLOYMENT_VERSION_VISITOR_ANALYTICS_DIMENSIONS_V1[dimension];
     const [page, trend] = await Promise.all([
-        reads.breakdown({ ...sample, dimension: { kind }, offset, limit }, signal),
-        reads.trend({ ...sample, bucketMs: weekMs }, signal),
+        reads.breakdown({ ...sample, filters: [{ kind: 'event', operator: 'is', value: '$pageview' }], dimension: { kind }, offset, limit }, signal),
+        reads.trend({ ...sample, event: '$pageview', bucketMs: weekMs }, signal),
     ]);
     const choices = page.rows.flatMap(({ key, uniqueActors }) => {
         const selection = DeploymentVersionVisitorSelectionV1Schema.safeParse({

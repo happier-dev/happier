@@ -192,7 +192,7 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             if (row?.revision !== expectedRevision || !row.serving) return refusal('deployment_content_unavailable');
             return write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { environmentId, key, expectedRevision, keepOnPurpose: keep });
         },
-        async setAudience({ audience, rules: exactRules, steps, environmentId, key, expectedRevision }) {
+        async setAudience({ audience, rules: exactRules, steps, environmentId, key, expectedRevision, copyFromEnvironmentId }) {
             if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
             const row = current(environmentId, key);
             if (row && row.revision > expectedRevision) return refusal('deployment_conflict');
@@ -207,7 +207,8 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
                 rules = exactRules;
             }
             return write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, {
-                environmentId, key, expectedRevision, rules, ...(row?.supportsSteps && steps ? { steps } : {}),
+                environmentId, key, expectedRevision, rules,
+                ...(copyFromEnvironmentId ? { copyFromEnvironmentId } : {}), ...(row?.supportsSteps && steps ? { steps } : {}),
             });
         },
     };

@@ -40,6 +40,9 @@ export function DeploymentVersionPictures({ lifetime, projectSourceId, children 
     }, [addresses, taken]);
 
     const reachable = machine !== null;
+    // Only which Environments have an address counts for a tile's room, not every new read of them.
+    const live = [...addresses].filter(([, address]) => address).map(([id]) => id).sort().join('\n');
+    const addressed = React.useMemo(() => new Set(live.split('\n')), [live]);
     const choicesFor = React.useCallback<VersionPictureChoices>((record, choices) => {
         const { environmentId, key, revision, pageAddress, pageEditor } = record;
         if (!pageEditor && !choices.some(({ value }) => value.kind === 'page')) return choices;
@@ -49,7 +52,7 @@ export function DeploymentVersionPictures({ lifetime, projectSourceId, children 
             if (entries === undefined) return choice;
             const source: PictureSource = { environmentId, key, revision, pageAddress, id: choice.id, entries };
             return { ...choice, [pictureBinding]: {
-                expected: reachable && pageAddress !== undefined,
+                expected: reachable && (pageAddress !== undefined || addressed.has(environmentId)),
                 observe: () => {
                     // More than one tile can show the same version. Each tile retires only its own demand.
                     const observed = { ...source };
@@ -67,6 +70,6 @@ export function DeploymentVersionPictures({ lifetime, projectSourceId, children 
                 },
             } satisfies VersionPictureBinding[typeof pictureBinding] };
         });
-    }, [reachable]);
+    }, [addressed, reachable]);
     return <VersionPictureChoicesContext.Provider value={choicesFor}>{children}</VersionPictureChoicesContext.Provider>;
 }

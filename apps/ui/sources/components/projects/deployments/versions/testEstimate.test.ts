@@ -6,6 +6,8 @@ import { bindDeploymentVersionComparisonV1 } from '@happier-dev/protocol/deploym
 import type { TestPlan, TestTraffic } from './testPlan';
 
 import { estimateTest, testSizingUnavailable } from './testEstimate';
+import { measureFigure } from './testReading';
+import { NO_VISITOR_CHOICES, testVisitorItems } from './testVisitorItems';
 import { prepareDeploymentTestStart } from './testStartComparison';
 
 const plan: TestPlan = {
@@ -107,6 +109,11 @@ describe('planning a counted deployment test', () => {
     });
 });
 
+it('offers nobody on a computer for a rule that is only for phones', () => {
+    const { items } = testVisitorItems(NO_VISITOR_CHOICES, [], { words: 'people on phones', visitors: { device: 'phones' } });
+    expect(items).toEqual([{ id: '', title: 'People on phones' }]);
+});
+
 it('starts an amount per visitor without inventing a target and sends its numeric property to the comparison', () => {
     const amount = { ...plan, goal: { ...plan.goal, count: 'amount' as const, valueProperty: 'total', unit: 'EUR', direction: 'higher' as const } };
     expect.soft(testSizingUnavailable(amount)).toEqual([{ measure: 'goal', reason: 'amount-moments' }]);
@@ -117,4 +124,8 @@ it('starts an amount per visitor without inventing a target and sends its numeri
         kind: 'amount', valueProperty: 'total', unit: 'EUR', direction: 'higher', step: { event: 'purchase', propertyFilter: { key: 'paid', value: true } },
     });
     expect.soft(started.comparison.versions.map(version => version.needed)).toEqual([null, null]);
+    // A number without a currency goes without the name somebody gave it.
+    const plain = prepareDeploymentTestStart({ ...amount, goal: { ...amount.goal, unit: 'total' } }, shares, traffic, Date.UTC(2026, 11, 26))!.comparison.goal;
+    expect.soft(plain.unit).toBe('amount');
+    expect(measureFigure('amount', plain.unit, 12)).toBe('12');
 });

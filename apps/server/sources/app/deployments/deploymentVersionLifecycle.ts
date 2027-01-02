@@ -2,9 +2,28 @@ import { DeploymentVersionServingV1Schema, DeploymentVersionStoredStepsV1Schema,
 import { copyPublishedDeploymentPageFiles, type DeploymentWriteEffect } from './deploymentPagePublication';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { cancelHostedDeploymentVersionCloseInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 
 export const deploymentVersionObservationReset = { lastAskedOnDay: null, askedByMask: 0 } as const;
+
+/** Carry known labels without replacing labels already observed by the destination. */
+export async function copyDeploymentVersionAudienceGroupsInTx(tx: Tx, sourceEnvironmentId: string,
+    environmentId: string, groupIds?: readonly string[]): Promise<void> {
+    const { sql, identifier, mysql } = storageSql();
+    const [table, environment, id, name] = ['DeploymentVersionAudienceGroup', 'environmentId', 'id', 'name'].map(identifier);
+    const conflict = mysql ? sql.sql`ON DUPLICATE KEY UPDATE ${name} = ${table}.${name}`
+        : sql.sql`ON CONFLICT (${environment}, ${id}) DO NOTHING`;
+    const batches = groupIds ? portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 2 }) : [undefined];
+    for (const batch of batches) {
+        const scope = batch ? sql.sql`AND prior_group.${id} IN (${sql.join([...batch])})` : sql.empty;
+        await tx.$executeRaw(sql.sql`INSERT INTO ${table} (${environment}, ${id}, ${name})
+            SELECT ${environmentId}, prior_group.${id}, prior_group.${name}
+            FROM ${table} AS prior_group WHERE prior_group.${environment} = ${sourceEnvironmentId} ${scope}
+            ${conflict}`);
+    }
+}
 
 export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
     sourceEnvironmentId: string; environmentId: string; actorAccountId: string; preview: boolean; now: Date;
@@ -41,12 +60,7 @@ export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
     }
     const pageFilesKeptFromSource = (copied?.size ?? 0) < addresses.length;
     if (preview || !source.length) return pageFilesKeptFromSource;
-    const groups = await tx.deploymentVersionAudienceGroup.findMany({
-        where: { environmentId: sourceEnvironmentId }, select: { id: true, name: true },
-    });
-    if (groups.length) await tx.deploymentVersionAudienceGroup.createMany({
-        data: groups.map(group => ({ ...group, environmentId })),
-    });
+    await copyDeploymentVersionAudienceGroupsInTx(tx, sourceEnvironmentId, environmentId);
     return pageFilesKeptFromSource;
 }
 

@@ -2588,6 +2588,34 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
+  it('names the offline computer when saving a funnel and keeps the editor open', async () => {
+    const machine = 'Analytics computer';
+    const { reads } = productReads({ beforeRead: async (actionId) => {
+      if (actionId === database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1) {
+        throw new HappyError('target_unavailable', false, {
+          code: 'target_unavailable',
+          details: { diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }, machineDisplayName: machine },
+        });
+      }
+    } });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const funnel = 'project-deployments.telemetry.product.funnel';
+      const editor = `${funnel}.editor`;
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.new`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${funnel}.new`);
+      await vi.waitFor(() => expect(screen.findByTestId(`${editor}.eventName.trial_started`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${editor}.eventName.trial_started`);
+      await act(async () => screen.changeTextByTestId(`${editor}.name`, 'Trial funnel'));
+      await screen.pressByTestIdAsync(`${editor}.save`);
+      await vi.waitFor(() => expect(textIn(screen.findByTestId(`${editor}.failure`))).toContain(t('errors.machineNotAnsweringNamed', { machine })));
+      expect(screen.findByTestId(`${editor}.name`)?.props.value).toBe('Trial funnel');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('shows an unconfirmed funnel save and keeps the editor open for recovery', async () => {
     let replyLost = true;
     const { reads, funnels } = productReads({ beforeRead: async (actionId) => {

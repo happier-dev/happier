@@ -77,5 +77,5 @@ export type DeploymentVersionActions = Readonly<{
     /** Asks whoever can change it in an Environment that is closed to this person. */
     ask(input: Readonly<{ environmentId: string; key: string }>): Promise<DeploymentVersionEffectResult>;
     keepOnPurpose(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; keep: boolean }>): Promise<DeploymentVersionEffectResult>;
-    setAudience(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }> & DeploymentVersionAudienceChange): Promise<DeploymentVersionEffectResult>;
+    setAudience(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; copyFromEnvironmentId?: string }> & DeploymentVersionAudienceChange): Promise<DeploymentVersionEffectResult>;
 }>;

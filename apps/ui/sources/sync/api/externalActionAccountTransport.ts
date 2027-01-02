@@ -212,7 +212,7 @@ import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC, MachineTargetV1Schema, readMachineAvailabilityDiagnosticV1, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
@@ -241,6 +241,7 @@ import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode, readSettled
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { HappyError } from '@/utils/errors/errors';
+import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { ServerFetchWriteTimeoutError, type ServerFetch } from '@/sync/http/client';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -475,9 +476,13 @@ export function readOpenedExecutorKeyPin(account: LazyActionAccountContext, mach
     return readOpenedExecutorKeyPinForScope(account.accountLifetime.scope, machineId, requireOpenedContent);
 }
 
-export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | null, machineId: string, requireOpenedContent = false) {
+function readOpenedMachineForScope(scope: ServerAccountScope | null, machineId: string) {
     const { profileScope, machines } = storage.getState();
-    const machine = areServerAccountScopesEqual(profileScope, scope) ? machines[machineId] : undefined;
+    return areServerAccountScopesEqual(profileScope, scope) ? machines[machineId] : undefined;
+}
+
+export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | null, machineId: string, requireOpenedContent = false) {
+    const machine = readOpenedMachineForScope(scope, machineId);
     if (!machine?.metadata || machine.availability?.kind === 'locked' || !machine.storageMode) {
         return requireOpenedContent ? null : undefined;
     }
@@ -503,12 +508,20 @@ export function readConfirmedOwnExecutorKeyPin(account: LazyActionAccountContext
     return machine && readOwnMachineExecutorKeyPinV1({ homeId: account.serverIdentityId, accountId: account.accountId, contentRoot, machine });
 }
 
-function readOfflineActionMachineFailure(machine: MachinePublishedRowV1 | null | undefined): ActionExecuteFailure | null {
+function nameOfflineActionMachine(account: LazyActionAccountContext, machineId: string, failure: ActionExecuteFailure): ActionExecuteFailure {
+    if (failure.errorCode !== 'target_unavailable') return failure;
+    const diagnostic = readMachineAvailabilityDiagnosticV1(failure.details);
+    if (diagnostic?.reason !== 'machine_offline' || (diagnostic.machineId && diagnostic.machineId !== machineId)) return failure;
+    const machineDisplayName = readMachineName(readOpenedMachineForScope(account.accountLifetime.scope, machineId));
+    return machineDisplayName ? { ...failure, details: { ...readRecord(failure.details), diagnostic, machineDisplayName } } : failure;
+}
+
+function readOfflineActionMachineFailure(account: LazyActionAccountContext, machine: MachinePublishedRowV1 | null | undefined): ActionExecuteFailure | null {
     if (!machine || !isMachineReportedOfflineV1(machine)) return null;
-    return {
+    return nameOfflineActionMachine(account, machine.id, {
         ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
-        details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
-    };
+        details: MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC,
+    });
 }
 
 /**
@@ -537,7 +550,7 @@ async function readOwnSignInExecutorKeyPin(
                 : (await readActionAccountFreshAuthority(account, signal, 'fresh-authority')).identity?.pqEnrollmentAvailable;
         const pin = pqEnrollmentAvailable ? confirmed : readOpenedExecutorKeyPin(account, machineId);
         if (!pin) {
-            const offline = readOfflineActionMachineFailure(machine);
+            const offline = readOfflineActionMachineFailure(account, machine);
             if (offline) throw createActionExecuteFailureError(offline);
         }
         return pin;
@@ -3075,7 +3088,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     } };
                 }
             }
-            return { ...projected, effectAttempted: false };
+            return nameOfflineActionMachine(account, receivingMachineId, { ...projected, effectAttempted: false });
         }
         let authorization = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(minted);
         if (!authorization.success) return failure('admission_unavailable');
@@ -4973,7 +4986,7 @@ async function executeOriginalAccountMachineActionWithAuthority(
     const missingInstallationKey = !restrictedSpawn && !restrictedWorkflow && !restrictedRunOrReview
         && (foreignCustody || params.invocation) && !custody?.installationMlDsa65PublicKey;
     if (!telemetryRead && !deploymentCarrierDispatch && (missingInstallation || missingInstallationKey)) {
-        const offline = custody?.managed === false ? readOfflineActionMachineFailure(homeRead?.machine) : null;
+        const offline = custody?.managed === false ? readOfflineActionMachineFailure(account, homeRead?.machine) : null;
         return offline ?? failure('content_unavailable');
     }
     const plainReviewContinuationSelection = foreignCustody && custody.accessClass === 'restricted'

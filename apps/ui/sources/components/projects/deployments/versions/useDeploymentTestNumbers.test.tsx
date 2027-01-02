@@ -119,12 +119,17 @@ it('tells a failed, refused and empty catalog apart, and keeps the name of a sav
         }
         if (query.operation === 'breakdown') {
             const { dimension, offset } = TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(query.input);
+            if (dimension.kind === 'utm_campaign') return { body: { ok: true, result: { rows: [{ key: 'spring-letter', events: 4, uniqueActors: 2 }], hasMore: false } } };
             if (dimension.kind !== 'property') throw new Error('Expected a property breakdown');
             const { key } = dimension;
             propertyReads.push({ key, offset: offset ?? 0 });
             const propertyValue = key === 'order_id' && !offset ? 'order-1' : 12;
             const row = { key: String(propertyValue), events: 3, uniqueActors: 3, propertyValue };
             return { body: { ok: true, result: { rows: [row], hasMore: key === 'order_id' && !offset } } };
+        }
+        if (query.operation === 'trend') {
+            TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.parse(query.input);
+            return { body: { ok: true, result: { totalEvents: 9, buckets: [], uniqueActors: 8 } } };
         }
         return answer;
     } });
@@ -163,6 +168,7 @@ it('tells a failed, refused and empty catalog apart, and keeps the name of a sav
             ?.loadNumericProperties?.(new AbortController().signal);
         expect.soft(choices).toEqual(['total']);
         expect(propertyReads).toEqual([{ key: 'order_id', offset: 0 }, { key: 'total', offset: 0 }]);
+        expect(await current.numbers.loadVisitorChoices?.('campaign', 0)).toEqual({ choices: [{ visitors: { campaign: 'spring-letter' }, share: 25 }], nextOffset: null });
     } finally {
         await arrived.unmount();
         account.dispose();
