@@ -446,12 +446,9 @@ export function parseWorkflowRunStartActionResultReferenceV1(
 export function isWorkflowAssignmentRunListV1(selection: Readonly<{
   sourceArtifactId?: string; triggerId?: string; origin?: 'automation' | 'direct';
   projection?: 'membership' | 'activity' | 'machine_control';
-  includeAnsweredReviews?: true;
-  invocationProvenance?: readonly { invocationRecordIds: readonly unknown[] }[];
 }>): boolean {
   return selection.sourceArtifactId !== undefined && selection.triggerId !== undefined
-    && selection.origin === 'automation' && selection.projection === undefined
-    && !workflowRunListRequiresAcceptedProgramV1(selection);
+    && selection.origin === 'automation' && selection.projection === undefined;
 }
 
 export const WorkflowRunAttentionFilterV1Schema = lazyZodSchema(() => z.literal('required'));
@@ -556,13 +553,6 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.extend(Workf
     context.addIssue({ code: 'custom', path: ['repositoryWorkflowLookupKeys'], message: 'Repository Workflow history requires membership' });
   }
 })));
-/** Ordinary Run lists read the sealed display summary and progress. */
-export function workflowRunListRequiresAcceptedProgramV1(_request: Readonly<{
-  invocationProvenance?: ReadonlyArray<Readonly<{ invocationRecordIds: readonly unknown[] }>>;
-  includeAnsweredReviews?: true;
-}>): boolean {
-  return false;
-}
 export const WorkflowRunPrivateMetadataV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('available'), value: WorkflowDefinitionMetadataV1Schema }),
   z.strictObject({ kind: z.literal('repository_source_refusal'), file: z.nullable(z.string().check(z.minLength(1))) }),
