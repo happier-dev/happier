@@ -223,7 +223,7 @@ const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
 const expoRouterMock = vi.hoisted(() => ({ resetParams: () => {} }));
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), setParams: vi.fn<(params: Record<string, unknown>) => void>() }));
-const routeState = vi.hoisted((): { runId: string; invocationId?: string; invocationAttempt?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string; try?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
+const routeState = vi.hoisted((): { runId: string; invocationId?: string; invocationAttempt?: string; followStep?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string; try?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 // Per-Action transport replies. The real detail client still parses every reply.
@@ -787,7 +787,7 @@ describe('wide Run opening selection', () => {
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(final.id));
     });
 
-    it.each(['follow', 'map', 'steps', 'row', 'link', 'closed'] as const)('follows the newest attempt after Resume for an open step (%s)', async explicitChoice => {
+    it.each(['follow', 'map', 'steps', 'row', 'link', 'step link', 'closed'] as const)('follows the newest attempt after Resume for an open step (%s)', async explicitChoice => {
         Object.assign(platformViewport, { width: 1440, height: 900 });
         const run = createWorkflowRunSummaryFixture({ state: (explicitChoice === 'map' || explicitChoice === 'steps') ? 'running' : 'waiting_for_review', revision: 2 });
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
@@ -811,6 +811,12 @@ describe('wide Run opening selection', () => {
         if (explicitChoice === 'link') {
             routeState.invocationId = first.id;
             routeState.invocationAttempt = first.attempt;
+        }
+        // On a phone a step opened from the map or the steps has a page of its own.
+        if (explicitChoice === 'step link') {
+            Object.assign(platformViewport, { width: 390, height: 844 });
+            onTestFinished(() => { delete routeState.followStep; });
+            Object.assign(routeState, { invocationId: first.id, followStep: '1' });
         }
         const screen = await renderRunScreen({ run, invocations: [root, first], invocationDetails: [detail] });
         if (explicitChoice === 'steps') {

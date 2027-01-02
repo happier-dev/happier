@@ -545,7 +545,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const routeTarget = props.routeTarget ?? runId;
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
     const requestedInvocationAttempt = readWorkflowInvocationAttempt(params.invocationAttempt);
-    const requestedSelectionKind = requestedInvocationAttempt === null && firstParam(params.followStep) === '1' ? 'step' : 'attempt';
+    const requestedSelectionKind = requestedInvocationAttempt === undefined && firstParam(params.followStep) === '1' ? 'step' : 'attempt';
     const editFailedStep = readWorkflowFailedStepEditIntent(params);
     const reviewOverview = readWorkflowReviewOverviewIntent(params);
     const exactServerId = firstParam(params.serverId);
