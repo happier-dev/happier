@@ -1,5 +1,7 @@
 import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '../../actionIds.js';
 import { SessionPlanOfferInputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '../../../workflows/workflowV1.js';
+import { readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
 import { readTriggeredSessionAttentionCreatedAt } from '../../actionApprovalPolicy.js';
 import { hasPresentUserActionConsentV1 } from '../../decisionAuthority.js';
@@ -8,7 +10,8 @@ import { completeActionResult, isDeferredApprovalResult, normalizeActionExecutor
 import { normalizeId, readNullableString } from '../inputReading.js';
 import { readNonBlankOpaqueIdentifier } from '../../../strings/opaqueIdentifier.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
-import { createPermissionPolicyResult, assertAgentPermission } from '../callerContext.js';
+import { createPermissionPolicyResult, assertAgentPermission, resolveAgentEffectivePermission } from '../callerContext.js';
+import { workflowChoosesWiderPermissions } from '../../specs/accountChangingInput.js';
 import { SESSION_PERMISSION_MODES } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { isPermissionModeGrantedV1 } from '../../../auth/apiTokenGrant.js';
 import { resolveSessionAttentionStandingRequest } from '../../../sessions/organization/attentionAction.js';
@@ -341,9 +344,23 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
         if (actionId === SESSION_PLAN_OFFER_ACTION_ID_V1) {
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId || !deps.sessionPlanOffer) return { ok: false, errorCode: 'plan_offer_author_forbidden', error: 'plan_offer_author_forbidden' };
-          return completeActionResult(await deps.sessionPlanOffer({
-            sessionId, input: SessionPlanOfferInputV1Schema.parse(parsed.data), context: ctx,
-          }));
+          const input = SessionPlanOfferInputV1Schema.parse(parsed.data);
+          const { sharedWorkflow } = input.plan;
+          // Start on the card runs these steps as the owner, who sees only their names there.
+          const refusal = sharedWorkflow ? readAccountChangeRefusalV1(ctx) : null;
+          const ownersStep = sharedWorkflow && refusal && walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(sharedWorkflow))
+            .find(block => block.kind === 'action' || block.kind === 'code' || block.kind === 'workflow');
+          if (refusal && ownersStep) {
+            return { ...refusal, error: `Shared step ${JSON.stringify(ownersStep.name ?? ownersStep.id)} would run as the Session owner. Describe it as an Agent step instead. ${refusal.error}` };
+          }
+          if (refusal) {
+            const caller = resolveAgentEffectivePermission(ctx);
+            if (!caller.ok) return caller.error;
+            if (workflowChoosesWiderPermissions(sharedWorkflow, caller.effectiveCallerMode)) {
+              return { ...refusal, error: `Shared steps may not choose a Preset or wider permissions than this turn has. Leave both out. ${refusal.error}` };
+            }
+          }
+          return completeActionResult(await deps.sessionPlanOffer({ sessionId, input, context: ctx }));
         }
 
         if (actionId === 'session.needs_you.raise') {

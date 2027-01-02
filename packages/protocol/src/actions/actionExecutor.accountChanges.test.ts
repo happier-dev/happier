@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
@@ -6,6 +6,7 @@ import { ACTION_IDS, type ActionId } from './actionIds.js';
 import { ActionRequestAttributionV1Schema, deriveSessionInputActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import type { JsonValue } from '../json/strictJsonValue.js';
 import { PROVIDER_MODEL_REFRESH_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { createSessionMembershipReadFixture } from '../sessions/read/sessionReadBatchV1.testkit.js';
 
@@ -105,6 +106,10 @@ describe('Actions that change what belongs to the executing Account', () => {
       // A called Workflow handed along counts like the steps themselves, also when no step names it.
       ...[secretWorkflow, ...secretSteps, letsPeopleIn].map(child => ({ source: { kind: 'inline', definition: plainWorkflow, frozenChildren: { 'builtin:child': child } } }))],
       [{ source: { kind: 'inline', definition: plainWorkflow, frozenChildren: { 'builtin:child': plainWorkflow } } }, { source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'inline', definition: plainStep } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
+    // The person's Start on the card runs these steps with the Account's own rights.
+    ['session.plan.offer', [secretWorkflow, ...secretSteps, letsPeopleIn].map(sharedWorkflow => ({ mode: 'wait', plan: { summary: 'Ship', sections: [], sharedWorkflow } })),
+      [{ mode: 'wait', plan: { summary: 'Ship', sections: [] } }, { mode: 'wait', plan: { summary: 'Ship', sections: [], sharedWorkflow: plainWorkflow } },
+        { mode: 'wait', plan: { summary: 'Ship', sections: [], sharedWorkflow: plainStep } }]],
     ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay },
       { directory: { kind: 'managed' }, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset' } }],
       [{ directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Fix the test' } }, { initialTriggers: [], initialAccess: { grants: [] }, primaryTeamId: null }]],
@@ -159,6 +164,83 @@ describe('Actions that change what belongs to the executing Account', () => {
       }
     }
     for (const input of free) expect(isRefusal(await recordingExecutor().executor.execute(actionId, input, turnOf('guest'))), JSON.stringify(input)).toBe(false);
+  });
+
+  describe('shared steps of an offered plan', () => {
+    const offerAction = 'session.plan.offer';
+    const name = 'Run the tests';
+    const literal = (value: JsonValue) => ({ kind: 'literal' as const, value });
+    const agentStep = { kind: 'step', id: 'agent', name: 'Check the repair', document: { text: 'Run the tests and report.', references: [], attachments: [] } };
+    const offer = (definition: Readonly<Record<string, unknown>>) => ({
+      mode: 'wait', plan: { summary: 'Ship', sections: [], sharedWorkflow: { version: 1, inputs: [], defaults: {}, blocks: [agentStep], ...definition } },
+    });
+    function publishingExecutor() {
+      const sessionPlanOffer = vi.fn<NonNullable<ActionExecutorDeps['sessionPlanOffer']>>(async () => ({ offerId: 'offer' }));
+      return { sessionPlanOffer, executor: createActionExecutor({
+        actionAutomations: createEmptyActionAutomationPortV1(),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+        sessionPlanOffer,
+      }) };
+    }
+    const action = (actionId: string, input: Readonly<Record<string, unknown>>) => ({ kind: 'action', id: 'check', name, actionId, input });
+    const settings = action('settings.set', { anchor: literal('test-setting'), value: literal(true) });
+    const loop = (body: readonly unknown[]) => ({ kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: literal(2) }, body });
+
+    it.each([
+      ['an Action that changes the Account', { blocks: [settings] }],
+      ['an Action that reads the Account', { blocks: [action('settings.get', { anchor: literal('test-setting') })] }],
+      ['a plugin Action', { blocks: [action('test.plugin/actions/update', {})] }],
+      ['a plugin Action named in the input', { blocks: [action('action.invoke', { action: literal({ pluginId: 'test.plugin', localId: 'update' }), input: literal({}) })] }],
+      ['another Workflow', { blocks: [{ kind: 'workflow', id: 'check', name, workflowRef: 'builtin:child' }] }],
+      ['code', { blocks: [{ kind: 'code', id: 'check', name, code: 'return 1' }] }],
+      ['an Action in a loop', { blocks: [loop([agentStep, settings])] }],
+      ['an Action after a failure', { onRunFailure: [settings] }],
+      ['an Action at the end', { alwaysAtEnd: [settings] }],
+    ])('keeps %s out of another person’s offer', async (_, definition) => {
+      const { executor, sessionPlanOffer } = publishingExecutor();
+      const input = offer(definition);
+      expect(await executor.execute(offerAction, input, turnOf('guest'))).toMatchObject({ ...refusal, error: expect.stringContaining(name) });
+      expect(sessionPlanOffer).not.toHaveBeenCalled();
+      for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', answeredBy(offerAction, 'owner'))]) {
+        expect(await executor.execute(offerAction, input, context)).toMatchObject({ ok: true, result: { offerId: 'offer' } });
+      }
+    });
+
+    const withChoice = (execution: Readonly<Record<string, unknown>>) => ({ blocks: [{ ...agentStep, execution }] });
+    const presetParticipant = { kind: 'agent', choice: { kind: 'preset', presetId: 'owners-preset' } };
+    it.each([
+      ['a step with wider permissions than the turn', withChoice({ permissionMode: 'yolo' })],
+      ['wider permissions for every step', { defaults: { permissionMode: 'yolo' } }],
+      ['a step with a Preset', withChoice({ profileId: 'owners-preset' })],
+      ['a Preset for every step', { defaults: { profileId: 'owners-preset' } }],
+      ['a model launch with wider permissions', { inputs: [{ name: 'who', valueType: 'json', required: false, default: { kind: 'model', launch: {
+        configuration: { permissionIntent: { value: 'yolo', updatedAtMs: 0 } } } } }], ...withChoice({ participant: { kind: 'input', name: 'who' } }) }],
+      ['a Preset chosen through an input', { inputs: [{ name: 'who', valueType: 'json', required: false, default: presetParticipant }],
+        ...withChoice({ participant: { kind: 'input', name: 'who' } }) }],
+    ])('keeps %s out of another person’s offer', async (_, definition) => {
+      const { executor, sessionPlanOffer } = publishingExecutor();
+      const input = offer(definition);
+      expect(await executor.execute(offerAction, input, turnOf('guest'))).toMatchObject(refusal);
+      expect(sessionPlanOffer).not.toHaveBeenCalled();
+      for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', answeredBy(offerAction, 'owner'))]) {
+        expect(await executor.execute(offerAction, input, context)).toMatchObject({ ok: true });
+      }
+    });
+
+    it.each([
+      ['the turn’s own permissions', withChoice({ permissionMode: 'safe-yolo' }), {}],
+      ['narrower permissions', withChoice({ permissionMode: 'read-only' }), {}],
+      ['no permissions named in a read-only turn', {}, { callerPermissionMode: 'read-only' }],
+    ])('publishes another person’s Agent step with %s', async (_, definition, turn) => {
+      const { executor } = publishingExecutor();
+      expect(await executor.execute(offerAction, offer(definition), turnOf('guest', turn))).toMatchObject({ ok: true });
+    });
+
+    it('publishes another person’s Agent steps, also repeated ones', async () => {
+      const { executor, sessionPlanOffer } = publishingExecutor();
+      expect(await executor.execute(offerAction, offer({ blocks: [loop([agentStep])] }), turnOf('guest'))).toMatchObject({ ok: true });
+      expect(sessionPlanOffer).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('answers for every input field that carries a trigger, access or a Saved Secret', () => {

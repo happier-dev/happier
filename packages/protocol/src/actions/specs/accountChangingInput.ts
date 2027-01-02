@@ -2,6 +2,7 @@ import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 import type { WorkflowGoalConditionV1 } from '../../workflows/workflowGoalConditionsV1.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
 import { SessionInitialAccessDraftV1Schema, hasSessionInitialAccessAudienceV1 } from '../../sessions/access/sessionInitialAccessDraftV1.js';
+import { assertNonEscalatingPermissionMode } from '../permissionPrivilege.js';
 import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '../../account/settings/savedSecretReferenceV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 
@@ -31,6 +32,17 @@ export function containsStartThatChangesAccount(input: unknown): boolean {
 /** A Workflow whose steps make such a start, or use one of the Account's Saved Secrets themselves. */
 export function workflowChangesAccount(definition: unknown): boolean {
   return containsStartThatChangesAccount(definition) || containsSavedSecret(definition);
+}
+
+/** A written permission mode above the caller's, or a Preset of the owner, which brings its own mode unseen. */
+export function workflowChoosesWiderPermissions(value: unknown, callerMode: string | null): boolean {
+  if (Array.isArray(value)) return value.some(child => workflowChoosesWiderPermissions(child, callerMode));
+  if (!isRecord(value)) return false;
+  // A launch names its mode in either place.
+  const modes = [value.permissionMode, readRecord(value.permissionIntent).value];
+  return typeof value.profileId === 'string' || (value.kind === 'preset' && typeof value.presetId === 'string')
+    || modes.some(requestedMode => requestedMode != null && !assertNonEscalatingPermissionMode({ requestedMode, callerMode }).ok)
+    || Object.values(value).some(child => workflowChoosesWiderPermissions(child, callerMode));
 }
 
 /** What a later check runs or reads for a condition, whatever its kind. That happens with the owner's sign-in. */
