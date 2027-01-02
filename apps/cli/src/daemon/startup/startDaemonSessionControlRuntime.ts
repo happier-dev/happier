@@ -1334,6 +1334,7 @@ export async function startDaemonSessionControlRuntime(
     workflowAcceptedAuthorizationCurrentness?: Parameters<
       typeof createCliActionExecutorFromCredentials
     >[0]['workflowAcceptedAuthorizationCurrentness'];
+    admitsWorkflowSessionCopySource?: import('../workflows/workflowSessionProjectCopy').AdmitWorkflowSessionCopySource;
     currentMachineHost?: string | null;
     currentMachineHomeDir?: string | null;
     resolveBoundHomeServerIdentityId?: () => string | null;
@@ -14416,6 +14417,7 @@ export async function startDaemonSessionControlRuntime(
               ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
               ...(receivingAdmission ? { receivingAdmission } : {}),
               ...(originalCopyEnvelope ? { originalCopyEnvelope } : {}),
+              admitsWorkflowSessionCopySource: params.admitsWorkflowSessionCopySource,
               ...(approvedAskReplay ? { approvedAskReplay } : {}),
               requesterSessionCustodyServerId: params.requesterSessionCustodyServerId ?? params.serverId,
               machineId: params.machineId,

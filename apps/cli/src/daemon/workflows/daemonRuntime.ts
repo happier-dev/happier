@@ -631,6 +631,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         observe: async (operation, mode, signal) => ActionOperationGetV1ResponseSchema.parse(await operationRpc(
           input.machineActionDirectTargetTransport, operation, mode === 'get' ? 'get' : 'wait',
           signal, mode === 'review' ? true : undefined, input.serverIdentityId)),
+        cancel: async operation => await operationRpc(
+          input.machineActionDirectTargetTransport, operation, 'cancel', undefined, undefined, input.serverIdentityId),
         observeApproval: async ({ artifactId, machineId, requestId, signal }) => await actionExecutor.observeRecordedApprovalExecution({
           artifactId, signal: signal ?? new AbortController().signal,
           shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),

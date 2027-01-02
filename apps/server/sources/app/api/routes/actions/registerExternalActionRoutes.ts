@@ -1,3 +1,4 @@
+import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { output } from 'zod/mini';
 import { BROKER_JOBS_PATH_V1, BrokerApiKeyPressDetailsV1Schema, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -112,7 +113,7 @@ import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedM
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import { isTerminalWorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isActiveWorkflowSessionStartLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readCurrentMachineWorkflowOriginInTx } from '@/app/auth/deploymentWorkflowOrigin';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { readWorkflowFullReplayRequestV1, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -318,10 +319,11 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
                 publisherMachineId: body.machineId, ...(foreignPublisher ? { publisherInstallationId } : {}),
                 workflowActionOrigin: origin,
             });
-            if (!placed) return null;
+            if (!placed || body.envelope.workspaceSyncAdmission
+                && body.envelope.requestId !== readWorkflowStepSessionCreationKey(origin.runId, invocationId)) return null;
             const invocation = await tx.workflowRunInvocation.findFirst({ where: { id: invocationId, runId: origin.runId },
                 select: { lifecycle: true } });
-            return invocation && invocation.lifecycle !== 'cancel_requested' && !isTerminalWorkflowInvocationLifecycleV1(invocation.lifecycle)
+            return invocation && isActiveWorkflowSessionStartLifecycleV1(invocation.lifecycle)
                 ? placed : null;
         });
         if (!receiver) return null;

@@ -213,6 +213,7 @@ export async function startWorkflowWithSelectedFreshSession(input: Readonly<{
     const progress = openRowProgress(kit, rowFor(kit, 'launch', runCrypto)!, runCrypto);
     expect(progress.workspace).toMatchObject({ descriptor: { machineId: receiver, directory }, sessionCreationKey: request.input.creationKey });
     if (input.offline) return await createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: requester,
       dispatch: async () => ({ ok: false, errorCode: 'machine_offline', effectAttempted: false }),
       observe: async () => { throw new Error('unexpected_start_observation'); },

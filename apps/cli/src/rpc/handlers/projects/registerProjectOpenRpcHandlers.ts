@@ -118,8 +118,10 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
       if (!permit || !input.observeSessionCopySource || parsed.data.materialization.kind !== 'sync') {
         return { kind: 'refused', code: 'machine_admission_unavailable' };
       }
-      return await input.observeSessionCopySource({ permit, targetPath: parsed.data.materialization.targetPath,
-        signal: context.signal, execute: signal => materializeProjectSyncOnSource(parsed.data, input.runtime!, { ...context, signal }) });
+      const signal = permit.workflowSignal ? AbortSignal.any([context.signal, permit.workflowSignal]) : context.signal;
+      const result = await input.observeSessionCopySource({ permit, targetPath: parsed.data.materialization.targetPath,
+        signal, execute: signal => materializeProjectSyncOnSource(parsed.data, input.runtime!, { ...context, signal }) });
+      return permit.workflowSignal?.aborted ? { kind: 'refused', code: 'cancelled' } : result;
     }
     const result = ProjectOpenSyncMaterializationResultV1Schema.safeParse(await withRequesterContext(context, (admitted, signing) => materializeProjectSyncOnSource(parsed.data,
       { ...input.runtime!, ...(signing ? { requesterMachineRpcSigning: signing } : {}) }, admitted)));

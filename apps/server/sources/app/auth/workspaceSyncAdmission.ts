@@ -1,7 +1,7 @@
 import { WorkspaceSyncAdmissionV1Schema, deriveWorkspaceSyncRelationshipId,
     type WorkspaceSyncAdmissionInputV1, type ExternalActionExecutionAuthorizationBindingV1,
     type WorkspaceSyncAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isSessionCopyRootV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { isSessionCopyRootV1, readOwnedWorkflowSessionCopyRootV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -20,8 +20,18 @@ export async function readWorkspaceSyncAdmissionInTx(tx: Tx, input: Readonly<{
     const sessionCopy = isSessionCopyRootV1(binding);
     if (!sessionCopy && !isProjectWorkspaceSyncOpenActionV1(binding.actionId)
         && !isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return null;
-    if (sessionCopy && (input.callerAuthority !== 'present_user' || request.relationshipId !== undefined
-        || request.sourceMachineId === binding.machineId)) return null;
+    const workflow = readOwnedWorkflowSessionCopyRootV1(binding);
+    if (sessionCopy && (input.callerAuthority !== (workflow ? 'account_automation' : 'present_user')
+        || request.relationshipId !== undefined || request.sourceMachineId === binding.machineId)) return null;
+    if (workflow) {
+        if (request.sourceMachineId !== workflow.publisherMachineId) return null;
+        const machines = await tx.machine.count({ where: {
+            id: { in: [workflow.publisherMachineId, binding.machineId] }, accountId: binding.accountId,
+            kind: 'persistent', accessClass: 'full', managedResource: { is: null },
+            revokedAt: null, replacedByMachineId: null,
+        } });
+        if (machines !== 2 || await readMachineDevcontainerChildInTx(tx, binding.machineId)) return null;
+    }
     if ('grant' in binding && !isApiTokenGrantTargetMemberV1(binding.grant,
         { kind: 'machine', machineId: request.sourceMachineId })) return null;
     const operation = { actorAccountId: binding.accountId, callerAuthority: input.callerAuthority,

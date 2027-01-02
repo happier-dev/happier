@@ -1,3 +1,4 @@
+import type { resolveWorkflowSessionProjectCopyPlacement } from './workflowSessionProjectCopy';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowSessionStartApprovalDefaults } from './workflowActionContext';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
@@ -180,6 +181,7 @@ export type WorkflowSessionConversation = Readonly<{
 type MaterializedWorkflowSessionConversation = Omit<WorkflowSessionConversation, 'directory'> & Readonly<{ directory?: string }>;
 
 export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
+  remoteProjectCopyPlacement?: ReturnType<typeof resolveWorkflowSessionProjectCopyPlacement>;
   selection: Omit<Parameters<WorkflowStepExecutor>[0]['execution'], 'conversation' | 'workspace'>;
   directory?: SessionNonPathDirectoryIntentV1;
   launch?: SessionSpawnNewSelectionV2;
@@ -293,7 +295,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, sessionStartBaseProvenance, poolWorkerStart, pendingPoolCapacityWait: retainedPoolCapacityWait, onPoolCapacityWait, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, restartBeforeSpawn, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, remoteProjectCopyPlacement, sessionStartBaseProvenance, poolWorkerStart, pendingPoolCapacityWait: retainedPoolCapacityWait, onPoolCapacityWait, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, restartBeforeSpawn, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     const remoteStart = workspace.machineId !== deps.machineId;
     if (remoteStart && (!deps.remoteSessionStartup || !invocationRecordId)) {
@@ -476,7 +478,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       const serverId = deps.serverIdentityId ?? deps.serverId;
       const input = {
         executionTarget: { serverId, machineId: workspace.machineId },
-        directory: launch?.directory ?? authoredDirectory ?? { kind: 'path' as const, path: workspace.directory },
+        directory: remoteProjectCopyPlacement ? { kind: 'managed' as const }
+          : launch?.directory ?? authoredDirectory ?? { kind: 'path' as const, path: workspace.directory },
+        ...(remoteProjectCopyPlacement ? { sessionPlacement: remoteProjectCopyPlacement } : {}),
         creationKey: SessionCreationKeyV1Schema.parse(creationKey),
         ...(selection.agentTarget ? { agentTarget: selection.agentTarget } : {}),
         ...(initialTitle && !sessionChoices.title ? { title: initialTitle } : {}),

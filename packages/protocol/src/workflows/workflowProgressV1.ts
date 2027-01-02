@@ -163,6 +163,11 @@ export function isTerminalWorkflowInvocationLifecycleV1(lifecycle: string): bool
   return terminalInvocationLifecycles.has(lifecycle);
 }
 
+/** Active indexed steps may admit a Session start, including when a wait is resumed. */
+export function isActiveWorkflowSessionStartLifecycleV1(lifecycle: string): boolean {
+  return lifecycle !== 'cancel_requested' && !isTerminalWorkflowInvocationLifecycleV1(lifecycle);
+}
+
 /** Indexed custody that must resolve before a terminal Run may settle. */
 export const WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 = [
   'pending', 'waiting_for_capacity', 'admitting', 'running', 'waiting_for_approval',

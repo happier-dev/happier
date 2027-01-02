@@ -334,11 +334,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const cannotOpenRecordedTarget = {
         type: 'error', result: { type: 'error', code: 'target_unavailable', retryable: false },
       } as const;
+      const admittedWorkflowCopy = expectedWorkflowDirectory !== undefined
+        && readSessionCopyAdmissionV1(context?.externalActionExecutionAuthorization?.binding) !== undefined;
       const usesOtherPlacementOwner = presetPlacement?.placement.kind === 'remote'
-        || placement?.kind === 'in_place' || needsEnrolledSessionProjectFilesOpenV1({
+        || placement?.kind === 'in_place' || (!admittedWorkflowCopy && needsEnrolledSessionProjectFilesOpenV1({
           placement,
           projectFiles: params.sessionSpawnBirthContext?.projectFiles, executionTarget: input.executionTarget,
-        });
+        }));
       if (usesOtherPlacementOwner) {
         return expectedWorkflowDirectory === undefined ? { type: 'not_required' as const, presetPlacement } : cannotOpenRecordedTarget;
       }

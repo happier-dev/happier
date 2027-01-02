@@ -332,7 +332,7 @@ export function doesWorkspaceSyncSourceRootMatchRouting(
   const sessionCopy = readSessionCopyAdmissionV1(binding);
   if (sessionCopy) {
     const envelope = source.originalActionEnvelope;
-    return envelope !== undefined && context?.callerAuthority === 'present_user'
+    return envelope !== undefined && context?.callerAuthority === resolveExternalActionRootInvocationAuthority(authorization)
       && sameStrictJsonValue(context.machineAdmission, sessionCopy.source)
       && !context.sessionActionOrigin && !context.callerInputConstraints
       && source.phase === 'prepare' && source.operationId === binding.requestId && source.sourceSessionId === undefined

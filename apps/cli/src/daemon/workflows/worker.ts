@@ -1,3 +1,4 @@
+import type { AdmitWorkflowSessionCopySource } from './workflowSessionProjectCopy';
 import type { WorkflowCleanupStop } from './workflowCleanupStop';
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -142,6 +143,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   cleanupStop?: WorkflowCleanupStop;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */
   registerReviewHoldRefresh?: (refresh: () => Promise<void>) => void;
+  registerSessionCopySource?: (admit: AdmitWorkflowSessionCopySource) => void;
   registerRunRevisionSubmission?: (submit: (request: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) => void;
   /** Projects this claim's actual coordinator custody through the incumbent worker map. */
   registerLiveWorkProducer?: (producer: LiveWorkProducerV1) => () => void;

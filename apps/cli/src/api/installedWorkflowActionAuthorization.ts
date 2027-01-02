@@ -1,3 +1,11 @@
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { sealSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEncryptionMode';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -15,7 +23,7 @@ import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPaylo
 import type { StoredCredentials } from '@/persistence';
 import { readEndedTokenRefusal } from '@/session/actions/tokenStartContext';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
-import { prepareExternalActionRequesterAccountAuthorizationResult, deliverExternalActionRequest,
+import { prepareExternalActionRequesterAccountAuthorizationResult, deliverExternalActionRequest, readRecipientMachineExecutorKeyPin,
   type dispatchOriginalAccountAction,
   type ExternalActionMachineRequestSigningKey } from './externalActionExecutionAuthorization';
 
@@ -120,8 +128,41 @@ export async function dispatchInstalledWorkflowSessionStart(input: InstalledWork
   const { authorization, envelope, material } = prepared;
   const { binding } = authorization;
   if (!('authentication' in binding)) return refused;
+  const scope = readSessionStartCopySourceV1(input.input, binding.requestId);
+  let deliveryAuthorization = authorization;
+  if (scope) {
+    const admitted = readSessionCopyAdmissionV1(binding);
+    if (!admitted || admitted.source.machineId !== input.machineId || admitted.source.installationId !== input.installationId) return refused;
+    try {
+      const readRecipient = async (machineId: string, installationId: string) => {
+        const row = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+          () => readPublishedMachineRow(machineId, input.credentials, { signal }));
+        if (!row || row.installationId !== installationId || row.access && row.access.custodian.accountId !== binding.accountId
+          || !row.installationMlDsa65PublicKey || !row.installationXWingPublicKey) return null;
+        const keys = await loadMachineRowRecipientV1(row);
+        if (!keys) return null;
+        const executorKeyPin = binding.accountEncryptionMode === 'e2ee' ? await readRecipientMachineExecutorKeyPin({
+          credentials: input.credentials, machineId, serverHttpBaseUrl: input.serverHttpBaseUrl, signal,
+          readHomeId: () => input.serverIdentityId, readRow: async () => row,
+        }) : undefined;
+        return { ...keys, machineId, executorKeyPin, publishedSigningKey: row.installationMlDsa65PublicKey };
+      };
+      const [source, receiver] = await Promise.all([
+        readRecipient(admitted.source.machineId, admitted.source.installationId),
+        readRecipient(binding.machineId, binding.installationId),
+      ]);
+      if (!source || !receiver || !await isCurrent()) return refused;
+      deliveryAuthorization = { ...authorization, sessionProjectFilesSource: sealSessionStartCopySourceV1({
+        authorization, scope, receiver, source, randomBytes, accountProofKeys: resolveAccountProofKeys(input.credentials),
+        receivingInstallation: { machineId: receiver.machineId, installationId: receiver.installationId,
+          installationMlDsa65PublicKey: receiver.publishedSigningKey, installationXWingPublicKey: receiver.installationXWingPublicKey },
+      }) };
+    } catch (error) {
+      return parseActionExecuteFailure(error) ?? refused;
+    }
+  }
   return await deliverExternalActionRequest({ actionId, serverHttpBaseUrl: input.serverHttpBaseUrl, envelope,
-    body: { v: 1, machineId: input.target.machineId, envelope, executionAuthorization: authorization },
+    body: { v: 1, machineId: input.target.machineId, envelope, executionAuthorization: deliveryAuthorization },
     headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
       [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' }, isCurrent, signal,
     ...(material ? { material, binding: { serverIdentityId: binding.serverIdentityId, accountId: binding.accountId,

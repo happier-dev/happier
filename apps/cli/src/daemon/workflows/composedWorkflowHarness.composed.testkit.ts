@@ -289,6 +289,7 @@ export async function sealDirectAccepted(input: Readonly<{
   approvedOperation?: WorkflowApprovedOperationV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   authenticatedStarterV1?: NonNullable<WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
+  projectMachineId?: string;
   scheduledBy?: { automationId: string; cause: AutomationRunCause };
   readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
   readLaunchProfile?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile'];
@@ -315,7 +316,7 @@ export async function sealDirectAccepted(input: Readonly<{
       inputs: input.inputs ?? {},
       machineId: acceptedMachineId,
       executionTarget: { kind: 'session' },
-      workspaceTarget: { project: { machineId: acceptedMachineId, directory: input.directory, checkoutRootPath: input.directory },
+      workspaceTarget: { project: { machineId: input.projectMachineId ?? acceptedMachineId, directory: input.directory, checkoutRootPath: input.directory },
         ...(input.newSessionPlacement ? { newSessionPlacement: input.newSessionPlacement } : {}),
         ...(input.projectFiles ? { projectFiles: input.projectFiles } : {}) },
       origin: { kind: 'direct', ...(input.deliverResult ? { originSessionId: sessionId } : {}),
@@ -413,7 +414,7 @@ export function sessionInputBoundary(
     if (hooks.validateProtocol) SessionInputWorkflowV2Schema.parse(request.workflow);
     return { status: 'accepted' as const, localId: leafLabel(request.text) };
   });
-  const observe = vi.fn(async (request: Parameters<typeof import('./stepExecution').observeWorkflowSessionInputResult>[0]) => {
+  const observe = vi.fn(async (request: Parameters<typeof import('./stepExecution').observeWorkflowSessionInputResult>[0]): Promise<WaitForSessionInputReplyResult> => {
     // The Session boundary reports the persisted input before its terminal turn.
     await request.onInputMaterialized?.(Date.now());
     await hooks.onObserve?.(request.localId, request.signal);
@@ -423,7 +424,7 @@ export function sessionInputBoundary(
     }
     switch (outcome) {
       case 'needs_attention':
-        return { ok: false as const, code: 'workflow_step_timeout' };
+        return { ok: false, code: 'session_reply_timeout' };
       case 'failed':
         return { ok: true as const, sessionId: destinationSessionId, localId: request.localId,
           result: { kind: 'failed' as const, message: 'Provider rejected the required step input' } };

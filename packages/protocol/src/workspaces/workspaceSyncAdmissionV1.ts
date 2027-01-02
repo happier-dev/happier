@@ -39,18 +39,34 @@ export const WorkspaceSyncAdmissionV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkspaceSyncAdmissionV1 = z.infer<typeof WorkspaceSyncAdmissionV1Schema>;
 
+export function readOwnedWorkflowSessionCopyRootV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  const origin = binding.workflowActionOrigin;
+  const start = binding.workflowSessionStartAdmission;
+  return binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
+    && binding.target.machineId === binding.machineId && !binding.managedContinuation
+    && 'authentication' in binding && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && !binding.startedByApiTokenId && !binding.sessionActionOrigin
+    && binding.accountId === binding.custodianAccountId && readExternalActionBindingAuthority(binding) === 'account_automation'
+    && origin?.sessionStartLeaf && start?.requesterOwnsPublisher && start.publisherMachineId !== binding.machineId
+    ? { runId: origin.runId, invocationId: origin.sessionStartLeaf.invocationId, publisherMachineId: start.publisherMachineId }
+    : undefined;
+}
+
 export function isSessionCopyRootV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-    && binding.accountId !== binding.custodianAccountId && binding.target.kind === 'machine'
-    && binding.machineId === binding.target.machineId && !binding.managedContinuation
-    && readExternalActionBindingAuthority(binding) === 'present_user';
+  return readOwnedWorkflowSessionCopyRootV1(binding) !== undefined
+    || (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      && binding.accountId !== binding.custodianAccountId && binding.target.kind === 'machine'
+      && binding.machineId === binding.target.machineId && !binding.managedContinuation
+      && readExternalActionBindingAuthority(binding) === 'present_user');
 }
 
 /** The one signed Session source admission. Its actor and custodian are the requester. */
 export function readSessionCopyAdmissionV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined): WorkspaceSyncAdmissionV1 | undefined {
   if (!binding) return undefined;
   const admission = binding.workspaceSyncAdmission;
+  const workflow = readOwnedWorkflowSessionCopyRootV1(binding);
   return admission && isSessionCopyRootV1(binding) && !admission.child
+    && (!workflow || admission.source.machineId === workflow.publisherMachineId)
     && admission.source.role === 'manage' && admission.source.actorAccountId === binding.accountId
     && admission.source.custodianAccountId === binding.accountId
     && admission.source.machineId !== binding.machineId ? admission : undefined;

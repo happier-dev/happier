@@ -5432,6 +5432,7 @@ describe('workflow Session step executor', () => {
           return { ok: true as const, result: committed };
         },
         discover: async () => null,
+        cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       } satisfies Parameters<typeof createWorkflowRemoteSessionStartup>[0];
       const executorForLead = () => {
         const owner = createProductionWorkflowConversationOwner({ credentials, machineId: 'machine-1', serverId: 'server-1',
@@ -6004,6 +6005,25 @@ describe('workflow Session step executor', () => {
     expect(launches.at(-1)?.permissionMode).toBe('read-only');
     await expect(fs.access(join(source, 'candidate.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await git('git', ['-C', source, 'status', '--porcelain', '--untracked-files=no'])).stdout).toBe('');
+  });
+
+  it('keeps the committed remote directory when the Run owner did not admit a copy', async () => {
+    const remoteSessionStartup = vi.fn(async () => 'remote-session');
+    const projectWorkspace = { machineId: 'machine-1', directory: '/run-project', checkoutRootPath: '/run-project' };
+    const create = createProductionFreshWorkflowSessionConversation({
+      credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineId: projectWorkspace.machineId,
+      workDepth: 0, originRunId: 'run-copy', machineAdmissionTransport: vi.fn(),
+      projectWorkspace, projectFiles: { kind: 'copy_once' }, remoteSessionStartup,
+    });
+    const creationKey = 'workflow:run-copy:step';
+    await expect(create({ selection: {}, workspace: { machineId: 'machine-2', directory: '/committed-folder', checkoutRootPath: '/committed-folder' },
+      creationKey, invocationRecordId: 'step',
+      retainedStartupOperation: { key: 'startup', serverId: 'server-1', machineId: 'machine-2', operationId: 'retained-start' },
+    })).resolves.toMatchObject({ sessionId: 'remote-session' });
+    expect(remoteSessionStartup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      input: { executionTarget: { serverId: 'server-1', machineId: 'machine-2' },
+        directory: { kind: 'path', path: '/committed-folder' }, creationKey },
+    }));
   });
 
   it('refuses a model launch on another Machine before spawn', async () => {

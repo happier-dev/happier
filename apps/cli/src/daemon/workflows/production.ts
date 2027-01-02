@@ -1,3 +1,4 @@
+import { matchesCommittedWorkflowSessionCopySource, resolveWorkflowSessionProjectCopyPlacement, workflowRequesterMayCopyProject } from './workflowSessionProjectCopy';
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { WorkflowBrowserSecretFillInputV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
@@ -5580,6 +5581,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 : undefined;
     const reachableMachines = machineDriveReach?.kind === 'machines' ? machineDriveReach.machineIds
       : machineDriveReach?.kind === 'own_machine' ? (callerMachineId ? [callerMachineId] : []) : undefined;
+    const mayCopyProject = workflowRequesterMayCopyProject(accepted.authorization)
+      && (!admission || admission.actorAccountId === admission.custodianAccountId);
     const allowedMachineIds = remoteStartRefusal
       ? [params.machineId].filter(machineId => !reachableMachines || reachableMachines.includes(machineId))
       : reachableMachines;
@@ -5661,6 +5664,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       throw new WorkflowSessionCompositionError(remoteStartRefusal
         ?? (selection.data.kind === 'unavailable' ? selection.data.reason : 'no_available_machine'));
     };
+    const projectCopyPlacement = (machineId: string) => {
+      const serverId = params.execution.serverIdentityId;
+      return serverId && mayCopyProject && !runSandbox ? resolveWorkflowSessionProjectCopyPlacement({
+        project: accepted.workspaceTarget.project, placement, projectFiles: accepted.workspaceTarget.projectFiles,
+        leadMachineId: params.machineId, target: { serverId, machineId },
+      }) : undefined;
+    };
     const prepareFreshSessionPlacement = async (execution: Parameters<WorkflowStepPreparer>[0]) => {
       if (execution.invocation.workspace?.descriptor || !execution.invocationRecordId) return undefined;
       const launch = execution.participant?.kind === 'model' ? execution.participant.launch : undefined;
@@ -5716,18 +5726,19 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       });
       if (receiver?.access?.custodian.accountId !== params.accountId) throw new WorkflowSessionCompositionError('target_unavailable');
       const projectFiles = readSessionPlacementProjectFilesV1(placement, accepted.workspaceTarget.projectFiles);
-      // The Run's existing Project Open can prepare its own checkout. Starting
-      // on another Machine must never substitute an empty folder for those files.
-      if ((projectFiles.projectFiles && projectFiles.projectFiles.kind !== 'none') || projectFiles.projectFilesSource) {
+      const serverId = params.execution.serverIdentityId;
+      const copyPlacement = projectCopyPlacement(machineId);
+      const authoredDirectory = launch?.directory ?? (execution.execution.conversation?.kind === 'fresh'
+        ? execution.execution.conversation.directory : undefined);
+      if ((!copyPlacement || authoredDirectory)
+        && ((projectFiles.projectFiles && projectFiles.projectFiles.kind !== 'none') || projectFiles.projectFilesSource)) {
         throw new WorkflowSessionCompositionError(WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1);
       }
-      const serverId = params.execution.serverIdentityId;
       if (!serverId || !params.execution.remoteSessionStartup || !params.execution.prepareFreshSessionTarget) {
         throw new WorkflowSessionCompositionError('target_unavailable');
       }
-      const directory = launch?.directory ?? (execution.execution.conversation?.kind === 'fresh'
-        ? execution.execution.conversation.directory : undefined)
-        ?? { kind: 'path' as const, path: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
+      const directory = copyPlacement ? { kind: 'managed' as const }
+        : authoredDirectory ?? { kind: 'path' as const, path: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
       const prepareTarget = params.execution.prepareFreshSessionTarget;
       const recordWait = execution.onPoolCapacityWait;
       const waitForTarget = recordWait && waitForCommittedPoolCapacity
@@ -5782,7 +5793,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       homeOrigin,
       serverId: params.execution.serverId,
       machineId: params.machineId,
-      createFreshConversation: freshConversation,
+      createFreshConversation: async input => await freshConversation({
+        ...input, remoteProjectCopyPlacement: projectCopyPlacement(input.workspace.machineId),
+      }),
       resolveSharedRunConversation: resolveSharedSessionConversation,
       resolveProducerConversation: resolveProducerSessionConversation,
       resolveExistingSessionConversation: params.execution.resolveExistingSessionConversation,
@@ -6384,6 +6397,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);
+    claim.registerSessionCopySource?.(request => {
+      if (claim.signal?.aborted || currentRun.machineId !== params.machineId || request.accountId !== params.accountId
+        || request.accountId !== currentRun.ownerAccountId || request.runId !== claim.runId) return undefined;
+      const invocation = durableStore.readCommittedBindingRow(request.invocationId);
+      const machineId = invocation?.progress.workspace?.descriptor?.machineId;
+      const copyPlacement = machineId && projectCopyPlacement(machineId);
+      return copyPlacement && matchesCommittedWorkflowSessionCopySource({ request, invocation, placement: copyPlacement })
+        ? { signal: claim.signal } : undefined;
+    });
     claim.registerRunRevisionSubmission?.(submission =>
       durableStore.acceptDefinitionRevision(submission, accepted, params.isAcceptedAuthorizationCurrent, claim.signal));
     const observationTriggerId = claim.automationCause?.kind === 'trigger' ? claim.automationCause.triggerId : undefined;

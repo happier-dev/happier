@@ -1,3 +1,4 @@
+import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
@@ -4977,6 +4978,8 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input.input)),
       presetStart ? { managedPresetAcquisition: input.managedPresetAcquisition } : undefined);
     const actionCrypto = invocationMaterial ? { material: invocationMaterial, writePolicy: 'invocation' as const } : input.actionCrypto;
+    const workspaceSyncAdmission = input.workflowActionOrigin?.sessionStartLeaf
+      ? projectSessionStartCopyAdmissionInputV1(actionId, input.input, input.requestId) : undefined;
     if (input.accountEncryptionMode === 'e2ee' || telemetryMaterial) {
       if (!actionCrypto) return refused('preparation', 'account_encryption_material');
       envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -4986,6 +4989,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
           } } : { credentialId: requesterIdentity.credentialId }),
           actionId, requestId: input.requestId, target: input.target },
         input: input.input, ...actionCrypto, randomBytes,
+        ...(workspaceSyncAdmission ? { sessionStartCopy: true } : {}),
         ...(input.reservedDiscussionParticipantLaunch
           ? { reservedDiscussionParticipantLaunch: input.reservedDiscussionParticipantLaunch } : {}),
         // Setup-bearing Session authoring also binds the public setup presence;
@@ -5004,6 +5008,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(actionId, input.input);
       envelope = ExternalActionRequestEnvelopeSchema.parse({
         v: 1, requestId: input.requestId, target: input.target, input: input.input,
+        ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
         ...(presetStart ? { sessionSpawnAdmission: projectSpawnAdmission() } : {}),
       });

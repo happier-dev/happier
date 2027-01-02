@@ -1,5 +1,6 @@
+import type { AdmitWorkflowSessionCopySource } from '@/daemon/workflows/workflowSessionProjectCopy';
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
-import { readSessionCopyAdmissionV1, matchesSessionCopyMaterializationV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { readSessionCopyAdmissionV1, readOwnedWorkflowSessionCopyRootV1, matchesSessionCopyMaterializationV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { retainSessionCopySourcePermit } from './requesterAccountActionContext';
 import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -1773,6 +1774,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   resolveScopedRequesterSession?: (sessionId: string, attribution: AdmittedRequesterSessionBootstrap['attribution']) => Promise<ScopedRequesterSessionCustody | null>;
   /** Borrows the exact Run's requester custody already matched by the installed Workflow owner. */
   resolveWorkflowRunRequesterCustody?: (runId: string, attribution: RequesterWorkAttributionV1) => Promise<RequesterInputCustody | null>;
+  originalCopyEnvelope?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionRequestEnvelope;
+  admitsWorkflowSessionCopySource?: AdmitWorkflowSessionCopySource;
   /** Manager-owned recheck of the exact Home-verified signed SOURCE request, private to preparation. */
   verifyWorkspaceSyncPrepareCurrent?: () => Promise<boolean>;
   /** Manager-owned admission of the exact forwarded finite child. */
@@ -1903,6 +1906,7 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   receivingAdmission?: ReceivingMachineAdmission;
   originalCopyEnvelope?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionRequestEnvelope;
+  admitsWorkflowSessionCopySource?: AdmitWorkflowSessionCopySource;
   requesterSessionCustodyServerId?: string;
   approvedAskReplay?: true;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
@@ -2030,8 +2034,13 @@ async function prepareRequesterAccountActionContextWithCustody(
       else if (binding.accountEncryptionMode === 'plain') await admitCliReportedAccountMode('plain', ownCredentials);
       else return refused('requester_workspace_preparation_root');
       if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
+      const workflow = readOwnedWorkflowSessionCopyRootV1(binding);
+      const execution = workflow && workflow.publisherMachineId === input.machineId
+        ? input.admitsWorkflowSessionCopySource?.({ runId: workflow.runId, invocationId: workflow.invocationId,
+          accountId: binding.accountId, requestId: binding.requestId, scope: opened.scope }) : undefined;
+      if (workflow && !execution) return refused('requester_workspace_preparation_root');
       const { requesterAccountContext: _targetBox, ...authorization } = root.data;
-      retainSessionCopySourcePermit(authorization, opened);
+      retainSessionCopySourcePermit(authorization, { ...opened, workflowSignal: execution?.signal });
       return {
         authorization,
         executor: { execute: async () => ({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }) },

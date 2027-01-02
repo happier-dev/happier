@@ -138,7 +138,9 @@ export function readRequesterReviewRoles(authorization?: ExternalActionExecution
   return readRequesterReviewKey(authorization)?.reviewRoles ?? readRequesterAccountActionContext(authorization)?.reviewRoles;
 }
 
-export type SessionCopySourcePermit = NonNullable<ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').openSessionStartCopySourceV1>>;
+export type SessionCopySourcePermit =
+  NonNullable<ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').openSessionStartCopySourceV1>>
+  & Readonly<{ workflowSignal?: AbortSignal }>;
 const sessionCopySourcePermits = new WeakMap<ExternalActionExecutionAuthorizationV1, SessionCopySourcePermit>();
 export function retainSessionCopySourcePermit(authorization: ExternalActionExecutionAuthorizationV1, permit: SessionCopySourcePermit): void {
   sessionCopySourcePermits.set(authorization, permit);

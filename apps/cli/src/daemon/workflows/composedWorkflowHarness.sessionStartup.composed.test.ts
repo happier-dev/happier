@@ -1,3 +1,5 @@
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import type { AdmitWorkflowSessionCopySource } from './workflowSessionProjectCopy';
 import { nativeLaunchBoundary, deliverMuseToSshGuest, installPoolPublisherFixture, startWorkflowWithSelectedFreshSession } from './composedWorkflowHarnessCases.composed.testkit';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
@@ -986,6 +988,7 @@ it.each([
   { count: 1, mode: 'plain', restart: true, stop: false, starter: 'token' },
   { count: 2, mode: 'plain', restart: false, stop: true },
   { count: 2, mode: 'plain', restart: true, stop: false, receiverRefuses: true },
+  { count: 2, mode: 'plain', restart: false, stop: false, receiverRefuses: true, copyProjectFiles: true },
   { count: 2, mode: 'plain', restart: false, stop: false, receiverRefuses: true, lostReply: true },
   { count: 2, mode: 'plain', restart: false, stop: true, receiverRefuses: true },
   { count: 2, mode: 'plain', restart: false, stop: false, editWaiting: true },
@@ -1011,11 +1014,13 @@ it.each([
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'Home offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
-] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven)', async ({ count, mode, restart, stop, ...scenario }) => {
+] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, copy=$copyProjectFiles, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven)', async ({ count, mode, restart, stop, ...scenario }) => {
   await installPoolPublisherFixture();
   const directory = await projectDirectory();
   const runId = randomUUID();
   const poolId = randomUUID();
+  const copyProjectFiles = 'copyProjectFiles' in scenario;
+  let admitCopy: AdmitWorkflowSessionCopySource | undefined;
   const localRefusal = 'localRefusal' in scenario;
   const selectLeadAfterWait = 'selectLeadAfterWait' in scenario;
   const starter = 'starter' in scenario ? scenario.starter : undefined;
@@ -1051,7 +1056,8 @@ it.each([
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, accountId: requester, runCrypto,
     authorization: acceptedAuthorization,
     ...(origin.kind === 'automation' ? { scheduledBy: { automationId: origin.automationId, cause: origin.cause } } : {}),
-    newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId } });
+    newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId },
+    ...(copyProjectFiles ? { projectFiles: { kind: 'copy_once' } } : {}) });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requester, origin, acceptedEnvelope, keyCensus });
   const capacityWait: MachinePoolCapacityWaitV1 = { kind: 'waiting_for_capacity', poolId, blockers: [
     { machineId: receiver, reason: 'machine_busy' },
@@ -1192,6 +1198,7 @@ it.each([
   };
   const refusals = new Map<string, ReturnType<typeof ActionOperationSnapshotV1Schema.parse>>();
   const remoteWithNativeReceipt = () => createWorkflowRemoteSessionStartup({
+    cancel: async () => { throw new Error('startup cancellation was unexpected'); },
     accountId: requester,
     dispatch: async request => {
       const row = kit.rows().find(({ index }) => index.id === request.invocationId)?.index;
@@ -1199,7 +1206,7 @@ it.each([
       const requestId = request.input.creationKey;
       startKeys.push(requestId);
       expect(request.input).toMatchObject({
-        directory: { kind: 'path', path: directory },
+        directory: copyProjectFiles ? { kind: 'managed' } : { kind: 'path', path: directory },
         executionTarget: { serverId: 'stable-home', machineId: receiver },
       });
       expect(openRowProgress(kit, row!, runCrypto).workspace).toMatchObject({
@@ -1223,7 +1230,14 @@ it.each([
         attemptTimes.push(performance.now());
         if (attemptTimes.length > 3) throw new Error('receiver retried without room');
       }
-      const id = first || refusedForShutdown || homeAlreadyHasRoom && attemptTimes.length < 3 ? undefined : await remote(request);
+      const refused = first || refusedForShutdown || homeAlreadyHasRoom && attemptTimes.length < 3;
+      if (!refused && copyProjectFiles) {
+        expect(row?.lifecycle).toBe('waiting_for_capacity');
+        const scope = readSessionStartCopySourceV1(request.input, requestId);
+        if (!scope) throw new Error('Expected the retried start to request the Project copy');
+        expect(admitCopy?.({ accountId: requester, runId, invocationId: request.invocationId, requestId, scope })).toBeDefined();
+      }
+      const id = refused ? undefined : await remote(request);
       if (id && lostReply) return { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' };
       const shutdownRefusal = async () => {
         const drain = createDaemonAdmissionDrain();
@@ -1277,6 +1291,7 @@ it.each([
     const settled = coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision,
       accountCurrentness: encryption.witness, acceptedEnvelope, signal: controller.signal,
       registerRunRevisionSubmission: submit => { submitRevision = submit; },
+      registerSessionCopySource: admit => { admitCopy = admit; },
     }).then(value => ({ value }), error => ({ error }));
     return { controller, settled };
   };

@@ -1,3 +1,7 @@
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { resolveWorkflowSessionProjectCopyPlacement, workflowRequesterMayCopyProject } from './workflowSessionProjectCopy';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { workflowTriggerRequiresAsk } from './sessionStepAsk';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -72,6 +76,20 @@ export async function readWorkflowSessionStartAdmission(input: Readonly<{
     || spawn.creationKey !== sessionCreationKey || context.actionRequestId !== sessionCreationKey
     || !directory || (directory.kind !== 'managed' && (directory.kind !== 'path' || directory.path !== descriptor.directory))) return null;
 
+  const copyAdmission = readSessionCopyAdmissionV1(binding);
+  const copy = readSessionStartCopySourceV1(spawn, sessionCreationKey);
+  if (copy || copyAdmission) {
+    const { project, sessionPlacement, projectFiles } = admission.accepted.workspaceTarget;
+    const expected = resolveWorkflowSessionProjectCopyPlacement({
+      project, placement: sessionPlacement, projectFiles, leadMachineId: publisher.publisherMachineId,
+      target: spawn.executionTarget,
+    });
+    if (!workflowRequesterMayCopyProject(admission.accepted.authorization)
+      || !expected || !copy || !copyAdmission || directory.kind !== 'managed'
+      || copy.source.workspaceId !== copyAdmission.sourceWorkspaceRefId
+      || !sameStrictJsonValue(expected, spawn.sessionPlacement)) return null;
+  }
+
   const resolved = await resolveCommittedWorkflowSessionStep(admission);
   if (!resolved) return null;
   const { structure, step, frozen, selected } = resolved;
@@ -98,6 +116,7 @@ export async function readWorkflowSessionStartAdmission(input: Readonly<{
   const projected = SessionSpawnNewInputV2Schema.safeParse({
     ...launch, ...sessionChoices, ...spawnChoices, ...teamAccess,
     executionTarget: spawn.executionTarget, directory, creationKey: sessionCreationKey,
+    ...(copy ? { sessionPlacement: spawn.sessionPlacement } : {}),
     ...(poolWorkerStart ? { poolWorkerStart } : {}),
     ...(configuration ? { configuration } : {}),
     ...(chosenSelection.acpSessionModeId ? { agentModeId: chosenSelection.acpSessionModeId } : {}),

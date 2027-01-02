@@ -1,3 +1,4 @@
+import type { AdmitWorkflowSessionCopySource } from '../workflows/workflowSessionProjectCopy';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createBackupFreshnessObserver } from '@/deployments/backups/freshnessObserver';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -72,6 +73,7 @@ export type AutomationRunCredentials = Readonly<{ kind: 'installed'; credentials
 export type AutomationWorkerHandle = Readonly<{
   liveWorkProducer: LiveWorkProducerV1;
   stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
+  admitsWorkflowSessionCopySource?: AdmitWorkflowSessionCopySource;
   submitWorkflowRunRevision?: (request: WorkflowRunRevisionDispatchV1) => Promise<WorkflowRunUpdateResultV1>;
   stop: () => void | Promise<void>;
   refreshAssignments: () => Promise<void>;
@@ -203,6 +205,7 @@ export function startAutomationWorker(params: {
     refreshReviewHolds?: () => void;
     cleanupStop?: WorkflowCleanupStop;
     submitRunRevision?: WorkflowRunRevisionReceiver;
+    admitSessionCopySource?: AdmitWorkflowSessionCopySource;
     materialWorkReleased?: boolean;
     /** Present while the Run waits for a person: it counts nowhere until it goes on. */
     waitsForPerson?: Readonly<{ heldStartCapacity: boolean }>;
@@ -1001,6 +1004,7 @@ export function startAutomationWorker(params: {
                 const result = await params.coordinateWorkflowRun!({ ...claim, cleanupStop,
                   signal: claim.signal ? AbortSignal.any([claim.signal, cleanupStop.signal]) : cleanupStop.signal,
                   registerRunRevisionSubmission: submit => { if (active) active.submitRunRevision = submit; },
+                  registerSessionCopySource: admit => { if (active) active.admitSessionCopySource = admit; },
                   machineAdmission: claimed.run.machineAdmission,
                   storageSignal: AbortSignal.any([workerCancellation.signal, cleanupStop.signal]),
                   onStepActivity: activity => observeStepActivity(claimed.run.id, executionController, activity),
@@ -1018,7 +1022,12 @@ export function startAutomationWorker(params: {
                     };
                   },
                 }, runCredentials, claimed.pressedWorkflowStart || claimed.keptStart ? claimed : undefined)
-                  .finally(() => { if (active) active.submitRunRevision = undefined; });
+                  .finally(() => {
+                    if (active) {
+                      active.submitRunRevision = undefined;
+                      active.admitSessionCopySource = undefined;
+                    }
+                  });
                 followUps = result.followUps;
                 observeFollowUps(claimed.run.id, followUps);
                 return result;
@@ -1293,6 +1302,11 @@ export function startAutomationWorker(params: {
       if (!active) return false;
       if (parentAttempt >= active.attempt) active.cleanupStop?.end();
       return true;
+    },
+    admitsWorkflowSessionCopySource: request => {
+      const active = activeExecutions.get(request.runId);
+      return active && !active.controller.signal.aborted && !active.materialWorkReleased
+        ? active.admitSessionCopySource?.(request) : undefined;
     },
     submitWorkflowRunRevision: async ({ target, attempt, ...submission }) => {
       const active = activeExecutions.get(submission.runId);

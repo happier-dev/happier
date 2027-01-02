@@ -9,6 +9,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/se
 import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readDeferredWorkflowSessionStartupApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectRequesterHomeReadFailure, readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { stopsWorkflowOwnedWork } from './coordinator';
 import type { WorkflowRemoteSessionStartup } from './sessionStepExecutor';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import {
@@ -25,6 +26,7 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
   /** Once delivery starts, transport failures are returned as an unknown outcome. */
   dispatch: (request: StartupRequest) => Promise<ActionExecuteResult>;
   observe: (address: ActionCompletionOperation, mode: 'get' | 'review' | 'terminal', signal?: AbortSignal) => Promise<StartupObservation>;
+  cancel: (address: ActionCompletionOperation) => Promise<unknown>;
   observeApproval?: (request: Readonly<{ artifactId: string; machineId: string; requestId: string; signal?: AbortSignal }>) => Promise<ActionExecuteResult>;
   discover: (request: Readonly<{ machineId: string; runId: string; creationKey: string; signal?: AbortSignal }>) => Promise<string | null>;
 }>): WorkflowRemoteSessionStartup {
@@ -117,37 +119,44 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
       if (operation.state !== 'succeeded' || readDeferredWorkflowSessionStartupApprovalV1(operation)) await request.onObservation?.(operation);
       return operation;
     };
-    let operation = await read('get');
-    if (operation?.state === 'accepted' || operation?.state === 'running') {
-      operation = await read('review');
-      if (operation?.setupReview || operation?.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
-        operation = await read('terminal');
+    try {
+      signal?.throwIfAborted();
+      let operation = await read('get');
+      if (operation?.state === 'accepted' || operation?.state === 'running') {
+        operation = await read('review');
+        if (operation?.setupReview || operation?.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
+          operation = await read('terminal');
+        }
+      }
+      if (!operation) {
+        const retained = ActionOperationSnapshotV1Schema.safeParse(request.retainedOperationSnapshot);
+        if (retained.success && matchesStartup(retained.data) && readDeferredWorkflowSessionStartupApprovalV1(retained.data)) {
+          operation = retained.data;
+        } else {
+          operation = readRetainedWorkflowSessionStartupFailure(request.retainedOperationSnapshot, address, creationKey, deps.accountId);
+        }
+      }
+      if (operation?.state === 'failed') throw readWorkflowSessionStartupError(operation);
+      if (operation?.state === 'cancelled') throw new WorkflowSessionCompositionError('cancelled');
+      if (operation?.state === 'succeeded') {
+        const approval = readDeferredWorkflowSessionStartupApprovalV1(operation);
+        if (approval && !deps.observeApproval) throw new WorkflowSessionCompositionError('approval_context_unavailable');
+        const settled = approval ? await deps.observeApproval!({ artifactId: approval.artifactId, machineId, requestId: creationKey, signal }) : undefined;
+        if (settled && !settled.ok && !isActionOutcomeUnknownErrorCodeV1(settled.errorCode)) {
+          throwCapacityRefusal(settled.details);
+          throw new WorkflowSessionCompositionError(settled.errorCode, settled.error, undefined, undefined, undefined, settled.failureCause);
+        }
+        const result = effectResult(settled?.ok ? settled.result : operation.result);
+        if (result !== undefined) return result;
+      }
+      const sessionId = await discover();
+      if (sessionId) return sessionId;
+      throw new WorkflowSessionCompositionError('action_outcome_unknown');
+    } finally {
+      if (stopsWorkflowOwnedWork(signal)) {
+        await deps.cancel(observedAddress).catch(() => undefined);
       }
     }
-    if (!operation) {
-      const retained = ActionOperationSnapshotV1Schema.safeParse(request.retainedOperationSnapshot);
-      if (retained.success && matchesStartup(retained.data) && readDeferredWorkflowSessionStartupApprovalV1(retained.data)) {
-        operation = retained.data;
-      } else {
-        operation = readRetainedWorkflowSessionStartupFailure(request.retainedOperationSnapshot, address, creationKey, deps.accountId);
-      }
-    }
-    if (operation?.state === 'failed') throw readWorkflowSessionStartupError(operation);
-    if (operation?.state === 'cancelled') throw new WorkflowSessionCompositionError('cancelled');
-    if (operation?.state === 'succeeded') {
-      const approval = readDeferredWorkflowSessionStartupApprovalV1(operation);
-      if (approval && !deps.observeApproval) throw new WorkflowSessionCompositionError('approval_context_unavailable');
-      const settled = approval ? await deps.observeApproval!({ artifactId: approval.artifactId, machineId, requestId: creationKey, signal }) : undefined;
-      if (settled && !settled.ok && !isActionOutcomeUnknownErrorCodeV1(settled.errorCode)) {
-        throwCapacityRefusal(settled.details);
-        throw new WorkflowSessionCompositionError(settled.errorCode, settled.error, undefined, undefined, undefined, settled.failureCause);
-      }
-      const result = effectResult(settled?.ok ? settled.result : operation.result);
-      if (result !== undefined) return result;
-    }
-    const sessionId = await discover();
-    if (sessionId) return sessionId;
-    throw new WorkflowSessionCompositionError('action_outcome_unknown');
   };
 
   return async request => {

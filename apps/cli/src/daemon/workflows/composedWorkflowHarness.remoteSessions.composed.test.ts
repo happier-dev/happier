@@ -1,7 +1,14 @@
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
 import { deliverMuseToSshGuest, startWorkflowWithSelectedFreshSession, expectFreshSessionPlacementRefusal } from './composedWorkflowHarnessCases.composed.testkit';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import type { AdmitWorkflowSessionCopySource } from './workflowSessionProjectCopy';
 import { accountId, agentTarget, currentness, freshSessionRecords, machineId, openRowProgress, projectDirectory, readSessionReadiness, rowFor, sealDirectAccepted, sessionInputBoundary, step, workflowDaemonProcess, writeSessionReadiness } from './composedWorkflowHarness.composed.testkit';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { randomUUID } from 'node:crypto';
 import { type WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
@@ -11,19 +18,42 @@ it.skipIf(process.platform === 'win32')('locates Muse installed by its declared 
   expect(await deliverMuseToSshGuest('installed')).toMatch(/\/guest\/\.local\/bin\/muse$/u);
 });
 
+it('refuses a Project on a third computer when accepting a Run led by this computer', async () => {
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, inputs: [], defaults: { agentTarget, connectedServices: null }, blocks: [step('launch')],
+  };
+  await expect(sealDirectAccepted({
+    runId: randomUUID(), directory: await projectDirectory(), definition, projectMachineId: 'third-computer',
+    newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId: '11111111-1111-4111-8111-111111111111' },
+    projectFiles: { kind: 'copy_once' },
+  })).rejects.toThrow('{"code":"invalid_input"}');
+});
+
 it.each([
   { ownReceiver: true, copyProjectFiles: false },
   { ownReceiver: false, copyProjectFiles: false },
   { ownReceiver: true, copyProjectFiles: true },
-])('records a pooled fresh Session on an owned receiver only with a prepared workspace ($ownReceiver, $copyProjectFiles)', async ({ ownReceiver, copyProjectFiles }) => {
-  const directory = await projectDirectory();
+  { ownReceiver: true, copyProjectFiles: true, namedFolder: true },
+  { ownReceiver: true, copyProjectFiles: true, approval: true },
+])('records a pooled fresh Session on an owned receiver only with a prepared workspace ($ownReceiver, $copyProjectFiles, folder=$namedFolder, approval=$approval)', async ({ ownReceiver, copyProjectFiles, namedFolder, approval }) => {
+  const directory = join(await projectDirectory(), 'project');
+  const workerHome = await projectDirectory();
+  const workerDirectory = join(workerHome, 'project');
+  const copyDirectory = join(workerHome, 'workflow-copy');
+  const marker = 'project-marker.txt';
+  await Promise.all([mkdir(directory), mkdir(workerDirectory)]);
+  await Promise.all([
+    writeFile(join(directory, marker), 'admitted Project'),
+    writeFile(join(workerDirectory, marker), 'unrelated Project on receiver'),
+  ]);
   const runId = '41414141-4141-4141-8141-414141414149';
   const remoteSessionId = 'owned-pool-session';
   const sessionInput = sessionInputBoundary({}, { sessionId: remoteSessionId });
   const receiver = 'worker-computer';
-  const workerDirectory = '/worker-home';
   const poolId = '11111111-1111-4111-8111-111111111111';
-  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null }, blocks: [step('launch')] };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
+    blocks: [step('launch', namedFolder ? { execution: { conversation: { kind: 'fresh',
+      directory: { kind: 'devcontainerWorkspace' } } } } : {})] };
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition,
     newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId },
     ...(copyProjectFiles ? { projectFiles: { kind: 'copy_once' } } : {}) });
@@ -41,29 +71,118 @@ it.each([
       custodian: { accountId: ownReceiver ? accountId : 'foreign-owner', displayName: 'Worker owner' },
     } } } };
   });
-  const prepare = vi.fn(async () => ({ ok: true as const, preparedTarget: { ok: true as const, directory: workerDirectory,
-    directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null } }));
+  const prepare = vi.fn(async () => ({ ok: true as const, preparedTarget: { ok: true as const,
+    directory: copyProjectFiles ? copyDirectory : workerDirectory,
+    directoryKind: copyProjectFiles ? 'managed' as const : 'path' as const,
+    directoryCreationRequired: copyProjectFiles, checkout: null } }));
   const committedStarts: unknown[] = [];
+  const filesSeenBySession: string[] = [];
+  let admitCopy: AdmitWorkflowSessionCopySource | undefined;
+  let admittedCopy: Parameters<AdmitWorkflowSessionCopySource>[0] | undefined;
   const remote: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']> = async request => {
     const row = rowFor(kit, 'launch')!;
     committedStarts.push({ request, workspace: openRowProgress(kit, row).workspace, invocationId: row.id });
+    const destination = request.input.directory;
+    let path: string;
+    if (copyProjectFiles) {
+      expect(destination).toEqual({ kind: 'managed' });
+      const requestId = request.context.actionRequestId!;
+      const scope = readSessionStartCopySourceV1(request.input, requestId);
+      if (!scope) throw new Error('Expected the signed Project copy scope');
+      if (approval) expect(row.lifecycle).toBe('waiting_for_approval');
+      admittedCopy = { accountId, runId, invocationId: row.id, requestId, scope };
+      expect(admitCopy?.(admittedCopy)).toBeDefined();
+      expect(admitCopy?.({ ...admittedCopy, accountId: 'other-account' })).toBeUndefined();
+      expect(admitCopy?.({ ...admittedCopy, runId: randomUUID() })).toBeUndefined();
+      expect(admitCopy?.({ ...admittedCopy, scope: { ...scope, target: { ...scope.target, machineId: 'third-computer' } } })).toBeUndefined();
+      expect(admitCopy?.({ ...admittedCopy, scope: { ...scope, source: { ...scope.source, rootPath: workerDirectory } } })).toBeUndefined();
+      // The remote computer's file transport is exercised separately. This boundary uses only the locally admitted source.
+      path = copyDirectory;
+      await mkdir(path);
+      await writeFile(join(path, marker), await readFile(join(scope.source.rootPath, marker), 'utf8'));
+    } else {
+      if (destination?.kind !== 'path') throw new Error('Expected the committed Session directory');
+      path = destination.path;
+    }
+    filesSeenBySession.push(await readFile(join(path, marker), 'utf8'));
     const session = createSessionRecordFixture({ id: remoteSessionId, active: true, encryptionMode: 'plain',
-      machineId: receiver, metadata: JSON.stringify({ machineId: receiver, path: workerDirectory,
+      machineId: receiver, metadata: JSON.stringify({ machineId: receiver, path,
         claudeSessionId: 'native-session', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) });
     freshSessionRecords.set(session.id, session);
     return session.id;
   };
-  const coordinate = workflowDaemonProcess({ storage: kit, directory, sessionInput, remoteSessionStartup: remote, prepareFreshSessionTarget: prepare });
-  const outcome = await coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
+  const approvalPending = Promise.withResolvers<void>();
+  const approve = Promise.withResolvers<void>();
+  const remoteStartup = approval ? createWorkflowRemoteSessionStartup({
+    cancel: async () => { throw new Error('startup cancellation was unexpected'); },
+    accountId,
+    dispatch: async request => {
+      const now = Date.now();
+      const scope = { accountId, machineId: receiver };
+      const operationId = 'approval-start';
+      const operation = { version: 1, title: 'Start Session', operationId, revision: 1, actionId: 'session.spawn_new',
+        state: 'running', scope, requestId: request.input.creationKey, createdAt: now, startedAt: now, cancellation: 'supported' };
+      observeApprovalOperation = async mode => {
+        if (mode === 'terminal') {
+          approvalPending.resolve();
+          await approve.promise;
+          const sessionId = await remote(request);
+          return { kind: 'found', operation: ActionOperationSnapshotV1Schema.parse({ ...operation,
+            revision: 3, state: 'succeeded', settledAt: now, result: { type: 'success', disposition: 'created',
+              sessionId, executionTarget: request.input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+              initialInput: { status: 'notRequested' } },
+          }) };
+        }
+        return { kind: 'found', operation: ActionOperationSnapshotV1Schema.parse(mode === 'review' ? { ...operation,
+          revision: 2, progress: { kind: 'phase', phase: 'waiting_for_approval', label: 'Waiting for approval',
+            approval: { kind: 'approval_request_created', artifactId: 'review-start', actionId: 'session.spawn_new' } } } : operation) };
+      };
+      return { ok: true, result: { status: 'accepted', machineId: receiver, operationId } };
+    },
+    observe: async (_, mode) => await observeApprovalOperation!(mode),
+    discover: async () => null,
+  }) : remote;
+  type ObserveStartup = Parameters<typeof createWorkflowRemoteSessionStartup>[0]['observe'];
+  let observeApprovalOperation: (mode: Parameters<ObserveStartup>[1]) => ReturnType<ObserveStartup>;
+  const coordinate = workflowDaemonProcess({ storage: kit, directory, sessionInput, remoteSessionStartup: remoteStartup, prepareFreshSessionTarget: prepare });
+  const pending = coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope,
+    registerSessionCopySource: admit => { admitCopy = admit; } });
+  if (approval) {
+    await Promise.race([approvalPending.promise, pending]);
+    try {
+      expect(rowFor(kit, 'launch')?.lifecycle).toBe('waiting_for_approval');
+    } finally {
+      approve.resolve();
+    }
+  }
+  const outcome = await pending;
   expect(resolvePool.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/pools/resolve'))).toHaveLength(1);
-  if (!ownReceiver || copyProjectFiles) {
+  if (!ownReceiver || namedFolder) {
     expect(prepare).not.toHaveBeenCalled();
     expect(sessionInput.enqueue).not.toHaveBeenCalled();
     expect(committedStarts).toHaveLength(0);
-    expect(openRowProgress(kit, rowFor(kit, 'launch')!).reason).toMatchObject({ code: copyProjectFiles ? 'project_files_copy_unavailable' : 'target_unavailable' });
+    expect(openRowProgress(kit, rowFor(kit, 'launch')!).reason).toMatchObject({ code: namedFolder ? 'project_files_copy_unavailable' : 'target_unavailable' });
     return;
   }
-  expect(outcome).toMatchObject({ state: 'succeeded' });
+  const progress = openRowProgress(kit, rowFor(kit, 'launch')!);
+  expect({ state: outcome.state, reason: progress.reason, filesSeenBySession }).toMatchObject({
+    state: 'succeeded',
+    filesSeenBySession: [copyProjectFiles ? 'admitted Project' : 'unrelated Project on receiver'],
+  });
+  if (copyProjectFiles) {
+    expect(await readFile(join(workerDirectory, marker), 'utf8')).toBe('unrelated Project on receiver');
+    const descriptor = progress.workspace?.descriptor;
+    expect(descriptor).toMatchObject({ machineId: receiver });
+    expect(descriptor?.directory).toBe(copyDirectory);
+    expect(admittedCopy && admitCopy?.(admittedCopy)).toBeUndefined();
+    expect(committedStarts).toEqual([expect.objectContaining({
+      request: expect.objectContaining({ input: expect.objectContaining({
+        directory: { kind: 'managed' },
+      }) }),
+      workspace: progress.workspace,
+    })]);
+    return;
+  }
   expect(sessionInput.enqueue).toHaveBeenCalledOnce();
   expect(sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({
     sessionId: remoteSessionId, targetMachineId: receiver,

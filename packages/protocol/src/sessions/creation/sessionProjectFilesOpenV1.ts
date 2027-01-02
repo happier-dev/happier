@@ -148,8 +148,14 @@ export function readSessionStartCopySourceV1(input: unknown, requestId: string):
   const { sessionPlacement, managedTargetPlacement, executionTarget } = parsed.data;
   if (managedTargetPlacement || !executionTarget || !sameStrictJsonValue(executionTarget, sessionPlacement?.kind === 'machine'
     ? sessionPlacement.target : undefined)) return null;
+  return projectSessionStartCopyScopeV1(sessionPlacement, requestId, parsed.data.creationKey);
+}
+
+/** Project the already selected SOURCE for a Session's copy receipt or local Run admission. */
+export function projectSessionStartCopyScopeV1(sessionPlacement: SessionPlacementSelectionV1 | undefined,
+  requestId: string, selectedCreationKey?: string): SessionStartCopySourceV1 | null {
   const attachment = readSessionStartCopyPlacementAttachmentV1(sessionPlacement);
-  const creationKey = resolveSessionSpawnCreationKeyV1(parsed.data.creationKey, requestId);
+  const creationKey = resolveSessionSpawnCreationKeyV1(selectedCreationKey, requestId);
   if (!attachment || !creationKey || sessionPlacement?.kind !== 'machine' || sessionPlacement.projectFiles?.kind !== 'copy_once') return null;
   const source = attachment.source.kind === 'workspace' ? attachment.source.checkout
     : attachment.source.kind === 'folder' ? {
@@ -157,7 +163,7 @@ export function readSessionStartCopySourceV1(input: unknown, requestId: string):
       workspaceId: computeCanonicalDomainSeparatedDigest('happier.session-copy-source.v1', [requestId]),
     } : undefined;
   if (!source || resolveWorkspaceSyncExecutionMachineIdV1(source) !== attachment.machineId) return null;
-  return { creationKey, source, target: executionTarget,
+  return { creationKey, source, target: sessionPlacement.target,
     contentPolicy: sessionPlacement.projectFiles.contentPolicy ?? createDefaultWorkspaceContentPolicyV1() };
 }
 

@@ -1366,6 +1366,7 @@ describe('remote Workflow Session startup receipts', () => {
     const observe = vi.fn<Parameters<typeof createWorkflowRemoteSessionStartup>[0]['observe']>(async (_address, mode) => ({ kind: 'found' as const, operation: mode === 'get' ? running : done }));
     const publish = vi.fn(async () => {});
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => ({ ok: true, result: receipt === 'action'
         ? { status: 'accepted', operationId: 'start-operation', machineId: 'second-computer' }
@@ -1389,6 +1390,7 @@ describe('remote Workflow Session startup receipts', () => {
     const observing = createDeferred<void>();
     const observeApproval = vi.fn(async () => { observing.resolve(); return await approvalResult.promise; });
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => ({ ok: true, result: { status: 'accepted', operationId: 'start-operation', machineId: 'second-computer' } }),
       observe: async () => state === 'retained' ? { kind: 'not_found' } : { kind: 'found', operation: receipt },
@@ -1412,6 +1414,7 @@ describe('remote Workflow Session startup receipts', () => {
 
   it('uses the Session returned directly by the receiver without discovery', async () => {
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => ({ ok: true, result: committed }),
       observe: async () => { throw new Error('there is no operation to observe'); },
@@ -1423,6 +1426,7 @@ describe('remote Workflow Session startup receipts', () => {
   it.each(['dispatch', 'launch', 'approval'] as const)('preserves a definite receiver refusal at %s', async refusalAt => {
     const refusal = { ok: false as const, errorCode: 'approval_denied', error: 'Request denied' };
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => {
         if (refusalAt === 'dispatch') return refusal;
@@ -1444,6 +1448,7 @@ describe('remote Workflow Session startup receipts', () => {
     const address = { key: 'startup', serverId: request.input.executionTarget.serverId,
       machineId: running.scope.machineId, operationId: running.operationId };
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => { throw new Error('the retained operation owns the start'); },
       observe: async (_address, mode) => {
@@ -1463,6 +1468,7 @@ describe('remote Workflow Session startup receipts', () => {
   it('recovers the committed Session after a lost reply using the recorded key', async () => {
     const discover = vi.fn(async () => 'new-session');
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => ({ ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }),
       observe: async () => { throw new Error('there is no receipt to read'); },
@@ -1476,6 +1482,7 @@ describe('remote Workflow Session startup receipts', () => {
   it('looks up the committed Session when the recorded operation connection is lost', async () => {
     const discover = vi.fn(async () => 'new-session');
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => { throw new Error('an observed startup must not be sent again'); },
       observe: async () => { throw new Error('receiver disconnected'); },
@@ -1490,6 +1497,7 @@ describe('remote Workflow Session startup receipts', () => {
 
   it('reports an unavailable Home when it cannot find the Session after an uncertain dispatch', async () => {
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => ({ ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }),
       observe: async () => { throw new Error('there is no receipt to read'); },
@@ -1500,6 +1508,7 @@ describe('remote Workflow Session startup receipts', () => {
 
   it('rejects an operation published for another creation key', async () => {
     const start = createWorkflowRemoteSessionStartup({
+      cancel: async () => { throw new Error('startup cancellation was unexpected'); },
       accountId: running.scope.accountId,
       dispatch: async () => ({ ok: true, result: { status: 'accepted', operationId: 'start-operation', machineId: 'second-computer' } }),
       observe: async () => ({ kind: 'found', operation: { ...running, requestId: 'workflow:other:invocation' } }),

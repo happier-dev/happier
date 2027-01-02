@@ -1,3 +1,5 @@
+import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
@@ -168,7 +170,13 @@ it('admits the signed Session child only under its own active admitted Run and p
     expect((await verify()).status).toBe(401);
 });
 
-it.each(['own', 'foreign'] as const)('admits a fresh Workflow Session only for its open invocation on the requester’s own receiver (%s lead)', async publisherKind => {
+it.each([
+    { publisherKind: 'own', copyProjectFiles: false },
+    { publisherKind: 'foreign', copyProjectFiles: false },
+    { publisherKind: 'own', copyProjectFiles: true, terminal: false },
+    { publisherKind: 'own', copyProjectFiles: true, terminal: true },
+    { publisherKind: 'foreign', copyProjectFiles: true },
+] as const)('admits a fresh Workflow Session on the requester’s own receiver (lead=$publisherKind, copy=$copyProjectFiles, terminal=$terminal)', async ({ publisherKind, copyProjectFiles, ...signIn }) => {
     const requester = await server.createForeignAccount();
     const otherOwner = await server.createForeignAccount();
     const requesterOwnsPublisher = publisherKind === 'own';
@@ -176,7 +184,13 @@ it.each(['own', 'foreign'] as const)('admits a fresh Workflow Session only for i
         server.createMachine(requesterOwnsPublisher ? requester.accountId : otherOwner.accountId),
         server.createMachine(requester.accountId), server.createMachine(otherOwner.accountId),
     ]);
-    let token = requester.token;
+    const executionTarget = { serverId: server.homeId, machineId: receiver.id };
+    const source = { target: { serverId: server.homeId, machineId: publisher.id }, directory: '/repo' };
+    const projectFiles = { kind: 'copy_once' } as const;
+    const terminal = 'terminal' in signIn && signIn.terminal;
+    let token = terminal ? await auth.createToken(requester.accountId, undefined, {
+        signIn: 'new', kind: 'terminal', authority: 'account_automation',
+    }) : requester.token;
     if (!requesterOwnsPublisher) {
         await makeShareEligibleForTest(otherOwner.accountId, requester.accountId);
         await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
@@ -199,7 +213,9 @@ it.each(['own', 'foreign'] as const)('admits a fresh Workflow Session only for i
         definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'leaf',
             document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] },
         context: { source: { kind: 'inline' }, inputs: {}, machineId: publisher.id, executionTarget: { kind: 'session' },
-            workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' } },
+            workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' },
+                ...(copyProjectFiles ? { projectFiles, sessionPlacement: { kind: 'machine', target: source.target,
+                    projectFiles, projectFilesSource: source } } : {}) },
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     });
     await admitWorkflowRun({ accountId: requester.accountId, machineId: publisher.id, runId,
@@ -219,30 +235,63 @@ it.each(['own', 'foreign'] as const)('admits a fresh Workflow Session only for i
             attempt: '0', logicalInvocationRecordId: invocationId },
     }));
     await db.workflowRunInvocation.create({ data: { id: invocationId, runId, sequence: 1n,
-        parentRecordId, memberOrdinal: 0n, lifecycle: 'pending', contentEnvelope } });
+        parentRecordId, memberOrdinal: 0n, lifecycle: copyProjectFiles ? 'admitting' : 'pending', contentEnvelope } });
     const actionId = 'session.spawn_new';
     const target = { kind: 'machine' as const, machineId: receiver.id };
-    const requestId = randomUUID();
+    const requestId = copyProjectFiles ? readWorkflowStepSessionCreationKey(runId, invocationId) : randomUUID();
     const origin = { runId, requestId, sessionStartLeaf: { invocationId } };
-    const envelopeFor = (machineId: string): ExternalActionRequestEnvelopeV1 => ({ v: 1, requestId,
-        target: { kind: 'machine', machineId }, input: { directory: { kind: 'path', path: '/repo/away' },
-            agentTarget } });
-    const mint = (machineId = receiver.id, signedOrigin: { runId: string; requestId: string; sessionStartLeaf?: { invocationId: string } } = origin) => {
-        const envelope = envelopeFor(machineId);
+    const envelopeFor = (machineId: string, sourceId: string): ExternalActionRequestEnvelopeV1 => {
+        const input = { directory: copyProjectFiles ? { kind: 'managed' } : { kind: 'path', path: '/repo/away' }, agentTarget,
+            ...(copyProjectFiles ? { creationKey: requestId, executionTarget,
+                sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles, projectFilesSource: { ...source, target: { ...source.target, machineId: sourceId } } } } : {}) };
+        const copyAdmission = copyProjectFiles ? projectSessionStartCopyAdmissionInputV1(actionId, input, requestId) : undefined;
+        if (copyProjectFiles && !copyAdmission) throw new Error('Expected the signed Session copy operand');
+        return { v: 1, requestId, target: { kind: 'machine', machineId }, input,
+            ...(copyAdmission ? { workspaceSyncAdmission: copyAdmission } : {}) };
+    };
+    const mint = (machineId = receiver.id, signedOrigin: { runId: string; requestId: string; sessionStartLeaf?: { invocationId: string } } = origin, sourceId = publisher.id, changeReceiver = false) => {
+        const envelope = envelopeFor(machineId, sourceId);
         const installationProof = signMachineInstallationProof({ privateKey: publisher.keys.secretKey, payload: {
             version: 1, machineId: publisher.id, installationId: publisher.installationId, accountId: requester.accountId,
             externalActionOrigin: { homeId: server.homeId, actionId, requestId: envelope.requestId!,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: signedOrigin } } });
         return fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`, { method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-            body: JSON.stringify({ v: 1, machineId: publisher.id, envelope, workflowActionOrigin: signedOrigin, installationProof }) });
+            body: JSON.stringify({ v: 1, machineId: publisher.id, envelope: changeReceiver ? {
+                ...envelope, target: { kind: 'machine', machineId: foreign.id },
+            } : envelope, workflowActionOrigin: signedOrigin, installationProof }) });
     };
     const response = await mint();
+    if (copyProjectFiles && !requesterOwnsPublisher) {
+        expect(response.status, await response.clone().text()).toBe(403);
+        return;
+    }
     expect(response.status, await response.clone().text()).toBe(200);
     const admitted = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
     expect(admitted.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: requester.accountId,
         machineId: receiver.id, installationId: receiver.installationId, workflowActionOrigin: origin,
         workflowSessionStartAdmission: { publisherMachineId: publisher.id, requesterOwnsPublisher } });
+    if (terminal) expect(admitted.binding).toMatchObject({ authentication: { kind: 'terminal' } });
+    if (copyProjectFiles) {
+        expect(admitted.binding.workspaceSyncAdmission).toMatchObject({
+            source: { machineId: publisher.id, installationId: publisher.installationId,
+                actorAccountId: requester.accountId, custodianAccountId: requester.accountId, role: 'manage' },
+        });
+        const [, wrongSource, wrongReceiver] = await Promise.all([
+            expect(mint()).resolves.toHaveProperty('status', 200),
+            mint(receiver.id, origin, foreign.id),
+            mint(receiver.id, origin, publisher.id, true),
+        ]);
+        expect(wrongSource.status).toBe(403);
+        expect(wrongReceiver.status).toBe(403);
+        for (const lifecycle of ['waiting_for_capacity', 'waiting_for_approval'] as const) {
+            await db.workflowRunInvocation.update({ where: { id: invocationId }, data: { lifecycle } });
+            expect((await mint()).status, lifecycle).toBe(200);
+        }
+        await db.workflowRunInvocation.update({ where: { id: invocationId }, data: { lifecycle: 'completed' } });
+        expect((await mint()).status).toBe(403);
+        return;
+    }
     const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
     const body = { v: 1, ...('admittedMachineRole' in admitted.binding ? { admittedMachineRole: admitted.binding.admittedMachineRole } : {}) };
     const verify = () => fetch(`${server.baseUrl}${path}`, { method: 'POST', body: JSON.stringify(body),

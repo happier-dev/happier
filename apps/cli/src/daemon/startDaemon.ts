@@ -3217,6 +3217,7 @@ export async function startDaemon(
       materializeSessionProcessEnvironment,
       materializeMemberRunConnectedServices,
     } = await startDaemonSessionControlRuntime({
+      admitsWorkflowSessionCopySource: request => automationWorker?.admitsWorkflowSessionCopySource?.(request),
       // Session stamps name this computer's local Home profile, like the runtime context that checks them.
       readDaemonRequesterWorkAttribution: () => {
         const own = readDaemonRequesterWorkAttribution();
