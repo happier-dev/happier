@@ -6,6 +6,7 @@ import {
   OpenableContentReadRequestV1Schema,
   OpenableContentReadResultV1Schema,
   OpenableContentRefV1Schema,
+  OpenableContentSaveRequestV1Schema,
   OpenableContentStatRequestV1Schema,
   OpenableContentStatResultV1Schema,
   PluginOpenableContentViewerContributionV1Schema,
@@ -35,6 +36,19 @@ describe('openable workspace content contract', () => {
       kind: 'workspaceFile',
       handle: '/workspace/private.txt',
     }).success).toBe(false);
+  });
+
+  it('lets the mounted save owner name a tracked copy without accepting caller file paths', () => {
+    const save = {
+      ref: { kind: 'workspaceFile', handle: 'm_ABC-123' },
+      expectedRevision: 'revision-1',
+      base64: 'AAE=',
+    };
+    const trackedCopy = { ...save, as: 'copy', copyNameSuffix: ', with changes' };
+    expect(OpenableContentSaveRequestV1Schema.parse(trackedCopy)).toEqual(trackedCopy);
+    expect(OpenableContentSaveRequestV1Schema.safeParse({ ...save, as: 'copy' }).success).toBe(true);
+    expect(OpenableContentSaveRequestV1Schema.safeParse({ ...trackedCopy, as: 'replace' }).success).toBe(false);
+    expect(OpenableContentSaveRequestV1Schema.safeParse({ ...trackedCopy, copyNameSuffix: '/../other' }).success).toBe(false);
   });
 
   it('accepts only strict opaque stat requests', () => {
