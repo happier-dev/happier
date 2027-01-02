@@ -5384,6 +5384,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.undo'
     | 'plugins.design.ui.undoAndRedo'
     | 'plugins.design.ui.undoEdit'
+    | 'plugins.design.ui.undoWouldTakeOutNewer'
     | 'plugins.design.ui.undoZ'
     | 'plugins.design.ui.ungroup'
     | 'plugins.design.ui.unit'
@@ -18404,6 +18405,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.undo",
   "plugins.design.ui.undoAndRedo",
   "plugins.design.ui.undoEdit",
+  "plugins.design.ui.undoWouldTakeOutNewer",
   "plugins.design.ui.undoZ",
   "plugins.design.ui.ungroup",
   "plugins.design.ui.unit",
