@@ -1,3 +1,4 @@
+import type { HeldSessionQuestion } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import type { SessionPersonalFollowCommit } from '@happier-dev/agent-session-host/runtimeTranscriptCommit';
 import type { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { RpcHandlerManagerLike } from '@/api/rpc/types';
@@ -104,8 +105,9 @@ export interface SessionClientPort {
   sessionId: string;
   rpcHandlerManager: RpcHandlerManagerLike;
   readQuestionSessionSnapshot?(sessionId: string): Promise<QuestionSessionSnapshot | null>;
-  prepareQuestionTurnYield?(sourceTurnId: string): (() => Promise<boolean>) | null;
+  prepareQuestionTurnYield?(sourceTurnId: string, question?: HeldSessionQuestion): (() => Promise<boolean>) | null;
   readQuestionWaitTurnId?(): string | null;
+  readHeldQuestion?(): HeldSessionQuestion | undefined;
   /** Re-evaluates one completed-turn candidate on Home publication or reconnect. */
   observeFinishedTurn?(turnId: string, onFinished: () => void): () => void;
   clearQuestionWaitTurn?(sourceTurnIds?: readonly string[], action?: 'complete' | 'cancel', cancellationReason?: 'user' | 'explicit_stop'): void | Promise<void>;

@@ -1921,7 +1921,7 @@ export abstract class BasePermissionHandler {
                     : { kind: 'person' as const };
                 assertCurrent();
                 const yieldTurn = data.mode === 'wait'
-                    ? this.session.prepareQuestionTurnYield?.(origin.sourceTurnId) : null;
+                    ? this.session.prepareQuestionTurnYield?.(origin.sourceTurnId, { requestId, input: data }) : null;
                 if (data.mode === 'wait' && !yieldTurn) {
                     return { ok: false, errorCode: 'question_turn_yield_unavailable' } as const;
                 }

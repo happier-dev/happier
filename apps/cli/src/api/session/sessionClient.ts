@@ -47,6 +47,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isPersonStopTranscriptEvent, readLastStoredOtherSender, readLastStoredTypedSender, readWhetherPersonStoppedSinceInput, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
+import type { HeldSessionQuestion } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
 import type { CommittedTranscriptOriginal } from './transcriptPort';
 import { captureSessionFollowRuleSourceEvidence, captureSemanticSessionFollowRuleSourceEvidence, readSessionFollowSemanticSourceEvent } from '@/agent/runtime/session/follow/sessionFollowRuleSourceEvidence';
@@ -753,7 +754,7 @@ export class ApiSessionClient extends EventEmitter {
         beginEnqueued?: Promise<void> }> | null = null;
     /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
     private hostTurnAnswer: Readonly<{ turnId: string; describe?: DescribeTurnAnswer; workflowInvocation?: SessionTurnFactsV1['workflowInvocation'] }> | null = null;
-    private questionWaitTurnId: string | null = null;
+    private questionWait: Readonly<{ turnId: string; question?: HeldSessionQuestion }> | null = null;
     /** This Session's transcript masker, in the hosted scope its writer uses. */
     private readonly redactOwnTranscriptSecrets = bindToHostedSessionScope((text: string) => redactTranscriptSecrets(text));
     private metadata: Metadata | null;
@@ -3324,7 +3325,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Admit the yield before question publication and dispatch after its acknowledgement. */
-    prepareQuestionTurnYield(sourceTurnId: string): (() => Promise<boolean>) | null {
+    prepareQuestionTurnYield(sourceTurnId: string, question?: HeldSessionQuestion): (() => Promise<boolean>) | null {
         if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return async () => true;
         const cancelActiveTurn = this.sessionRuntimeControls.cancelActiveTurn;
         if (!cancelActiveTurn) return null;
@@ -3332,12 +3333,13 @@ export class ApiSessionClient extends EventEmitter {
             if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return true;
             if (this.sessionRuntimeControls.cancelActiveTurn !== cancelActiveTurn) return false;
             // The host lifecycle reads this intent before native cancellation can publish a terminal outcome.
-            this.questionWaitTurnId = sourceTurnId;
+            const wait = { turnId: sourceTurnId, question };
+            this.questionWait = wait;
             try {
                 await cancelActiveTurn();
             } catch (error) {
                 if (this.hostCurrentTurnFacts?.turnId === sourceTurnId
-                    && this.questionWaitTurnId === sourceTurnId) this.questionWaitTurnId = null;
+                    && this.questionWait === wait) this.questionWait = null;
                 throw error;
             }
             return true;
@@ -3345,7 +3347,11 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     readQuestionWaitTurnId(): string | null {
-        return this.questionWaitTurnId;
+        return this.questionWait?.turnId ?? null;
+    }
+
+    readHeldQuestion(): HeldSessionQuestion | undefined {
+        return this.questionWait?.question;
     }
 
     async clearQuestionWaitTurn(
@@ -3354,11 +3360,11 @@ export class ApiSessionClient extends EventEmitter {
         cancellationReason: 'user' | 'explicit_stop' = 'explicit_stop',
     ): Promise<void> {
         const turnIds = new Set(sourceTurnIds);
-        const waitingTurnId = this.questionWaitTurnId;
+        const waitingTurnId = this.readQuestionWaitTurnId();
         if (waitingTurnId) {
             // Stop also withdraws the local wait. A plan answer settles only its source.
             if (action === 'cancel') turnIds.add(waitingTurnId);
-            if (turnIds.has(waitingTurnId)) this.questionWaitTurnId = null;
+            if (turnIds.has(waitingTurnId)) this.questionWait = null;
         }
         for (const turnId of turnIds) {
             const mutation = { v: 1 as const, sessionId: this.sessionId,
@@ -5626,7 +5632,7 @@ export class ApiSessionClient extends EventEmitter {
             const { workflowInvocation } = input.facts;
             this.hostTurnAnswer = input.describeAnswer || workflowInvocation ? { turnId: input.turnId,
                 ...(input.describeAnswer ? { describe: input.describeAnswer } : {}), ...(workflowInvocation ? { workflowInvocation } : {}) } : null;
-            this.questionWaitTurnId = null;
+            this.questionWait = null;
             this.hostCurrentTurnFacts = { turnId: input.turnId, facts: input.facts, beginEnqueued: input.beginEnqueued };
         }
         else if (this.hostCurrentTurnFacts?.turnId === input.turnId) this.hostCurrentTurnFacts = null;

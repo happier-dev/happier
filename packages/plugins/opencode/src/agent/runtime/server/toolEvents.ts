@@ -14,6 +14,7 @@ import {
 } from './mcpRegistration.js';
 
 const happierActionExecuteToolName = formatMcpToolWireNameV1('happier', 'action_execute');
+const happierNeedsYouRaiseToolName = formatMcpToolWireNameV1('happier', 'session_needs_you_raise');
 
 function isHappierActionExecuteTool(toolName: string): boolean {
   return toolName === happierActionExecuteToolName || toolName === 'happier_action_execute';
@@ -128,7 +129,8 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
     if (!calls.has(callKey) || (childSessionId !== undefined && calls.get(callKey) === undefined)) {
       // The first published call is permanent. Pending observations can precede the Action id.
       if (isHappierActionExecuteTool(toolName) && !isTerminal && (status === 'pending' || !normalizeString(asRecord(toolInput)?.actionId))) return;
-      // The same holds for the questions of a question.
+      // A pending snapshot of Ask the user can precede its operands, which identify its held request.
+      if (toolName === happierNeedsYouRaiseToolName && status === 'pending') return;
       if (params.part.tool === 'question' && !isTerminal && !question) return;
       calls.set(callKey, childSessionId);
       params.publishRuntimeEvent({

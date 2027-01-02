@@ -1,6 +1,20 @@
 import type { OrderedFileEdit } from './diff/turnChangeSetCollector.js';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createHash } from 'node:crypto';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import {
+  readHappierActionExecuteActionId,
+  readHappierActionToolFailure,
+  readHappierActionToolPayload,
+} from '@happier-dev/protocol/actions/happierActionToolResult';
+import { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import {
+  SessionNeedsYouRaiseInputV1Schema,
+  type SessionNeedsYouRaiseInputV1,
+  type SessionNeedsYouRaiseOutputV1,
+} from '@happier-dev/protocol/sessions/permissions/v1';
 
 import type { RuntimeTranscriptProjectionResult } from './runtimeTranscriptProjectionResult.js';
 import {
@@ -322,6 +336,30 @@ export function buildUnansweredToolResultOutput(status: 'cancelled' | 'failed') 
   return { status, error: UNANSWERED_TOOL_RESULT_ERROR };
 }
 
+/** The Session has committed the question and is yielding for its answer. */
+export type HeldSessionQuestion = Readonly<{
+  requestId: string;
+  input: SessionNeedsYouRaiseInputV1;
+}>;
+
+function readWaitingQuestionInput(toolName: string, input: unknown): SessionNeedsYouRaiseInputV1 | undefined {
+  const identity = parseMcpToolWireNameV1(toolName);
+  if (identity?.server !== 'happier') return undefined;
+  const actionId = SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1;
+  const usesActionExecute = identity.tool === 'action_execute';
+  if (usesActionExecute
+    ? !readHappierActionExecuteActionId(toolName, input, (id): id is typeof actionId => id === actionId)
+    : identity.tool !== findActionSpec(actionId)?.bindings?.mcpToolName) return undefined;
+  const payload = readHappierActionToolPayload(input);
+  const operands = usesActionExecute && isRecord(payload) ? readHappierActionToolPayload(payload.input) : payload;
+  const parsed = SessionNeedsYouRaiseInputV1Schema.safeParse(operands);
+  return parsed.success && 'mode' in parsed.data && parsed.data.mode === 'wait' ? parsed.data : undefined;
+}
+
+function heldQuestionOutput(question: HeldSessionQuestion): SessionNeedsYouRaiseOutputV1 {
+  return { ok: true, requestId: question.requestId, mode: 'wait' };
+}
+
 /** Calls retain correction custody until their native result arrives: a revised row keeps its first creation time. */
 export function createRuntimeTranscriptProjector() {
   const pendingCalls = new Map<string, {
@@ -332,6 +370,8 @@ export function createRuntimeTranscriptProjector() {
     toolCallId: string;
     createdAtMs: number;
     awaitsProcessExit: boolean;
+    question?: Readonly<{ toolName: string; input: SessionNeedsYouRaiseInputV1 }>;
+    questionYieldResult?: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>;
     provisionalResult?: { createdAtMs: number; kind: 'launch' | 'settlement' };
   }>();
   const project = (input: AdmittedRuntimeTranscriptProjectionParams & Readonly<{ priorProjection?: Promise<void> }>) => {
@@ -349,7 +389,27 @@ export function createRuntimeTranscriptProjector() {
     void cancellationMarker?.catch(() => undefined);
     return enqueueSessionTranscriptProjection(state, async () => {
       await params.priorProjection;
-      if (event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete') {
+      const terminal = event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete';
+      const pendingCall = event.kind === 'tool-call' || event.kind === 'tool-result'
+        ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
+        : undefined;
+      const wait = !params.historicalSource && !params.replayCloudTranscript && 'turnId' in event
+        && params.questionWaitTurnId === event.turnId ? params.questionWait : undefined;
+      if (wait && event.kind === 'tool-result' && event.isError && pendingCall?.question
+        && sameStrictJsonValue(pendingCall.question.input, wait.input)
+        && !readHappierActionToolFailure(pendingCall.question.toolName, pendingCall.question.input, event.output)
+        && !(isRecord(event.output)
+          && readHappierActionToolFailure(pendingCall.question.toolName, pendingCall.question.input, event.output.error))) {
+        // Decide when the ordered turn ends, in case another matching native call is still arriving.
+        pendingCall.questionYieldResult = event;
+        return { projected: true, kind: event.kind };
+      }
+      if (terminal) {
+        // Some native MCP requests carry no call ID. Use the actual ID of the
+        // unique outstanding call with the same Action and validated operands.
+        const waitingCalls = wait ? [...pendingCalls.values()].filter(call => call.sessionId === event.sessionId
+          && call.turnId === event.turnId && call.question && sameStrictJsonValue(call.question.input, wait.input)) : [];
+        const waitingCall = waitingCalls.length === 1 ? waitingCalls[0] : undefined;
         for (const call of pendingCalls.values()) {
           if (call.sessionId !== event.sessionId || call.turnId !== event.turnId) continue;
           const helperStopUnconfirmed = call.isHelper && event.kind === 'turn-cancelled' && event.cause === 'user';
@@ -359,18 +419,27 @@ export function createRuntimeTranscriptProjector() {
           // A terminal turn settles the transcript wait, not the external effect.
           // Later native results keep the same projection identity; the existing
           // transcript transport owns revision arbitration.
-          const createdAtMs = call.provisionalResult?.createdAtMs ?? event.emittedAtMs;
-          const settlementEvent = {
-            kind: 'tool-result' as const, sessionId: call.sessionId, turnId: call.turnId,
-            ...(call.sidechainId ? { sidechainId: call.sidechainId } : {}),
-            toolCallId: call.toolCallId, sequence: event.sequence, emittedAtMs: event.emittedAtMs,
-            isError: !helperStopUnconfirmed,
-            output: helperStopUnconfirmed
-              ? { status: 'unknown', code: NATIVE_HELPER_STOP_UNCONFIRMED_CODE }
-              : buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
-          };
+          const nativeResult = call.questionYieldResult;
+          const heldQuestion = call === waitingCall ? wait : undefined;
+          const createdAtMs = call.provisionalResult?.createdAtMs ?? nativeResult?.emittedAtMs ?? event.emittedAtMs;
+          const settlementEvent = nativeResult
+            ? heldQuestion ? { ...nativeResult, output: heldQuestionOutput(heldQuestion), isError: false } : nativeResult
+            : {
+              kind: 'tool-result' as const, sessionId: call.sessionId, turnId: call.turnId,
+              ...(call.sidechainId ? { sidechainId: call.sidechainId } : {}),
+              toolCallId: call.toolCallId, sequence: event.sequence, emittedAtMs: event.emittedAtMs,
+              isError: heldQuestion === undefined && !helperStopUnconfirmed,
+              output: heldQuestion ? heldQuestionOutput(heldQuestion)
+                : helperStopUnconfirmed
+                  ? { status: 'unknown', code: NATIVE_HELPER_STOP_UNCONFIRMED_CODE }
+                  : buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
+            };
           const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: createdAtMs, event: settlementEvent });
           if (settlement.projected) {
+            if (nativeResult) {
+              pendingCalls.delete(buildRuntimeToolLocalId(nativeResult, 'tool-call'));
+              continue;
+            }
             call.provisionalResult = { createdAtMs, kind: 'settlement' };
             const id = buildRuntimeToolLocalId(settlementEvent, 'tool-result', params.session);
             getCommittedLaunchCreationTimes(getSessionCommittedTranscriptLocalIds(params.session)).set(id, {
@@ -380,9 +449,6 @@ export function createRuntimeTranscriptProjector() {
           }
         }
       }
-      const pendingCall = event.kind === 'tool-call' || event.kind === 'tool-result'
-        ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
-        : undefined;
       let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResult?.createdAtMs;
       let restoredToolResultLocalId: string | undefined;
       if (event.kind === 'tool-result' && !pendingCall && event.turnId === undefined) {
@@ -407,6 +473,8 @@ export function createRuntimeTranscriptProjector() {
       }, cancellationMarker, restoredToolResultLocalId);
       if (result.projected && event.kind === 'tool-call' && !pendingCall) {
         const isHelper = canonicalizeGenericSubAgentToolName(event.toolName) === 'SubAgent';
+        const questionInput = !params.historicalSource && !params.replayCloudTranscript && isForegroundTurnRuntimeTranscriptEvent(event)
+          ? readWaitingQuestionInput(event.toolName, event.input) : undefined;
         pendingCalls.set(buildRuntimeToolLocalId(event, 'tool-call'), {
           sessionId: event.sessionId, toolCallId: event.toolCallId, createdAtMs: event.emittedAtMs,
           // A native Codex shell with a process ID can keep running after the answer.
@@ -415,6 +483,7 @@ export function createRuntimeTranscriptProjector() {
             && params.toolNormalizationSource?.protocol === 'native'
             && resolveBundledAgentIdFromContributionIdentity(params.toolNormalizationSource.agent) === 'codex',
           isHelper,
+          ...(questionInput ? { question: { toolName: event.toolName, input: questionInput } } : {}),
           ...(isHelper || isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
           ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
         });
@@ -747,6 +816,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   toolNormalizationSource?: ToolNormalizationSourceV3;
   /** Host-owned yield witness captured before asynchronous transcript projection. */
   questionWaitTurnId?: string | null;
+  questionWait?: HeldSessionQuestion;
   /** The first snapshot's source timestamp of this tool row, retained for a later native correction. */
   toolRowCreatedAtMs?: number;
   event: unknown;

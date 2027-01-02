@@ -1357,7 +1357,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         pendingTranscriptProjections: pendingRuntimeTranscriptProjections.size,
       });
     }
-    const questionWaitTurnId = params.session.readQuestionWaitTurnId?.() ?? null;
+    const waitingTurn = params.session.readQuestionWaitTurnId?.();
+    const questionWaitTurnId = waitingTurn && !wasTurnStoppedByPerson(waitingTurn) ? waitingTurn : null;
+    const questionWait = questionWaitTurnId ? params.session.readHeldQuestion?.() : undefined;
     // Asking and waiting also ends the turn. Nobody pressed Stop then, and the answer starts the next turn.
     if (message.kind === 'turn-cancelled' && message.cause === 'user' && message.turnId === activeRuntimeTranscriptTurnId
       && questionWaitTurnId !== message.turnId) {
@@ -1519,6 +1521,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       event: message,
       ...(message.kind === 'turn-failed' ? { actionRequestAttributionV1: readClosingRowRequester(message.turnId) } : {}),
       questionWaitTurnId,
+      ...(questionWait ? { questionWait } : {}),
       priorProjection: runtimeTranscriptProjectionSerial,
     });
     const transcriptProjection = (async () => {

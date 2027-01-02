@@ -12,6 +12,7 @@ import { normalizeOpenCodeV2Messages } from './openCodeV2Wire.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { readOpenCodeV1CompactionHistory } from './v1CompactionHistory.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
+import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { AGENT_DEFINITION } from '../../definition.js';
 import { createRuntimeTranscriptProjector } from '../../../../../../../apps/cli/src/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 
@@ -118,6 +119,7 @@ async function createRuntime(params: Readonly<{
   client: OpenCodeServerClient;
   askQuestions: OpenCodeRuntimeContext['ui']['askQuestions'];
   dialect?: 'v1' | 'v2';
+  mcpProjection?: ReturnType<typeof buildOpenCodeSessionMcpProjection>;
   stopManagedProcess?: Parameters<typeof createOpenCodeServerRuntime>[0]['stopManagedProcess'];
 }>) {
   const runtime = createOpenCodeServerRuntime({
@@ -129,7 +131,7 @@ async function createRuntime(params: Readonly<{
     ...(params.dialect ? { dialect: params.dialect } : {}),
     ...(params.stopManagedProcess ? { stopManagedProcess: params.stopManagedProcess } : {}),
     mcpRegistration: readyMcpRegistration,
-    mcpProjection: emptyMcpProjection,
+    mcpProjection: params.mcpProjection ?? emptyMcpProjection,
   });
   await runtime.openSession({ kind: 'create' });
   return runtime;
@@ -503,6 +505,92 @@ describe('OpenCode native interactions', () => {
       await native.dispose();
     }
   });
+
+  it.each(['held', 'no native result', 'person stopped', 'late duplicate', 'refused'] as const)(
+    'stores an OpenCode question tool result after the turn ends (%s)', async outcome => {
+      const sessionId = 'happier-session-1';
+      const turnId = 'question-turn';
+      const input = {
+        mode: 'wait' as const, type: 'decision' as const, questionKind: 'wording' as const,
+        questions: [{ id: 'revision', type: 'text' as const, prompt: 'Which revision?' }],
+      };
+      const mcpProjection = buildOpenCodeSessionMcpProjection(sessionId, { happier: { command: '/fixture' } });
+      const questionTool = `${mcpProjection.requiredHappierServerName}_session_needs_you_raise`;
+      const client = createClient();
+      const runtime = await createRuntime({ client, askQuestions: vi.fn(), mcpProjection });
+      const native = createOpenCodeSessionRuntime({
+        operations: runtime, request: { kind: 'create', sessionId, cwd: '/repo' },
+        disposeOperations: () => runtime.resetOrDisposeRuntime(),
+        runtimeCapabilities: {
+          sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+          tools: { delivery: 'native_mcp', support: 'supported' },
+        },
+      });
+      const commits: unknown[] = [];
+      const projections: Promise<unknown>[] = [];
+      const project = createRuntimeTranscriptProjector();
+      const session: Parameters<typeof project>[0]['session'] = {
+        sessionId,
+        enqueueAgentMessageCommitted: async (_provider, body) => {
+          commits.push(body);
+          return { persisted: true, delivered: true };
+        },
+      };
+      const held = { requestId: 'published-question', input };
+      let questionWait: typeof held | undefined;
+      const watcher = native.watch(event => {
+        if (event.kind !== 'tool-call' && event.kind !== 'tool-result' && event.kind !== 'turn-cancelled') return;
+        projections.push(project({ event, provider: 'opencode', session,
+          ...(questionWait ? { questionWaitTurnId: turnId, questionWait } : {}),
+        }));
+      });
+      const part = (callID: string, tool: string, state: unknown) => runtime.handleProviderEvent({
+        type: 'message.part.updated', properties: { part: {
+          id: `part-${callID}`, type: 'tool', sessionID: 'provider-session-1', messageID: 'question-message',
+          callID, tool, state,
+        } },
+      });
+      const refusal = JSON.stringify({ errorCode: 'present_user_required', error: 'A person must answer.',
+        failureCause: { errorCode: 'question_kind_unknown' } });
+      // OpenCode supplies these tool states while its owned abort request is in flight.
+      vi.mocked(client.sessionAbort).mockImplementation(async () => {
+        if (outcome !== 'no native result') {
+          await part('question-call', questionTool,
+            { status: 'error', input, error: outcome === 'refused' ? refusal : 'Tool execution aborted' });
+        }
+        if (outcome === 'late duplicate') {
+          await part('another-question-call', questionTool, { status: 'error', input, error: 'Tool execution aborted' });
+        }
+        await part('shell-call', 'bash', { status: 'error', input: { command: 'pwd' }, error: 'Tool execution aborted' });
+      });
+      try {
+        runtime.beginTurnLifecycle(turnId);
+        await part('question-call', questionTool, { status: 'pending', input: {} });
+        await part('question-call', questionTool, { status: 'running', input });
+        await part('shell-call', 'bash', { status: 'running', input: { command: 'pwd' } });
+        if (outcome !== 'person stopped') questionWait = held;
+        await runtime.cancelTurn('user');
+        await Promise.all(projections);
+        expect(commits.some(body => typeof body === 'object' && body !== null
+          && 'type' in body && body.type === 'turn_cancelled')).toBe(outcome === 'person stopped');
+        const results = commits.filter((body): body is { type: 'tool-result' } => typeof body === 'object' && body !== null
+          && 'type' in body && body.type === 'tool-result');
+        const result = (id: string) => results.find(body => 'callId' in body && body.callId === id);
+        expect(result('shell-call')).toMatchObject({ isError: true, output: { error: 'Tool execution aborted' } });
+        if (outcome === 'held' || outcome === 'no native result') {
+          expect(result('question-call')).toMatchObject({ output: { ok: true, requestId: held.requestId, mode: 'wait' } });
+          expect(result('question-call')).not.toHaveProperty('isError', true);
+        } else {
+          expect(result('question-call')).toMatchObject({ isError: true,
+            output: { error: outcome === 'refused' ? refusal : 'Tool execution aborted' } });
+          if (outcome === 'late duplicate') expect(result('another-question-call')).toHaveProperty('isError', true);
+        }
+      } finally {
+        watcher.dispose();
+        await native.dispose();
+      }
+    },
+  );
 
   it.each(['success', 'failed'] as const)('publishes foreground V2 MCP calls and their %s result once across live and history delivery', async (outcome) => {
     const runtime = await createRuntime({ client: createClient(), dialect: 'v2', askQuestions: vi.fn() });
