@@ -22,6 +22,7 @@ import {
 export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import type { AgentInputStatusBadge, AgentInputStatusBadgeTone } from '@/components/sessions/agentInput/agentInputContracts';
+import type { SessionIntentionalRestartSourceEvent } from '@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { hasSessionUsageLimitResetElapsed, isAgentsAtOnceLimitIssue, isSessionProviderCapacityFailure, isSessionProviderCreditExhausted, isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -414,6 +415,22 @@ function buildDaemonRetryPresentation(params: Readonly<{
     };
 }
 
+function hasCompletedManualSwitchAwayFromLimitedAccount(
+    issue: SessionRuntimeIssueV1,
+    events: readonly SessionIntentionalRestartSourceEvent[] | undefined,
+): boolean {
+    const account = issue.usageLimit?.connectedService;
+    if (issue.usageLimit?.quotaScope !== 'account' || !account?.profileId || !events) return false;
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+        const { event, createdAtMs } = events[index];
+        if (event.type !== 'connected-service-account-switch' || event.serviceId !== account.serviceId
+            || event.fromProfileId === event.toProfileId) continue;
+        if (event.toProfileId === account.profileId) return false;
+        if (event.fromProfileId === account.profileId) return event.reason === 'manual' && createdAtMs > issue.occurredAt;
+    }
+    return false;
+}
+
 export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     featureEnabled: boolean;
     lastRuntimeIssue: SessionRuntimeIssueV1 | null | undefined;
@@ -430,16 +447,13 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     runtimeWorking?: boolean;
     machineReachable?: boolean;
     hasActivityAfterRuntimeIssue?: boolean;
+    intentionalRestartSourceEvents?: readonly SessionIntentionalRestartSourceEvent[];
     hasInterruptedWorkToResume?: boolean;
     nowMs?: number | null;
     settings: UsageLimitRecoverySettings;
     translate: SessionUsageLimitRecoveryTranslate;
 }>): SessionUsageLimitRecoveryPresentation | null {
     if (!params.featureEnabled) return null;
-    // A live "thinking"/in-progress signal is NOT provider-outcome proof: after a local account
-    // switch the runtime resumes "working" before the provider has confirmed recovery. Hiding the
-    // banner on runtimeWorking made an unproven recovery look resolved. Hide only on genuine
-    // provider-outcome proof (activity after the runtime issue boundary).
     const lastRuntimeIssue = params.lastRuntimeIssue;
     // No reset ends the Home's own limit on Agents working at once; the failure row offers the way on.
     if (!lastRuntimeIssue || isAgentsAtOnceLimitIssue(lastRuntimeIssue)) return null;
@@ -451,20 +465,22 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         if (params.latestTurnStatus === 'completed' || (!daemonRetry && params.hasActivityAfterRuntimeIssue === true)) return null;
         return buildDaemonRetryPresentation({ ...params, issue: lastRuntimeIssue, recovery: daemonRetry, usageLimit: false });
     }
+    // The runtime can report working during a switch before the provider accepts another turn.
+    if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
+        latestTurnStatus: params.latestTurnStatus,
+        hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
+    // A completed manual switch ends the old account's warning before the next provider outcome.
+    if (hasCompletedManualSwitchAwayFromLimitedAccount(lastRuntimeIssue, params.intentionalRestartSourceEvents)) return null;
+
     // A usage limit the daemon is already retrying on its own (a limit not scoped to the account) is
     // presented as that retry: offering an opt-in wait here contradicted the retry already scheduled.
     const matchedRecovery = readMatchingSessionUsageLimitRecovery(lastRuntimeIssue, params.recoveryState);
     if (daemonRetry && matchedRecovery && isActiveRecoveryStatus(daemonRetry.status)) {
-        if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
-            latestTurnStatus: params.latestTurnStatus, hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
         return buildDaemonRetryPresentation({ ...params, issue: lastRuntimeIssue, recovery: daemonRetry, usageLimit: true });
     }
     if (params.recoveryState !== matchedRecovery) {
         params = { ...params, recoveryState: matchedRecovery };
     }
-    if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
-        latestTurnStatus: params.latestTurnStatus,
-        hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
 
     const creditExhausted = isSessionProviderCreditExhausted(lastRuntimeIssue);
     const resetsNever = lastRuntimeIssue.usageLimit?.recoveryDecision === 'manual_intervention';

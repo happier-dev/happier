@@ -254,6 +254,7 @@ const chatListPropsSpy = vi.hoisted(() => vi.fn());
 const chatHeaderPropsSpy = vi.hoisted(() => vi.fn());
 const voiceSurfacePropsSpy = vi.hoisted(() => vi.fn());
 const renderRealAgentInputPermissionSurfaceState = vi.hoisted(() => ({ current: false }));
+const renderRequestedAccountPicker = vi.hoisted(() => ({ current: false }));
 const showDirectSessionTakeoverDialogSpy = vi.hoisted(() =>
   vi.fn<() => Promise<ExternalSessionTakeoverDialogResult>>(async () => ({ action: null })),
 );
@@ -720,6 +721,13 @@ vi.mock('@/components/sessions/agentInput', () => {
             onScroll: () => {},
           })
         : null,
+      renderRequestedAccountPicker.current && props.openActionChipRequest ? (() => {
+        // Supply the editor's overlay host while keeping the real requested chip and its picker.
+        const chips: readonly AgentInputExtraActionChip[] = props.extraActionChips;
+        const renderContent = chips.find(chip => chip.key === props.openActionChipRequest.chipKey)
+          ?.collapsedContentPopover?.renderContent;
+        return typeof renderContent === 'function' ? renderContent({ requestClose: () => {}, maxHeight: 320 }) : renderContent;
+      })() : null,
       featureEnabledState['execution.runs'] ? React.createElement(SessionInstrumentStrip, {
         collapseWhenEmpty: true,
         statusBadges: props.statusBadges,
@@ -801,6 +809,7 @@ function takeoverAdmissionResponse(input: unknown) {
   });
 }
 installHomeGovernanceBoundaries(homes);
+let accountSwitchRpc: ((method: string, params: unknown) => unknown) | undefined;
 let holdComposerMetadataWrite: (() => Promise<void>) | undefined;
 let selectedStopRace: { turn: 'A' | 'B' | null; run: 'running' | 'cancelled'; loseRunReply: boolean } | undefined;
 
@@ -825,6 +834,10 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
       const separator = rpc.method.indexOf(':');
       const method = rpc.method.slice(separator + 1);
       externalRpcRequests.push({ serverUrl, targetId: rpc.method.slice(0, separator), method, payload: rpc.params });
+      if (accountSwitchRpc && (method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS
+        || method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH)) {
+        return { ok: true, result: accountSwitchRpc(method, rpc.params) };
+      }
       let result: unknown;
       if (selectedStopRace && method === 'abort') {
         const turn = selectedStopRace.turn;
@@ -2616,6 +2629,8 @@ describe('SessionView (direct sessions)', () => {
     chatHeaderPropsSpy.mockReset();
     voiceSurfacePropsSpy.mockReset();
     renderRealAgentInputPermissionSurfaceState.current = false;
+    renderRequestedAccountPicker.current = false;
+    accountSwitchRpc = undefined;
     featureEnabledState['execution.runs'] = false;
     featureEnabledState.providers = false;
     featureEnabledState.voice = false;
@@ -4272,6 +4287,104 @@ describe('SessionView (direct sessions)', () => {
       await Promise.resolve();
     });
     await settleDirectSessionView();
+  });
+
+  it.each(['accepted', 'refused'] as const)('shows the correct limit card after a manual account switch (%s)', async outcome => {
+    renderRequestedAccountPicker.current = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
+    await seatPresentUserHome();
+    await enableUsageLimitRecoveryHome();
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const serviceId = 'happier.agent.claude/anthropic';
+    const projection = readyAgentInventory.projection;
+    connectedAccountProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projection: { ...projection, agentsById: { ...projection.agentsById, claude: {
+        ...projection.agentsById.claude, id: 'claude', catalogAgentId: 'claude', isBuiltIn: true,
+        identity: { pluginId: service.pluginId, localId: 'claude' }, connectedAccounts: [{ purpose: 'primary', service }],
+      } } },
+    });
+    const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId });
+    storageState.machines[machine.id] = createMachineFixture({
+      id: machine.id, storageMode: 'plain', activeAt: Date.now(), access: machine.access, installationId: machine.installationId,
+    });
+    storageState.profile = AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4:
+      ['work', 'backup'].map(accountId => ({
+        revisionSemantics: 'legacy_unfenced', ref: { service, accountId }, status: 'connected',
+        authenticationModeId: null, configurationReady: true, configurationRevision: null,
+        credentialRevision: null, kind: 'token', expiresAt: null, lastUsedAt: null, providerIdentity: {}, displayName: accountId,
+      })),
+    });
+    const occurredAt = Date.now() - 10_000;
+    const issue = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt, agentId: 'claude',
+      usageLimit: {
+        v: 1, resetAtMs: occurredAt + 3_600_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait',
+        connectedService: { serviceId, profileId: 'work', groupId: null },
+      },
+    } satisfies SessionRuntimeIssueV1;
+    const bindingsFor = (profileId: string) => ({
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId } },
+    }) as const;
+    const session = storageState.sessions.s1;
+    const { directSessionV1: _direct, ...metadata } = session.metadata;
+    storageState.sessions.s1 = {
+      ...session, active: true, latestTurnStatus: 'failed', lastRuntimeIssue: issue,
+      accessLevel: 'owner', access: createSessionAccessFixture('owner', { approveRuntimePermissions: false }),
+      metadata: { ...metadata, flavor: 'claude', connectedServices: bindingsFor('work') },
+    };
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    await answerExternalActionAccountForHome(homes, canonicalDraftScope.serverId, {
+      machineId: machine.id, sessionId: 's1', actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, tokenEpoch: 0,
+      execute: () => { throw new Error('Expected the direct switch RPC'); },
+    });
+    const switchRequest = vi.fn<(input: unknown) => void>();
+    accountSwitchRpc = (method, params) => {
+      if (method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS) {
+        return { ok: true, options: [{ label: 'Backup', routing: {
+          agentId: 'claude', selectedServiceId: serviceId, bindings: bindingsFor('backup'),
+        } }] };
+      }
+      switchRequest(params);
+      return outcome === 'accepted' ? { ok: true, action: 'hot_applied' } : { ok: false, errorCode: 'metadata_update_failed' };
+    };
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    const hasLimitCard = () => screen.findByTestId('session-usageLimit-recovery') !== null;
+    const { createConnectedServiceOptionId } = await import('@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel');
+    const option = createConnectedServiceOptionId(serviceId, 'backup');
+    const pickerRow = `new-session.connected-services.selection-list:new-session-connected-services-root:option:${option}`;
+
+    expect(hasLimitCard()).toBe(true);
+    await screen.pressByTestIdAsync('session-usageLimit-recovery-switch-account');
+    await waitForHomeGovernance(() => expect(screen.findByTestId(pickerRow)).not.toBeNull());
+    expect(hasLimitCard()).toBe(true);
+    await screen.pressByTestIdAsync(pickerRow);
+    await waitForHomeGovernance(() => expect(switchRequest).toHaveBeenCalledOnce());
+    expect(switchRequest).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', bindings: bindingsFor('backup') }));
+    const execution = actionExecutions.find(entry => entry.actionId === SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1);
+    expect(execution).toBeDefined();
+    const reply = await execution?.result;
+    if (outcome === 'refused') {
+      expect(reply).toMatchObject({ ok: false, errorCode: 'metadata_update_failed' });
+      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(
+        'common.error', 'errors.errorWithCode', expect.any(Array),
+      ));
+      expect(hasLimitCard()).toBe(true);
+      return;
+    }
+    expect(reply).toMatchObject({ ok: true, result: { ok: true, action: 'hot_applied' } });
+    // The computer reports the completed route change while the provider has yet to report a new turn.
+    await act(async () => {
+      storage.getState().applyMessages('s1', [{
+        id: 'manual-limit-account-switch', localId: null, seq: 1, createdAt: occurredAt + 5_000,
+        isSidechain: false, role: 'event', content: {
+          type: 'connected-service-account-switch', serviceId, groupId: null,
+          fromProfileId: 'work', toProfileId: 'backup', reason: 'manual', mode: 'hot_apply',
+        },
+      }]);
+    });
+    expect(storage.getState().sessions.s1.lastRuntimeIssue).toEqual(issue);
+    expect(hasLimitCard()).toBe(false);
   });
 
   it('offers Check now beside Switch account now while the Session waits for its limit', async () => {
