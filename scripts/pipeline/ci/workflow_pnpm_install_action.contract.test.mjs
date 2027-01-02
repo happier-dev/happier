@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
 import { readBundledPluginPublicationFailures, writeBundledPluginPublicationFailures } from '../../workspaces/bundledPluginPublicationFailure.mjs';
 
@@ -27,6 +28,16 @@ function write(root, relative, content, mode) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.writeFileSync(destination, content, mode === undefined ? undefined : { mode });
   if (mode !== undefined) fs.chmodSync(destination, mode);
+}
+
+const pluginPageInventory = 'apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js';
+const pluginPage = 'apps/ui/sources/sync/domains/plugins/availability/hosted-ui-files/example/asset.bundle';
+
+/** The archive step reads the list of plugin pages with this checkout's own reader. */
+function writePluginPageReader(workspace) {
+  const owner = (relative) => JSON.stringify(pathToFileURL(path.join(repoRoot, relative)).href);
+  write(workspace, 'packages/cli-common/registerSourceRuntime.mjs', `import ${owner('packages/cli-common/registerSourceRuntime.mjs')};\n`);
+  write(workspace, 'apps/ui/scripts/generateBundledPluginUiArtifacts.mjs', `export * from ${owner('apps/ui/scripts/generateBundledPluginUiArtifacts.mjs')};\n`);
 }
 
 function runShellStep(step, workspace, runnerTemp, env = {}) {
@@ -243,10 +254,13 @@ test('the current-run preparation archive restores prepared outputs and readines
     'apps/server/sources/app/api/routes/share/publicShareViewerBundle.generated.ts',
     'apps/ui/sources/components/plugins/hostedWeb/guestBootstrap.generated.ts',
     'apps/ui/sources/components/stream/renderers/webview/bundle.generated.ts',
-    'apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js',
     'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts',
   ];
   for (const output of ignoredGeneratedOutputs) write(workspace, output, `canonical ignored output: ${output}`);
+  writePluginPageReader(workspace);
+  const inventory = 'const BUNDLED_PLUGIN_UI_APP_ASSET_0 = require("./hosted-ui-files/example/asset.bundle");\n'
+    + 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = { example: BUNDLED_PLUGIN_UI_APP_ASSET_0 };\n';
+  write(workspace, pluginPageInventory, inventory);
   write(workspace, 'apps/cli/node_modules/@happier-dev/protocol/dist/index.js', 'current physical copy');
   write(workspace, 'node_modules/external/index.js', 'third-party');
   fs.mkdirSync(path.join(workspace, 'node_modules/@happier-dev'), { recursive: true });
@@ -275,7 +289,12 @@ test('the current-run preparation archive restores prepared outputs and readines
   // prevent archiving the canonical prepared output directories.
   write(workspace, 'apps/cli/src/private.ts', 'not a prepared output');
   write(root, 'bin/git', '#!/bin/sh\necho "unexpected Git inventory invocation" >&2\nexit 42\n', 0o755);
-  const result = runShellStep(archive, workspace, runnerTemp, { PATH: `${path.join(root, 'bin')}:${process.env.PATH}` });
+  const archiveEnv = { PATH: `${path.join(root, 'bin')}:${process.env.PATH}` };
+  const incomplete = runShellStep(archive, workspace, runnerTemp, archiveEnv);
+  assert.notEqual(incomplete.status, 0, 'a list that names a missing page must not be archived');
+  assert.match(incomplete.stderr, /incomplete App Plugin UI inventory/);
+  write(workspace, pluginPage, 'prepared plugin page');
+  const result = runShellStep(archive, workspace, runnerTemp, archiveEnv);
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   const archiveEntries = spawnSync('tar', ['--list', '--file', path.join(runnerTemp, 'gate-prepared-workspace.tar')], { encoding: 'utf8' });
   assert.equal(archiveEntries.status, 0, archiveEntries.stderr);
@@ -301,6 +320,8 @@ test('the current-run preparation archive restores prepared outputs and readines
   for (const output of ignoredGeneratedOutputs) {
     assert.equal(fs.readFileSync(path.join(consumer, output), 'utf8'), `canonical ignored output: ${output}`);
   }
+  assert.equal(fs.readFileSync(path.join(consumer, pluginPageInventory), 'utf8'), inventory);
+  assert.equal(fs.readFileSync(path.join(consumer, pluginPage), 'utf8'), 'prepared plugin page');
   assert.equal(fs.readlinkSync(path.join(consumer, 'node_modules/@happier-dev/protocol')), '../../packages/protocol');
   assert.equal(fs.readFileSync(path.join(consumer, 'apps/cli/node_modules/@happier-dev/protocol/dist/index.js'), 'utf8'), 'current physical copy');
   assert.equal(fs.readFileSync(path.join(consumer, 'packages/plugins/example/.happier-plugin/plugin.json'), 'utf8'), '{"current":true}');
@@ -328,6 +349,7 @@ test('prepared restore refuses a missing artifact and preparation requires canon
   fs.mkdirSync(path.join(workspace, 'apps'));
   fs.mkdirSync(path.join(workspace, 'packages'));
   const archive = workflow.jobs['gate-prepare']?.steps.find((step) => step.name === "Archive the current run's coherent preparation");
+  writePluginPageReader(workspace);
   const absentReadiness = runShellStep(archive, workspace, runnerTemp);
   assert.notEqual(absentReadiness.status, 0);
   assert.equal(fs.existsSync(path.join(runnerTemp, 'gate-prepared-workspace.tar')), false);
@@ -385,6 +407,7 @@ test('a failed workspace build still publishes source inputs for unit gates', (t
   write(workspace, 'apps/cli/tools/unpacked/helper', 'unpacked tool');
   write(workspace, 'packages/iroh-native/native/iroh.node', 'native-output');
   write(workspace, 'packages/protocol/package.json', '{"name":"@happier-dev/protocol"}');
+  writePluginPageReader(workspace);
   assert.notEqual(runShellStep(archive, workspace, runnerTemp, { WORKSPACE_BUILD_OUTCOME: 'success' }).status, 0);
   const archived = runShellStep(archive, workspace, runnerTemp, { WORKSPACE_BUILD_OUTCOME: 'failure' });
   assert.equal(archived.status, 0, archived.stderr);
