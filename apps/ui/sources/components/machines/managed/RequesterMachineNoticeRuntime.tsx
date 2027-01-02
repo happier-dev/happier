@@ -21,7 +21,7 @@ export function RequesterMachineNoticeRuntime(): null {
             if (controller.signal.aborted) { account.dispose(); return; }
             const stopNotices = observeRequesterMachineNotices(account);
             const stopAccounts = observeAccountsKeptElsewhere(account.accountLifetime);
-            const stopChoices = observeActionChoicesElsewhere(account.accountLifetime);
+            const stopChoices = observeActionChoicesElsewhere(account.accountOnlyLifetime);
             const stopAnswers = observeSavedDataAsks(account);
             dispose = () => { stopNotices(); stopAccounts(); stopChoices(); stopAnswers(); account.dispose(); };
         }).catch(() => {});
