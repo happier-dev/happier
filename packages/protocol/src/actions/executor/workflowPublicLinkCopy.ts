@@ -8,6 +8,8 @@ import {
   WorkflowDefinitionArtifactBodyV1ReadSchema,
   WorkflowDefinitionArtifactHeaderV1ReadSchema,
 } from '../../workflows/workflowDefinitionV1.js';
+import { prepareEditableWorkflowDefinitionV1 } from '../../workflows/workflowDefinitionRunWhenV1.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import type { ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
 
 export type ArtifactPublicCopyWriteV1 = Readonly<{
@@ -79,6 +81,17 @@ export function artifactPublicCopyWriterInputV1(
   catch { artifactPublicCopyUnavailable(); }
   const body = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(raw);
   if (!body.success) artifactPublicCopyUnavailable();
+  const definition = projectPortableWorkflowDefinitionV1(body.data.definition);
+  const { editability } = prepareEditableWorkflowDefinitionV1(definition);
+  if (editability) {
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: editability.issue.code,
+      error: editability.issue.message,
+      details: { issues: [editability.issue] },
+      effectAttempted: false,
+    });
+  }
   const { title, description } = header.data.metadata;
   return {
     ...identity,
@@ -92,7 +105,7 @@ export function artifactPublicCopyWriterInputV1(
       },
       metadata: { title, ...(description === undefined ? {} : { description }) },
     },
-    body: JSON.stringify({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, definition: projectPortableWorkflowDefinitionV1(body.data.definition) }),
+    body: JSON.stringify({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, definition }),
     expectedRevision, signal,
   };
 }

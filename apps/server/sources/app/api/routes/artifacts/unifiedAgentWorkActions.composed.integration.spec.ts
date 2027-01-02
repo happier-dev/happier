@@ -4,14 +4,21 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { io as ioClient, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+    ARTIFACT_PLAIN_DATA_KEY_MARKER,
     ArtifactHttpReadV1Schema,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1,
     createActionExecutor,
     decodePlainArtifactStoredContent,
+    encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
-import { deriveArtifactPublicPageIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactPublicCopyIdentityV1, deriveArtifactPublicPageIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
+import {
+    DESIGN_WORK_ARTIFACT_KIND_V1,
+    WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+    WORKFLOW_PUBLICATION_INDEXED_KIND_V1,
+    tryDeriveArtifactStoredKindV1,
+} from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
     COMMUNITY_INDEX_HTTP_PATH_V1,
     CommunityIndexPublishInputV1Schema,
@@ -29,14 +36,28 @@ import { DESIGN_ACTION_IDS, readHomeDesignPreviewWorkArtifactId } from '@happier
 import { freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/published-content';
 import * as privacyKit from 'privacy-kit';
 import { WorkBoardV1Schema, buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
-import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows';
+import {
+    WorkflowDefinitionArtifactBodyV1ReadSchema,
+    WorkflowDefinitionArtifactHeaderV1Schema,
+    WorkflowDefinitionImportResultV1Schema,
+    WorkflowDefinitionV1Schema,
+} from '@happier-dev/protocol/workflows';
 import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactActionIdV1Schema, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { PublicShareReviewCommentResultV1Schema, StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { projectPortableWorkflowDefinitionV1 } from '@happier-dev/protocol/registries/registryWorkflowPublicationV1';
+import {
+    PublicShareReviewCommentResultV1Schema,
+    StoredContentPublicShareCreateResponseV1Schema,
+    StoredContentPublicShareReadResponseV1Schema,
+    buildStoredContentPublicShareUrlV1,
+    generateStoredContentPublicShareMaterialV1,
+} from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createCliActionDeps } from '../../../../../../cli/src/session/actions/createCliActionDeps';
+import { buildWorkflowImportLink, readWorkflowImportLink } from '../../../../../../ui/sources/components/workflows/preview/workflowImportLink';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -546,6 +567,150 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         expect(await executor.execute('workflow.definition.create', { definitionId: invalidId,
             metadata: { title: 'Invalid' }, definition: { blocks: [] } }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(await db.artifact.findUnique({ where: { id: invalidId } })).toBeNull();
+    });
+
+    const beforeCleanup = { kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } } as const;
+    const cleanup = { kind: 'wait', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] } } as const;
+    const positional = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [beforeCleanup, { ...cleanup, runWhen: 'always' }] });
+    const manualMigration = {
+        code: 'legacy_run_when_requires_manual_migration',
+        blockId: 'cleanup',
+        path: '/blocks/1/runWhen',
+        message: 'Place the preceding work in a Group and move this cleanup to its Always branch.',
+    };
+
+    const workflowKind = WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
+
+    async function createPositionalWorkflow(title: string) {
+        const definitionId = randomUUID();
+        const created = await executor.execute('artifact.create', {
+            artifactId: definitionId,
+            header: { kind: workflowKind, definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title } },
+            body: JSON.stringify({ kind: workflowKind, definition: positional }),
+        }, context);
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+        return definitionId;
+    }
+
+    async function openGuestWorkflow(link: URL, title: string) {
+        const loaded = await loadPublicShareViewerContent({
+            location: link,
+            fetch: async (input, init) => {
+                const { pathname, search, host } = new URL(String(input));
+                const served = await app.inject({ method: 'GET', url: pathname + search,
+                    headers: { ...Object.fromEntries(new Headers(init?.headers)), host } });
+                return new Response(served.body, { status: served.statusCode });
+            },
+        });
+        expect(loaded).toMatchObject({ status: 'ready', title });
+        if (loaded.status !== 'ready' || loaded.artifact?.body?.kind !== 'text') throw new Error('Expected the guest Workflow');
+        return WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(loaded.artifact.body.text)).definition;
+    }
+
+    it('refuses to publish a positional Always authored through the CLI artifact Action', async () => {
+        const definitionId = await createPositionalWorkflow('Checks');
+        expect(await executor.execute('workflow.definition.get', { definitionId }, context)).toMatchObject({
+            ok: true, result: { editability: { kind: 'read_only', issue: manualMigration } },
+        });
+        const before = await readWireArtifact(definitionId);
+        const exported = await executor.execute('workflow.definition.export', { definitionId }, context);
+        if (!exported.ok) throw new Error(exported.error);
+        expect(exported.result).toMatchObject({ document: { definition: { blocks: positional.blocks } } });
+        const issuedCount = issuedLinks.length;
+
+        const publication = await executor.execute('artifact.public_link.create', { artifactId: definitionId }, context);
+        expect(publication).toMatchObject({
+            ok: false,
+            errorCode: manualMigration.code,
+            error: manualMigration.message,
+            effectAttempted: false,
+            details: { issues: [manualMigration] },
+        });
+        expect(issuedLinks).toHaveLength(issuedCount);
+        expect(await executor.execute('artifact.public_link.list', { artifactId: definitionId }, context))
+            .toMatchObject({ ok: true, result: { publicShares: [] } });
+        expect(await readWireArtifact(definitionId)).toEqual(before);
+        expect(await executor.execute('workflow.definition.export', { definitionId }, context))
+            .toMatchObject({ ok: true, result: exported.result });
+        const copy = artifactPublicCopyIdentityV1({
+            artifactId: definitionId, ownerAccountId: accountId, encryptionMode: 'plain', dataKey: null, header: { kind: workflowKind },
+        }, WORKFLOW_PUBLICATION_INDEXED_KIND_V1);
+        expect(await db.artifact.findUnique({ where: { id: copy.artifactId } })).toBeNull();
+    });
+
+    it('keeps a retained positional Always link readable when the author tries to refresh it', async () => {
+        const title = 'Retained checks';
+        const definitionId = await createPositionalWorkflow(title);
+        // Keep the old publication in the fixture without sending it through the Action under test.
+        const identity = artifactPublicCopyIdentityV1({
+            artifactId: definitionId, ownerAccountId: accountId, encryptionMode: 'plain', dataKey: null, header: { kind: workflowKind },
+        }, WORKFLOW_PUBLICATION_INDEXED_KIND_V1);
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const header = { kind: workflowKind, publication: true, definitionId: identity.artifactId, revision, metadata: { title } };
+        expect(await createArtifact({
+            ...identity, actorUserId: accountId, kind: tryDeriveArtifactStoredKindV1(header),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({
+                kind: workflowKind, definition: projectPortableWorkflowDefinitionV1(positional),
+            }) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        const material = generateStoredContentPublicShareMaterialV1(randomBytes);
+        const issued = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { authorization: `Bearer ${token}` },
+            payload: { subject: { kind: 'artifact', id: identity.artifactId }, workflowSourceArtifactId: definitionId,
+                lookupId: material.lookupId, keyDerivation: 'fragment_v1', commentMode: 'off' } });
+        expect(issued.statusCode, issued.body).toBe(200);
+        const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(issued.json());
+        const link = new URL(buildStoredContentPublicShareUrlV1({ ...material, origin: viewerOrigin }));
+
+        expect(await executor.execute('artifact.public_link.update', {
+            artifactId: definitionId, shareId: publicShare.id, refreshContent: true,
+        }, context)).toMatchObject({ ok: false, errorCode: manualMigration.code, effectAttempted: false });
+        expect(await openGuestWorkflow(link, title)).toMatchObject({ blocks: positional.blocks });
+    });
+
+    it('publishes a Group Always that a different Account can copy, save and reopen', async () => {
+        const title = 'Grouped checks';
+        const definitionId = randomUUID();
+        const group = { kind: 'group', id: 'checks', body: [beforeCleanup], always: [cleanup] };
+        expect(await executor.execute('workflow.definition.create', { definitionId, metadata: { title },
+            definition: { version: 1, blocks: [group] } }, context)).toMatchObject({ ok: true });
+        const issuedCount = issuedLinks.length;
+        expect(await executor.execute('artifact.public_link.create', { artifactId: definitionId }, context)).toMatchObject({ ok: true });
+        const url = issuedLinks[issuedCount];
+        if (!url) throw new Error('Expected a privately delivered Workflow link');
+
+        const guestDefinition = await openGuestWorkflow(new URL(url), title);
+        const handoff = new URL(buildWorkflowImportLink('https://app.example.test', JSON.stringify({
+            kind: 'happier.workflow', version: 1, definition: projectPortableWorkflowDefinitionV1(guestDefinition),
+        })));
+        const json = readWorkflowImportLink(handoff.hash);
+        if (!json) throw new Error('Expected a Workflow import document');
+
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipientToken = await auth.createToken(recipient.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const recipientActions = createActionExecutor(createCliActionDeps({
+            token: recipientToken, credentials: { token: recipientToken, encryption: null },
+            serverId: origin, serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
+            resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+                features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
+        }));
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const result = await recipientActions.execute('workflow.definition.import', { json }, context);
+            if (!result.ok) throw new Error(result.error);
+            const imported = WorkflowDefinitionImportResultV1Schema.parse(result.result);
+            if (!imported.ok) throw new Error('Expected an importable Workflow document');
+            expect(imported.editability).toBeUndefined();
+            const recipientId = randomUUID();
+            expect(await recipientActions.execute('workflow.definition.create', {
+                definitionId: recipientId, definition: imported.document.definition, metadata: { title: 'My checks' },
+            }, context)).toMatchObject({ ok: true, result: { definitionId: recipientId } });
+            expect(await recipientActions.execute('workflow.definition.get', { definitionId: recipientId }, context)).toMatchObject({
+                ok: true, result: { definitionId: recipientId, definition: { blocks: [group] }, metadata: { title: 'My checks' } },
+            });
+            expect((await db.artifact.findUniqueOrThrow({ where: { id: recipientId } })).accountId).toBe(recipient.id);
+        });
     });
 
     it('publishes frozen Board copies and revokes their links by original or copy ID', async () => {
