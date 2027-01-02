@@ -6088,6 +6088,7 @@ describe("Automation Event admission", () => {
         const initialFiles = ["a.pdf", "b.pdf", "c.pdf"];
         const attempts: Array<{ relativePath: string; triggerIds: string[]; results: readonly Readonly<{ kind: string; reason?: string }>[] }> = [];
         const checkpoints: unknown[] = [];
+        const storedCheckpoints = new Map<string, unknown>();
         const actionErrors: unknown[] = [];
         let failSave = false;
         let failedSaves = 0;
@@ -6237,14 +6238,18 @@ describe("Automation Event admission", () => {
                     } } },
                     storage: {
                         daemon: {
-                            get: async () => checkpoints.at(-1) ?? null,
-                            async set(_key: string, value: unknown) {
+                            get: async (key: string) => storedCheckpoints.get(key) ?? null,
+                            async set(key: string, value: unknown) {
                                 if (failSave) {
                                     failSave = false;
                                     failedSaves += 1;
                                     throw new Error("Folder checkpoint write failed");
                                 }
+                                storedCheckpoints.set(key, value);
                                 checkpoints.push(value);
+                            },
+                            async delete(key: string) {
+                                storedCheckpoints.delete(key);
                             },
                         },
                         account: { kv: { get: async () => null } },
@@ -6391,22 +6396,22 @@ describe("Automation Event admission", () => {
             if (scenario === "pause with missed files") {
                 await toggle(false);
                 await waitFor(() => expect(closedWatches).toBe(1));
+                expect(storedCheckpoints.size).toBe(0);
                 await writeFiles(["paused-a.pdf", "paused-b.pdf"]);
                 await expect(readSourceHistory()).resolves.toEqual([]);
                 watcher = createWatcher();
                 now += 1;
                 await toggle(true);
                 await waitFor(() => expect(checkpoints).toHaveLength(3));
-                const pauseHistory = await readSourceHistory();
-                expect(pauseHistory).toEqual([
-                    expect.objectContaining({ reasonCode: "observation_gap", observedAt: now }),
-                ]);
+                await waitFor(async () => expect(await status()).toMatchObject({ state: "observing", code: null }));
+                await expect(readSourceHistory()).resolves.toEqual([]);
+                expect(attempts.map(attempt => attempt.relativePath)).toEqual(["control.pdf"]);
                 expect(admitted(TRIGGER_ID)).toEqual(["control.pdf"]);
 
                 await drop(["resumed.pdf"]);
                 await waitFor(() => expect(checkpoints).toHaveLength(4));
                 expect(admitted(TRIGGER_ID)).toEqual(["control.pdf", "resumed.pdf"]);
-                await expect(readSourceHistory()).resolves.toEqual(pauseHistory);
+                await expect(readSourceHistory()).resolves.toEqual([]);
                 return;
             }
 
