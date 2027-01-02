@@ -190,7 +190,7 @@ it.each(['execution.run.cancel_turn', 'execution.run.stop'] as const)('refuses a
       });
       const refused = await agent.execute(actionId, actionId === 'execution.run.cancel_turn' ? cancelInput : runInput, {
         surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
-        actionCaller: { kind: 'session', sessionId },
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
         actionRequestAttributionV1: { requestRef: 'shared-editor-turn', requester: { serverId: owner.serverId, accountId: 'shared-editor' },
           persona: { serverId: owner.serverId, sessionId }, origin: null },
       });
@@ -252,7 +252,7 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
       };
       expect(await promote({ ...person, requesterWorkAttributionV1: { ...requester, accountId: 'other-member' } }))
         .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
-      expect(await promote({ ...person, surface: 'agent', actionCaller: { kind: 'session', sessionId } }))
+      expect(await promote({ ...person, surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }))
         .toMatchObject({ ok: false, errorCode: 'causal_permission_authority_invalid' });
       expect(await promote({ ...person, surface: 'mcp' }))
         .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
@@ -260,7 +260,7 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
       const send = (context: Parameters<typeof executor.execute>[2] = {}) => executor.execute('execution.run.send', {
         sessionId, runId: started.runId, message: 'Elaborate', localInputId: 'side-question-follow-up', resume: true,
       }, { ...person, defaultSessionId: sessionId, ...context });
-      expect(await send()).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
+      expect(await send()).toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
       expect(mainRows()).toHaveLength(0);
       const promoted = await promote(phase === 'running' ? relayedPerson : person);
       expect(promoted, JSON.stringify(promoted)).toMatchObject({ ok: true, result: { ok: true, result: { runId: started.runId, promoted: true } } });

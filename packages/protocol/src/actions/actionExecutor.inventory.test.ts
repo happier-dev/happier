@@ -1403,7 +1403,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const result = await executor.execute('execution.run.send', {
       sessionId: 'session_1', runId: 'run_1', message: 'Continue',
     }, { defaultSessionId: 'session_1' });
-    expect(result).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required',
+    expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input',
       error: expect.stringContaining('session.message.send') });
     expect(deps.detachedExecutionRunSend).not.toHaveBeenCalled();
     const schema = getActionSpec('execution.run.send').inputSchema;
@@ -1412,7 +1412,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(schema.safeParse({ sessionId: null, runId: 'run_1', message: 'Continue', delivery: 'interrupt' }).success).toBe(true);
   });
 
-  it('returns the typed update requirement for the released Session-scoped send body without weakening detached input', async () => {
+  it('explains the supported route for the released Session-scoped send body without weakening detached input', async () => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);
     const releasedBody = {
@@ -1426,7 +1426,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       surface: 'rpc',
     })).resolves.toMatchObject({
       ok: false,
-      errorCode: 'session_input_target_update_required',
+      errorCode: 'execution_run_invalid_action_input',
     });
     await expect(executor.execute('execution.run.send', releasedBody, {
       surface: 'rpc',

@@ -1964,7 +1964,7 @@ describe('execution run control fallback', () => {
 
         expect(result).toEqual({
             ok: false,
-            code: 'session_input_target_update_required',
+            code: 'execution_run_invalid_action_input',
             message: expect.stringContaining('session.message.send'),
         });
         expect(callSessionRpc).not.toHaveBeenCalled();

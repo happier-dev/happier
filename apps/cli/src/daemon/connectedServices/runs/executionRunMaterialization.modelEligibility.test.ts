@@ -2055,7 +2055,7 @@ describe('composed finite Run model recovery', () => {
           ),
         ).toMatchObject({
           ok: false,
-          errorCode: 'session_input_target_update_required',
+          errorCode: 'execution_run_invalid_action_input',
           error: expect.stringContaining('resume: true'),
         });
         expect(materializations).toHaveLength(before);

@@ -47,7 +47,17 @@ const EXECUTION_RUN_SEND_REFUSALS = {
 
 /** Why execution.run.send takes no message for this Session's Run, and what works instead. */
 export function refuseExecutionRunSendV1(reason: keyof typeof EXECUTION_RUN_SEND_REFUSALS) {
-  return { ok: false, errorCode: 'session_input_target_update_required', error: `Nothing was sent. ${EXECUTION_RUN_SEND_REFUSALS[reason]}` } as const satisfies ActionExecuteResult;
+  return { ok: false, errorCode: 'execution_run_invalid_action_input', error: describeExecutionRunSendRefusal(reason) } as const satisfies ActionExecuteResult;
+}
+
+function describeExecutionRunSendRefusal(reason: keyof typeof EXECUTION_RUN_SEND_REFUSALS): string {
+  return `Nothing was sent. ${EXECUTION_RUN_SEND_REFUSALS[reason]}`;
+}
+
+/** Also recognizes the sentence on previously stored failures that used the update-required code. */
+export function isExecutionRunSendRefusalMessageV1(message: string | null): boolean {
+  return message !== null && (Object.keys(EXECUTION_RUN_SEND_REFUSALS) as Array<keyof typeof EXECUTION_RUN_SEND_REFUSALS>)
+    .some(reason => describeExecutionRunSendRefusal(reason) === message);
 }
 
 export function actionTargetUnavailable(reason: ActionRefusalReasonV1) {

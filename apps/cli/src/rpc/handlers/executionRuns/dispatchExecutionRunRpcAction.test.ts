@@ -1913,7 +1913,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
           projectPublicState: () => ({ status, runClass: run.runClass, turnInFlight, lifecycle: { v: 1, state } }) as never }),
         context: { sessionId, cwd: '/workspace' }, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true });
       const result = await executor.execute('execution.run.send', { sessionId: 'sess_1', runId: 'run_1', message: 'Continue', resume: true, ...input }, { surface: 'rpc' });
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
       const error = result.ok ? '' : result.error;
       expect(error).toMatch(/nothing was sent/iu);
       return error;
@@ -2012,7 +2012,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     await expect(executor.execute(actionId, input, { surface: 'rpc' })).resolves.toMatchObject({
       ok: false,
       errorCode: actionId === 'execution.run.send'
-        ? 'session_input_target_update_required'
+        ? 'execution_run_invalid_action_input'
         : 'execution_run_not_found',
     });
 

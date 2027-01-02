@@ -113,8 +113,12 @@ describe('resolveToolActionFailure', () => {
 
     it('says that the Agent was told another way when its send to an open helper is refused', () => {
         const refused = resolveToolActionFailure(actionCall(EXECUTION_RUN_SEND_ACTION_ID_V1, refuseExecutionRunSendV1('waiting')));
-        expect(refused).toMatchObject({ outcome: 'failed', code: 'session_input_target_update_required',
+        expect(refused).toMatchObject({ outcome: 'failed', code: 'execution_run_invalid_action_input',
             summary: t('toolView.actionOutcome.cause.agentToldWhatInstead') });
+        const legacy = { ...refuseExecutionRunSendV1('waiting'), errorCode: 'session_input_target_update_required' };
+        expect(resolveToolActionFailure(actionCall(EXECUTION_RUN_SEND_ACTION_ID_V1, legacy))).toMatchObject({
+            outcome: 'failed', summary: t('toolView.actionOutcome.cause.agentToldWhatInstead'),
+        });
         expect(refused?.summary).toMatch(/nothing was sent/i);
         expect(refused?.summary).not.toMatch(/updated/i);
     });

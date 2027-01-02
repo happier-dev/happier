@@ -2176,7 +2176,7 @@ describe('executionRuns session RPC handlers', () => {
     });
     expect(sentReply).toMatchObject({
       ok: false,
-      errorCode: 'session_input_target_update_required',
+      errorCode: 'execution_run_invalid_action_input',
     });
     expect(sent.filter((m: any) => m?.body?.type === 'message').length).toBe(1);
   });

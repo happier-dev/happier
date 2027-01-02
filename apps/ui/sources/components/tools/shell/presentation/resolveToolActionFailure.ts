@@ -1,3 +1,4 @@
+import { isExecutionRunSendRefusalMessageV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { EXECUTION_RUN_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -116,9 +117,10 @@ export function resolveToolActionFailure(
         ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;
     // A Run whose Agent couldn't start says itself what was missing; the general sentence would contradict it.
     const runGivesReason = isMachineAgentStartRefusalCode(failure.code) && presentExecutionRunResultFailure(tool.result) !== null;
-    // This refusal tells the Agent in words what works instead. The bare code is the one that needs an update.
-    const agentToldWhatInstead = failure.code === 'session_input_target_update_required' && failure.message !== null
-        && readHappierActionCallId(tool.name, tool.input) === EXECUTION_RUN_SEND_ACTION_ID_V1;
+    // This refusal tells the Agent in words what works instead. Failures stored earlier carry the update code.
+    const agentToldWhatInstead = (failure.code === 'execution_run_invalid_action_input' || failure.code === 'session_input_target_update_required')
+        && readHappierActionCallId(tool.name, tool.input) === EXECUTION_RUN_SEND_ACTION_ID_V1
+        && isExecutionRunSendRefusalMessageV1(failure.message);
     return {
         outcome: refused ? 'refused' : 'failed',
         code: failure.code,
