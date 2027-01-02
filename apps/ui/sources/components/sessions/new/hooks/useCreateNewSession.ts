@@ -1284,12 +1284,14 @@ export function useCreateNewSession(params: Readonly<{
             }
             current = { ...current, authoringDraft: { ...current.authoringDraft, initialTriggers: reviewers.triggers } };
         }
+        const prepareManagedPreset = (draft: ManagedMachineSelectionDraft, signal: AbortSignal) =>
+            current.prepareManagedMachinePresetForFirstStart?.(draft, signal,
+                { startsSession: launchesSession }, () => { void handleCreateSession(opts); });
         // An admitted acquire (including a prewarm or replay) keeps its exact selection and carrier.
         if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current
             && !prewarmRef.current && !opts?.managedMachineSetupRecovery) {
             const cancellation = new AbortController();
-            const preparation = current.prepareManagedMachinePresetForFirstStart?.(current.managedMachineSelection, cancellation.signal,
-                { startsSession: launchesSession }, () => { void handleCreateSession(opts); });
+            const preparation = prepareManagedPreset(current.managedMachineSelection, cancellation.signal);
             if (preparation) {
                 launchAbortRef.current = cancellation;
                 createInFlightRef.current = true;
@@ -1818,6 +1820,7 @@ export function useCreateNewSession(params: Readonly<{
                 const managedId = managedAcquisitionRef.current?.managedId;
                 progress({ kind: 'acquiring', ...(deletesManagedMachine ? { stopping: true as const } : {}), ...(managedId ? { managedId } : {}) });
             }
+            let finishPresetPreparation: (() => boolean) | undefined;
             try {
                 account = await captureLazyActionAccountContext(scope.serverId, cancellation.signal);
                 if (accountReleased) { account.dispose(); throw new Error('continuation_retired'); }
@@ -1890,6 +1893,16 @@ export function useCreateNewSession(params: Readonly<{
                     if (earlier.kind === 'ended' || earlier.kind === 'leftover') {
                         retireAttempt(retained.requestId);
                         retained = null;
+                        const preparation = managedDraft.selection.kind === 'preset'
+                            ? prepareManagedPreset(managedDraft, cancellation.signal) : undefined;
+                        if (preparation) {
+                            launchAbortIntentRef.current = null;
+                            managedCancelRef.current = cancellation;
+                            progress({ kind: 'idle' });
+                            setPreparingManagedPreset(true);
+                            finishPresetPreparation = await preparation;
+                            return;
+                        }
                     } else if (earlier.kind === 'none') {
                         replacesSent = !createsMachineOnly && lastSent?.requestId === retained.requestId && lastSent.signature !== admittedIntent.signature;
                     } else {
@@ -2157,10 +2170,15 @@ export function useCreateNewSession(params: Readonly<{
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             } finally {
-                if (managedCancelRef.current === cancelled) managedCancelRef.current = null;
+                const wasPreparingPreset = managedCancelRef.current === cancellation;
+                if (managedCancelRef.current === cancelled || wasPreparingPreset) managedCancelRef.current = null;
                 if (!accountRetainedForBinding) releaseAccount();
                 createInFlightRef.current = false;
                 submitted.setIsCreating(false);
+                if (wasPreparingPreset && mountedRef.current) setPreparingManagedPreset(false);
+                if (finishPresetPreparation && (!mountedRef.current || cancellation.signal.aborted || !finishPresetPreparation())) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                }
             }
         }
         const authoringOriginLifetime = current.authoringOrigin ? captureActiveServerAccountScopeLifetime() : null;

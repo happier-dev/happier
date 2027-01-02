@@ -1380,17 +1380,20 @@ describe('multi-Home Session creation composition', () => {
 
     it.each(['send', 'route-send', 'manual-send', 'preset-renamed', 'preset-renamed-reopened', 'preset-edited',
         'home-preset-renamed', 'home-preset-resized', 'home-preset-setup-changed', 'preset-read-pending', 'preset-read-pending-changed',
-        'preset-read-superseded', 'preset-read-superseded-changed', 'preset-read-cancelled', 'workflow-preset-renamed', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
+        'preset-read-superseded', 'preset-read-superseded-changed', 'preset-read-cancelled', 'workflow-preset-renamed', 'workflow-preset-renamed-after-ended', 'session-preset-renamed-after-ended', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
         'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay', 'encrypted-project-preset',
         'encrypted-personal-preset-renamed',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         const withInstructions = intent.startsWith('instructions-');
         const appStartsAfterEnrollment = intent === 'instructions-after-enrollment';
         const encryptedProjectPreset = intent === 'encrypted-project-preset';
-        const workflowPreset = intent === 'workflow-preset-renamed';
+        const workflowRetryAfterEnded = intent === 'workflow-preset-renamed-after-ended';
+        const workflowPreset = intent === 'workflow-preset-renamed' || workflowRetryAfterEnded;
+        const sessionRetryAfterEnded = intent === 'session-preset-renamed-after-ended';
+        const presetRetryAfterEnded = workflowRetryAfterEnded || sessionRetryAfterEnded;
         const personalEncryptedPreset = intent === 'encrypted-personal-preset-renamed';
         const encryptedPreset = intent.startsWith('home-preset-') || personalEncryptedPreset;
-        const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened' || workflowPreset || personalEncryptedPreset;
+        const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened' || workflowPreset || sessionRetryAfterEnded || personalEncryptedPreset;
         const supersededRead = intent.startsWith('preset-read-superseded') || intent === 'preset-read-cancelled';
         const presetEdited = intent === 'preset-edited';
         const replays = intent === 'instructions-replay';
@@ -1558,6 +1561,7 @@ describe('multi-Home Session creation composition', () => {
         const pendingPresetRead = createDeferred<void>();
         let holdingPriorPreset = false;
         const presetReads: number[] = [];
+        const presetResolutions: number[] = [];
         const controllerAccess = {
             installationMlDsa65PublicKey: acquireHttp.machine.installationMlDsa65PublicKey!,
             custodian: { accountId: controllerCustodian.accountId },
@@ -1664,6 +1668,11 @@ describe('multi-Home Session creation composition', () => {
                     presetContent: { content: savedPreset.content, recipients: savedPreset.recipients }, replayed: false });
             }
             if (path === '/v1/machines/presets/resolve-acquire' && savedPreset) {
+                if (presetRetryAfterEnded) {
+                    const { revision } = JSON.parse(String(init?.body));
+                    presetResolutions.push(revision);
+                    if (revision !== savedPreset.revision) return Response.json({ kind: 'refused', code: 'request_conflict' });
+                }
                 return Response.json({ kind: 'resolved', controller, controllerAccess });
             }
             if (path === '/v2/session-organization') return Response.json(organization);
@@ -1688,6 +1697,14 @@ describe('multi-Home Session creation composition', () => {
                     recoveryRequestIds.push(target.creationRequestId);
                     expect(target.creationRequestId).toBe(acquireRequestId);
                     if (replays) return Response.json({ ...managed, homeCreation: { pending: true } });
+                }
+                if (presetRetryAfterEnded && acquisitions.length === 1) {
+                    return Response.json(ManagedMachineReadSnapshotV1Schema.parse({
+                        id: managed.id, homeId: managed.homeId, controller, custodianAccountId: managed.custodianAccountId,
+                        launch: managed.launch, allocation: 'confirmed-absent', creationState: 'canceled',
+                        desired: 'start', desiredWhen: 'now', intentRevision: managed.intentRevision + 1,
+                        retention: managed.retention, wakeOnAcceptedMessage: false,
+                    }));
                 }
                 await joined.promise;
                 return Response.json(managed);
@@ -1856,8 +1873,36 @@ describe('multi-Home Session creation composition', () => {
                 await publishPresetChange();
                 await vi.waitFor(() => expect(presetReads).toContain(2));
             }
-            const wake = !personalEncryptedPreset && (presetRenamed || needsReview || homePreset || reopenedBeforeRead)
+            const wake = !personalEncryptedPreset && !presetRetryAfterEnded
+                && (presetRenamed || needsReview || homePreset || reopenedBeforeRead)
                 ? await updatePreset(needsReview ? changedLaunch : launch) : undefined;
+            const checkFreshStartAfterEnded = async (press: () => Promise<unknown>, idle: () => void) => {
+                await press();
+                await vi.waitFor(() => expect(acquisitions).toHaveLength(1));
+                expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 1);
+                await vi.waitFor(idle);
+                expect(readNewSessionDraftFromRepository({ scope, draftId })?.managedMachineAcquisition)
+                    .toMatchObject({ requestId: acquisitions[0]?.requestId });
+                await updatePreset();
+                await press();
+                await vi.waitFor(() => expect(presetResolutions).toHaveLength(2));
+                expect(presetResolutions).toEqual([1, 2]);
+                await vi.waitFor(() => expect(acquisitions.map(({ input }) => input)).toEqual([
+                    expect.objectContaining({ selection: expect.objectContaining({ revision: 1 }) }),
+                    expect.objectContaining({ selection: expect.objectContaining({ revision: 2 }) }),
+                ]));
+                expect(acquisitions[1]?.requestId).not.toBe(acquisitions[0]?.requestId);
+            };
+            if (sessionRetryAfterEnded) {
+                await checkFreshStartAfterEnded(
+                    () => act(async () => { void readProductionCreateAction(hook.getCurrent())(); }),
+                    () => {
+                        const current = hook.getCurrent();
+                        expect(current.variant === 'simple' && current.simpleProps.isCreating === false).toBe(true);
+                    },
+                );
+                return;
+            }
             if (workflowPreset) {
                 const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
                 const Context = await createMountedCurrentUiContextWrapper();
@@ -1870,9 +1915,15 @@ describe('multi-Home Session creation composition', () => {
                 const run = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}><Context><Run /></Context></InjectedAuthProvider>);
                 try {
                     await vi.waitFor(() => expect(run.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-                    await run.pressByTestIdAsync('workflow-run-inputs-run');
-                    await vi.waitFor(() => expect(acquisitions).toHaveLength(1));
-                    expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 2);
+                    const press = () => run.pressByTestIdAsync('workflow-run-inputs-run');
+                    if (workflowRetryAfterEnded) {
+                        await checkFreshStartAfterEnded(press,
+                            () => expect(run.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+                    } else {
+                        await press();
+                        await vi.waitFor(() => expect(acquisitions).toHaveLength(1));
+                        expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 2);
+                    }
                 } finally { await run.unmount(); }
                 return;
             }

@@ -209,7 +209,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     }>;
     const submittedValues = React.useRef<ReviewedRunValues | null>(null);
     const submit = useEventCallback(async (review: ReviewedRunValues,
-        recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete' }>): Promise<void> => {
+        recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete' }>,
+        nextAcquisitionRequestId?: string): Promise<void> => {
         const { inputs, roleOverrides, visibleTeamId, directory, testSelection } = review;
         if (!selection || !workflowEnabled || !targetIsCurrent || managedAbort.current) return;
         const managed = props.managedMachineDraft;
@@ -224,11 +225,14 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         const attempt = currentAttempt?.workflow === selection
             && sameStrictJsonValue(managedMachineCreationIntent(currentAttempt.draft), managedMachineCreationIntent(draft))
             ? currentAttempt : null;
+        const canResume = (signal: AbortSignal) =>
+            mounted.current && lifetime.isCurrent() && selectionRef.current === selection && !signal.aborted;
+        const preparePreset = (signal: AbortSignal, requestId = nextAcquisitionRequestId) =>
+            draft && managed?.preparePresetForFirstStart?.(draft, signal, { startsSession: false, creationScope: 'task' },
+                () => { if (canResume(signal)) void submit(review, undefined, requestId); });
         if (draft && !attempt && !managed?.acquisition && !retained && !recovery) {
             const cancellation = new AbortController();
-            const isCurrent = () => mounted.current && lifetime.isCurrent() && selectionRef.current === selection && !cancellation.signal.aborted;
-            const preparation = managed?.preparePresetForFirstStart?.(draft, cancellation.signal,
-                { startsSession: false, creationScope: 'task' }, () => { if (isCurrent()) void submit(review); });
+            const preparation = preparePreset(cancellation.signal);
             if (preparation) {
                 managedAbort.current = cancellation;
                 managedCancel.current = cancellation;
@@ -242,7 +246,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                         if (mounted.current) setManagedBusy(null);
                     }
                 });
-                if (isCurrent()) finish();
+                if (canResume(cancellation.signal)) finish();
                 return;
             }
         }
@@ -279,7 +283,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             if (!managed.onAcquisitionChange) return;
             const earlierAcquisition = attempt?.acquisition ?? managed.acquisition;
             const activeAttempt: ManagedWorkflowAttempt = attempt ?? { workflow: selection, draft,
-                acquisition: earlierAcquisition ?? { requestId: runId, selection: draft.selection } };
+                acquisition: earlierAcquisition ?? { requestId: nextAcquisitionRequestId ?? runId, selection: draft.selection } };
             managedAttempt.current = activeAttempt;
             const managedDirectory = directory ?? props.selectedPath ?? '~';
             if (draft.presetOrigin?.homeCreates && retained === null) {
@@ -300,6 +304,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             const progress = (value: ManagedMachineCreationProgress) => {
                 if (isCurrent()) setManagedState({ attempt: activeAttempt, progress: value });
             };
+            let finishPresetPreparation: (() => boolean) | undefined;
             setManagedBusy('creating');
             try {
                 const reviewDelete: Parameters<typeof runNewManagedWorkflowCreation>[0]['reviewDelete'] = (census, machine) =>
@@ -319,7 +324,19 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                         if (!isCurrent() || removed.kind !== 'delete_requested') return;
                     }
                     if (!cancelled.signal.aborted && (earlier.kind === 'ended' || earlier.kind === 'leftover')) {
-                        activeAttempt.acquisition = { requestId: randomUUID(), selection: draft.selection };
+                        // The earlier computer is gone. Recheck the Preset for a new acquisition and keep the Run's identity.
+                        const requestId = randomUUID();
+                        const preparation = retained ? undefined : preparePreset(cancellation.signal, requestId);
+                        if (preparation) {
+                            managedAttempt.current = null;
+                            setManagedState(null);
+                            managed.onAcquisitionChange(null);
+                            managedCancel.current = cancellation;
+                            setManagedBusy('preparing');
+                            finishPresetPreparation = await preparation;
+                            return;
+                        }
+                        activeAttempt.acquisition = { requestId, selection: draft.selection };
                     } else if (earlier.kind !== 'none') {
                         activeAttempt.acquisition = { ...earlierAcquisition, managedId: earlier.managedId };
                         if (earlier.kind === 'installation') retryInstallation = true;
@@ -361,6 +378,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     managedAbort.current = null;
                     managedCancel.current = null;
                     if (mounted.current) setManagedBusy(null);
+                    if (canResume(cancellation.signal)) finishPresetPreparation?.();
                 }
             }
         } else {
