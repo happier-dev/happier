@@ -878,7 +878,8 @@ run_there() {
         large='' within=''; [[ "$*" =~ pnpm\ ([^ ]+\ )*(--dir|-C)[\ =]([^ ]+) ]] && within=${BASH_REMATCH[3]}
         # Their paths from the top of the repository, whatever folder they are named from.
         known=$(grep -oE '[^ ]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | while IFS= read -r one; do
-          case "$one" in "$root"/*) one=${one#"$root"} ;; *) one=/$folder/$within/$one ;; esac; printf '%s%s\n' "$(realpath -ms "$one")" "$part"
+          # bash 3.2, which macOS has, can't read a pattern without its opening bracket inside $( ).
+          case "$one" in ("$root"/*) one=${one#"$root"} ;; (*) one=/$folder/$within/$one ;; esac; printf '%s%s\n' "$(realpath -ms "$one")" "$part"
         done | sort -u); named=$(grep -c . <<<"$known")
       fi
       # Journeys run one after the other, also inside a script: of 660 runs of a single one on 2 January 2027 nine reached 8 GB.
