@@ -27908,6 +27908,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             codeDefaultLimit: "30 segons",
             codeLimitExplain: "Quant de temps es pot executar el codi. Deixa-ho buit per a 30 segons.",
             codeUses: "Fa servir",
+            codeUsesDynamic: "Eina seleccionada durant l’execució",
             codeUsesNote: "Cada crida continua seguint la teva configuració d’aprovacions.",
             codeUsesNone: "Encara no hi ha crides a Happier ni a MCP",
         },

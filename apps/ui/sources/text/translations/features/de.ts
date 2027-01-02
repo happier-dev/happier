@@ -27399,6 +27399,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             codeDefaultLimit: "30 Sekunden",
             codeLimitExplain: "Wie lange der Code laufen darf. Für 30 Sekunden leer lassen.",
             codeUses: "Verwendet",
+            codeUsesDynamic: "Tool wird zur Laufzeit ausgewählt",
             codeUsesNote: "Für jeden Aufruf gelten weiterhin deine Freigabe-Einstellungen.",
             codeUsesNone: "Noch keine Happier- oder MCP-Aufrufe",
         },

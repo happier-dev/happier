@@ -87,6 +87,13 @@ describe('WorkflowStepIoCodeTab', () => {
         });
     });
 
+    it('labels calls selected at runtime and shows the approval note', async () => {
+        const { screen } = await renderTab('return await tools.call(input);');
+        expect(screen.getTextContent()).toContain('Tool chosen at runtime');
+        expect(screen.getTextContent()).toContain('still follows your approval settings');
+        expect(screen.findByTestId('io-code-tools-empty')).toBeNull();
+    });
+
     it('lists the calls it found with what still guards them, or says there are none', async () => {
         const used = await renderTab('return await happier["workflows.run.list"]({});');
         expect(used.screen.getTextContent()).toContain('workflows.run.list');

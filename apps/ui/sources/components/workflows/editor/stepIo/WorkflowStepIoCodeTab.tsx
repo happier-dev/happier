@@ -32,12 +32,13 @@ export type CodeStepDetectedToolsV1 = Readonly<{
     happierActions: readonly string[];
     mcpTools: readonly string[];
     all: readonly string[];
+    hasDynamicCalls: boolean;
 }>;
 
 export function extractUiCodeStepToolReferences(code: string): CodeStepDetectedToolsV1 {
-    const { happierActions, mcpTools } = extractCodeModeToolReferences(code);
+    const { happierActions, mcpTools, hasDynamicCalls } = extractCodeModeToolReferences(code);
     const qualifiedMcpTools = mcpTools.map((tool) => tool.qualified);
-    return { happierActions, mcpTools: qualifiedMcpTools, all: [...happierActions, ...qualifiedMcpTools] };
+    return { happierActions, mcpTools: qualifiedMcpTools, all: [...happierActions, ...qualifiedMcpTools], hasDynamicCalls };
 }
 
 /**
@@ -109,6 +110,7 @@ function CodeTabBody(
         () => extractUiCodeStepToolReferences(block.code),
         [block.code],
     );
+    const hasUses = detected.all.length > 0 || detected.hasDynamicCalls;
     const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
     const rowStyle = [workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null];
 
@@ -192,11 +194,11 @@ function CodeTabBody(
                     <WorkflowFieldPair
                         label={t('workflows.run.stepIo.codeUses')}
                         trackKey="code-uses"
-                        {...(detected.all.length === 0 ? {} : {
+                        {...(!hasUses ? {} : {
                             note: <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.run.stepIo.codeUsesNote')}</Text>,
                         })}
                     >
-                        {detected.all.length === 0 ? (
+                        {!hasUses ? (
                             <Text testID={`${testIDPrefix}-code-tools-empty`} style={styles.quietValue}>
                                 {t('workflows.run.stepIo.codeUsesNone')}
                             </Text>
@@ -205,6 +207,9 @@ function CodeTabBody(
                                 {detected.all.map((toolName) => (
                                     <Text key={toolName} style={styles.tool}>{toolName}</Text>
                                 ))}
+                                {detected.hasDynamicCalls && (
+                                    <Text style={styles.tool}>{t('workflows.run.stepIo.codeUsesDynamic')}</Text>
+                                )}
                             </View>
                         )}
                     </WorkflowFieldPair>

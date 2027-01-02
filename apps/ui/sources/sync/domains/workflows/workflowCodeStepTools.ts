@@ -6,8 +6,11 @@ import { workflowBlockReferenceLabel } from './workflowBlockLabel';
 
 /** The Code steps whose code calls Happier Actions or MCP tools, by the name a person sees. */
 export function readCodeStepsWithTools(definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): readonly string[] {
-  return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).flatMap(block =>
-    block.kind === 'code' && extractCodeModeToolReferences(block.code).all.length > 0 ? [workflowBlockReferenceLabel(block)] : []))];
+  return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).flatMap(block => {
+    if (block.kind !== 'code') return [];
+    const { all, hasDynamicCalls } = extractCodeModeToolReferences(block.code);
+    return all.length > 0 || hasDynamicCalls ? [workflowBlockReferenceLabel(block)] : [];
+  }))];
 }
 
 /** The same for a start that carries its Workflow. A saved one isn't at hand here, so nothing is said about it. */

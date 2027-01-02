@@ -666,6 +666,7 @@
   "dependencies": {
     "diff": "^8.0.2",
     "@zip.js/zip.js": "^2.25.1",
+    "acorn": "^8.19.0",
     "es-module-lexer": "^1.7.0",
     "parse5": "^7.2.1",
     "smol-toml": "^1.9.0",

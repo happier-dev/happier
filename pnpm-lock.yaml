@@ -5506,6 +5506,9 @@ importers:
       '@zip.js/zip.js':
         specifier: ^2.25.1
         version: 2.25.1
+      acorn:
+        specifier: ^8.19.0
+        version: 8.19.0
       ajv:
         specifier: ^8.17.1
         version: 8.17.1

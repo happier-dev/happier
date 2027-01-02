@@ -27930,6 +27930,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             codeDefaultLimit: "30 секунд",
             codeLimitExplain: "Сколько времени может выполняться код. Оставьте поле пустым, чтобы использовать 30 секунд.",
             codeUses: "Использует",
+            codeUsesDynamic: "Инструмент выбирается во время выполнения",
             codeUsesNote: "Для каждого вызова по-прежнему действуют ваши настройки одобрения.",
             codeUsesNone: "Вызовов Happier и MCP пока нет",
         },

@@ -85,3 +85,34 @@ it('detects an omitted source as Happier without guessing sources supplied by ex
   expect(extractCodeModeToolReferences("await tools.call({ tool: 'session.status.get' })").all)
     .toEqual(references.all);
 });
+
+it('discloses constant calls from the Workflow Code tool surfaces', () => {
+  const references = extractCodeModeToolReferences(`
+    await tools.call({ tool: "action.spec.search", args: { limit: 1 } });
+    await happier.action[\`spec\`].get({});
+    await happier[\`action.spec.list\`]({});
+    await mcp.happier["session.status.get"]({});
+    await mcp[\`weather\`][\`forecast\`]({});
+  `);
+  expect(references.all).toEqual([
+    'happier.action.spec.search', 'happier.action.spec.get', 'happier.action.spec.list',
+    'happier.session.status.get', 'mcp.weather.forecast',
+  ]);
+});
+
+it('ignores data and reports calls with unresolved selectors as dynamic', () => {
+  const references = extractCodeModeToolReferences(`
+    const count = steps.metadata.mcp.records.count;
+    steps.metadata?.happier?.title();
+    const matcher = /happier.session.list/;
+    const borrowed = happier.session.list;
+    await $happier.session.list({});
+    await happier.session[method]({});
+    await mcp[server].forecast({});
+    await tools.call({ source: "weather", tool: "static", ...overrides });
+    await tools.call({ ...overrides, source: "weather", tool: "forecast" });
+    await tools.call(request);
+  `);
+  expect(references.all).toEqual(['mcp.weather.forecast']);
+  expect(references).toMatchObject({ hasDynamicCalls: true });
+});

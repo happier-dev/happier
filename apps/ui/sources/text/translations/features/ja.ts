@@ -27827,6 +27827,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             codeDefaultLimit: "30 秒",
             codeLimitExplain: "コードの実行を許可する時間です。空欄の場合は 30 秒です。",
             codeUses: "使用するもの",
+            codeUsesDynamic: "実行時に選択されるツール",
             codeUsesNote: "各呼び出しには引き続き承認設定が適用されます。",
             codeUsesNone: "Happier や MCP の呼び出しはまだありません",
         },

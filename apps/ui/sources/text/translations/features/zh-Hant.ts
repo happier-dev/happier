@@ -27788,6 +27788,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             codeDefaultLimit: "30 秒",
             codeLimitExplain: "程式碼允許執行的時長。留空則為 30 秒。",
             codeUses: "使用",
+            codeUsesDynamic: "執行時選擇工具",
             codeUsesNote: "每次呼叫仍遵循你的核准設定。",
             codeUsesNone: "尚無 Happier 或 MCP 呼叫",
         },

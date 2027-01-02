@@ -27919,6 +27919,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             codeDefaultLimit: "30 sekund",
             codeLimitExplain: "Czas, przez jaki kod może działać. Zostaw puste, aby użyć 30 sekund.",
             codeUses: "Używa",
+            codeUsesDynamic: "Narzędzie wybierane podczas wykonywania",
             codeUsesNote: "Każde wywołanie nadal podlega Twoim ustawieniom zatwierdzania.",
             codeUsesNone: "Brak wywołań Happier i MCP",
         },

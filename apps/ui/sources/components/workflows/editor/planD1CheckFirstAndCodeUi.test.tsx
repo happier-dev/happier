@@ -85,6 +85,12 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         expect(detected.all).toEqual(['workflows.run.list', 'session.status.get', 'mcp.sentry.get_issue']);
     });
 
+    it('reports a dynamic use even when the tool name is unavailable in the draft', () => {
+        expect(extractUiCodeStepToolReferences('return await tools.call(input);')).toMatchObject({
+            all: [], hasDynamicCalls: true,
+        });
+    });
+
     it('formats quiet outcomes from the settled reason and the recorded summary', () => {
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'no_work',

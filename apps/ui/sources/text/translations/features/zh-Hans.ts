@@ -27767,6 +27767,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             codeDefaultLimit: "30 秒",
             codeLimitExplain: "代码允许执行的时长。留空则为 30 秒。",
             codeUses: "使用",
+            codeUsesDynamic: "运行时选择工具",
             codeUsesNote: "每次调用仍遵循你的批准设置。",
             codeUsesNone: "尚无 Happier 或 MCP 调用",
         },

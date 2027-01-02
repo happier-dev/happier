@@ -705,7 +705,9 @@ automatically, and a second check leaves any existing selection in place.
 Open the Code step to see where it runs and to set its time limit. Code runs on
 the selected Machine or uses compute on a managed Sandbox. Use **Test step**
 to inspect its result. When you pin an earlier step's output, it is available
-as a mock for tests on this device.
+as a mock for tests on this device. **Uses** lists tool calls it can read from
+the script and labels calls whose tool is chosen at runtime. Each call follows
+your approval settings.
 
 In 0.3 development builds, when a Code step’s tool call asks for approval, time
 spent waiting for your answer does not count toward the step’s time limit. After
