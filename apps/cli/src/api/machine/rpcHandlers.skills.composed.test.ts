@@ -3,10 +3,11 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { Server } from 'socket.io';
 import { io as connect } from 'socket.io-client';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveMachineRpcRoutePolicy, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillFoundListResultV1Schema, SkillMachineInstallResultV1Schema, SkillMachineUninstallResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
@@ -96,14 +97,19 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
   reloadConfiguration();
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
     loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+  let separateUsers = false;
   const machineClient = new ApiMachineClient(await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), { id: 'machine', encryptionMode: 'plain',
-    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
+      resolveCurrentServerIdentityId: () => 'srv_seam',
+      agentIsolation: { read: () => ({ enabled: separateUsers, memberProvisioning: 'linuxUsersV1',
+        status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }) },
+    });
   const snapshot = getActiveAccountSettingsSnapshot();
   if (!snapshot) throw new Error('Requester snapshot missing');
   const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
     serverHttpBaseUrl: serverUrl, isCurrent: async () => true,
     machineAdmission: { actorAccountId: account.id, custodianAccountId: custodian.id, role: 'manage' } });
-  const agents = [{ agentId: 'codex', nativeRoots: { user: [['.agents', 'skills']],
+  const agents = [{ agentId: 'codex', nativeRoots: { user: [['.agents', 'skills']], project: [['.agents', 'skills']],
     plugin: [['.codex', 'plugins', 'cache', '*', '{plugin}', '*', 'skills']] } }];
   const store = createCliApprovalsArtifactStore({ credentials, serverId: 'srv_seam', getAccountEncryptionMode: async () => 'plain' });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), skillMachineActionExecute: machineClient.createMachineSkillActionExecutor({ credentials, operationContext }) });
@@ -114,11 +120,23 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
     execute: (id, input, context) => executor.execute(id, input, { ...context, ...(confirmation ? { presentUserConfirmation: confirmation } : {}) }),
   } });
   const transfers = registerMachinePromptAssetTransferRpcHandlers({ rpcHandlerManager: manager,
-    foundSkills: { home, agents } });
+    foundSkills: { home, agents }, readScanHome: context => machineClient.readFoundSkillScanHome(context?.machineAdmission) });
+  let foundReadIsMember = false;
   const accountExecutor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
     serverId: 'srv_seam', serverIdentityId: 'srv_seam', serverHttpBaseUrl: serverUrl,
     sessionId: 'account-client', mode: 'plain', ctx: null,
-    machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, input, options) => manager.invokeLocal(method, input, options) },
+    machineActionDirectTargetTransport: { machineId: 'machine', invoke: async (method, input, options) => {
+      if (!foundReadIsMember) return manager.invokeLocal(method, input, options);
+      const readAdmission = () => resolveMachineAdmission({ actorAccountId: account.id, machineId: 'machine',
+        rpcMethod: method, actionId: 'skills.found.read' });
+      const admission = await readAdmission();
+      if (admission.kind === 'denied') throw Object.assign(new Error(admission.code), { code: admission.code });
+      expect(admission.role).toBe('use');
+      return manager.invokeLocal(method, input, { ...options, rpcContext: {
+        callerAuthority: 'present_user',
+        machineAdmission: admission, verifyMachineAdmissionCurrent: async () => (await readAdmission()).kind === 'admitted',
+      } });
+    } },
   }));
   const context = { localActionContext: { surface: 'ui' as const, authority: 'present_user' as const } };
   const readReceiptRow = async () => {
@@ -144,6 +162,53 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
           ? { kind: 'admitted', role: 'manage', custodianAccountId: custodian.id } : { kind: 'denied', code: 'access_denied' });
         expect(await resolveMachineAdmission({ actorAccountId: account.id, machineId: 'machine', actionId })).toMatchObject({ kind: 'admitted', custodianAccountId: custodian.id });
       }
+    }
+    if (process.platform === 'linux') {
+      const privateProject = join(database.baseDir, 'private-project');
+      mkdirSync(privateProject, { mode: 0o700 });
+      const privateSkill = join(privateProject, '.agents', 'skills', 'private-fixture');
+      mkdirSync(privateSkill, { recursive: true, mode: 0o700 });
+      writeFileSync(join(privateSkill, 'SKILL.md'), '---\nname: private-fixture\n---\nPrivate fixture body', { mode: 0o600 });
+      separateUsers = true;
+      for (const accessClass of ['restricted', 'full'] as const) {
+        const grant = { actorAccountId: custodian.id, machineId: 'machine', principal: { kind: 'account' as const, accountId: account.id } };
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, level: 'view', accessClass }))).toMatchObject({ kind: 'saved' });
+        const downloadAdmission = await resolveMachineAdmission({ actorAccountId: account.id, machineId: 'machine',
+          rpcMethod: RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, actionId: 'skills.found.read' });
+        if (downloadAdmission.kind !== 'admitted') throw new Error(downloadAdmission.code);
+        foundReadIsMember = true;
+        try {
+          const opened = await accountExecutor.execute('skills.found.read', { machineId: 'machine', path: privateSkill },
+            { surface: 'ui', authority: 'present_user' });
+          expect.soft(opened, accessClass).toMatchObject({ ok: false, errorCode: 'not_found' });
+        } finally {
+          foundReadIsMember = false;
+        }
+        const readAdmission = () => resolveMachineAdmission({ actorAccountId: account.id, machineId: 'machine', actionId: 'skills.found.list' });
+        const admission = await readAdmission();
+        if (admission.kind !== 'admitted') throw new Error(admission.code);
+        expect(admission.role).toBe('use');
+        const result = await manager.invokeLocal('skills.found.list', { machineId: 'machine', directory: privateProject }, { ...context, rpcContext: {
+          callerAuthority: 'present_user', machineAdmission: admission,
+          verifyMachineAdmissionCurrent: async () => (await readAdmission()).kind === 'admitted',
+        } });
+        const found = SkillFoundListResultV1Schema.parse(result);
+        expect.soft(found, accessClass).toMatchObject({ roots: [], items: [] });
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, level: 'admin', accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+      }
+      for (const actorAccountId of [custodian.id, account.id]) {
+        separateUsers = actorAccountId === custodian.id;
+        const readAdmission = () => resolveMachineAdmission({ actorAccountId, machineId: 'machine', actionId: 'skills.found.list' });
+        const admission = await readAdmission();
+        if (admission.kind !== 'admitted') throw new Error(admission.code);
+        const found = SkillFoundListResultV1Schema.parse(await manager.invokeLocal('skills.found.list', { machineId: 'machine', directory: privateProject },
+          { ...context, rpcContext: {
+            callerAuthority: 'present_user', machineAdmission: admission,
+            verifyMachineAdmissionCurrent: async () => (await readAdmission()).kind === 'admitted',
+          } }));
+        expect(found.items).toContainEqual(expect.objectContaining({ name: 'private-fixture', path: privateSkill }));
+      }
+      rmSync(privateProject, { recursive: true });
     }
     for (const actionId of ['skills.machine.install', 'skills.machine.uninstall'] as const) {
       const method = getActionSpec(actionId).bindings?.rpcMethod;

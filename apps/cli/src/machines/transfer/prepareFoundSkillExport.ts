@@ -9,10 +9,12 @@ import { publishPreparedDownloadSource } from './publishPreparedDownloadSource';
 export async function prepareFoundSkillExport(params: Readonly<{
   lifecycle: Pick<DirectTransferServerLifecycle, 'publishTransferWhenReady'>;
   request: FoundSkillDownloadRequestV1;
+  home?: null;
   signal?: AbortSignal;
 }>) {
   const resolvedSource = await resolveFoundSkillDownloadSource({
     request: params.request,
+    home: params.home,
     ...(params.signal ? { signal: params.signal } : {}),
   });
   if (!resolvedSource.success) {

@@ -59,6 +59,7 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
   isCurrent(): Promise<boolean>;
   machineId: string;
   directory: string;
+  home?: string | null;
   agentId: string;
   agentHasActionChannel: boolean;
   /** The daemon owns folder materialization under the captured requester custody. */
@@ -77,7 +78,7 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
     const { startSkills, startValues, runId } = input;
     if (runId === undefined && !startSkills && (startValues?.skills || startValues?.skillsIncomplete)) return null;
     const skills = await resolveRunnerSkills({ ownerKey: runId === undefined ? input.sessionId : `${input.sessionId}/runs/${runId}`,
-      agentId: input.agentId, machineId: input.machineId, directory: input.directory, sessionMetadata: null,
+      agentId: input.agentId, machineId: input.machineId, directory: input.directory, home: input.home, sessionMetadata: null,
       run: { kind: 'sealed', ...(startSkills ? { startSkills } : {}) }, lifecycle: input.lifecycle, contributes: input.contributes,
       ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
       ...(input.projectContext ? { projectContext: input.projectContext } : {}),
@@ -100,6 +101,7 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
     agentId: input.agentId,
     machineId: input.machineId,
     directory: input.directory,
+    home: input.home,
     sessionMetadata: source.metadata,
     ...(input.runId === undefined ? {
       credentials: bootstrap.credentials,

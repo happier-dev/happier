@@ -26,6 +26,7 @@ import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readContextRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -69,7 +70,12 @@ export function createCliPromptsActionDeps(
       const readFoundSkillBundle: NonNullable<Parameters<typeof createSkillActionExecuteV1>[0]['readFoundSkillBundle']> = async (machineId, path, signal) => {
         const [{ isServerProfileHomeIdentity }, { createFoundSkillBundleReader }] = await Promise.all([import("@/server/serverProfiles"), import("@/cli/actions/foundSkillBundleReader")]);
         const localHome = await isServerProfileHomeIdentity(params.serverId ?? configuration.activeServerId, configuration.activeServerId);
-        const localMachine = localHome ? await readCurrentMachineControlIdentity() : null;
+        const binding = readContextRetainedVerifiedExternalActionRequester(context)?.authorization.binding;
+        const admission = context.machineAdmission ?? context.admittedHostWorkflowRequester;
+        // Shared reads need the receiving daemon's admitted native scan scope.
+        const sharedRead = admission ? admission.actorAccountId !== admission.custodianAccountId
+          : binding !== undefined && binding.accountId !== binding.custodianAccountId;
+        const localMachine = localHome && !sharedRead ? await readCurrentMachineControlIdentity() : null;
         return createFoundSkillBundleReader({ machineId: localMachine?.machineId ?? null,
           machineRPC: (targetMachineId, method, request, transferSignal) => callMachineAction({ machineId: targetMachineId, method, request,
             context, authority: context.authority, effectActionId, exactMachine: true,

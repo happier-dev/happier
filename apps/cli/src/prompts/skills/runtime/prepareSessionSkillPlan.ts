@@ -21,7 +21,7 @@ export async function prepareSessionSkillPlan(input: Readonly<{
   directory: string | null;
   additionalProjectDirectories?: readonly string[];
   purpose?: 'preview' | 'start' | 'reapply';
-  home?: string;
+  home?: string | null;
   signal?: AbortSignal;
   assertCurrent: () => Promise<void>;
 }>) {

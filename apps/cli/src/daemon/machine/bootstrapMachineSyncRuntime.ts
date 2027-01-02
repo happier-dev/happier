@@ -998,6 +998,7 @@ export async function bootstrapMachineSyncRuntime(
             return await prepareFoundSkillExport({
               lifecycle: directPeerServerLifecycle,
               request: { path: input.path },
+              home: connectedApiMachine?.readFoundSkillScanHome(context?.machineAdmission),
               ...(context ? { signal: context.signal } : {}),
             });
           }

@@ -9,11 +9,12 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { findFoundNativeSkillForPath, type FoundNativeSkillScanInput } from './scanNativeSkillRoots';
 import { writeFoundSkillTransferPayload } from './foundSkillTransferPayload';
 
-export type FoundSkillReadOptions = Readonly<{ home?: string; agents?: FoundNativeSkillScanInput['agents']; signal?: AbortSignal }>;
+export type FoundSkillReadOptions = Readonly<{ home?: string | null; agents?: FoundNativeSkillScanInput['agents']; signal?: AbortSignal }>;
 
 /** Native-root discovery is the only authority for Found byte reads on this machine. */
 export async function readFoundSkillBundle(input: FoundSkillReadOptions & Readonly<{ request: FoundSkillDownloadRequestV1 }>): Promise<FoundSkillBundleV1> {
   input.signal?.throwIfAborted();
+  if (input.home === null) throw Object.assign(new Error('not_found'), { code: 'not_found' });
   const environment = sessionProcessEnvironment();
   const home = input.home ?? resolveHomeDirFromEnvironment(environment);
   const path = expandHomeDirPath(input.request.path, { ...environment, HOME: home, USERPROFILE: home });

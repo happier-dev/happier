@@ -388,6 +388,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   awaitAgentSessionOpen?: SessionLifecycleMachineDeps['awaitAgentSessionOpen'];
   /** New Session intent on this Machine: prepare for the Session (session host) until `signal` aborts. */
   prestartSessionHost?: (signal: AbortSignal) => Promise<void>;
+  readFoundSkillScanHome?: (context?: RpcHandlerContext) => null | undefined;
   createRegistryHost?: (signal?:AbortSignal,context?:RpcHandlerContext)=>ReturnType<typeof createCliRegistryHostV1>;
   workingDirectory?: string;
   filesystemAccessPolicy?: FilesystemAccessPolicy;
@@ -937,6 +938,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   });
   const promptAssetTransfers = registerMachinePromptAssetTransferRpcHandlers({
     rpcHandlerManager,
+    readScanHome: params.deps?.readFoundSkillScanHome,
   });
   registerMachineRegistriesRpcHandlers({rpcHandlerManager,createHost:params.deps?.createRegistryHost});
   registerPetRpcHandlers({

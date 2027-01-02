@@ -5,7 +5,7 @@ import { configuration } from '@/configuration';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { resolveFoundSkillDownloadSource, type FoundSkillReadOptions } from '@/prompts/skills/native/resolveFoundSkillDownloadSource';
 
-import type { RpcHandlerRegistrar } from '../rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { registerMachineDownloadTransferRpcHandlers } from './transfers/registerMachineDownloadTransferRpcHandlers';
 
 export type MachinePromptAssetTransferRpcRegistration = Readonly<{
@@ -17,6 +17,7 @@ export type MachinePromptAssetTransferRpcRegistration = Readonly<{
 export function registerMachinePromptAssetTransferRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerRegistrar;
   foundSkills?: Omit<FoundSkillReadOptions, 'signal'>;
+  readScanHome?: (context?: RpcHandlerContext) => null | undefined;
 }>): MachinePromptAssetTransferRpcRegistration {
   const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
 
@@ -36,6 +37,7 @@ export function registerMachinePromptAssetTransferRpcHandlers(params: Readonly<{
     resolveSource: async (request, context) => {
       const source = await resolveFoundSkillDownloadSource({
         ...params.foundSkills,
+        home: params.readScanHome?.(context) === null ? null : params.foundSkills?.home,
         ...(context ? { signal: context.signal } : {}),
         request,
       });

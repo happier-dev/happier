@@ -54,7 +54,7 @@ export type ResolveRunnerSkillsInput = Readonly<{
   pluginSkills?: readonly ReadOnlySkillV1[];
   agentHasActionChannel: boolean;
   reachContext?: ReachContextV1;
-  home?: string;
+  home?: string | null;
   lifecycle?: 'start' | 'reapply' | 'observe';
   isCurrent?: () => boolean | Promise<boolean>;
   operationContext?: SavedSecretOperationContextV1;

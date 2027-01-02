@@ -422,7 +422,11 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
   }
   async function readFound(machineId: string, path: string, signal?: AbortSignal) {
     if (!port.readFoundSkillBundle) return fail('unsupported_source');
-    const bundle = FoundSkillBundleV1Schema.parse(await port.readFoundSkillBundle(machineId, path, signal));
+    const received = await port.readFoundSkillBundle(machineId, path, signal).catch((error: unknown) => {
+      if (readActionErrorCodeV1(error) === 'not_found') return fail('not_found');
+      throw error;
+    });
+    const bundle = FoundSkillBundleV1Schema.parse(received);
     signal?.throwIfAborted();
     // Compare preserves native bytes; library authoring validation belongs to create.
     skillMarkdown(bundle.files);

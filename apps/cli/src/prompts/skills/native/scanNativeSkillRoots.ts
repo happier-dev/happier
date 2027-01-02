@@ -3,13 +3,14 @@ import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/p
 import type { NativeSkillScanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { computePromptBundleDirectoryDigestAsync } from '@/prompts/assets/shared/promptBundleDirectory';
-import { canonicalAbsolutePathsEqual, expandHomeDirPath, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
+import { canonicalAbsolutePathsEqual, expandHomeDirPath, isCanonicalAbsolutePathInsideRoot, isHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type NativeRoots = PluginAgentSkillsCapabilityV2['nativeRoots'];
-type MaskingScanInput = Readonly<{ purpose?: 'masking'; nativeRoots: NativeRoots; directory?: string | null; home?: string;
+type MaskingScanInput = Readonly<{ purpose?: 'masking'; nativeRoots: NativeRoots; directory?: string | null; home?: string | null;
   additionalProjectDirectories?: readonly string[] }>;
 type NativePluginRootsResolver = NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots']>;
 type FoundNativePluginRootsResolver = (
@@ -39,6 +40,10 @@ function missing(error: unknown): boolean {
 
 function isAbsentSkillEntry(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && ['ENOENT', 'ENOTDIR'].includes(String(Reflect.get(error, 'code'))));
+}
+
+function isPermissionError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && ['EACCES', 'EPERM'].includes(String(Reflect.get(error, 'code'))));
 }
 
 async function resolveContentRoot(path: string, confinementRoot?: string): Promise<string> {
@@ -163,9 +168,29 @@ async function runNativeSkillScan(
   const environment = sessionProcessEnvironment();
   const workingDirectory = sessionWorkingDirectory();
   const home = input.home ?? resolveHomeDirFromEnvironment(environment);
+  const projectOnly = input.home === null;
+  const permissionSkipped = (error: unknown) => projectOnly && isPermissionError(error);
   const pathEnvironment = { ...environment, HOME: home, USERPROFILE: home };
   const projectDirectory = input.directory ? resolve(workingDirectory, expandHomeDirPath(input.directory, pathEnvironment)) : workingDirectory;
   const roots = new Map<string, ScanRoot>();
+  const failed: string[] = [];
+  const serviceHomes = input.purpose !== 'found' && projectOnly && input.nativeRoots?.project?.length
+    ? await Promise.all([...new Set([homedir(), home])].map(path => realpath(path).catch(() => path)))
+    : [];
+  const atOrAboveServiceHome = (directory: string) =>
+    serviceHomes.some(serviceHome => isCanonicalAbsolutePathInsideRoot(directory, serviceHome));
+
+  async function checkProjectDirectory(directory: string): Promise<'scan' | 'missing' | 'stop'> {
+    if (serviceHomes.length === 0) return 'scan';
+    if (atOrAboveServiceHome(directory)) return 'stop';
+    try {
+      return atOrAboveServiceHome(await realpath(directory)) ? 'stop' : 'scan';
+    } catch (error) {
+      if (isAbsentSkillEntry(error)) return 'missing';
+      if (!permissionSkipped(error)) failed.push(directory);
+      return 'stop';
+    }
+  }
   const includeScope = (scope: FoundNativeSkillRoot['scope']) => !internal?.scopes || internal.scopes.has(scope);
   function addRoot(path: string, scope: ScanRoot['scope'], agentIds: readonly string[], options?: Partial<Pick<ScanRoot, 'status' | 'pluginName' | 'confinementRoot' | 'layout'>>) {
     const key = resolve(path);
@@ -176,24 +201,30 @@ async function runNativeSkillScan(
     } else if (options?.status === 'failed') root.status = 'failed';
     for (const agentId of agentIds) if (agentId && !root.agents.includes(agentId)) root.agents.push(agentId);
   }
-  if (includeScope('user')) {
+  if (!projectOnly && includeScope('user')) {
     for (const agent of agents) for (const segments of agent.nativeRoots?.user ?? []) addRoot(join(home, ...segments), 'user', [agent.agentId]);
   }
   if (input.purpose !== 'found') for (const extra of input.additionalProjectDirectories ?? []) {
+    if (projectOnly && isHomeDirPath(extra)) continue;
     const directory = resolve(projectDirectory, expandHomeDirPath(extra, pathEnvironment));
+    if (projectOnly && await checkProjectDirectory(directory) !== 'scan') continue;
     for (const segments of input.nativeRoots?.project ?? []) addRoot(join(directory, ...segments), 'project', []);
   }
-  const failed: string[] = [];
   if (input.directory && includeScope('project')) {
     let directory = projectDirectory;
     while (true) {
-      for (const agent of agents) for (const segments of agent.nativeRoots?.project ?? []) addRoot(join(directory, ...segments), 'project', [agent.agentId]);
-      try { await lstat(join(directory, '.git')); break; }
-      catch (error) {
-        if (!missing(error)) {
-          failed.push(directory);
-          if (input.purpose === 'found') addRoot(directory, 'project', agents.filter(agent => agent.nativeRoots?.project?.length).map(agent => agent.agentId), { status: 'failed' });
-          break;
+      const decision = projectOnly ? await checkProjectDirectory(directory) : 'scan';
+      if (decision === 'stop') break;
+      if (decision === 'scan') {
+        for (const agent of agents) for (const segments of agent.nativeRoots?.project ?? []) addRoot(join(directory, ...segments), 'project', [agent.agentId]);
+        try { await lstat(join(directory, '.git')); break; }
+        catch (error) {
+          if (permissionSkipped(error)) break;
+          if (!missing(error)) {
+            failed.push(directory);
+            if (input.purpose === 'found') addRoot(directory, 'project', agents.filter(agent => agent.nativeRoots?.project?.length).map(agent => agent.agentId), { status: 'failed' });
+            break;
+          }
         }
       }
       const parent = dirname(directory);
@@ -264,10 +295,11 @@ async function runNativeSkillScan(
     try {
       children = root.layout === 'skill' ? [''] : await readdir(root.path);
     } catch (error) {
+      if (permissionSkipped(error)) return { root, candidates: [] as const };
       if (missing(error)) {
         // Existing broken aliases must be reported as failed roots.
         try { await lstat(root.path); children = null; }
-        catch (metadataError) { children = missing(metadataError) ? [] : null; }
+        catch (metadataError) { children = missing(metadataError) || permissionSkipped(metadataError) ? [] : null; }
       } else {
         children = null;
       }
@@ -288,7 +320,7 @@ async function runNativeSkillScan(
         const name = frontmatter.name ?? (child || basename(skillDirectory));
         return { name, path, contentRoot, skillDirectory, frontmatter, skillMdBuffer };
       } catch (error) {
-        return isAbsentSkillEntry(error) ? null : 'failed' as const;
+        return isAbsentSkillEntry(error) || permissionSkipped(error) ? null : 'failed' as const;
       }
     }));
     return { root, candidates };

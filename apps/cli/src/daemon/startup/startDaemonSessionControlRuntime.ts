@@ -16674,13 +16674,16 @@ export async function startDaemonSessionControlRuntime(
               }
             }
             const prepareSkills = async (input: Omit<Parameters<typeof import('../agentRuntime/prepareAdmittedSessionSkills').prepareAdmittedSessionSkills>[0],
-              'sessionId' | 'machineId' | 'contributes' | 'skillRuntimeRegistry' | 'agentHasActionChannel' | 'skillStore' | 'startSkills' | 'startValues'>) => {
+              'sessionId' | 'machineId' | 'home' | 'contributes' | 'skillRuntimeRegistry' | 'agentHasActionChannel' | 'skillStore' | 'startSkills' | 'startValues'>) => {
               const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
               const registry = input.runId === undefined ? await acquireDaemonPluginRuntimeRegistryLease() : undefined;
               try {
                 const contributes = registry?.registry.contributes;
+                const custody = trackedSession?.commandSecretCustody;
+                const custodian = params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token);
                 const facts = await prepareAdmittedSessionSkills({
                   ...input,
+                  ...(custody?.kind === 'member' && custody.accountId !== custodian ? { home: null } : {}),
                   sessionId,
                   machineId: params.machineId,
                   contributes,

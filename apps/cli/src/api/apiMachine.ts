@@ -318,6 +318,7 @@ import { isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/ac
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { projectNativeSystemIo } from '@/workspaces/projectSetup/projectNativeSystemIo';
 import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
+import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { projectVerifiedExternalActionRequesterContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createReadFileRpcActionExecutor } from '@/rpc/handlers/fileSystem/readFileHandler';
 import { boundWorkspaceSource, currentWorkspaceSource, runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
@@ -3328,6 +3329,7 @@ export class ApiMachineClient {
                 ...deps,
                 withSessionAccountContext: this.lifecycleDependencies.withSessionAccountContext,
                 installedSignInToken: this.token,
+                readFoundSkillScanHome: context => this.readFoundSkillScanHome(context?.machineAdmission),
                 observeCapabilitiesCliSnapshot: async (observation) => {
                     const outcome = await this.updateMachineMetadata(metadata => {
                         const current = metadata ?? this.machine.metadata;
@@ -4228,6 +4230,13 @@ export class ApiMachineClient {
         return this.actionOperationRuntime.observePluginExecution(request);
     }
 
+    /** Consume the receiving Machine's admitted requester and existing Agent placement. */
+    readFoundSkillScanHome(admission?: Readonly<{ actorAccountId: string; custodianAccountId: string }>): null | undefined {
+        if (!admission || admission.actorAccountId === admission.custodianAccountId) return undefined;
+        const policy = this.lifecycleDependencies.agentIsolation?.read() ?? this.getAgentIsolationSnapshot();
+        return resolveMachineAgentExecutionPlacementV1({ policy, platform: process.platform }) === 'member' ? null : undefined;
+    }
+
     /** Effect dependency reached only after the canonical Action admission. */
     createMachineSkillActionExecutor(params: Readonly<{ credentials: StoredCredentials;
         operationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
@@ -4238,6 +4247,13 @@ export class ApiMachineClient {
             }
             try {
                 request.context.signal?.throwIfAborted();
+                if (request.actionId === 'skills.found.list') {
+                    const context = projectVerifiedExternalActionRequesterContext(request.context);
+                    const binding = context.verifiedExternalActionRequester?.authorization.binding;
+                    if (this.readFoundSkillScanHome(context.machineAdmission ?? (binding && {
+                        actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
+                    })) === null) return { scannedAt: Date.now(), roots: [], items: [] };
+                }
                 const operation = params.operationContext;
                 const isCurrent = async () => !this.projectionSchedulingClosed && (operation
                     ? sameStoredCredentials(operation.credentials, params.credentials)
