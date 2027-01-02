@@ -1757,11 +1757,14 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('says a guest needs a new Session without sending them to their connected services', async () => {
+    it.each([
+        ['session_connected_account_new_session_required', 'connectedServices.authChip.popoverTitle', 'connectedServices.authSwitch.errors.newSessionRequired'],
+        ['target_unavailable', 'common.error', 'errors.actionTargetUnavailable'],
+    ] as const)('shows a guest the %s refusal without opening connected services', async (errorCode, title, message) => {
         seedNovelProfile();
         const hook = await renderHook(() =>
             useSessionConnectedServicesAuthSwitch({
-                applyBinding: vi.fn().mockResolvedValue({ ok: false, errorCode: 'session_connected_account_new_session_required' }),
+                applyBinding: vi.fn().mockResolvedValue({ ok: false, errorCode }),
                 guestAccountPicker: true,
                 sessionId: 'session-novel',
                 agentId: 'acme.review/reviewer',
@@ -1780,7 +1783,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             await Promise.resolve();
         });
         expect(modalAlertMock.mock.calls).toEqual([
-            ['connectedServices.authChip.popoverTitle', 'connectedServices.authSwitch.errors.newSessionRequired'],
+            [title, message],
         ]);
     });
 

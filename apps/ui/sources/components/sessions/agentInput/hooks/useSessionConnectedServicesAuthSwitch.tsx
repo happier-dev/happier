@@ -571,6 +571,9 @@ function readAccountSource(
         : { label: resolveServiceTitle(chosen), authSource: 'connected' };
 }
 
+export type SessionAuthBindingApplyResult = DaemonSessionConnectedServiceAuthSwitchResult
+    | Readonly<{ ok: false; errorCode: 'target_unavailable' }>;
+
 export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     route?: Omit<SessionRoutePresentationInput, 'native'>;
     /** The session Agent's Gateways and Providers for the "Runs through" popover; omitted, it names none. */
@@ -616,7 +619,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     sessionActive?: boolean;
     intentionalRestartSignals?: ReadonlyArray<SessionIntentionalRestartSignal>;
     intentionalRestartSourceEvents?: ReadonlyArray<SessionIntentionalRestartSourceEvent>;
-    applyBinding: (input: SwitchInput) => Promise<DaemonSessionConnectedServiceAuthSwitchResult>;
+    applyBinding: (input: SwitchInput) => Promise<SessionAuthBindingApplyResult>;
     readRoutingOptions: () => Promise<readonly SwitchRouting[]>;
 }>): SessionConnectedServicesAuthSwitchResult {
     // Only the connected-account facts auth switching reads; a timestamp-only Account update leaves it still.
@@ -918,6 +921,11 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             setPendingRestart(null);
             setRestartRetryState(null);
             setManualRestartSignal(null);
+            if (result.errorCode === 'target_unavailable') {
+                setOptimisticBindingsByServiceId(previousBindings);
+                Modal.alert(t('common.error'), t('errors.actionTargetUnavailable'));
+                return;
+            }
             const partialNotice = resolvePartialAuthSwitchApplicationNotice(result, {
                 primaryServiceId: serviceId,
                 attemptedBindingsByServiceId: nextBindings,

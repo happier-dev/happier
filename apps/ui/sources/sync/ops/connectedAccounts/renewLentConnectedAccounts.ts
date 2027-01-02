@@ -87,11 +87,15 @@ function ownMachineRequired(): ActionExecuteFailure {
         error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false };
 }
 
+function unavailablePickTarget(): ActionExecuteFailure {
+    return { ok: false, errorCode: 'target_unavailable',
+        error: t('errors.actionTargetUnavailable'), effectAttempted: false };
+}
+
 async function renew(account: LazyActionAccountContext, session: LentSession, signal?: AbortSignal,
     reported?: ReportedLentAccount, picked?: ReportedLentAccount): Promise<ActionExecuteFailure | undefined> {
     const { sessionId } = session;
-    const unavailable = picked && { ok: false as const, errorCode: 'profile_action_required',
-        error: t('common.unavailable'), effectAttempted: false };
+    const unavailable = picked ? unavailablePickTarget() : undefined;
     // Only a plain Account's Home holds what was lent anyway, so there its own answer names it. An encrypted
     // Account goes by what this person's device sealed, whatever the Home calls the Session.
     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
@@ -238,7 +242,10 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
             requesterSignInId = readOwnSignInId(credentials.token);
             if (requesterSignInId) grants.push(await seal({ kind: 'requesterSignIn' }, { kind: 'requesterSignIn', credentials }));
         }
-        if (grants.length === 0) return unavailable;
+        if (grants.length === 0) {
+            return picked ? { ok: false, errorCode: 'profile_action_required',
+                error: t('common.unavailable'), effectAttempted: false } : undefined;
+        }
         account.assertCurrent();
         const response = await account.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
             body: JSON.stringify({ operation: 'set', sessionId, machineId, installationId, grants,
@@ -261,8 +268,7 @@ export async function preparePickedSessionConnectedAccount(input: LentSession & 
 }>): Promise<ActionExecuteFailure | undefined> {
     const account = await captureLazyActionAccountContext(input.scope.serverId, undefined, undefined, input.scope);
     try {
-        const unavailable = { ok: false as const, errorCode: 'profile_action_required',
-            error: t('common.unavailable'), effectAttempted: false };
+        const unavailable = unavailablePickTarget();
         if (account.credentialAuthorityKind !== 'account') return unavailable;
         return await withActionAccountRequestSignal(account, undefined, async signal => {
             const path = `${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(input.sessionId)}`;

@@ -48,6 +48,27 @@ describe('sessionArchiveWithServerScope', () => {
     }
   });
 
+  it('keeps the typed Home refusal when reopening an archived refused start', async () => {
+    realArchiveBoundary.resetRequests();
+    const owner = await realArchiveBoundary.addHome('https://denied-recovery.example', 'denied-recovery');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { reopenSessionForStartFailureRecovery } = await import('../sessionArchive');
+    const { t } = await import('@/text');
+    const sessionId = 'denied-recovery';
+    const scope = await resolveServerCredentialAccountScope(owner.id);
+    if (scope.kind !== 'bound') throw new Error('Expected the saved account on the recovery Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(scope);
+    const path = `/v2/sessions/${sessionId}/unarchive`;
+    realArchiveBoundary.setHttpResponder(async input => new URL(String(input)).pathname === path
+      ? Response.json({ error: 'Forbidden' }, { status: 403 }) : null);
+    await expect(reopenSessionForStartFailureRecovery({ id: sessionId, archivedAt: 42 }, lifetime)).resolves.toEqual({
+      ok: false, errorCode: 'access_denied', error: t('errors.permissionDenied'),
+    });
+    expect(realArchiveBoundary.httpRequests.filter(({ url }) => new URL(url).pathname === path)).toEqual([
+      { url: owner.serverUrl + path, token: `Bearer ${owner.token}`, method: 'POST' },
+    ]);
+  });
+
   it('surfaces a session-active conflict immediately without repeating the archive', async () => {
     realArchiveBoundary.resetRequests();
     const owner = await realArchiveBoundary.addHome('https://conflict-archive.example', 'conflict-archive');

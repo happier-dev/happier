@@ -10,7 +10,11 @@ import {
   saveUiConnectedAccountCredential,
   submitUiSessionSpawnNew,
 } from '@happier-tests/ui-action-client';
-import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1,
+  SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
+  SESSION_PENDING_WITHDRAW_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import {
   MachineResourcesPolicyGetResultV1Schema,
   MachineResourcesPolicyMutationResultV1Schema,
@@ -54,6 +58,8 @@ it.each([
   { name: 'lends a plain guest’s account after Start itself is refused, then answers the next message', variant: 'next' },
   { name: 'answers the plain guest’s held message once before answering the next message after an account choice', variant: 'held' },
   { name: 'answers the plain guest’s held message after reopening an ordinary refused start and choosing an account', variant: 'ordinary' },
+  { name: 'reopens an archived refused Start on a plain Full guest’s first account choice', variant: 'first-choice' },
+  { name: 'reopens an archived Session and answers the plain Full guest’s held message once even after Send again', variant: 'archived-held' },
   { name: 'answers the owner’s held message after choosing an account on their own computer', variant: 'own' },
   { name: 'removes retained requester custody when a refused Crew Session is deleted before another start', variant: 'delete' },
   { name: 'removes the requester sign-in when Machine access is withdrawn after an ordinary refused Start', variant: 'withdraw' },
@@ -71,7 +77,8 @@ it.each([
   })]));
 
   const testDir = createRunDirs({ runLabel: 'guest-pick-after-refused-start' }).testDir('claude-plain');
-  const ordinary = variant === 'ordinary' || variant === 'withdraw';
+  const choiceReopens = variant === 'first-choice' || variant === 'archived-held';
+  const ordinary = variant === 'ordinary' || variant === 'withdraw' || choiceReopens;
   const shared = variant === 'owner-held' || variant === 'guest-held';
   const nativeRecovery = shared || variant === 'native' || variant === 'discard';
   const ownComputer = variant === 'own' || nativeRecovery;
@@ -115,6 +122,8 @@ it.each([
 
   const fixture = await startProjectDaemonFixture({
     testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', observeActionRequests: true,
+    requestObservation: { captureRequestBody: request => request.method === 'POST'
+      && request.path.endsWith('/machine-secret-grants') },
     serverEnv: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' },
   });
   onTestFinished(() => fixture.stop());
@@ -278,7 +287,7 @@ it.each([
   }
 
   const needsLaterSend = await author.withPersonActionClient(async (execute, compose, openSession) => {
-    const hasHeldSend = variant === 'held' || ordinary || ownComputer;
+    const hasHeldSend = variant === 'held' || variant === 'ordinary' || variant === 'archived-held' || ownComputer;
     let heldLocalId: string | undefined;
     if (hasHeldSend) {
       const submitted = await compose(sessionId, first);
@@ -304,7 +313,20 @@ it.each([
       return heldLocalId;
     }
 
-    if (!ownComputer) {
+    if (variant === 'archived-held') {
+      expect(await execute('session.archive', { sessionId })).toMatchObject({ ok: true });
+    }
+    if (choiceReopens) {
+      expect((await fetchSessionsV2(baseUrl, person.auth.token, { archivedOnly: true })).sessions
+        .map(session => session.id)).toEqual([sessionId]);
+      if (heldLocalId) {
+        expect(await readPending()).toEqual([expect.objectContaining({
+          localId: heldLocalId, deliveryStatus: expect.objectContaining({ status: 'blocked' }),
+        })]);
+      }
+    }
+
+    if (!ownComputer && !choiceReopens) {
       const { status, data } = await fetchJson<unknown>(new URL(`${path}/lent?project=1`, baseUrl).href, { headers });
       expect(status).toBe(200);
       expect(SessionLentAccountsResponseV1Schema.parse(data)).toMatchObject({
@@ -318,15 +340,39 @@ it.each([
       routing: { agentId: 'claude', selectedServiceId: serviceKey,
         bindings: { v: 2 as const, bindingsByServiceId: { [serviceKey]: { source: 'connected' as const, selection: 'profile' as const, profileId } } } },
     };
+    const requestsBeforeChoice = fixture.requestProxy?.entries().length ?? 0;
     if (ownComputer) {
       expect(await execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, choice)).toMatchObject({ ok: true });
     } else {
       try {
         expect(await pickUiGuestSessionConnectedAccount(choice, execute)).toMatchObject({ ok: true });
       } catch (error) {
-        const status = fixture.requestProxy?.entries().find(entry => entry.method === 'POST' && entry.path === path)?.statusCode;
+        const status = fixture.requestProxy?.entries().slice(requestsBeforeChoice)
+          .find(entry => entry.method === 'POST' && entry.path === path)?.statusCode;
         throw new Error(`The account pick on the retained Session failed (grant POST status ${status ?? 'absent'})`, { cause: error });
       }
+    }
+    if (choiceReopens) {
+      const choicePosts = fixture.requestProxy?.entries().slice(requestsBeforeChoice)
+        .filter(entry => entry.method === 'POST' && (entry.path === `/v2/sessions/${sessionId}/unarchive`
+          || (entry.path === path && entry.body?.complete && !entry.body.truncated
+            && JSON.parse(entry.body.text).operation === 'set')));
+      expect(choicePosts?.map(({ path, statusCode }) => ({ path, statusCode }))).toEqual([
+        { path: `/v2/sessions/${sessionId}/unarchive`, statusCode: 200 },
+        { path, statusCode: 200 },
+      ]);
+      expect((await fetchSessionsV2(baseUrl, person.auth.token)).sessions.map(session => session.id)).toEqual([sessionId]);
+    }
+    if (variant === 'archived-held') {
+      if (!heldLocalId) throw new Error('The original Send has no Pending id');
+      await waitForApi(async () => (await readReplies(first)).length === 1,
+        { context: 'the reopened Session answers the held message from the account choice', timeoutMs: 65_000 });
+      expect(usedAccounts).toEqual([{ prompt: first, account: 'first' }]);
+      expect(await readPending()).toEqual([]);
+      // An already-rendered Pending row can still send the original id.
+      expect(await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
+        sessionId, localId: heldLocalId, deliveryIntent: 'interrupt_and_send',
+      })).toMatchObject({ ok: false, errorCode: 'pending_message_not_loaded' });
     }
     // Give the account choice a chance to deliver by itself. A subsequent Send must never be its trigger.
     const deliveredByChoice = !hasHeldSend || await waitForApi(async () => (await readReplies(first)).length > 0, {
@@ -350,7 +396,7 @@ it.each([
     if (hasHeldSend) expect(await readReplies(first)).toHaveLength(1);
     expect(await readPending()).toEqual([]);
 
-    if (ordinary) {
+    if (variant === 'ordinary') {
       refuseFirstAccount = true;
       expect(await compose(sessionId, secondHeld)).toMatchObject({ type: 'success' });
       await waitForApi(async () => (await fetchSessionV2(baseUrl, person.auth.token, sessionId)).lastRuntimeIssue?.code
@@ -406,5 +452,5 @@ it.each([
       })]);
     }
   }
-  if (ordinary) await deleteSessionAndVerifyCustody();
+  if (variant === 'ordinary') await deleteSessionAndVerifyCustody();
 });

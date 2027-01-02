@@ -1311,6 +1311,10 @@ it('refuses a shared Machine account pick while an interrupted message waits at 
     expect(wait).toEqual(waiting);
 
     wait = { ...waiting, intentRevision: 8, status: 'cleared', dueAtMs: null };
+    await expect(preparePickedSessionConnectedAccount({ ...session, pick })).resolves.toMatchObject({
+        ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+    });
+    expect(writes).toEqual([]);
     await expect(preparePickedSessionConnectedAccount(session)).resolves.toBeUndefined();
     wait = { ...waiting, intentRevision: 9, dueAtMs: null };
     await expect(preparePickedSessionConnectedAccount(session)).resolves.toBeUndefined();

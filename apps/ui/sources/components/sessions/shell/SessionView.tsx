@@ -2345,6 +2345,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     startFailureNotice,
     startFailureChosenAccount,
     chooseSessionAccount,
+    continueStartFailureRecovery,
     startFailureRetry,
     continueWithHistory,
     sessionAccountScope,
@@ -2668,9 +2669,13 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
           && visibleFailure?.occurredAt === startFailureNotice?.issue.occurredAt;
       const startFailureBanner = startFailureNotice && !failureAlreadyVisible
           ? <SessionStartFailureBanner notice={startFailureNotice} retry={startFailureRetry}
-              {...(startFailureSignInRoute ? { signIn: () => router.push(startFailureSignInRoute as never) } : {})}
-              {...(startFailureSignInRoute || startFailureNotice.recovery === 'choose_account'
-                  ? { chooseAccount: chooseSessionAccount, chosenAccount: startFailureChosenAccount } : {})}
+              {...(startFailureSignInRoute ? {
+                  signIn: () => continueStartFailureRecovery(() => router.push(startFailureSignInRoute as never)),
+              } : {})}
+              {...(startFailureSignInRoute || startFailureNotice.recovery === 'choose_account' ? {
+                  chooseAccount: chooseSessionAccount ? () => continueStartFailureRecovery(chooseSessionAccount) : undefined,
+                  chosenAccount: startFailureChosenAccount,
+              } : {})}
               {...(startFailureContinuesWithHistory ? { continueWithHistory } : {})}
               {...(startFailureProviderRecovery ? { reviewConnection: () => {
                   fireAndForget(dispatchProviderRecoveryAction({ router, recovery: {

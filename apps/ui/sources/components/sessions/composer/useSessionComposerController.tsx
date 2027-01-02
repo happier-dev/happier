@@ -88,7 +88,7 @@ import { openPluginContributedAction, openPluginContributedActionSessionReferenc
 import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { type PluginContributedActionController, type PluginContributedActionDescriptor, type PluginContributedActionOpenOutcome } from "@/components/plugins/actions/pluginContributedActionController";
-import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch";
+import { useSessionConnectedServicesAuthSwitch, type SessionAuthBindingApplyResult } from "@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch";
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
 import { SESSION_CAPABILITIES_CHIP_KEY } from "@/components/sessions/capabilities/capabilitiesActionChipPlacement";
 import { useSessionCapabilitiesOpenRequest } from "@/components/sessions/capabilities/sessionCapabilitiesRoute";
@@ -99,8 +99,9 @@ import { SESSION_ACTION_STOP_ID } from '@/components/sessions/actions/sessionAct
 import { stopSessionAndRunAction, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
 import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { reopenSessionForStartFailureRecovery } from "@/sync/ops/sessionArchive";
 import { preparePickedSessionConnectedAccount } from "@/sync/ops/connectedAccounts/renewLentConnectedAccounts";
-import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult, settleGuestSessionConnectedServiceAuthSwitch } from "@/sync/ops/connectedServices/sessionAuthSwitch";
+import { readSessionConnectedServiceAuthSwitchActionResult, settleGuestSessionConnectedServiceAuthSwitch } from "@/sync/ops/connectedServices/sessionAuthSwitch";
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
@@ -6547,7 +6548,7 @@ export function useSessionComposerController({
         const sessionEncryptionMode = session.encryptionMode;
         const applySessionConnectedServicesAuthBinding = React.useCallback(async (
             input: PublicActionInputById[typeof SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1],
-        ): Promise<SessionConnectedServiceAuthSwitchResult> => {
+        ): Promise<SessionAuthBindingApplyResult> => {
             const bindings = ConnectedServiceBindingsV2IngressSchema.parse(input.routing.bindings);
             if (isOwnSessionOnSharedMachine) {
                 if (!sessionAccountScope || !sessionAccountLifetime?.isCurrent()) return { ok: false, errorCode: 'session_not_found' };
@@ -6561,8 +6562,12 @@ export function useSessionComposerController({
                         ? { machineId: input.machineId, ref: { service, accountId: selection.profileId } }
                         : undefined,
                 });
-                if (refusal) return { ok: false, errorCode: refusal.errorCode === 'connected_account_own_machine_required'
-                    || refusal.errorCode === SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED ? refusal.errorCode : 'profile_action_required' };
+                if (refusal) {
+                    const { errorCode } = refusal;
+                    if (errorCode === 'target_unavailable') return { ok: false, errorCode };
+                    return { ok: false, errorCode: errorCode === 'connected_account_own_machine_required'
+                        || errorCode === SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED ? errorCode : 'profile_action_required' };
+                }
             }
             const initial = await actionExecutor.execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, input, {
                 surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
@@ -6950,6 +6955,29 @@ export function useSessionComposerController({
         const openSessionAccountChooser = useEventCallback(() => {
             if (connectedServicesAuthRecoveryChip) requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key);
             else router.push('/(app)/settings/connected-services');
+        });
+        const continueStartFailureRecovery = useEventCallback((next: () => void) => {
+            if (session.archivedAt == null) {
+                next();
+                return;
+            }
+            const lifetime = sessionAccountLifetime;
+            if (!lifetime?.isCurrent()) return;
+            const canContinue = () => lifetime.isCurrent() && composerPresentationMountedRef.current;
+            const fallback = t('sessionInfo.failedToUnarchiveSession');
+            fireAndForget((async () => {
+                try {
+                    const refusal = await reopenSessionForStartFailureRecovery(session, lifetime);
+                    if (!canContinue()) return;
+                    if (refusal) {
+                        Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(refusal, fallback));
+                        return;
+                    }
+                    next();
+                } catch (error) {
+                    if (canContinue()) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, fallback));
+                }
+            })(), { tag: 'SessionView.startFailure.reopen' });
         });
         const mayKeepSessionStopped = React.useMemo(() => !!sessionAccountLifetime && !embedded
             && isSessionAccessOwner(session.access, session.accessLevel)
@@ -11083,6 +11111,7 @@ export function useSessionComposerController({
         startFailureNotice,
         startFailureChosenAccount,
         chooseSessionAccount: hasComposerInput && !isReadOnly && connectedServicesAuthRecoveryChip ? openSessionAccountChooser : undefined,
+        continueStartFailureRecovery,
         startFailureRetry,
         continueWithHistory,
         isHiddenSystemSessionSession,

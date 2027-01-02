@@ -17,6 +17,8 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { SessionArchiveTimeoutError, withSessionArchiveDeadline } from './sessionArchiveLifecycle';
 import { describeManagedAcquisitionRefusal } from './actions/managedAcquisitionFailureCopy';
 import { t } from '@/text';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export interface SessionArchiveResponse {
     success: boolean;
@@ -154,4 +156,26 @@ export async function sessionUnarchiveWithServerScope(
     } catch (error) {
         return { success: false, message: error instanceof Error ? error.message : 'Unknown error' };
     }
+}
+
+/** Continue a refused start as the person who opened the Session. */
+export async function reopenSessionForStartFailureRecovery(
+    session: Readonly<{ id: string; archivedAt?: number | null }>,
+    lifetime: ServerAccountScopeLifetime,
+): Promise<ActionExecuteFailure | undefined> {
+    if (session.archivedAt == null || !lifetime.isCurrent()) return undefined;
+    const { captureActionAccountTransport, withActionAccountRequestSignal } = await import('./actions/actionAccountContext');
+    return await withActionAccountRequestSignal({ accountLifetime: lifetime }, undefined, async signal => {
+        const account = await captureActionAccountTransport(lifetime.scope, signal);
+        try {
+            const answer = await sessionUnarchiveWithServerScope(session.id, {
+                authority: { scope: account.accountLifetime.scope, request: account.request }, signal,
+            });
+            if (answer.success) return undefined;
+            return { ok: false, errorCode: answer.code ?? 'action_failed',
+                error: answer.message ?? answer.code ?? 'action_failed' };
+        } finally {
+            account.dispose();
+        }
+    });
 }

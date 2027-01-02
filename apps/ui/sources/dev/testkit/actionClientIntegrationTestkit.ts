@@ -472,18 +472,20 @@ export const saveUiConnectedAccountCredential: typeof import('./actionClientInte
         }
     };
 
-/** Presses the account choice on the open Session using the composer's loan and settlement operations. */
+/** Presses the account choice using the App's reopen, loan and settlement operations. */
 export const pickUiGuestSessionConnectedAccount: typeof import('./actionClientIntegrationTestkit.d.mts').pickUiGuestSessionConnectedAccount =
     async (input, execute) => {
         const [ownerMetadataView, { preparePickedSessionConnectedAccount },
             { settleGuestSessionConnectedServiceAuthSwitch }, { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 },
-            { ConnectedServiceBindingsV2IngressSchema }, { parseQualifiedPluginContributionKey }] = await Promise.all([
+            { ConnectedServiceBindingsV2IngressSchema }, { parseQualifiedPluginContributionKey },
+            { reopenSessionForStartFailureRecovery }] = await Promise.all([
             import('@/sync/domains/session/readSessionOwnerMetadataView'),
             import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts'),
             import('@/sync/ops/connectedServices/sessionAuthSwitch'),
             import('@happier-dev/protocol/actions/actionIds'),
             import('@happier-dev/protocol/connect/connected-service-bindings'),
             import('@happier-dev/protocol/plugins/contribution-identity'),
+            import('@/sync/ops/sessionArchive'),
         ]);
         const scope = captureActiveServerAccountScopeLifetime();
         if (!scope) throw new Error('The guest App is signed out');
@@ -494,6 +496,8 @@ export const pickUiGuestSessionConnectedAccount: typeof import('./actionClientIn
         const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId, serverId);
         if (!session) throw new Error('The retained Session is missing from the guest App');
 
+        const reopenRefusal = await reopenSessionForStartFailureRecovery(session, scope);
+        if (reopenRefusal) throw new Error(`The App could not reopen the Session (${reopenRefusal.errorCode})`);
         const bindings = ConnectedServiceBindingsV2IngressSchema.parse(routing.bindings);
         const selected = routing.selectedServiceId;
         const service = selected && parseQualifiedPluginContributionKey(selected);
