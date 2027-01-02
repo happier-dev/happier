@@ -192,7 +192,13 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
       }
       if (result.disposition === 'needs_attention') {
         console.log(chalk.yellow('!'), `run ${runId} needs attention`);
-      } else {
+      } else if (result.status === 'running' && !readInputString(context.input, 'condition')
+        && !result.result.run.waitingFor) {
+        const last = result.result.run.inputTurns?.last;
+        if (last?.state === 'failed') console.log(chalk.red('!'), `run ${runId} turn failed`, last.error?.code ?? '');
+        else if (last?.state === 'cancelled') console.log(chalk.yellow('!'), `run ${runId} turn stopped`);
+        else console.log(chalk.green('✓'), `run ${runId} turn completed`);
+      } else if (!result.result.run.waitingFor) {
         console.log(chalk.green('✓'), `run ${runId} snapshot: ${result.status}`);
       }
       printRunsWaitingForSetupAnswer(context.input, [result.result.run]);

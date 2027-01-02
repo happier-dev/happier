@@ -54,7 +54,7 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
-import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
@@ -1421,14 +1421,18 @@ export async function startRun(
     }
   }
   const conversation = converse(host, written);
-  const createApp = (manager: ExecutionRunHostBridge) => createExecutionRunRpcActionDeps({
+  const appParams = (manager: ExecutionRunHostBridge): Parameters<typeof createExecutionRunRpcActionDeps>[0] => ({
     manager, context: { sessionId: session?.sessionId ?? null, cwd: engine.cwd },
     isExecutionRunsEnabled: () => true,
     policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
       allowIoModes: new Set(['streaming', 'request_response']) },
   });
+  const createApp = (manager: ExecutionRunHostBridge) => createExecutionRunRpcActionDeps(appParams(manager));
   const appScope = session?.sessionId ?? null;
   const appOptions = { requesterWorkAttributionV1: attribution };
+  const waitForAppRunAction = (request: Omit<Parameters<typeof app.executionRunWait>[1], 'runId'>) =>
+    createExecutionRunRpcActionExecutor(appParams(host)).execute('execution.run.wait', { runId, ...request },
+      { surface: 'rpc', authority: 'present_user', defaultSessionId: appScope ?? undefined, ...appOptions });
   const app = createApp(host);
   type TranscriptReaderOptions = { accountId?: string; beforeSeq?: number; omitRequester?: true };
   const readAppTranscript = (options?: TranscriptReaderOptions, action = app) => (
@@ -1443,6 +1447,7 @@ export async function startRun(
     readAppRunList: (request: ExecutionRunListRequest) => app.executionRunList!(appScope, request, appOptions),
     readAppRun: (waitForInputId?: string) => app.executionRunGet(appScope, { runId, waitForInputId }, appOptions),
     waitForAppRun: () => app.executionRunWait(appScope, { runId }, appOptions),
+    waitForAppRunAction,
     readAppTranscript,
     readAppTranscriptAfterHostExit: async (options?: TranscriptReaderOptions, installedAccount?: string) => {
       await host.dispose();

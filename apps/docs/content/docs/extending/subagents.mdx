@@ -195,7 +195,9 @@ If you start a Run in someone else's Session without naming an account, Happier 
 
 For an in-session agent or action start, omit `sessionId` to host the run in the invoking session. An explicit `sessionId` remains supported when you deliberately target another authorized session. To create a separate top-level session instead, use `session.spawn_new`; that is an independent workflow, not routine delegation.
 
-If a Run asks about Project setup steps, open the Run to answer. A wait for the Run to finish continues while the question is open.
+If a Run asks about Project setup steps, open the Run to answer. A wait for the Run to close continues while the question is open.
+
+In 0.3 development builds, `execution.run.wait` without a condition and `execution.run.start` with `waitForCompletion` return the settled turn of a long-lived Run once its input queue is empty. The Run stays open for another message. A wait can also surface a question, a failure, or a stopped turn. Pass `condition: "terminal"` to `execution.run.wait` to wait for the Run to close.
 
 If a Run stops because its connected account pool is empty, choose **Resume** after adding an account to the pool.
 

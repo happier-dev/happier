@@ -396,7 +396,7 @@ export async function requestActionRun(
   executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>,
   computer: Readonly<{ machineId: string; machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport }>,
   actionId: keyof typeof actionRunMethods,
-  request: Readonly<{ runId: string; includeStructured?: true; waitForOutput?: ActionCompletionRun['observation'] }>,
+  request: Readonly<{ runId: string; includeStructured?: true; condition?: 'terminal'; waitForOutput?: ActionCompletionRun['observation'] }>,
   signal?: AbortSignal,
   sessionId?: string,
 ): Promise<unknown> {
@@ -1045,7 +1045,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 return readActionCompletionRunObservationV1(observed.data, run.observation);
               }
               const raw = await requestActionRun(actionExecutor, input, 'execution.run.wait',
-                { runId: run.runId }, observation.signal, run.sessionId);
+                { runId: run.runId, condition: 'terminal' }, observation.signal, run.sessionId);
               const waited = ExecutionRunWaitResultSchema.safeParse(raw);
               if (!waited.success) {
                 const code = parseActionExecuteFailure(raw)?.errorCode;
@@ -1299,7 +1299,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               if (observation) return await requestActionRun(actionExecutor, input, 'execution.run.get',
                 { runId, includeStructured: true, waitForOutput: observation }, signal, sessionId);
               const waited = ExecutionRunWaitResultSchema.safeParse(await requestActionRun(actionExecutor, input,
-                'execution.run.wait', { runId }, signal, sessionId));
+                'execution.run.wait', { runId, condition: 'terminal' }, signal, sessionId));
               if (!waited.success || !waited.data.ok || waited.data.status === 'running'
                 || waited.data.result.run.runId !== runId) throw new Error('execution_run_terminal_observation_unavailable');
               return waited.data.result;

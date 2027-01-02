@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { WorkerUpdateV1Schema, composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { formatHelperQuietForLead, projectHelperQuietFacts, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import type { RetainedExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
@@ -10,6 +12,11 @@ import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sess
 import { parseDelegateOutputV1, type DelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+
+/** An end that returns an already published turn shares that answer's identity. */
+export function deriveExecutionRunTurnAnswerId(runId: string, occurrenceId: string, turnId: string): string {
+  return `run-turn:${createHash('sha256').update(JSON.stringify([runId, occurrenceId, turnId])).digest('hex')}`;
+}
 
 /** The transcript identity shared by parent reports, Follow outcomes and retained Run settlement. */
 const terminalWorkerUpdatePrefix = 'execution-run-worker-update:';

@@ -37,6 +37,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { findTranscriptMessagesQueryRejection } from '@/testkit/transcript/transcriptMessagesRouteContract';
 import { createSessionFollowContextReconciler } from './sessionFollowContextReconciler';
+import { deriveExecutionRunTurnAnswerId } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import { createReturnedFollowAnswers } from './returnedFollowAnswers';
 import { createSessionFollowSourceHydrator } from './sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver } from './sessionFollowSourceMaterialResolver';
@@ -580,6 +581,9 @@ describe('session WorkerUpdate producer through Follow', () => {
   it.each([
     { title: 'start and wait in one call', action: 'start', withdrawn: true },
     { title: 'start and wait in separate calls', action: 'wait', withdrawn: true, secondRun: true },
+    { title: 'a start that returns its long-lived answer', action: 'start', withdrawn: true, longLived: true },
+    { title: 'a default wait that returns its long-lived answer', action: 'wait', withdrawn: true, secondRun: true, longLived: true },
+    { title: 'a passive read of a settled long-lived turn', action: 'wait', passive: true, longLived: true },
     { title: 'a wait followed by an interrupted lead turn', action: 'wait', interrupted: true },
     { title: 'a wait whose deadline precedes completion', action: 'wait', timeout: true },
     { title: 'a failed Run', action: 'wait', failed: true },
@@ -587,12 +591,22 @@ describe('session WorkerUpdate producer through Follow', () => {
     { title: 'no wait', action: 'none' },
   ] as const)('reconciles the exact Run completion after $title', async row => {
     const f = await fixture('completed');
-    const status = 'failed' in row ? 'failed' : 'succeeded';
+    const status = 'longLived' in row ? 'running' : 'failed' in row ? 'failed' : 'succeeded';
+    const inputTurns = { occurrenceId: 'provider-occurrence',
+      last: { turnId: 'provider-turn', inputIds: [], state: 'completed', result: { kind: 'text', value: 'The result' } },
+    } as const;
+    const terminalOccurrenceId = 'longLived' in row
+      ? deriveExecutionRunTurnAnswerId('run-1', inputTurns.occurrenceId, inputTurns.last.turnId)
+      : 'run-completion';
     const run = { runId: 'run-1', callId: 'run-call', sidechainId: 'run-call', sessionId: 'lead', depth: 0,
       intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: '',
-      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-      status, startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true,
-      terminalOccurrenceId: 'run-completion', latestToolResult: { summary: 'The result', ...('truncated' in row ? { truncated: true } : {}) },
+      permissionMode: 'read_only', retentionPolicy: 'longLived' in row ? 'resumable' : 'ephemeral',
+      runClass: 'longLived' in row ? 'long_lived' : 'bounded', ioMode: 'request_response',
+      status, startedAtMs: 1, notifyParentOnCompletion: true,
+      ...('longLived' in row ? { turnInFlight: false,
+        inputTurns: { ...inputTurns, last: { ...inputTurns.last, inputIds: [] } } }
+        : { finishedAtMs: 2, terminalOccurrenceId }),
+      latestToolResult: { summary: 'The result', ...('truncated' in row ? { truncated: true } : {}) },
     } satisfies ExecutionRunState;
     const projectResult = () => projectExecutionRunGetResponse(run, {},
       { projectPublicState: projectExecutionRunPublicState, projectReviewFindings: async () => null });
@@ -601,7 +615,9 @@ describe('session WorkerUpdate producer through Follow', () => {
       executionRunWait: async () => 'timeout' in row
         ? { ok: true, status, disposition: 'observation_timeout', runId: run.runId, result: await projectResult(),
           timeoutMs: 1000, observedAtMs: 1002, deadlineAtMs: 1001 }
-        : { ok: true, status, result: await projectResult() },
+        : status === 'running'
+          ? { ok: true, status, disposition: 'snapshot', result: await projectResult() }
+          : { ok: true, status, result: await projectResult() },
       executionRunCheckProtocolV2: async () => ({ ok: true }),
     });
     const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
@@ -616,16 +632,19 @@ describe('session WorkerUpdate producer through Follow', () => {
       instructions: 'Return the result.', permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy,
       runClass: run.runClass, ioMode: run.ioMode, waitForCompletion: row.action === 'start' } });
     expect(started).toMatchObject({ ok: true, result: { runId: run.runId } });
-    const result = { run: { runId: run.runId, status }, terminalOccurrenceId: run.terminalOccurrenceId, latestToolResult: run.latestToolResult };
+    const result = { run: { runId: run.runId, status },
+      ...(status === 'running' ? {} : { terminalOccurrenceId }), latestToolResult: run.latestToolResult };
+    const observed = { ok: true, status, result, ...(status === 'running' ? { disposition: 'snapshot' } : {}) };
     if (row.action === 'start') {
-      expect(started).toMatchObject({ ok: true, result: { wait: { ok: true, status, result } } });
+      expect(started).toMatchObject({ ok: true, result: { wait: observed } });
     } else if (row.action === 'wait') {
-      expect(await execute({ actionId: 'execution.run.wait', input: { runId: run.runId } })).toMatchObject({
-        ok: true, result: 'timeout' in row ? { disposition: 'observation_timeout', runId: run.runId, result }
-          : { ok: true, status, result },
+      expect(await execute({ actionId: 'execution.run.wait', input: { runId: run.runId,
+        ...('passive' in row ? { condition: 'change' } : {}) } })).toMatchObject({
+        ok: true, result: 'timeout' in row ? { disposition: 'observation_timeout', runId: run.runId, result } : observed,
       });
     }
-    f.followRun(run, run.terminalOccurrenceId);
+    const finished = { ...run, status: status === 'failed' ? 'failed' as const : 'succeeded' as const };
+    f.followRun(finished, terminalOccurrenceId);
     if ('secondRun' in row) f.followRun({ runId: 'run-2', status: 'succeeded' }, 'second-completion', 'second-run-input');
     const reconcile = () => f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' });
     const readWorkerIds = async () => (await reconcile())?.workerUpdates?.map(update => update.workerId) ?? [];
@@ -638,7 +657,7 @@ describe('session WorkerUpdate producer through Follow', () => {
       'withdrawn' in row ? otherWorkers : [run.runId, ...otherWorkers]);
     if ('withdrawn' in row) {
       expect(prepared?.withdrawnFollowLocalInputIds).toEqual(['run-follow-input']);
-      f.followRun(run, 'another-completion');
+      f.followRun(finished, 'another-completion');
       expect(await readWorkerIds()).toEqual([run.runId, ...otherWorkers]);
     }
   });

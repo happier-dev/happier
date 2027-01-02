@@ -211,11 +211,20 @@ export function readWorkflowActionOutputRefusalV1(
     // A snapshot taken at the observation deadline does not confirm completion.
     if ('disposition' in wait && wait.disposition === 'observation_timeout') return { code: wait.disposition };
     if (wait.status === 'succeeded') return null;
-    if (wait.status === 'running') return { code: 'execution_run_not_terminal' };
-    const error = wait.result.run.error;
+    const run = wait.result.run;
+    const turn = wait.status === 'running' ? run.inputTurns?.last : undefined;
+    if (wait.status === 'running') {
+      if (run.attention) return { code: run.attention.kind };
+      if (run.waitingFor) return { code: run.waitingFor };
+      if (wait.disposition !== 'snapshot' || run.runClass !== 'long_lived' || run.turnInFlight !== false
+        || !turn || turn.state === 'active') return { code: 'execution_run_not_terminal' };
+      if (turn.state === 'completed') return null;
+    }
+    const error = turn?.error ?? run.error;
+    const cancelled = wait.status === 'cancelled' || turn?.state === 'cancelled';
     return {
-      code: error?.code ?? (wait.status === 'cancelled' ? 'cancelled' : 'execution_run_failed'),
-      ...(wait.status === 'cancelled' ? { lifecycle: 'cancelled' } as const
+      code: error?.code ?? (cancelled ? 'cancelled' : 'execution_run_failed'),
+      ...(cancelled ? { lifecycle: 'cancelled' } as const
         : error && isActionOutcomeUnknownErrorCodeV1(error.code) ? { lifecycle: 'outcome_uncertain' } as const : {}),
       ...(error?.message === undefined ? {} : { message: error.message }),
       ...(error?.failureCause === undefined ? {} : { failureCause: error.failureCause }),

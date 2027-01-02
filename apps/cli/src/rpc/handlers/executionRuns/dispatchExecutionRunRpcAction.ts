@@ -2089,7 +2089,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const starter = opts?.runtimeAccountContext ? readAdmittedAgentStarterV1(opts.runtimeAccountContext) : undefined;
       let releaseWait: (() => void) | undefined;
       try {
-        return await waitForExecutionRunTerminal({
+        const waited = await waitForExecutionRunTerminal({
           runId,
           timeoutMs: normalizeExecutionRunWaitTimeoutMs(request.timeoutSeconds),
           ...(request.condition ? { condition: request.condition } : {}),
@@ -2099,6 +2099,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             await params.manager.waitForTerminal(observedRunId, { signal });
           },
           waitForChange: (observedRunId, signal) => params.manager.waitForRunStateChange(observedRunId, signal),
+          hasWaitingInput: async (observedRunId, signal) =>
+            await params.manager.hasWaitingRunInput?.(observedRunId, signal) ?? false,
           readRun: async ({ runId: observedRunId }, signal) => {
             const run = await readObservedRun(observedRunId, sessionId, opts);
             signal.throwIfAborted();
@@ -2115,6 +2117,20 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
               : { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
           },
         });
+        if (request.condition === undefined && waited.ok && waited.status === 'running'
+          && 'disposition' in waited && waited.disposition !== 'observation_timeout'
+          && (waited.disposition === 'needs_attention' || waited.result.run.waitingFor
+            || waited.result.run.inputTurns?.last?.state !== 'completed'
+            || !waited.result.run.inputTurns.last.result)) {
+          const { latestToolResult: _prior, structuredMeta: _details, reviewFindings: _findings, ...result } = waited.result;
+          const { inputTurns } = result.run;
+          if (inputTurns?.last?.state === 'completed' && (waited.disposition === 'needs_attention' || result.run.waitingFor)) {
+            const { last: _priorTurn, ...current } = inputTurns;
+            return { ...waited, result: { ...result, run: { ...result.run, inputTurns: current } } };
+          }
+          return { ...waited, result };
+        }
+        return waited;
       } finally {
         releaseWait?.();
       }

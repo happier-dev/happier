@@ -1986,7 +1986,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || (controller?.kind === 'backend' && controller.hasUnsettledSessionInput?.() === true);
   }
 
+  async hasWaitingRunInput(runId: string, signal: AbortSignal): Promise<boolean> {
+    const run = this.runs.get(runId);
+    const controller = this.controllers.get(runId);
+    if (this.hasUnsettledRunInput(runId) || (controller?.kind === 'backend' && controller.directTurnAdmission)) return true;
+    const session = this.sessionInteractionHost?.session;
+    if (!session || run?.sessionId !== session.sessionId) return false;
+    const pending = await session.listExecutionRunPendingDeliveryStatuses?.(runId);
+    signal.throwIfAborted();
+    return pending?.some(entry => entry.status === 'queued' || entry.status === 'delivering') ?? false;
+  }
+
   private notifyReplacementInputDrained(runId: string): void {
+    for (const waiter of this.runStateChangeWaiters) waiter(runId);
     const run = this.runs.get(runId);
     if (!run || run.status !== 'running' || this.hasUnsettledRunInput(runId)
       || this.projectPublicState(run).turnInFlight !== false) return;
@@ -6742,7 +6754,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // A replacement occurrence takes its waiting inputs.
       if (this.runs.get(runId)?.status === 'running') return;
     }
-    const reconcile = () => this.reconcileExecutionRunPendingDeliveries(runId, retained === 'absent', options);
+    const reconcile = async () => {
+      try {
+        await this.reconcileExecutionRunPendingDeliveries(runId, retained === 'absent', options);
+      } finally {
+        for (const waiter of this.runStateChangeWaiters) waiter(runId);
+      }
+    };
     if (returningWaitingInputs) {
       await (this.sessionInteractionHost?.session.repeatUntilHomeAnswers?.(`execution-run-return:${runId}`, reconcile) ?? reconcile());
       return;

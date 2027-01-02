@@ -107,6 +107,24 @@ const engines: ReadonlyArray<{
 // The Muse relay's documented terminal result has no output-limit reason.
 it.skip('Muse — output limit never reported by the tested terminal protocol');
 
+it('answers a default Run Action wait with the finished turn while keeping the Run open', () => withCodexEngine(async engine => {
+  const run = await startRun(engine, 'First prompt');
+  try {
+    await waitForPrompt(engine);
+    await engine.vendor.say('MAPLE');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await expect(run.waitForAppRunAction({ timeoutSeconds: 1 })).resolves.toMatchObject({
+      ok: true, result: { status: 'running', disposition: 'snapshot', result: { run: {
+        turnInFlight: false, inputTurns: { last: { state: 'completed', result: { kind: 'text', value: 'MAPLE' } } },
+      } } },
+    });
+    await expect(run.waitForAppRunAction({ condition: 'terminal', timeoutSeconds: 1 })).resolves.toMatchObject({
+      ok: true, result: { status: 'running', disposition: 'observation_timeout' },
+    });
+  } finally { await run.dispose(); }
+}), 25_000);
+
 const surfaces = [
   { name: 'Session', start: openSession, retained: true, terminal: 'failed' },
   { name: 'kept Run', start: startRun, retained: true, terminal: 'completed' },

@@ -505,7 +505,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         {
           path: 'waitForCompletion',
           title: 'Wait for completion',
-          description: 'Return the terminal run disposition under wait instead of returning immediately after start.',
+          description: 'Wait for the Run to end or for a long-lived Run to finish its turn and be ready for the next message.',
           widget: 'boolean',
         },
         {
@@ -955,7 +955,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     id: 'execution.run.wait', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     originalExecution: retainedRunObservationExecution,
     title: 'Wait for execution run',
-    description: `Observe an execution run until terminal by default, or select approval or question attention, either condition, or a changed snapshot. Pass timeoutSeconds to bound the observation; omit it for no Happier-side deadline. ${EXECUTION_RUN_WAIT_OBSERVATION_DESCRIPTION} ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `By default, return the outcome of an idle long-lived Run’s last turn, its request for attention, or the end of the Run. Select terminal to wait for the Run itself to end, or select approval or question attention, either condition, or a changed snapshot. Pass timeoutSeconds to bound the observation; omit it for no Happier-side deadline. ${EXECUTION_RUN_WAIT_OBSERVATION_DESCRIPTION} ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: {

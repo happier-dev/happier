@@ -18,7 +18,7 @@ import {
   writeExecutionRunMarker,
   type RetainedExecutionRunWorkerUpdate,
 } from '@/daemon/executionRunRegistry';
-import { composeExecutionRunWorkerReport, composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
+import { composeExecutionRunWorkerReport, composeExecutionRunWorkerUpdate, deriveExecutionRunTurnAnswerId } from './executionRunWorkerUpdate';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
@@ -210,6 +210,10 @@ export async function finishExecutionRun(args: Readonly<{
   // its last turn. Reusing that host-owned object must not repeat comment writes.
   const reusesPublishedResult = next.status === 'succeeded' && toolResult.output !== undefined
     && toolResult.output === existing.latestToolResult && structuredMeta === existing.structuredMeta;
+  if (reusesPublishedResult && existing.runClass === 'long_lived' && inputTurns?.last?.result
+    && isExecutionRunResultSettled({ ...existing, inputTurns })) {
+    terminalEventId = deriveExecutionRunTurnAnswerId(existing.runId, inputTurns.occurrenceId, inputTurns.last.turnId);
+  }
   const projected: Awaited<ReturnType<typeof materializeReviewFindings>> = reusesPublishedResult
     ? { toolResult, structuredMeta }
     : await materializeReviewFindings({ run: existing, toolResult, structuredMeta,

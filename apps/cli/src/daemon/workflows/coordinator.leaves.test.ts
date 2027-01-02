@@ -710,6 +710,15 @@ describe('workflow Action leaves', () => {
     } as const;
     const succeeded = { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded' } } } as const;
     const cancelled = { ok: true, status: 'cancelled', result: { run: { ...run, status: 'cancelled' } } } as const;
+    const waitingTurn = { ok: true, status: 'running', disposition: 'snapshot', result: { run: { ...run,
+      status: 'running', intent: 'agent', retentionPolicy: 'resumable', runClass: 'long_lived', turnInFlight: false,
+      inputTurns: { occurrenceId: 'native-occurrence', last: { turnId: 'native-turn', inputIds: [], state: 'completed',
+        result: { kind: 'text', value: 'MAPLE' },
+      } },
+    } } } as const;
+    const failedTurn = { ...waitingTurn, result: { run: { ...waitingTurn.result.run, inputTurns: {
+      occurrenceId: 'native-occurrence', last: { turnId: 'native-turn', inputIds: [], state: 'failed', error },
+    } } } } as const;
 
     it.each([
       { name: 'fails an Action step when the Run it started fails', wait: failed, reason: error },
@@ -718,9 +727,12 @@ describe('workflow Action leaves', () => {
       { name: 'cancels a start-and-wait step when the Run was cancelled', wait: cancelled,
         reason: { code: 'cancelled' }, lifecycle: 'cancelled' },
       { name: 'completes a start-and-wait step when the Run succeeds', wait: succeeded },
+      { name: 'completes a start-and-wait step when its long-lived turn answers', wait: waitingTurn },
+      { name: 'fails a start-and-wait step when its long-lived turn fails', wait: failedTurn, reason: error },
       { name: 'completes a step that only watches a failed Run', wait: failed, watchesOnly: true },
       { name: 'completes a step that only starts a Run' },
     ])('$name', async ({ wait, reason, watchesOnly, lifecycle }) => {
+      const invokedRun = wait === waitingTurn || wait === failedTurn ? waitingTurn.result.run : run;
       const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'native',
         actionId: watchesOnly ? 'execution.run.wait' : 'execution.run.start',
         input: watchesOnly ? {
@@ -728,12 +740,12 @@ describe('workflow Action leaves', () => {
           runId: { kind: 'literal', value: start.runId },
         } : {
           sessionId: { kind: 'literal', value: sessionId },
-          intent: { kind: 'literal', value: run.intent },
+          intent: { kind: 'literal', value: invokedRun.intent },
           backendTarget: { kind: 'literal', value: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
           instructions: { kind: 'literal', value: 'Summarize the project' },
           permissionMode: { kind: 'literal', value: run.permissionMode },
-          retentionPolicy: { kind: 'literal', value: run.retentionPolicy },
-          runClass: { kind: 'literal', value: run.runClass },
+          retentionPolicy: { kind: 'literal', value: invokedRun.retentionPolicy },
+          runClass: { kind: 'literal', value: invokedRun.runClass },
           ioMode: { kind: 'literal', value: run.ioMode },
           ...(wait ? { waitForCompletion: { kind: 'literal', value: true } } : {}),
           ...(wait === timedOut ? { waitTimeoutSeconds: { kind: 'literal', value: 1 } } : {}),

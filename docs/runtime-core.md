@@ -6835,8 +6835,10 @@ settles when the input is admitted, including bounded recovery; later output and
 outcome settlement remain with the same retained Run. The existing
 `execution.run.get({ waitForInputId })` request observes an exact current/last input
 turn when its caller has that identity. It does not create input or await every
-future turn of a long-lived Run. Run-terminal observation uses `execution.run.wait`
-and the completion barrier below, rather than interpreting send success as output.
+future turn of a long-lived Run. The default `execution.run.wait` returns the last
+settled long-lived turn once its host has no active or queued input, or returns
+when the Run needs attention. Use `condition: 'terminal'` to observe the end
+of the Run through the completion barrier below.
 
 Terminal and combined terminal matches, including an initially terminal public snapshot, cross the host's completion barrier and then re-read the settled result. The terminal Run result has local transcript custody before it becomes visible. Retained completion and controller settlement can still be in progress. The same observation deadline and cancellation cover the first snapshot, change reads, completion barrier and settled snapshot. Expiration uses the most recent completed snapshot without starting another read, and a terminal snapshot observed before expiry does not certify completion. Passive state snapshots remain immediate projections, and an attention-only observation does not treat terminal state as an attention match.
 

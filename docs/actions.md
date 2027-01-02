@@ -4128,8 +4128,11 @@ acknowledges input admission, **not completion of the submitted turn**. This als
 holds for bounded resume: the bridge awaits admission while the resumed Run owns
 later outcome settlement. An input-aware caller can use `execution.run.get` with
 `waitForInputId` to await its exact current/last input turn; the send result itself
-does not return that id. `execution.run.wait` observes Run terminal/attention
-conditions instead. Stopping or timing out an observation neither stops the Run
+does not return that id. By default, `execution.run.wait` and `execution.run.start` with
+`waitForCompletion` return the settled turn of a long-lived Run when no input is
+running or queued, or return when it needs attention. The Run stays open for
+the next message. Use `condition: 'terminal'` to wait for the Run itself to end.
+Stopping or timing out an observation neither stops the Run
 nor supplies a successful result. See [runtime ownership](runtime-core.md) for
 retained input and completion-barrier semantics.
 

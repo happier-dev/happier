@@ -114,6 +114,7 @@ export interface ExecutionRunHostBridgeContract {
   waitForTerminal(runId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
   observeRunWait?(runId: string, waiter: import('@happier-dev/protocol/sessions/relations/startedByV1').StartedByV1 | undefined): () => void;
   waitForRunStateChange(runId: string, signal?: AbortSignal): Promise<void>;
+  hasWaitingRunInput?(runId: string, signal: AbortSignal): Promise<boolean>;
   waitForInputTurn(
     runId: string,
     localInputId: string,

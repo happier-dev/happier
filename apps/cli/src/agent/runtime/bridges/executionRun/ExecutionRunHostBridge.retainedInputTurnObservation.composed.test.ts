@@ -631,7 +631,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 waiting.resolve();
                 return waitForTerminal(...args);
             });
-            const wait = executor.execute('execution.run.wait', request, agent);
+            const wait = executor.execute('execution.run.wait', { ...request, condition: 'terminal' }, agent);
             await Promise.race([waiting.promise, wait.then(result => {
                 throw new Error('Wait returned before the Run finished: ' + JSON.stringify(result));
             })]);

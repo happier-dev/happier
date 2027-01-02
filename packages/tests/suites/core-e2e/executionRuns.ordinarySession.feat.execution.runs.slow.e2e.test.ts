@@ -664,6 +664,123 @@ it.each([
   }
 });
 
+it('returns settled turns for RUNWAIT0102 before and after reopening the stopped lead Session', async () => {
+  const minimumMemoryMb = Number(process.env.HAPPIER_E2E_MIN_FREE_MEMORY_MB ?? 0);
+  if (minimumMemoryMb > 0) {
+    const meminfo = await readFile('/proc/meminfo', 'utf8');
+    const availableKb = Number(/^MemAvailable:\s+(\d+)/m.exec(meminfo)?.[1]);
+    expect(availableKb / 1024, 'available memory before starting the fixture').toBeGreaterThanOrEqual(minimumMemoryMb);
+  }
+  const testDir = run.testDir('attached-run-waits-before-and-after-session-stop');
+  const native = await createIsolatedFakeClaudeControlShim({
+    testDir, scenario: 'echo-user-text', captureEnvironmentKeys: [], logFullStdin: true, keepLaunchConfigDir: true,
+  });
+  const project = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
+  try {
+    const account = await project.createAccount('attached-run-wait-owner');
+    await project.claimHomeOwner(account);
+    const machine = await project.enrollDaemon(account, { env: {
+      HAPPIER_CLAUDE_PATH: native.executablePath, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
+    } });
+    const execute = await project.resolveSessionControlExecute(account, machine);
+    const launched = await execute('session.spawn_new', {
+      executionTarget: machine.target,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+    });
+    if (!launched.ok) throw new Error(`Session launch refused (${launched.errorCode})`);
+    const created = SessionSpawnNewActionResultV1Schema.parse(launched.result);
+    if (created.type !== 'success') throw new Error(`Session launch did not settle (${created.type})`);
+    const { sessionId } = created;
+    const readSession = () => fetchSessionV2(project.server.baseUrl, account.auth.token, sessionId);
+    expect(await execute('session.message.send', { sessionId, message: 'Get the lead Session ready.', reply: 'none' }))
+      .toMatchObject({ ok: true });
+    await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
+      { context: 'the lead completes its first native turn' });
+
+    const exerciseWait = async (phase: string) => {
+      const initialPrompt = `Reply to the first Run message ${phase}.`;
+      const localInputId = randomUUID();
+      const started = await execute('execution.run.start', {
+        sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+        ioMode: 'request_response', localInputId, instructions: initialPrompt,
+        waitForCompletion: true, waitTimeoutSeconds: 30,
+      });
+      if (!started.ok) throw new Error(`Attached Run launch refused (${started.errorCode})`);
+      const { runId, wait } = ExecutionRunStartResponseSchema.parse(started.result);
+      const expectAnswer = async (result: unknown, inputId: string, prompt: string) => {
+        const input = await waitForFakeClaudeUserText(native.logPath, text => text.includes(prompt));
+        expect(result).toMatchObject({
+          ok: true, status: 'running', disposition: 'snapshot', result: { run: {
+            runId, status: 'running', turnInFlight: false, inputTurns: { last: {
+              state: 'completed', inputIds: [inputId], result: { kind: 'text', value: fakeClaudeEchoResponseText(input) },
+            } },
+          } },
+        });
+      };
+      await expectAnswer(wait, localInputId, initialPrompt);
+      const nextId = randomUUID();
+      const nextPrompt = `Reply to the second Run message ${phase}.`;
+      expect(await execute('session.message.send', {
+        sessionId, recipient: { kind: 'execution_run', runId }, localId: nextId, message: nextPrompt, reply: 'none',
+      })).toMatchObject({ ok: true, result: { status: expect.stringMatching(/^(queued|accepted)$/) } });
+      for (const timeoutSeconds of [30, 1]) {
+        const observed = await execute('execution.run.wait', { sessionId, runId, timeoutSeconds });
+        if (!observed.ok) throw new Error(`Attached Run wait refused (${observed.errorCode})`);
+        await expectAnswer(ExecutionRunWaitResultSchema.parse(observed.result), nextId, nextPrompt);
+      }
+      console.info('RUNWAIT0102 three waits verified', { at: new Date().toISOString(), phase, runId });
+    };
+
+    const stopAndObserve = async (surface: string, stop: () => Promise<unknown>) => {
+      const { sessionLogPath } = await account.readSessionMetadata(sessionId);
+      console.info('RUNWAIT0102 Stop asked', { at: new Date().toISOString(), surface });
+      try {
+        await stop();
+        console.info('RUNWAIT0102 Stop answered', { at: new Date().toISOString(), surface });
+        await waitFor(async () => !(await readSession()).active,
+          { context: 'the stopped lead Session is inactive on Home' });
+      } finally {
+        if (typeof sessionLogPath === 'string') {
+          const lastLine = (await readFile(sessionLogPath, 'utf8').catch(() => '')).trimEnd().split('\n').at(-1);
+          // File logs already redact secret fields. Report only the timestamp, tag and message, before structured data.
+          const event = lastLine?.split(/\s+\{/, 1)[0];
+          console.info('RUNWAIT0102 last Session host event', { surface, event: event || 'no log line' });
+        }
+      }
+    };
+
+    await exerciseWait('before reopening');
+    await stopAndObserve('CLI', async () => {
+      const stopped = await runCliJson({
+        testDir, cliHomeDir: machine.homeDir, serverUrl: project.actionServerApiUrl, webappUrl: project.server.baseUrl,
+        env: machine.cliEnv, label: 'stop-idle-lead', args: ['session', 'stop', sessionId, '--json'],
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+      });
+      console.info('RUNWAIT0102 CLI outcome', { ok: stopped.ok, kind: stopped.kind,
+        ...(isRecord(stopped.data) ? { stopped: stopped.data.stopped, stopOutcome: stopped.data.stopOutcome } : {}) });
+      expect(stopped).toMatchObject({ ok: true, data: { sessionId, stopped: true } });
+    });
+    const opened = await account.executeAsPerson('session.open', { sessionId, intent: 'resume' });
+    if (!opened.ok) throw new Error(`The person could not reopen the lead Session (${opened.errorCode})`);
+    await waitFor(async () => (await readSession()).active, { context: 'the same lead Session is active again' });
+
+    await exerciseWait('after reopening');
+    await stopAndObserve('App Action', async () => {
+      await account.withPersonActionClient(async appExecute => {
+        const stopped = await appExecute('session.stop', { sessionId });
+        const outcome = stopped.ok && isRecord(stopped.result) ? stopped.result : undefined;
+        console.info('RUNWAIT0102 App Action outcome', { ok: stopped.ok, stopped: outcome?.stopped,
+          stopOutcome: outcome?.stopOutcome });
+        expect(stopped).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
+      }, { surface: 'appShell' });
+    });
+  } finally {
+    await project.stop();
+  }
+}, 480_000);
+
 it('removes finished attached Runs when their Session is deleted on Home', async () => {
   const testDir = run.testDir('attached-run-session-deletion');
   const project = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });

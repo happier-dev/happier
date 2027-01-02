@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { ExecutionRunStatusSchema } from './listRequest.js';
 import { ExecutionRunAttentionKindSchema } from './runPrimitives.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
 /**
@@ -108,7 +109,7 @@ function createAbortError(): Error {
   return error;
 }
 
-function matchRunWaitSnapshot<TData>(data: TData, condition: ExecutionRunWaitCondition,
+function matchRunWaitSnapshot<TData>(data: TData, condition: ExecutionRunWaitCondition | undefined,
     normalizedAfter: unknown, timeoutMs: number | null): ExecutionRunWaitLoopResult<TData, never> | null {
   const status = readExecutionRunStatus(data);
   if (condition === 'change') {
@@ -119,8 +120,19 @@ function matchRunWaitSnapshot<TData>(data: TData, condition: ExecutionRunWaitCon
     )
       ? { ok: true, status: ExecutionRunStatusSchema.parse(status), disposition: 'snapshot', result: data } : null;
   }
-  if (condition !== 'terminal' && executionRunNeedsAttention(data)) {
+  const run = readRecord(readRecord(data).run);
+  const defaultTurnWait = condition === undefined && run.runClass === 'long_lived';
+  if ((defaultTurnWait || condition === 'needs_attention' || condition === 'terminal_or_needs_attention')
+    && executionRunNeedsAttention(data)) {
     return { ok: true, status: 'running', disposition: 'needs_attention', result: data };
+  }
+  if (defaultTurnWait && status === 'running') {
+    const inputTurns = readRecord(run.inputTurns);
+    const last = readRecord(inputTurns.last);
+    const settled = last.state === 'completed' || last.state === 'failed' || last.state === 'cancelled';
+    if (run.waitingFor === 'project_setup_answer' || (run.turnInFlight === false && !inputTurns.current && settled)) {
+      return { ok: true, status, disposition: 'snapshot', result: data };
+    }
   }
   return isExecutionRunTerminalStatus(status)
     && (condition !== 'needs_attention' || executionRunAttentionWaitEndsAtTerminal(data, timeoutMs))
@@ -130,6 +142,7 @@ function matchRunWaitSnapshot<TData>(data: TData, condition: ExecutionRunWaitCon
 export function projectRetainedRunWaitSnapshot<TData>(data: TData, request: Readonly<{
     condition?: ExecutionRunWaitCondition; after?: unknown; timeoutSeconds?: number;
 }>): ExecutionRunWaitLoopResult<TData, never> | null {
+  // A retained projection alone cannot establish that the live input queue is empty.
   return matchRunWaitSnapshot(data, request.condition ?? 'terminal',
     request.after === undefined ? undefined : JSON.parse(JSON.stringify(request.after)),
     normalizeExecutionRunWaitTimeoutMs(request.timeoutSeconds));
@@ -153,6 +166,8 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
   waitForTerminal: (runId: string, signal?: AbortSignal) => Promise<void>;
   /** Registration must happen before this function returns its promise. */
   waitForChange?: (runId: string, signal?: AbortSignal) => Promise<void>;
+  /** Read waiting input at the owner before returning an idle turn. */
+  hasWaitingInput?: (runId: string, signal: AbortSignal) => Promise<boolean>;
   now?: () => number;
 }>): Promise<ExecutionRunWaitLoopResult<TData, TFailure>> {
   const timeoutMs =
@@ -161,7 +176,7 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
       : null;
   const now = args.now ?? Date.now;
   const deadlineMs = timeoutMs === null ? null : now() + timeoutMs;
-  const condition = args.condition ?? 'terminal';
+  const condition = args.condition;
   const normalizedAfter = condition === 'change' && args.after !== undefined
     ? JSON.parse(JSON.stringify(args.after))
     : undefined;
@@ -182,10 +197,12 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
     return result;
   };
   const waitForChange = args.waitForChange;
+  let changeObserved = false;
   const armChange = () => {
     signal.throwIfAborted();
+    changeObserved = false;
     if (!waitForChange) throw new Error('Execution-run condition observation requires the owner change source');
-    const changed = waitForChange(args.runId, signal);
+    const changed = waitForChange(args.runId, signal).then(() => { changeObserved = true; });
     // A snapshot can match before its armed notification comes in.
     void changed.catch(() => {});
     return changed;
@@ -209,9 +226,15 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
       const current = await read();
       if (!current.ok) return current;
       const matched = match(current.data);
-      if (matched && 'disposition' in matched) return matched;
+      const run = readRecord(readRecord(current.data).run);
+      if (matched && 'disposition' in matched) {
+        const idleTurn = condition === undefined && matched.disposition === 'snapshot'
+          && run.waitingFor !== 'project_setup_answer';
+        if (!idleTurn || (!await args.hasWaitingInput?.(args.runId, signal) && !changeObserved)) return matched;
+      }
       // The public terminal projection can precede retained completion custody.
-      if (condition === 'terminal' || matched) return readSettled();
+      if (condition === 'terminal' || (condition === undefined && run.runClass !== 'long_lived')
+        || (matched && !('disposition' in matched))) return readSettled();
       if (!changed) throw new Error('Execution-run condition observation requires the owner change source');
       await changed;
       changed = armChange();

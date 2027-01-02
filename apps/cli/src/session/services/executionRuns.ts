@@ -1124,9 +1124,10 @@ export async function waitForExecutionRun(
         if (waited.success) {
             const value = waited.data;
             if (value.ok) {
-                const condition = params.onSnapshot ? 'change' : params.condition ?? 'terminal';
+                const condition = params.onSnapshot ? 'change' : params.condition;
                 const disposition = 'disposition' in value ? value.disposition : 'terminal';
                 const matchesRequest = disposition === 'observation_timeout'
+                    || condition === undefined
                     || condition === disposition
                     || condition === 'change' && disposition === 'snapshot'
                     || condition === 'needs_attention' && !('disposition' in value)

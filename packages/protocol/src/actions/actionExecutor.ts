@@ -10285,7 +10285,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             },
             execution: async (target, options) => unwrap(await executeHostChild('execution.run.wait', {
               runId: target.runId,
-              ...(options.condition.kind === 'terminal' ? {} : { condition: options.condition.kind }),
+              condition: options.condition.kind,
               ...(target.sessionId ? { sessionId: target.sessionId } : { target: { kind: 'detached' } }),
               ...(options.timeoutMs === null ? {} : { timeoutSeconds: Math.ceil(options.timeoutMs / 1000) }),
             }, { ...ctx, executionRunTargetMachineId: target.machineId,

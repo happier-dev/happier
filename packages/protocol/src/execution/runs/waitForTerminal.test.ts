@@ -7,6 +7,58 @@ import {
 import { waitForExecutionRunTerminal } from './waitForTerminal.js';
 
 describe('waitForExecutionRunTerminal', () => {
+  it('waits past an old answer when admitted input is queued and while it runs', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<() => void>();
+    const waitForChange = (_id: string, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+      const wake = () => { listeners.delete(wake); signal?.removeEventListener('abort', abort); resolve(); };
+      const abort = () => { listeners.delete(wake); reject(signal?.reason); };
+      listeners.add(wake);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+    const answer = (value: string) => ({ state: 'completed', result: { kind: 'text', value } });
+    let last = answer('MAPLE');
+    let active = false;
+    let queued = true;
+    let settled = false;
+    try {
+      const wait = waitForExecutionRunTerminal({
+        runId: 'run_1', timeoutMs: 100, waitForChange,
+        hasWaitingInput: async () => queued,
+        waitForTerminal: async () => { throw new Error('an open Run cannot cross the terminal barrier'); },
+        readRun: async () => ({ ok: true, data: { run: { runClass: 'long_lived', status: 'running',
+          turnInFlight: active, inputTurns: { last } } } }),
+      }).then(result => { settled = true; return result; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+
+      queued = false;
+      active = true;
+      for (const wake of [...listeners]) wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+
+      active = false;
+      last = answer('CEDAR');
+      for (const wake of [...listeners]) wake();
+      await expect(wait).resolves.toMatchObject({
+        status: 'running', disposition: 'snapshot', result: { run: { inputTurns: { last } } },
+      });
+      expect(listeners.size).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['failed', 'cancelled'])('returns the last %s turn as its own outcome', async state => {
+    const last = { state, error: { code: 'example_failure' } };
+    const result = await waitForExecutionRunTerminal({
+      runId: 'run_1', timeoutMs: 100,
+      waitForTerminal: async () => { throw new Error('an open Run cannot cross the terminal barrier'); },
+      readRun: async () => ({ ok: true, data: { run: { runClass: 'long_lived', status: 'running',
+        turnInFlight: false, inputTurns: { last } } } }),
+    });
+    expect(result).toMatchObject({ status: 'running', disposition: 'snapshot', result: { run: { inputTurns: { last } } } });
+  });
+
   it.each(['initial', 'event-driven', 'final'] as const)('ends at the observation deadline while the %s read is blocked', async (phase) => {
     vi.useFakeTimers();
     const snapshot = { ok: true as const, data: { run: { status: 'running' } } };
