@@ -738,7 +738,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     await publishDeploymentTelemetryOriginChangeInTx(tx, accountIds, domainCollectorAudiences);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, admittedRevision, undefined, false, accountIds);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, row.revision, row.id, true, accountIds);
-    const result = receiptResult(row, admittedRevision);
+    const result = {
+        ...receiptResult(row, admittedRevision),
+        ...(operation !== 'teardown' && !admittedBrokerPush ? { createdByRequest: true as const } : {}),
+    };
     return includeVisitorVersionCandidates && acceptedExecution && operation !== 'teardown'
         ? { ...result, visitorVersionCandidates: await readDeploymentVisitorVersionCandidatesInTx(tx, loaded.row.id) }
         : result;

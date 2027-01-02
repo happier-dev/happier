@@ -5,6 +5,7 @@ import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
 import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import type { FastifyReply } from 'fastify';
 import { z } from 'zod/mini';
 import { readHostedDeploymentBuildLogs } from '@/app/deployments/hostedDeploymentBuildLogs';
 import { observeHostedDeploymentReceipt } from '@/app/deployments/hostedDeploymentReceiptRead';
@@ -17,7 +18,7 @@ import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/p
 import {
     DeploymentActionInputSchemasV1 as inputs, DeploymentActionOutputSchemasV1 as outputs,
     DeploymentPromoteAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema,
-    DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1, DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentCancelResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentActionFailureV1Schema,
+    DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1, DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentCancelResultV1Schema, DeploymentReceiptResultV1Schema, type DeploymentReceiptResultV1, DeploymentActionFailureV1Schema,
     DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
     DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
     DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1, DeploymentEnvironmentControllerInputV1Schema, DeploymentEnvironmentControllerResultV1Schema,
@@ -49,7 +50,7 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentHostedTargetRead
     DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema, SignedPrivateBrokerOperationV1Schema,
     DeploymentTargetHostedOptionsResultV1Schema,
-    DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentEnvironmentListHttpResultV1Schema,
+    DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DEPLOYMENT_RECEIPT_CREATED_HEADER_V1, DeploymentEnvironmentListHttpResultV1Schema,
     DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentListWithArtifactsResultV1Schema,
     DeploymentEnvironmentGetWithArtifactsInputV1Schema, DeploymentEnvironmentGetWithArtifactsResultV1Schema,
     selectDeploymentEnvironmentListPreviewHeadsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -102,6 +103,15 @@ function status(result: { ok: boolean; error?: string }) {
             || result.error === 'hosted_analytics_writes_pending' ? 503
         : result.error === 'hosted_analytics_events_limit' ? 429
         : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
+}
+
+function sendDeploymentAdmission(reply: FastifyReply, result: DeploymentReceiptResultV1) {
+    if (result.ok && 'deploymentId' in result) {
+        const { createdByRequest, ...receipt } = result;
+        if (createdByRequest) reply.header(DEPLOYMENT_RECEIPT_CREATED_HEADER_V1, '1');
+        return reply.code(200).send(receipt);
+    }
+    return reply.code(status(result)).send(result);
 }
 
 function projectDeploymentEnvironmentWriteFailure(error: unknown) {
@@ -601,7 +611,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             request.headers.accept === DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1), {
                 isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
             });
-        return reply.code(status(result)).send(result);
+        return sendDeploymentAdmission(reply, result);
     });
     app.post('/v1/deployments/environments/:environmentId/teardown', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: environmentParams, body: DeploymentTeardownActionAdmissionInputV1Schema, response: responses(outputs['deployments.teardown']) },
@@ -642,7 +652,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                 // A Serializable snapshot conflicts with unrelated Account cursor publication.
                 isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
             });
-        return reply.code(status(result)).send(result);
+        return sendDeploymentAdmission(reply, result);
     });
     app.post('/v1/deployments/environments/:environmentId/promote', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
         schema: { params: environmentParams, body: DeploymentPromoteAdmissionInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },
@@ -651,7 +661,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         const result = await inTx(tx => promoteDeploymentInTx(tx, request.userId, request.body,
             readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined,
             request.headers.accept === DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1), { isolationLevel: deploymentWriteIsolationLevel() });
-        return reply.code(status(result)).send(result);
+        return sendDeploymentAdmission(reply, result);
     });
     app.post('/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions', {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,

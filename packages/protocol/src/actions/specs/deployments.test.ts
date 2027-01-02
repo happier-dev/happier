@@ -3,6 +3,7 @@ import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listActionSpecMcpToolBindings, listActionSpecsForSurface, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
+import { projectSessionAllowedOutcome } from '../executor/sessionAllowedOutcome.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { bindHomeDomainHttpRequestV1 } from '../homeDomainHttpBinding.js';
@@ -1275,4 +1276,25 @@ describe('Deployment Action front door', () => {
       widget: 'json',
     }));
   });
+});
+
+describe('Session Allow deployment history', () => {
+  const receipt = { ok: true, environmentId: 'environment', revision: 3, deploymentId: 'deployment',
+    deploymentRevision: 4 } as const;
+
+  it.each(['deployments.deploy', 'deployments.promote', 'deployments.rollback'] as const)(
+    'records only a newly settled receipt for %s', actionId => {
+      const spec = getActionSpec(actionId);
+      expect(projectSessionAllowedOutcome(spec, { ok: true, allowedInSession: true,
+        result: { ...receipt, state: 'succeeded', createdByRequest: true } })).toBe('done');
+      expect(projectSessionAllowedOutcome(spec, { ok: true, allowedInSession: true,
+        result: { ...receipt, state: 'succeeded' } })).toBeUndefined();
+      expect(projectSessionAllowedOutcome(spec, { ok: true, allowedInSession: true,
+        result: { ...receipt, state: 'queued', createdByRequest: true } })).toBeUndefined();
+      expect(projectSessionAllowedOutcome(spec, { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+        details: { ...receipt, state: 'outcome_unknown', createdByRequest: true, requiredFact: 'deploymentActionResult', remedy: 'Check the deployment receipt.' } })).toBe('unknown');
+      expect(projectSessionAllowedOutcome(spec, { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+        details: { ...receipt, state: 'outcome_unknown', requiredFact: 'deploymentActionResult', remedy: 'Check the deployment receipt.' } })).toBeUndefined();
+    },
+  );
 });

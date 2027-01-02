@@ -4,7 +4,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { type DeploymentBindingSavedSecretRevisionV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { readDeploymentReceiptFailureCodeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DeploymentReceiptSettlementFailureDetailsV1Schema, readDeploymentReceiptFailureCodeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { deploymentAuthorizationFailure, readDeploymentAuthorizationFailure } from './deploymentAuthorizationFailure';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -17,7 +17,7 @@ import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deploym
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import axios from '@/api/client/credentialAxios';
 import { readHomeGatewayPageError, readHttpStatus } from '@/api/client/httpStatusError';
-import { DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkStorageInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DEPLOYMENT_RECEIPT_CREATED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkStorageInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, isPreparedHostedDeploymentActionV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownInputV1Schema, type DeploymentTeardownInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { DeploymentPromoteInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
@@ -61,6 +61,7 @@ type PreviewReadAdmissions = ReturnType<typeof DeploymentPreviewArtifactReadAdmi
 
 type DeploymentRequestObservers = Readonly<{
   onStopAccepted?: () => void;
+  onReceiptCreated?: () => void;
   onTeardownSubject?: ObserveTeardownSubject;
   onPreviewArtifactReads?: (admissions: PreviewReadAdmissions | undefined) => void;
 }>;
@@ -553,6 +554,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       }
       if (!parsed.success) return failure(response.status === 404 || response.status === 405 || response.status === 501
         ? 'unsupported_action' : method === 'GET' ? 'invalid_action_output' : 'outcome_unknown');
+      if (admitsReceipt && response.headers?.[DEPLOYMENT_RECEIPT_CREATED_HEADER_V1] === '1'
+        && 'ok' in parsed.data && parsed.data.ok && 'deploymentRevision' in parsed.data) observers?.onReceiptCreated?.();
       // Home returns an accepted receipt separately from typed refusals before admission.
       if (admitsReceipt && response.status >= 400 && 'ok' in parsed.data && !parsed.data.ok
         && !('effectAttempted' in parsed.data && parsed.data.effectAttempted !== undefined)
@@ -710,29 +713,34 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     deploymentAction: async (actionId, input, context, creationReview) => {
     const operation = context.operationOwnerUpdate;
     let subjectLabel: string | undefined;
-    const observers = actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && operation ? {
-      onTeardownSubject(label: string, domainRef: DeploymentEnvironmentRef) {
-        subjectLabel = label;
-        operation.update({ subjectLabel: label, domainRef });
-      },
-    } : undefined;
+    let createdByRequest = false;
+    const observers: DeploymentRequestObservers = {
+      onReceiptCreated: () => { createdByRequest = true; },
+      ...(actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && operation ? {
+        onTeardownSubject(label: string, domainRef: DeploymentEnvironmentRef) {
+          subjectLabel = label;
+          operation.update({ subjectLabel: label, domainRef });
+        },
+      } : {}),
+    };
     const result = await request(actionId, input, context, actionId, creationReview, false, observers);
     if ('errorCode' in result || !('ok' in result) || !result.ok || !isReceiptAction(actionId)) return result;
     if (!('deploymentRevision' in result)) return result;
-    const { visitorVersionCandidates, ...receipt } = result;
+    const { visitorVersionCandidates, createdByRequest: _bodyMarker, ...receipt } = result;
+    const creationMarker = createdByRequest ? { createdByRequest: true as const } : {};
     const admittedReceipt = visitorVersionCandidates?.length ? { ...receipt, visitorVersionCandidates } : receipt;
     operation?.update({
       ...(subjectLabel === undefined ? {} : { subjectLabel }),
       domainRef: { kind: 'deployment', serverId: input.serverId,
         environmentId: receipt.environmentId, deploymentId: receipt.deploymentId },
     });
-    if (receipt.state === 'succeeded' || receipt.state === 'running_unverified' || receipt.state === DEPLOYMENT_SKIPPED_STATE_V1) return receipt;
+    if (receipt.state === 'succeeded' || receipt.state === 'running_unverified' || receipt.state === DEPLOYMENT_SKIPPED_STATE_V1) return { ...receipt, ...creationMarker };
     const receiptFailureCode = readDeploymentReceiptFailureCodeV1(receipt.state);
     if (receiptFailureCode && (actionId !== 'deployments.teardown' || receipt.state === 'cancelled')) {
       return { ok: false, errorCode: receiptFailureCode,
-        error: receipt.state, details: projectDeploymentFailureRecoveryV1(receipt) };
+        error: receipt.state, details: projectDeploymentFailureRecoveryV1({ ...receipt, ...creationMarker }) };
     }
-    if (isPreparedHostedDeploymentActionV1(actionId, input)) return receipt;
+    if (isPreparedHostedDeploymentActionV1(actionId, input)) return { ...receipt, ...creationMarker };
     const settled = await (actionId === 'deployments.teardown'
       ? params.dispatchReceipt({ actionId, input: DeploymentTeardownInputV1Schema.parse(input), receipt, context })
       : actionId === 'deployments.promote'
@@ -741,17 +749,27 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           ? params.dispatchReceipt({ actionId, input: DeploymentRollbackInputV1Schema.parse(input), receipt: admittedReceipt, context })
           : params.dispatchReceipt({ actionId, input: DeploymentDeployInputV1Schema.parse(input), receipt: admittedReceipt, context }));
     // Preserve the dispatch owner's typed details, including nested receipt recovery.
-    if ('errorCode' in settled) return 'details' in settled && settled.details !== undefined
-      ? settled : { ...settled, details: projectDeploymentFailureRecoveryV1({}, settled.errorCode) };
+    if ('errorCode' in settled) {
+      const settlementDetails = 'details' in settled ? settled.details : undefined;
+      if (createdByRequest && settled.errorCode === 'outcome_unknown') {
+        const details = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse(settlementDetails);
+        if (details.success && details.data.deploymentId === receipt.deploymentId) {
+          return { ...settled, details: { ...details.data, ...creationMarker } };
+        }
+      }
+      return settlementDetails !== undefined
+        ? settled : { ...settled, details: projectDeploymentFailureRecoveryV1({}, settled.errorCode) };
+    }
     if (!('ok' in settled) || !settled.ok) return settled;
     if (!('deploymentId' in settled)) return settled;
-    const settledFailureCode = readDeploymentReceiptFailureCodeV1(settled.state);
+    const settledReceipt = settled.deploymentId === receipt.deploymentId ? { ...settled, ...creationMarker } : settled;
+    const settledFailureCode = readDeploymentReceiptFailureCodeV1(settledReceipt.state);
     if (settledFailureCode) {
       return { ok: false, errorCode: settledFailureCode,
-        error: settled.state, details: projectDeploymentFailureRecoveryV1(settled) };
+        error: settledReceipt.state, details: projectDeploymentFailureRecoveryV1(settledReceipt) };
     }
     // Provider builds can be accepted while queued/running. Their known receipt
     // remains observable; acceptance does not claim the build has completed.
-    return settled;
+    return settledReceipt;
   } };
 }

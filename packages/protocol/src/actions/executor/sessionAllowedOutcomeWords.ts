@@ -105,7 +105,7 @@ export const SESSION_ALLOWED_OUTCOME_BY_WORD: ReadonlyMap<string, Outcome | fals
 const flagsByMeaning = {
   omitWhenFalse: [
     'aborted', 'applied', 'cancelled', 'catalogObserved', 'changed', 'cleared', 'completed', 'consentGranted', 'deleted',
-    'created', 'didChange', 'didUpdate', 'dismissed', 'done', 'exported', 'granted', 'inserted', 'invoked', 'machineRevoked',
+    'created', 'createdByRequest', 'didChange', 'didUpdate', 'dismissed', 'done', 'exported', 'granted', 'inserted', 'invoked', 'machineRevoked',
     'moved', 'ok', 'persisted', 'reclaimed', 'recorded', 'released', 'removed', 'restored', 'revealed',
     'revoked', 'stashCreated', 'success', 'supported', 'switched', 'terminated', 'updated', 'verified', 'withdrawn',
   ],

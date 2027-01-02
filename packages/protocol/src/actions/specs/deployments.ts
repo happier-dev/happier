@@ -1,3 +1,5 @@
+import type { ActionExecuteResult } from '../executor/types.js';
+import { DeploymentReceiptAcceptedResultV1Schema, DeploymentReceiptSettlementFailureDetailsV1Schema } from '../../deployments/deploymentReceiptResultV1.js';
 import { projectSessionAllowedServiceControlOutcome } from './machine/services.js';
 import { projectSessionAllowedItems, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { deploymentVersionActionSpecsV1 } from './deploymentVersions.js';
@@ -37,6 +39,20 @@ import { declareDeploymentPreparationScopeV1 } from './deploymentPreparationScop
 import { DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1 } from '../../deployments/deploymentEnvironmentCreateV1.js';
 import { createDeploymentReadScopeV1, DEPLOYMENT_DATA_ROLE_CHILD_METADATA_READS_V1,
   DEPLOYMENT_DOMAIN_DISCOVERY_CHILD_METADATA_READS_V1, DEPLOYMENT_DOMAIN_DNS_CHILD_METADATA_READS_V1 } from './deploymentReadScope.js';
+
+function projectSessionAllowedDeploymentOutcome(result: ActionExecuteResult) {
+  if (result.ok) {
+    const receipt = DeploymentReceiptAcceptedResultV1Schema.safeParse(result.result);
+    if (receipt.success && 'state' in receipt.data && receipt.data.createdByRequest && receipt.data.state === 'succeeded') {
+      return 'done';
+    }
+    return undefined;
+  }
+  if (result.errorCode !== 'outcome_unknown') return undefined;
+  const receipt = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse(result.details);
+  if (receipt.success && receipt.data.createdByRequest && receipt.data.state === 'outcome_unknown') return 'unknown';
+  return undefined;
+}
 
 const deploymentDeployDescription = 'Deploy an existing saved Environment to a linked target. Discover the named Environment with deployments.environments.list, then use deployments.environments.get to choose its linked target. To deploy that saved definition, supply only serverId, environmentId and targetLinkId from those results. The Action prepares the exact deployment candidate, revisions and hashes for review. The contentArtifactId/contentHeaderVersion/contentBodyVersion input branch accepts an already prepared deployment candidate; Environment and target content Artifacts are not deployment candidates. No caller-authored candidate or shell hash calculation is needed.';
 const deploymentRollbackDescription = 'Roll back to a historical deployment. Discover the saved Environment with deployments.environments.list or deployments.environments.get, then select deploymentId from deployments.receipts.list. Supply serverId, environmentId and deploymentId; requestKey and restoreBackupId are optional. Review shows the return version, the serving version it will replace, the target and whether restoring a backup will replace data. The prepared contentArtifactId/contentHeaderVersion/contentBodyVersion branch is also accepted.';
@@ -800,8 +816,8 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     } },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, 'Unlink deployment target', '/v1/deployments/environments/:environmentId/targets/:targetLinkId/unlink', 'Remove the specified target association from the Environment. Deleting provider resources is a separate reviewed operation.'),
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, 'Delete deployment environment', '/v1/deployments/environments/:environmentId/delete', 'Remove the saved Environment record after its dependencies permit deletion. Use teardown when deployed resources also need to be removed.'),
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'Deploy environment', '/v1/deployments/environments/:environmentId/deploy', undefined), sessionAllowedOutcome: false, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, 'Roll back deployment', '/v1/deployments/environments/:environmentId/rollback', undefined), sessionAllowedOutcome: false, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'Deploy environment', '/v1/deployments/environments/:environmentId/deploy', undefined), sessionAllowedOutcome: projectSessionAllowedDeploymentOutcome, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, 'Roll back deployment', '/v1/deployments/environments/:environmentId/rollback', undefined), sessionAllowedOutcome: projectSessionAllowedDeploymentOutcome, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, 'Set copies of a service', undefined,
     'Save the wanted copies per computer and apply them to the serving Compose release.'),
     titleKey: 'projects.deployments.overviewStatus.copies.actionTitle',
@@ -839,7 +855,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_CANCEL_ACTION_ID_V1, 'Cancel deployment', '/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions', 'Ask the owner of the specified in-progress deployment to stop it and retain the cancellation result.'),
     executionPlacement: 'machine', executionPlacements: ['machine', 'account'],
     originalExecution: { daemonIngressSurfaces: ['cli'] }, requesterAccountContentDemandForInput: () => true },
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1, 'Promote deployment', '/v1/deployments/environments/:environmentId/promote', 'Take a successful Preview receipt to the selected destination Environment after reviewing target and binding differences.'), sessionAllowedOutcome: false, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1, 'Promote deployment', '/v1/deployments/environments/:environmentId/promote', 'Take a successful Preview receipt to the selected destination Environment after reviewing target and binding differences.'), sessionAllowedOutcome: projectSessionAllowedDeploymentOutcome, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1, 'Tear down deployment resources', '/v1/deployments/environments/:environmentId/teardown', undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'),
     deploymentReadScope: createDeploymentReadScopeV1({ childReadOnly: true }), operationReentry: deploymentTeardownOperationReentryV1, requesterAccountContentDemandForInput: (input: unknown) => !('detachKeepRunning' in readRecord(input)) },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, 'Read deployment environment', '/v1/deployments/environments/:environmentId', 'Read one accessible Environment by id, including its current revision and linked targets.', true),

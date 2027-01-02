@@ -176,20 +176,29 @@ it.each([true, false])('distinguishes a confirmed rollback from an ambiguous dep
     if (!confirmed) expect(result).not.toHaveProperty('effectAttempted');
 });
 
-it('follows an accepted deploy to its settled receipt rather than reporting a lost result', async () => {
+it.each([
+    { newReceipt: true, state: 'succeeded' },
+    { newReceipt: false, state: 'succeeded' },
+    { newReceipt: true, state: 'outcome_unknown' },
+] as const)('reports deployment settlement (receipt created: $newReceipt, state: $state)', async ({ newReceipt, state }) => {
     const receipt = { ok: true as const, environmentId: 'environment', revision: 2,
         deploymentId: 'receipt', deploymentRevision: 1, state: 'queued' as const };
-    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: receipt });
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: receipt,
+        headers: newReceipt ? { 'x-happier-deployment-receipt-created': '1' } : {} });
     const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
-        resolveRequestHeaders: () => ({}), dispatchReceipt: async request => ({ ...request.receipt,
-            deploymentRevision: 4, state: 'succeeded' }) });
-    await expect(deps.deploymentAction!('deployments.deploy', {
+        resolveRequestHeaders: () => ({}), dispatchReceipt: async () => ({ ...receipt, deploymentRevision: 4, state }) });
+    const result = await deps.deploymentAction!('deployments.deploy', {
         serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime', expectedRevision: 1,
         expectedTargetLinkRevision: 1, requestKey: 'original-deploy', contentArtifactId: 'candidate',
         contentHeaderVersion: 1, contentBodyVersion: 1,
-    }, { operationAcceptance: { operationId: 'operation', accept() {} } })).resolves.toEqual({
-        ...receipt, deploymentRevision: 4, state: 'succeeded',
-    });
+    }, { operationAcceptance: { operationId: 'operation', accept() {} } });
+    if (state === 'outcome_unknown') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+            details: { ...receipt, deploymentRevision: 4, state, createdByRequest: true } });
+    } else {
+        expect(result).toEqual({ ...receipt, deploymentRevision: 4, state,
+            ...(newReceipt ? { createdByRequest: true } : {}) });
+    }
 });
 
 it.each(['bearer', 'signed'] as const)('distinguishes a rejected %s request from a signed-out Home', async kind => {

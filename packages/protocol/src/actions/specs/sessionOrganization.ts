@@ -75,6 +75,7 @@ function createSessionOrganizationResourceActionSpecs() {
   // Remove and Archive all cannot be taken back (the Folder is gone; active Sessions stop), so Voice reads
   // them back before running. The Sessions list asks with its own counted confirmation (F5, Q2, Q3).
   row({ id: 'session.folders.delete', approval: {result: 'none'}, irreversible: true, approvalPolicy: { uiConfirmation: 'direct' },
+    sessionAllowedOutcome: sessionAllowedReceipt(SessionSectionsDeleteResultV1Schema, receipt => receipt.removed ? 'done' : undefined),
     title: 'Remove Session folder', description: 'Remove the folder and move its direct child folders and assignments up one level.',
     inputHints: { description: 'Remove the folder and move its direct child folders and assignments up one level.', fields: [{ path: 'folderId', title: 'Folder ID', prompt: 'Use session.folders.list on the selected Home to find the folder.', widget: 'text', required: true }] },
     safety: 'safe', sideEffectClass: 'external', changesAccount: true, method: 'DELETE', path: '/v2/session-organization/folders/:folderId', cliPath: ['session', 'folders', 'delete'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsDeleteResultV1Schema) }),

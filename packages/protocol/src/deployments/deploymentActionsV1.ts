@@ -416,6 +416,7 @@ export const DeploymentCancelInputV1Schema = lazyZodSchema(() => z.strictObject(
   brokerJob: z.optional(BrokerJobV1Schema),
 }));
 export const DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 = "x-happier-deployment-stop-accepted";
+export const DEPLOYMENT_RECEIPT_CREATED_HEADER_V1 = "x-happier-deployment-receipt-created";
 export const DeploymentCancelTransitionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentCancelInputV1Schema, { hostedCredential: true }), {
   kind: z.literal('cancel'),
 }));

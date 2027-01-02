@@ -224,6 +224,7 @@ describe('stored promotion storage composition', () => {
             const send = () => app.inject({ method: 'POST', url: path, headers, payload: input });
             const admitted = await send();
             expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.headers['x-happier-deployment-receipt-created']).toBe('1');
 
             const deleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, owner.id, {
                 serverId, environmentId: from.environmentId, expectedRevision: from.revision,
@@ -235,6 +236,7 @@ describe('stored promotion storage composition', () => {
             const replay = await send();
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(admitted.json());
+            expect(replay.headers).not.toHaveProperty('x-happier-deployment-receipt-created');
 
             const promote = (changes: Partial<typeof input>) => inTx(tx => promoteDeploymentInTx(tx, owner.id,
                 DeploymentPromoteAdmissionInputV1Schema.parse({ ...input, ...changes })));

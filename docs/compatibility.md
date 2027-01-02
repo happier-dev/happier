@@ -6659,6 +6659,18 @@ the Action body. Matching server, daemon and clients are required for provider
 Cancel. Earlier 0.3 builds continue to offer the storage-only Stop path.
 Existing Receipts keep their stored shape.
 
+## Deployment admission receipts and Session history (unreleased 0.3)
+
+Deploy, Promote and Rollback return the existing receipt body on both admission
+and replay. Home sends `x-happier-deployment-receipt-created: 1` when the request
+created the receipt. The host carries that fact in the optional Action receipt
+field `createdByRequest` through settlement. An older Home can still admit work
+but omits the header, so those receipts cannot establish a new Session Allow
+history entry. Upgrade Home, the App and computers together. An earlier 0.3
+App or computer can reject the result of a successful deployment with
+`invalid_action_output` when its strict reader sees the new receipt field.
+Stored deployment receipts keep their existing shape.
+
 ## Deployment child HTTP authorization carrier (unreleased 0.3)
 
 The execution binding optionally seals `deploymentChildRoot: true` at mint.

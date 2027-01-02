@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { projectSessionAllowedOutcome } from './executor/sessionAllowedOutcome.js';
 import { getActionSpec } from './actionSpecs.js';
 import { executeSessionSectionActionV1, isSessionStopChildV1, readSessionSectionActionHttpPurposeV1, type SessionSectionActionPortV1, type SessionSectionFolderV1 } from './sessionFolders.js';
 import { SessionOrganizationFolderSchema, compareSessionSectionOrderV1, projectSessionSectionV1 } from '../sessions/organization/folders.js';
@@ -8,6 +9,15 @@ import { SessionOrganizationSnapshotRequestSchema } from '../sessions/organizati
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 describe('Session section Actions', () => {
+  it.each([[true, 'done'], [false, undefined]] as const)(
+    'records Session Allow deletion for an existing folder only (removed: %s)', (removed, outcome) => {
+      expect(projectSessionAllowedOutcome(getActionSpec('session.folders.delete'), {
+        ok: true, allowedInSession: true,
+        result: { folderId: 'folder', removed, affectedAssignmentCount: 0 },
+      })).toBe(outcome);
+    },
+  );
+
   it('creates and reorders a Project folder among imported checkout siblings without crossing Projects', async () => {
     const checkout = { t: 'workspaceScope' as const, serverId: 'home', machineId: 'machine', rootPath: '/repo/a' };
     const project = { t: 'workspaceRef' as const, serverId: 'home', workspaceRefId: 'project-a' };

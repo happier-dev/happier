@@ -36,6 +36,7 @@ export const DeploymentReceiptAcceptedResultV1Schema = lazyZodSchema(() => {
   return z.union([
     z.strictObject({ ...result, deploymentId: DeploymentIdentifierV1Schema,
       deploymentRevision: DeploymentRevisionV1Schema, state: DeploymentStateV1Schema,
+      createdByRequest: z.optional(z.literal(true)),
       environmentRemoved: z.optional(z.literal(true)), previewCleanup: z.optional(DeploymentPreviewCleanupV1Schema),
       visitorVersionCandidates: z.optional(z.array(DeploymentVisitorVersionCandidateV1Schema)),
       nativeCleanupWarnings: z.optional(z.array(DeploymentNativeCleanupWarningV1Schema)) }),
