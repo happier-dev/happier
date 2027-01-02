@@ -1,5 +1,5 @@
 import { createContext, isValidElement, useContext, useRef, useState, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useHappierPageSection } from '../layout/PageSection.js';
@@ -55,6 +55,15 @@ export const HappierSurfaceStateFit = createContext<'fill' | 'content' | 'compac
 /** Inside a `start` frame the frame owns the state's vertical room; the tile draws none of its own (page variant). */
 const HappierSurfaceStateStartFrame = createContext(false);
 
+/**
+ * The frame fills the room its container has, and is as tall as its words where the container only wraps it. In a
+ * browser `flex: 1` does both. Native layout reads it as a base height of 0, so under a page header, in a column with
+ * no height of its own, the words got no height and the action lay over them.
+ */
+const SURFACE_STATE_FRAME_ROOM: ViewStyle = Platform.OS === 'web'
+  ? { flex: 1 }
+  : { flexGrow: 1, flexShrink: 1, flexBasis: 'auto' };
+
 /** The container owns placement; adapters supply themed content, never a second frame. */
 export function HappierSurfaceStateFrame(props: Readonly<{
   size?: HappierStateSize;
@@ -77,11 +86,11 @@ export function HappierSurfaceStateFrame(props: Readonly<{
   const horizontalPadding = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
   return (
     <View testID={props.testID} {...resolveHappierStateAnnouncement(props.accessibilitySemantics)} style={start
-      ? { flex: 1, alignItems: 'center', justifyContent: 'flex-start', paddingHorizontal: horizontalPadding,
+      ? { ...SURFACE_STATE_FRAME_ROOM, alignItems: 'center', justifyContent: 'flex-start', paddingHorizontal: horizontalPadding,
           paddingTop: HAPPIER_EMPTY_STATE_FRAME.page.paddingTop, paddingBottom: HAPPIER_EMPTY_STATE_FRAME.page.paddingBottom }
       : metrics
-      ? { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: horizontalPadding, paddingTop: padding, paddingBottom: padding + lift }
-      : { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+      ? { ...SURFACE_STATE_FRAME_ROOM, alignItems: 'center', justifyContent: 'center', paddingHorizontal: horizontalPadding, paddingTop: padding, paddingBottom: padding + lift }
+      : { ...SURFACE_STATE_FRAME_ROOM, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
       <HappierSurfaceStateStartFrame.Provider value={start}>
       <View testID={props.testID ? `${props.testID}-card` : undefined} style={metrics
         ? { width: '100%', alignItems: 'center', maxWidth: start ? undefined : metrics.measurePx }
