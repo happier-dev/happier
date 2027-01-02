@@ -6,7 +6,10 @@ import { join, resolve } from 'node:path';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { fetchJson } from '../../src/testkit/http';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { bootstrapAccountSettingsContext } from '../../../../apps/cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createCliProfileStore } from '../../../../apps/cli/src/settings/profiles/profileStore';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
@@ -20,7 +23,7 @@ describe('core e2e: cli profiles list', () => {
     server = null;
   });
 
-  it('lists built-in + custom profiles from account settings', async () => {
+  it('lists built-in profiles and saved Account Presets', async () => {
     const testDir = run.testDir(`cli-profiles-list-${randomUUID()}`);
     server = await startServerLight({
       testDir,
@@ -29,51 +32,35 @@ describe('core e2e: cli profiles list', () => {
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
       },
     });
-    const auth = await createTestAuth(server.baseUrl);
+    const auth = await createTestAuth(server.baseUrl, { allowPlain: true });
 
-    const v2get = await fetchJson<any>(`${server.baseUrl}/v2/account/settings`, {
-      headers: { Authorization: `Bearer ${auth.token}` },
-      timeoutMs: 15_000,
-    });
-    expect(v2get.status).toBe(200);
-    const currentVersion = typeof v2get.data?.version === 'number' ? v2get.data.version : 0;
-
-    const settings = {
-      schemaVersion: 6,
-      wrapChatCodeBlocks: true,
-      profiles: [
-        {
-          id: 'work',
-          name: 'Work',
-          environmentVariables: [{ name: 'WORK_BASE_URL', value: 'https://example.com' }],
-          envVarRequirements: [
-            { name: 'WORK_TOKEN', kind: 'secret', required: true },
-            { name: 'WORK_HOST', kind: 'config', required: true },
-          ],
-        },
+    const now = Date.now();
+    const profile = LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION,
+      id: randomUUID(),
+      name: 'Work',
+      createdAt: now,
+      updatedAt: now,
+      extraEnvironmentVariables: [{ name: 'WORK_BASE_URL', value: 'https://example.com' }],
+      envVarRequirements: [
+        { name: 'WORK_TOKEN', kind: 'secret', required: true },
+        { name: 'WORK_HOST', kind: 'config', required: true },
       ],
-    };
-
-    const v2post = await fetchJson<any>(`${server.baseUrl}/v2/account/settings`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        expectedVersion: currentVersion,
-        content: { t: 'plain', v: settings },
-      }),
-      timeoutMs: 15_000,
     });
-    if (v2post.status !== 200) {
-      throw new Error(`Unexpected POST /v2/account/settings response (status=${v2post.status}): ${JSON.stringify(v2post.data)}`);
-    }
-    expect(v2post.data?.success).toBe(true);
+    const saved = await runWithServerHttpBaseUrl(server.baseUrl, async () => {
+      const credentials = { token: auth.token, encryption: null };
+      await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', expectedAccountEncryptionMode: 'plain' });
+      return createCliProfileStore({ credentials }).writeRecord({
+        operation: 'create',
+        expectedRevision: 'absent',
+        record: { v: 1, id: profile.id, definition: { kind: 'inline', profile }, enabled: true, secretBindings: {}, promptStack: [] },
+      });
+    });
+    expect(saved.status).toBe('updated');
 
     const cliHome = resolve(join(testDir, 'cli-home'));
     await mkdir(cliHome, { recursive: true });
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'tokenOnly' });
 
     const cliEnvelope = await runCliJson({
       testDir,
@@ -103,9 +90,9 @@ describe('core e2e: cli profiles list', () => {
     expect(data?.authenticated).toBe(true);
     expect(data?.profiles).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: 'anthropic', isBuiltIn: true }),
+        expect.objectContaining({ id: 'builtin:code', isBuiltIn: true }),
         expect.objectContaining({
-          id: 'work',
+          id: profile.id,
           isBuiltIn: false,
           requiredSecretEnvVarNames: expect.arrayContaining(['WORK_TOKEN']),
           requiredConfigEnvVarNames: expect.arrayContaining(['WORK_HOST']),
