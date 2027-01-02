@@ -38,6 +38,7 @@ import { executionRunKindForIntent } from '../../execution/runs/startRequest.js'
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
 import { resolveWorkflowStepSelectionV1, type WorkflowResolvedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
+import { readWorkflowOperationProblemCopyV1 } from '../../workflows/workflowCopyV1.js';
 import { readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, roleEngineModelFieldsV1, type RoleEngineV1, type RoleRunsAsV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -1419,11 +1420,13 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
         } };
     }
     const { refusal } = admission;
-    const error = refusal.code === 'work_depth_exceeded'
-        ? 'This Agent cannot start another Agent because it has reached your Work depth limit. You can change the limit in Settings › Subagents › Work depth.'
-        : helper && refusal.code === 'policy_denied_field'
-          ? 'This Session can start only helpers it was set up to use, with their saved choices and read-only permission.'
-          : options?.placedByOwner ? refusal.code : readReachRefusalErrorV1(context, refusal);
+    const error = refusal.code === 'work_capacity_exhausted'
+        ? readWorkflowOperationProblemCopyV1(refusal.code).text
+        : refusal.code === 'work_depth_exceeded'
+          ? 'This Agent cannot start another Agent because it has reached your Work depth limit. You can change the limit in Settings › Subagents › Work depth.'
+          : helper && refusal.code === 'policy_denied_field'
+            ? 'This Session can start only helpers it was set up to use, with their saved choices and read-only permission.'
+            : options?.placedByOwner ? refusal.code : readReachRefusalErrorV1(context, refusal);
     return { ok: false as const, refusal, error: {
         ok: false as const, errorCode: refusal.code, error, details: refusal,
     } satisfies ActionExecuteFailure };

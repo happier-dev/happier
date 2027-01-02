@@ -785,6 +785,28 @@ describe('canonical Action agent-start adapter', () => {
       error: { errorCode: 'policy_denied_field', details: { field: 'environmentVariables' } } });
   });
 
+  it('returns the worker-capacity message with the typed refusal for a new Session', () => {
+    const baseline = { machineId: 'run-machine', directory: '/repo' };
+    const start = resolveActionAgentStartRequestsV1({
+      actionId: 'session.spawn_new', context: {}, baseline,
+      input: { executionTarget: { serverId: 'server', machineId: baseline.machineId },
+        directory: { kind: 'path', path: baseline.directory }, agentTarget: nativeTarget },
+    });
+    if (!start.ok || !start.requests[0]) throw new Error('expected_spawn_request');
+    const caller: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
+      baseline, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default',
+    };
+    expect(admitActionAgentStartV1({ agentStartWorkCapacityV1: { freePlaces: 0 } }, start.requests[0], caller))
+      .toMatchObject({ ok: false, error: {
+        errorCode: 'work_capacity_exhausted',
+        error: 'All places for workers are taken. Try again when one is free.',
+        details: { code: 'work_capacity_exhausted' },
+      } });
+    expect(admitActionAgentStartV1({ agentStartWorkCapacityV1: { freePlaces: 1 } }, start.requests[0], caller))
+      .toMatchObject({ ok: true });
+  });
+
   it('preserves a typed ORC refusal for shared materializer admission', () => {
     expect(admitActionAgentStartV1({}, { kind: 'session_target', targetSessionId: 'target' }, null))
       .toMatchObject({ ok: false, refusal: { code: 'target_unavailable', reason: 'agent_start_context_unavailable' },
