@@ -33,6 +33,7 @@ import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transien
 import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict, readDirectoryAccountForSignIn } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { admitReportedAccountMode } from '@happier-dev/sync-client';
+import { enrollCreatedAccountServicePq } from '@/auth/flows/enrollCreatedAccountPq';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
@@ -483,11 +484,34 @@ export async function acquireAccountServiceAuthTransport(
 export async function completeAccountServiceCredential(
     pending: PendingAccountDirectoryAuth,
     token: string,
-    provisionedKey?: Uint8Array,
-    signal?: AbortSignal,
+    input: Readonly<{
+        transport: AccountDirectoryAuthTransport;
+        provisionedKey?: Uint8Array;
+        isCurrent: () => Promise<boolean>;
+        signal?: AbortSignal;
+        onCredentialCommitStarted?: () => void;
+    }>,
 ): Promise<AccountDirectoryOAuthExchangeResult> {
+    const { provisionedKey, transport, signal } = input;
     const destination = createAccountServiceReturn(pending);
     if (!destination) return { kind: 'failed', code: 'invalid-pending', retryable: false, accountCredentialCommitted: false };
+    if (provisionedKey) {
+        const credentials = { token };
+        await enrollCreatedAccountServicePq({
+            ...transport, endpointUrl: pending.endpoint, serverId: pending.serverIdentityId,
+            runtimeOrigin: transport.runtimeOrigin ?? undefined, credentials, signal,
+        }, {
+            homeId: pending.serverIdentityId,
+            accountId: parseToken(token),
+            recoverySecret: provisionedKey,
+            credentialIsCurrent: async () => !signal?.aborted && await input.isCurrent(),
+            signal,
+        });
+        signal?.throwIfAborted();
+        if (!await input.isCurrent()) return { kind: 'failed', code: 'invalid-pending', retryable: false, accountCredentialCommitted: false };
+    }
+    signal?.throwIfAborted();
+    input.onCredentialCommitStarted?.();
     const credentialCommit = await TokenStorage.commitAccountDirectoryOAuthCredential({
         expectedPending: pending,
         credentials: { token },
@@ -691,9 +715,17 @@ export const accountDirectoryAuthClient = {
             }
             if (input.action === 'provision') input.onAccountProvisioned?.();
             input.signal?.throwIfAborted();
-            const account = await readDirectoryAccountForSignIn(createServerFetchAtEndpoint({
-                ...target, credentials, signal: input.signal,
-            }), input.signal);
+            const enrollmentEndpoint = { ...target, credentials, signal: input.signal };
+            const account = await readDirectoryAccountForSignIn(createServerFetchAtEndpoint(enrollmentEndpoint), input.signal);
+            if (input.action === 'provision' && account.encryptionMode === 'e2ee') {
+                await enrollCreatedAccountServicePq(enrollmentEndpoint, {
+                    homeId: endpointServerIdentityId,
+                    accountId: account.accountId,
+                    recoverySecret: input.secret,
+                    credentialIsCurrent: async () => input.signal?.aborted !== true,
+                    signal: input.signal,
+                });
+            }
             if (account.encryptionMode === 'plain') {
                 // A recovery proof can authenticate a Plain Account. Keep its signer separate from content custody.
                 const custody = await readAccountSignInCustody({ ...target, credentialTarget: 'account_directory' });
@@ -952,8 +984,10 @@ export const accountDirectoryAuthClient = {
             }
             const token = body.token.trim();
             input.signal?.throwIfAborted();
-            input.onCredentialCommitStarted?.();
-            const result = await completeAccountServiceCredential(pending, token, provisionedKey, input.signal);
+            const result = await completeAccountServiceCredential(pending, token, {
+                transport, provisionedKey, isCurrent: ownsCustody, signal: input.signal,
+                onCredentialCommitStarted: input.onCredentialCommitStarted,
+            });
             committed = result.kind === 'authenticated' || ('accountCredentialCommitted' in result && result.accountCredentialCommitted);
             if (result.kind !== 'authenticated') return result;
             provisionedKey?.fill(0);

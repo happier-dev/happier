@@ -37,6 +37,7 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
     credentialIsCurrent: () => Promise<boolean>;
     acquirePresentUserToken?: () => Promise<Buffer>;
     signingKeyOnly?: boolean;
+    request?: (path: string, init?: RequestInit) => Promise<Response>;
 }>): Promise<void> {
     const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -56,12 +57,21 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
             randomBytes,
             credentialIsCurrent: input.credentialIsCurrent,
             mutate: async body => {
-                const response = await axios.patch<unknown>(`${input.serverBaseUrl}/v1/account/encryption`, body, {
-                    headers: enrollmentToken ? { ...headers, Authorization: `Bearer ${enrollmentToken.toString('utf8')}` } : headers,
-                    signal: input.signal,
-                    timeout: configuration.sessionControlHttpTimeoutMs,
-                    validateStatus: () => true,
-                });
+                const path = '/v1/account/encryption';
+                const authorization = enrollmentToken ? { ...headers, Authorization: `Bearer ${enrollmentToken.toString('utf8')}` } : headers;
+                const response = input.request
+                    ? await input.request(path, {
+                        method: 'PATCH',
+                        headers: { ...authorization, 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                        signal: input.signal,
+                    }).then(async response => ({ status: response.status, data: await response.json().catch(() => null) as unknown }))
+                    : await axios.patch<unknown>(`${input.serverBaseUrl}${path}`, body, {
+                        headers: authorization,
+                        signal: input.signal,
+                        timeout: configuration.sessionControlHttpTimeoutMs,
+                        validateStatus: () => true,
+                    });
                 if (response.status === 409) {
                     const refusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(response.data);
                     if (refusal.success) {

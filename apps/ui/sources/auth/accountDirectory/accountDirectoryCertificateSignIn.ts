@@ -252,8 +252,18 @@ async function redeemCertificate(
         return { kind: 'cancelled', accountCredentialCommitted: false } as const;
     }
     let recoverySecret: Uint8Array | undefined;
+    const current = async () => {
+        const pendingNow = await TokenStorage.getPendingAccountDirectoryAuth(pending);
+        return !signal?.aborted && pendingNow?.proof === proof;
+    };
     try {
         const run = async (request: CertificateRequest, transport: AccountDirectoryAuthTransport) => {
+            const complete = async (token: unknown) => {
+                if (typeof token !== 'string' || !token.trim()) throw new Error('Invalid Account Service credential');
+                return completeAccountServiceCredential(pending, token, {
+                    transport, provisionedKey: recoverySecret, isCurrent: current, signal,
+                });
+            };
             const post = <T>(path: string, body: object, consume: (response: Response) => Promise<T>, requestSignal?: AbortSignal) =>
                 request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body), signal: requestSignal }, consume);
@@ -269,11 +279,11 @@ async function redeemCertificate(
             const credentials = browserCode ? { purpose: directoryCertificatePurpose, code: browserCode, proof }
                 : { credentialKind: directoryCertificatePurpose };
             if (provisioningMode !== 'e2ee') {
-                return post(path, {
+                return complete((await post(path, {
                     ...credentials,
                     ...(provisioningMode === 'plain' ? { provisionPlain: true } : {}),
                     ...(hostedPlainProvision ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-                }, read, signal);
+                }, read, signal)).token);
             }
 
             const origin = canonicalizeKeyChallengeV2AudienceOrigin(canonicalServerUrl);
@@ -292,24 +302,22 @@ async function redeemCertificate(
                 endpoint: { endpointUrl: endpoint, addressAnchorUrl: endpoint, serverId: serverIdentityId,
                     canonicalServerUrl, serverIdentityId, ...transport, runtimeOrigin: transport.runtimeOrigin ?? undefined,
                     confirmAlternateAddress: false },
-                current: async () => {
-                    const current = await TokenStorage.getPendingAccountDirectoryAuth(pending);
-                    return !signal?.aborted && current?.proof === proof;
-                },
+                current,
                 post: (path, body, requestSignal) => post(path, body, async response => new Response(await response.text(), { status: response.status, headers: response.headers }), requestSignal),
                 signal,
             });
-            if (!result) return null;
+            if (!result) return { kind: 'cancelled', accountCredentialCommitted: false } as const;
+            let token: unknown;
             try {
-                const answer = 'token' in result.answer ? result.answer : readCertificateResponse(result.answer.response, result.answer.json);
-                recoverySecret = result.recoverySecret;
-                return answer;
+                token = 'token' in result.answer ? result.answer.token : readCertificateResponse(result.answer.response, result.answer.json).token;
             } catch (error) {
                 result.recoverySecret.fill(0);
                 throw error;
             }
+            recoverySecret = result.recoverySecret;
+            return complete(token);
         };
-        const payload = browserCode
+        const result = browserCode
             ? await withApprovedAccountServiceClaim(pending, signal, run, waitForRetry)
             : await withApprovedHomeCertificateDispatch({
                 target: { status: 'ready', applicationUrl: endpoint },
@@ -317,10 +325,6 @@ async function redeemCertificate(
                 expectedHome: { serverIdentityId, verification: { kind: 'enrollment' } },
                 certificateScope: 'accountService', credentials: null, signal,
             }, run);
-        if (!payload) return { kind: 'cancelled', accountCredentialCommitted: false } as const;
-        if (typeof payload.token !== 'string' || !payload.token.trim()) throw new Error('Invalid Account Service credential');
-        signal?.throwIfAborted();
-        const result = await completeAccountServiceCredential(pending, payload.token, recoverySecret, signal);
         if (result.kind === 'authenticated') {
             recoverySecret?.fill(0);
             recoverySecret = undefined;

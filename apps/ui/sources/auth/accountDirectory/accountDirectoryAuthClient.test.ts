@@ -1,3 +1,6 @@
+import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
+import { NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionRequestV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { Modal } from '@/modal';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,6 +67,8 @@ vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
 };
     return mocked;
 });
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const { accountDirectoryAuthClient, createVerifiedAccountServiceAuthority } = await import('./accountDirectoryAuthClient');
 const { parseAuthenticatedAccountEntryRoute } = await import('@/components/navigation/accountEntry/authenticatedAccountEntryRoute');
@@ -728,10 +733,13 @@ describe('accountDirectoryAuthClient', () => {
             endpointUrl: service.endpointUrl, serverIdentityId: service.serverIdentityId,
             canonicalServerUrl: service.canonicalServerUrl, capability: service.capability, snapshot: service.snapshot,
         };
+        const enrollment = createDirectoryEnrollmentFixture(service.serverIdentityId, 'encrypted-directory-account', 'restricted-directory-token');
+        network.routes.set('/v1/account/encryption', (_endpoint, _path, init) => enrollment.request(init));
         const requests: { requireExistingAccount?: boolean; proofSuite: string }[] = [];
         network.routes.set('/v1/auth/account-directory', (_endpoint, _path, init) => {
-            const { requireExistingAccount, proofSuite } = JSON.parse(String(init?.body));
+            const { requireExistingAccount, proofSuite, publicKey } = JSON.parse(String(init?.body));
             requests.push({ requireExistingAccount, proofSuite });
+            if (!requireExistingAccount) enrollment.created(publicKey);
             return json({ token: 'restricted-directory-token' });
         });
 
@@ -748,6 +756,72 @@ describe('accountDirectoryAuthClient', () => {
         expect(requests[0]).toMatchObject({ requireExistingAccount: true });
         expect(requests[1]).toMatchObject({ proofSuite: 'ed25519' });
         expect(requests[1]?.requireExistingAccount).toBeUndefined();
+    });
+
+    it.each([
+        { accountMode: 'plain', refuseEnrollment: false },
+        { accountMode: 'e2ee', refuseEnrollment: false },
+        { accountMode: 'e2ee', refuseEnrollment: true },
+    ] as const)('completes $accountMode Directory email sign-up (enrollment refused: $refuseEnrollment)', async ({ accountMode, refuseEnrollment }) => {
+        const { service, directoryToken, state } = directory;
+        const accountId = state.me.accountId;
+        const enrollment = createDirectoryEnrollmentFixture(service.serverIdentityId, accountId, directoryToken);
+        serveFeatures(service.snapshot.features);
+        network.routes.set('/health', () => json({ status: 'ok' }));
+        network.routes.set('/v1/auth/challenge', () => json({
+            challengeId: 'native-email-signup', nonce: 'cHJvb2Y',
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: service.canonicalServerUrl, serverIdentityId: service.serverIdentityId },
+        }));
+        network.routes.set(NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, (_endpoint, _path, init) => {
+            const body = NativeEmailPasswordProvisionRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            expect(body.credentialTarget).toBe('account_directory');
+            expect(body.account.mode).toBe(accountMode);
+            if (body.account.mode === 'e2ee') enrollment.created(body.account.proof.publicKey);
+            return json({ token: directoryToken, accountId, teamId: null });
+        });
+        network.routes.set('/v1/account/encryption', (_endpoint, _path, init) => refuseEnrollment
+            ? json({ error: 'temporary_unavailable' }, 503)
+            : enrollment.request(init));
+        const showBackup = vi.mocked(Modal.show);
+        showBackup.mockClear();
+        const disclosedKeys: Uint8Array[] = [];
+        showBackup.mockImplementation(modal => {
+            const props = modal.props as { secret: Uint8Array; onSaved: () => Promise<void> };
+            disclosedKeys.push(props.secret.slice());
+            void props.onSaved();
+            return 'recovery-backup';
+        });
+        const { provisionEmailPasswordAccount } = await import('@/auth/password/provisionEmailPasswordAccount');
+        const signUp = provisionEmailPasswordAccount({
+            target: { ...service, serverId: service.serverIdentityId, addressAnchorUrl: service.canonicalServerUrl },
+            email: 'new-account@example.test', password: 'a fresh account password',
+            admission: { kind: 'native_email_verification', token: 'v'.repeat(43) },
+            accountMode, credentialTarget: 'account_directory',
+        });
+        try {
+            if (refuseEnrollment) {
+                await expect(signUp).rejects.toThrow('Account proof enrollment returned HTTP 503');
+                expect(disclosedKeys).toHaveLength(1);
+                expect(disclosedKeys[0]).toHaveLength(32);
+            } else {
+                const result = await signUp;
+                try {
+                    expect(result.accountId).toBe(accountId);
+                    expect(result.recoverySecret !== null).toBe(accountMode === 'e2ee');
+                    expect(enrollment.read() !== null).toBe(accountMode === 'e2ee');
+                    expect(disclosedKeys).toHaveLength(0);
+                    if (accountMode === 'plain') {
+                        expect(network.calls.some(({ path }) => path === '/v1/account/encryption')).toBe(false);
+                    }
+                } finally {
+                    result.recoverySecret?.fill(0);
+                }
+            }
+        } finally {
+            for (const key of disclosedKeys) key.fill(0);
+            showBackup.mockReset();
+        }
     });
 
     it('links a Home after recovery-key sign-in to a Plain Account Service', async () => {

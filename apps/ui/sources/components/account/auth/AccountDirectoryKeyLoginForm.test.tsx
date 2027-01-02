@@ -1,3 +1,4 @@
+import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -296,13 +297,18 @@ it('signs a person in to the service and its own Home with a replaced recovery k
 it.each(['approval_required', 'home_enrolled', 'modal_host_closed'] as const)('backs up a generated key before Home continuation (%s)', async (continuation) => {
     const sameServiceHome = continuation === 'home_enrolled';
     const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: generatedSecret, sameServiceHome });
+    const enrollment = createDirectoryEnrollmentFixture(fixture.service.serverIdentityId, fixture.state.me.accountId, fixture.directoryToken);
     if (sameServiceHome) {
         fixture.state.approval = 'approved';
         fixture.state.mode = 'e2ee';
     }
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
         if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
-        if (path === '/v1/auth/account-directory') return Response.json({ token: fixture.directoryToken });
+        if (path === '/v1/auth/account-directory') {
+            enrollment.created(JSON.parse(String(init?.body)).publicKey);
+            return Response.json({ token: fixture.directoryToken });
+        }
+        if (path === '/v1/account/encryption' && init?.method === 'PATCH') return enrollment.request(init);
         if (path === '/v1/auth/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
         if (path === '/v1/auth') return Response.json({ token: fixture.token });
         return fixture.request(endpoint, path, init);
@@ -314,6 +320,8 @@ it.each(['approval_required', 'home_enrolled', 'modal_host_closed'] as const)('b
             : { kind: 'enter', target: { kind: 'automatic' } }} onBack={onBack} onResult={onResult} />);
     await vi.waitFor(() => expect(modalBoundary.show).toHaveBeenCalledTimes(1));
     expect(onResult).not.toHaveBeenCalled();
+    const enrolled = enrollment.read();
+    expect(enrolled).not.toBeNull();
     const modal = modalBoundary.show.mock.calls[0][0];
     const backup = modal.props as React.ComponentProps<typeof SecretKeyBackupModal>;
     if (continuation === 'modal_host_closed') {
@@ -336,6 +344,7 @@ it.each(['approval_required', 'home_enrolled', 'modal_host_closed'] as const)('b
             .toMatchObject({ token: fixture.token, secret: encodeBase64(generatedSecret, 'base64url') });
     }
     expect(modalBoundary.show).toHaveBeenCalledTimes(1);
+    expect(enrollment.read()).toEqual(enrolled);
     expect(boundary.request.mock.calls.every(([endpoint]) => endpoint === fixture.service.endpointUrl || endpoint === fixture.home.canonicalServerUrl)).toBe(true);
 });
 
@@ -371,6 +380,7 @@ it.each(['onSaved', 'onDefer'] as const)('shows the generated key when the form 
 
 it.each(['leave during save', 'save fails'] as const)('offers the confirmed Account Service key when %s', async (interruption) => {
     const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: generatedSecret });
+    const enrollment = createDirectoryEnrollmentFixture(fixture.service.serverIdentityId, fixture.state.me.accountId, fixture.directoryToken);
     let registeredPublicKey: unknown;
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
         if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
@@ -381,9 +391,11 @@ it.each(['leave during save', 'save fails'] as const)('offers the confirmed Acco
             } else {
                 expect(registeredPublicKey).toBeUndefined();
                 registeredPublicKey = body.publicKey;
+                enrollment.created(body.publicKey);
             }
             return Response.json({ token: fixture.directoryToken });
         }
+        if (path === '/v1/account/encryption' && init?.method === 'PATCH') return enrollment.request(init);
         return fixture.request(endpoint, path, init);
     });
 

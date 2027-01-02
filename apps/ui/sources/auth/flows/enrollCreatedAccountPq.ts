@@ -84,6 +84,18 @@ export async function ensureRecoveryAccountPqRecipientAtHome(
     });
 }
 
+/** Enroll a newly provisioned Account with the issuer's restricted bearer and captured transport. */
+export async function enrollCreatedAccountServicePq(
+    endpoint: Parameters<typeof createServerFetchAtEndpoint>[0],
+    input: Parameters<typeof ensureRecoveryAccountPqRecipientAtHome>[1],
+): Promise<void> {
+    const request = createServerFetchAtEndpoint(endpoint);
+    await ensureRecoveryAccountPqRecipientAtHome(
+        (path, init, consume) => request(path, init, { retry: 'none' }, consume),
+        input,
+    );
+}
+
 /** Returns whether enrollment finished for the still-current original credential. */
 export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: string): Promise<boolean> {
     const readCredential = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.serverId });

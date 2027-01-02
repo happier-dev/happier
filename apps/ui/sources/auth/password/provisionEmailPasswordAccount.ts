@@ -4,6 +4,7 @@ import { encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/acco
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { z } from 'zod/mini';
 
+import { enrollCreatedAccountServicePq } from '@/auth/flows/enrollCreatedAccountPq';
 import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { confirmAlternateIssuedHomeAddress, prepareHomeChallengePath, readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -62,7 +63,8 @@ async function postProvision(request: ServerFetch, body: unknown): Promise<Nativ
  *
  * Everything the Home must verify — mailbox proof, admission bearer, signing
  * proof and content-key binding — is prepared here and committed by the Home's
- * single atomic fresh-Account transaction. A failure creates nothing.
+ * single atomic fresh-Account transaction. Once it succeeds, enroll the Account
+ * Service's recipient and signing keys before returning the new credential.
  */
 export async function provisionEmailPasswordAccount(
     input: EmailPasswordProvisionInput,
@@ -80,7 +82,7 @@ export async function provisionEmailPasswordAccount(
         credentials: null,
         ...(input.signal ? { signal: input.signal } : {}),
     });
-    const request: ServerFetch = async (path, init, options) => {
+    const requestWithHomeIdentity: ServerFetch = async (path, init, options) => {
         assertCurrent();
         // As in `loginEmailPassword`: another machine may have this address by now.
         if (!input.target.homeCarrier) {
@@ -92,7 +94,10 @@ export async function provisionEmailPasswordAccount(
             });
             assertCurrent();
         }
-        const response = await endpointRequest(path, init, options);
+        return endpointRequest(path, init, options);
+    };
+    const request: ServerFetch = async (path, init, options) => {
+        const response = await requestWithHomeIdentity(path, init, options);
         assertCurrent();
         return response;
     };
@@ -164,7 +169,9 @@ export async function provisionEmailPasswordAccount(
         });
         const binding = await buildContentKeyBinding(secret);
         assertCurrent();
-        const created = await postProvision(request, {
+        // Keep a confirmed provision answer even if the operation was cancelled while it was arriving.
+        const directory = input.credentialTarget === 'account_directory';
+        const created = await postProvision(directory ? requestWithHomeIdentity : request, {
             v: 1,
             email: input.email,
             admission: input.admission,
@@ -184,6 +191,30 @@ export async function provisionEmailPasswordAccount(
             },
             ...(input.credentialTarget ? { credentialTarget: input.credentialTarget } : {}),
         });
+        if (directory) {
+            try {
+                await enrollCreatedAccountServicePq({
+                    ...input.target, credentials: { token: created.token }, signal: input.signal,
+                }, {
+                    homeId: input.target.serverIdentityId,
+                    accountId: created.accountId,
+                    recoverySecret: secret,
+                    credentialIsCurrent: async () => input.signal?.aborted !== true && input.isCurrent?.() !== false,
+                    signal: input.signal,
+                });
+                assertCurrent();
+            } catch (error) {
+                try {
+                    const { discloseProvisionedRecoveryKey } = await import('@/components/account/auth/completeHomeCredentialAuthentication');
+                    await discloseProvisionedRecoveryKey(secret, {
+                        kind: 'account_service', serverIdentityId: input.target.serverIdentityId,
+                    }, false);
+                } catch {
+                    // Recovery-key disclosure cannot replace an enrollment failure.
+                }
+                throw error;
+            }
+        }
         succeeded = true;
         return {
             credentials: { token: created.token, secret: encodePasswordCredentialFieldV1(secret) },

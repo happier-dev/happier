@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createDirectoryEnrollmentFixture } from '@/testkit/auth/directoryEnrollment';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -64,6 +65,13 @@ const selection = {
 
 function directoryAccount(accountId = 'directory-e2ee', encryptionMode: 'plain' | 'e2ee' = 'e2ee') {
   return { v: 1, accountId, encryptionMode, displayName: null, avatar: null, linkedAuthenticationMethods: [] };
+}
+
+const freshDirectoryToken = `header.${Buffer.from(JSON.stringify({ sub: 'directory-e2ee' })).toString('base64url')}.signature`;
+const enrollmentPath = '/v1/account/encryption';
+
+function freshEnrollment() {
+  return createDirectoryEnrollmentFixture(selection.serverIdentityId, 'directory-e2ee', freshDirectoryToken);
 }
 
 function keyChallenge(challengeId: string) {
@@ -126,12 +134,14 @@ describe('CLI Account Service authentication', () => {
     const continuation = createMtlsAccountEnrollmentContinuationV1(code);
     const paths: string[] = [];
     let acceptedProof = false;
+    const enrollment = freshEnrollment();
     const result = await authenticateCliAccountService({
       service: { ...selection, endpoint: selection.endpoint + mount, canonicalServerUrl: selection.canonicalServerUrl + mount }, method: { kind: 'certificate', action: 'provision', mode: 'keyed' },
     }, {
       prompt: async () => 'yes',
       request: async (route, init) => {
         paths.push(route);
+        if (route === enrollmentPath) return enrollment.request(init);
         const body = JSON.parse(String(init?.body));
         if (route === '/v1/auth/mtls') {
           if (body.credentialKind !== 'account_directory' || body.provisionE2ee !== true || !body.proofHash) {
@@ -152,15 +162,17 @@ describe('CLI Account Service authentication', () => {
           proofSuite: 'ed25519', purpose: continuation.kind, credentialKind: 'account_directory',
           continuation: continuation.digest, challenge, locator,
         }), decodeBase64(body.signature), locator);
+        if (acceptedProof) enrollment.created(body.publicKey);
         return acceptedProof
-          ? Response.json({ success: true, token: 'new-directory-credential' })
+          ? Response.json({ success: true, token: freshDirectoryToken })
           : Response.json({ error: 'invalid-code' }, { status: 401 });
       },
     });
-    expect(paths).toEqual(['/v1/auth/mtls', '/v1/auth/challenge', '/v1/auth/mtls/claim']);
+    expect(enrollment.read()).toMatchObject({ binding: { mlDsa65Pk: expect.any(String), xWingDraft11Pk: expect.any(String) } });
+    expect(paths).toEqual(['/v1/auth/mtls', '/v1/auth/challenge', '/v1/auth/mtls/claim', enrollmentPath, enrollmentPath]);
     expect(acceptedProof).toBe(true);
     expect(result).toMatchObject({
-      kind: 'authenticated', credential: { token: 'new-directory-credential' },
+      kind: 'authenticated', credential: { token: freshDirectoryToken },
     });
     if (result.kind === 'authenticated') {
       expect(result.credential.accountContentRoot?.length).toBe(32);
@@ -428,7 +440,9 @@ describe('CLI Account Service authentication', () => {
   it('provisions a new key Account through the exact Directory purpose and returns generated recovery material', async () => {
     const generatedRecoveryKey = new Uint8Array(32).fill(13);
     let proof: Record<string, string> = {};
+    const enrollment = freshEnrollment();
     const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === enrollmentPath) return enrollment.request(init);
       if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
       if (path.endsWith('/challenge')) return new Response(JSON.stringify({
         challengeId: 'challenge_new_account',
@@ -438,7 +452,8 @@ describe('CLI Account Service authentication', () => {
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       }), { status: 200 });
       proof = JSON.parse(String(init?.body));
-      return new Response(JSON.stringify({ token: 'new-restricted-directory-token' }), { status: 200 });
+      enrollment.created(proof.publicKey!);
+      return Response.json({ token: freshDirectoryToken });
     });
 
     await expect(authenticateCliAccountService({
@@ -450,7 +465,7 @@ describe('CLI Account Service authentication', () => {
     })).resolves.toEqual({
       kind: 'authenticated',
       credential: {
-        token: 'new-restricted-directory-token',
+        token: freshDirectoryToken,
         accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(generatedRecoveryKey),
         accountContentRoot: deriveAccountContentRootV2(generatedRecoveryKey),
       },
@@ -546,7 +561,9 @@ describe('CLI Account Service authentication', () => {
       audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
     };
     let issued = false;
+    const enrollment = freshEnrollment();
     const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === enrollmentPath) return enrollment.request(init);
       if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
       if (path.includes('/params?')) {
         const query = new URL(path, selection.endpoint).searchParams;
@@ -579,7 +596,8 @@ describe('CLI Account Service authentication', () => {
         locator, challenge, continuation: operation.digest,
       });
       expect(tweetnacl.sign.detached.verify(transcript, decodeBase64(proof.signature), locator)).toBe(true);
-      return new Response(JSON.stringify({ success: true, token: 'keyed-directory-token', accountCreated: true }), { status: 200 });
+      enrollment.created(proof.publicKey);
+      return Response.json({ success: true, token: freshDirectoryToken, accountCreated: true });
     });
     const recoveryKey = new Uint8Array(32).fill(11);
 
@@ -605,7 +623,7 @@ describe('CLI Account Service authentication', () => {
     expect(result).toEqual({
       kind: 'authenticated',
       credential: {
-        token: 'keyed-directory-token',
+        token: freshDirectoryToken,
         accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
         accountContentRoot: deriveAccountContentRootV2(recoveryKey),
       },
@@ -656,6 +674,7 @@ describe('CLI Account Service authentication', () => {
 
   it.each(['account key', 'provider'] as const)('still hands over the key of an Account it just made when the service stops answering (%s)', async (way) => {
     const key = new Uint8Array(32).fill(11);
+    const enrollment = freshEnrollment();
     const outcome = await authenticateCliAccountService({
       service: selection,
       method: way === 'provider'
@@ -663,10 +682,12 @@ describe('CLI Account Service authentication', () => {
         : { kind: 'key', action: 'provision', mode: 'keyed' },
     }, {
       randomBytes: () => key,
-      request: async (path) => {
+      request: async (path, init) => {
+        if (path === enrollmentPath) return enrollment.request(init);
         if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) throw new TypeError('fetch failed');
         if (path === '/v1/auth/challenge' || path === '/v1/auth/account-directory/challenge') return Response.json(keyChallenge('new-account'));
-        return Response.json({ success: true, token: 'new-directory-token', accountCreated: true });
+        enrollment.created(JSON.parse(String(init?.body)).publicKey);
+        return Response.json({ success: true, token: freshDirectoryToken, accountCreated: true });
       },
       runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
     });
@@ -674,7 +695,7 @@ describe('CLI Account Service authentication', () => {
     expect(outcome).toEqual({
       kind: 'authenticated',
       credential: {
-        token: 'new-directory-token',
+        token: freshDirectoryToken,
         accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(key),
         accountContentRoot: deriveAccountContentRootV2(key),
       },
@@ -693,8 +714,10 @@ describe('CLI Account Service authentication', () => {
       unreachable?: number;
       answers?: readonly string[];
       signal?: AbortSignal;
+      refuseEnrollment?: boolean;
     }>) {
       let storedLocator: string | null = null;
+      const enrollment = freshEnrollment();
       let unreachable = service.unreachable ?? 0;
       const signUps: string[] = [];
       const keySignIns: Array<Record<string, unknown>> = [];
@@ -709,6 +732,9 @@ describe('CLI Account Service authentication', () => {
       }, {
         randomBytes: () => key.slice(),
         request: async (path, init) => {
+          if (path === enrollmentPath) return service.refuseEnrollment
+            ? Response.json({ error: 'temporary_unavailable' }, { status: 503 })
+            : enrollment.request(init);
           if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
           if (path.endsWith('/challenge')) return Response.json(keyChallenge('sign-up'));
           const body: Record<string, unknown> = JSON.parse(String(init?.body));
@@ -717,11 +743,14 @@ describe('CLI Account Service authentication', () => {
             if (unreachable-- > 0) throw new TypeError('fetch failed');
             if (body.proofSuite !== 'ed25519') return Response.json({ error: 'Invalid signature' }, { status: 401 });
             return body.publicKey === storedLocator
-              ? Response.json({ token: 'directory-token' })
+              ? Response.json({ token: freshDirectoryToken })
               : Response.json({ error: 'account-not-found' }, { status: 401 });
           }
           signUps.push(path);
-          if (service.creates) storedLocator = String(body.publicKey);
+          if (service.creates) {
+            storedLocator = String(body.publicKey);
+            enrollment.created(storedLocator);
+          }
           return service.answer();
         },
         runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
@@ -735,13 +764,13 @@ describe('CLI Account Service authentication', () => {
         },
       });
       expect(signUps).toHaveLength(1);
-      return { outcome, events, keySignIns };
+      return { outcome, events, keySignIns, enrollment };
     }
     const lost = () => { throw new TypeError('fetch failed'); };
     const signedIn = {
       kind: 'authenticated',
       credential: {
-        token: 'directory-token',
+        token: freshDirectoryToken,
         accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(key),
         accountContentRoot: deriveAccountContentRootV2(key),
       },
@@ -756,9 +785,10 @@ describe('CLI Account Service authentication', () => {
       { way: 'account key', name: 'connection breaks', answer: lost },
       { way: 'account key', name: 'server error', answer: () => Response.json({ error: 'internal' }, { status: 500 }) },
     ] as const)('signs in to the new Account and returns its key ($way, $name)', async ({ way, answer }) => {
-      const { outcome, events, keySignIns } = await signUp(way, { creates: true, answer });
+      const { outcome, events, keySignIns, enrollment } = await signUp(way, { creates: true, answer });
 
       expect(outcome).toEqual(signedIn);
+      expect(enrollment.read()).toMatchObject({ binding: { mlDsa65Pk: expect.any(String), xWingDraft11Pk: expect.any(String) } });
       expect(events).toEqual([]);
       expect(keySignIns.every((request) => request.requireExistingAccount === true)).toBe(true);
     });
@@ -768,6 +798,14 @@ describe('CLI Account Service authentication', () => {
 
       expect(outcome).toEqual({ ...signedIn, recoveryKeyShown: true });
       expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question', 'question']);
+    });
+
+    it.each([0, 1])('keeps the recovery key visible exactly once when enrollment fails after a lost reply (%i earlier refusals)', async (unreachable) => {
+      const { outcome, events } = await signUp('account key', {
+        creates: true, answer: lost, unreachable, answers: ['y'], refuseEnrollment: true,
+      });
+      expect(outcome.kind).not.toBe('authenticated');
+      expect(events.filter(event => event === 'key shown')).toHaveLength(1);
     });
 
     it('leaves the person with the key when they stop checking', async () => {
@@ -793,7 +831,7 @@ describe('CLI Account Service authentication', () => {
       } });
 
       expect(outcome).toEqual({ kind: 'cancelled' });
-      expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question']);
+      expect(events.filter((event) => event !== 'text')).toEqual(['key shown']);
     });
   });
 

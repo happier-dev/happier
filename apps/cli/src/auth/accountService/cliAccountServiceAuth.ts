@@ -16,11 +16,13 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } fr
 
 import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
+import { enrollAccountPqWithRecoverySecret } from '@/auth/enrollAccountPqFromStoredCredentials';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureLoopbackOauthRedirect } from '@/cloud/loopbackOauthPkce';
 import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
 import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { configuration } from '@/configuration';
+import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { signInWithUnansweredKey } from '@/auth/signInWithUnansweredKey';
 import type { promptInput } from '@/terminal/prompts/promptInput';
 import { confirmCliCertificateAccountCreation } from '@/auth/cliHomeCertificateSignIn';
@@ -235,6 +237,30 @@ export async function authenticateCliAccountService(
       // redirect owner the absolute URL of every actual HTTP hop.
       return await transport(url.startsWith(`${endpoint}/`) ? url.slice(endpoint.length) : url, requestInit);
     });
+  const enrollNewAccount = async (
+    token: string,
+    recoverySecret: Uint8Array,
+    recoveryKeyShown = false,
+  ): Promise<void> => {
+    try {
+      const accountId = readAccountIdFromToken(token);
+      if (!accountId) throw new Error('Account Service credential has no Account identity');
+      await enrollAccountPqWithRecoverySecret({
+        accountId, homeId: input.service.serverIdentityId, serverBaseUrl: endpoint, token, recoverySecret,
+        credentialIsCurrent: async () => input.signal?.aborted !== true,
+        signal: input.signal, request,
+      });
+      input.signal?.throwIfAborted();
+    } catch (error) {
+      // The service has created the Account. Preserve access to this recovery key if enrollment fails.
+      try {
+        if (!recoveryKeyShown) presentNewRecoveryKey(recoverySecret, deps.write);
+      } finally {
+        recoverySecret.fill(0);
+      }
+      throw error;
+    }
+  };
   const keyedCredential = async (
     token: string,
     acquireContentKeys: () => ReturnType<typeof deriveDirectoryContentKeys> | ReturnType<typeof recoverDirectoryContentKeys> | null,
@@ -256,12 +282,21 @@ export async function authenticateCliAccountService(
       await admitCliReportedAccountMode(account.encryptionMode, { scope: 'account_service', encryption });
       return { token };
     }
+    if (newAccountKey) await enrollNewAccount(token, newAccountKey);
     const contentKeys = await acquireContentKeys();
     return contentKeys && { token, ...contentKeys };
   };
   /** The request that creates an Account for this new key was sent, and no readable answer came back. */
   const settleUnansweredSignUp = async (key: Uint8Array, failure: unknown): Promise<CliAccountServiceAuthOutcome> => {
     if (failure instanceof HomeClientCertificateUnavailableError && failure.reason !== 'handshake_closed') throw failure;
+    if (input.signal?.aborted) {
+      try {
+        presentNewRecoveryKey(key, deps.write);
+      } finally {
+        key.fill(0);
+      }
+      return { kind: 'cancelled' };
+    }
     const { signedIn: credential, keyShown } = await signInWithUnansweredKey(key, {
       name: 'sign-in service', signal: input.signal, write: deps.write, prompt: deps.prompt,
       signIn: async () => {
@@ -272,10 +307,13 @@ export async function authenticateCliAccountService(
         return outcome.credential;
       },
     });
+    if (credential?.accountContentPrivateKey) {
+      await enrollNewAccount(credential.token, key, keyShown);
+      return { kind: 'authenticated', credential, recoveryKey: key, ...(keyShown ? { recoveryKeyShown: true as const } : {}) };
+    }
     input.signal?.throwIfAborted();
     if (!credential) throw failure;
-    return { kind: 'authenticated', credential, ...(credential.accountContentPrivateKey
-      ? { recoveryKey: key, ...(keyShown ? { recoveryKeyShown: true as const } : {}) } : {}) };
+    return { kind: 'authenticated', credential };
   };
 
   try {
@@ -357,6 +395,7 @@ export async function authenticateCliAccountService(
           return recovered;
         }
         // This endpoint returns a token here only after creating the new encrypted Account with these keys.
+        await enrollNewAccount(token, key);
         const credential = { token, ...deriveDirectoryContentKeys(key) };
         keepKey = true;
         return { kind: 'authenticated', credential, recoveryKey: key };
@@ -464,7 +503,7 @@ export async function authenticateCliAccountService(
       : { token };
     return credential ? { kind: 'authenticated', credential, ...(createdKey && credential.accountContentPrivateKey ? { recoveryKey: createdKey } : {}) } : { kind: 'key_required' };
   } catch (error) {
-    return mapError(error);
+    return input.signal?.aborted ? { kind: 'cancelled' } : mapError(error);
   }
 }
 

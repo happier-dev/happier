@@ -1,5 +1,6 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 
 import {
     AccountDirectoryMeResponseV1Schema,
@@ -16,6 +17,11 @@ import {
 } from 'undici';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import {
+    ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1,
+    AccountDirectoryHomesResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountDirectory';
+
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import {
@@ -24,7 +30,9 @@ import {
 } from '../../src/testkit/httpRequestRecordingProxy';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { createServerLightDatabaseClient } from '../../src/testkit/process/serverLightDatabase';
 import { createRunDirs } from '../../src/testkit/runDir';
 import {
     createEphemeralTlsServerFixture,
@@ -138,6 +146,7 @@ async function acquireGitHubOAuthToken(params: Readonly<{
 async function loadProductionModules() {
     return {
         tokenStorage: await import('@/auth/storage/tokenStorage'),
+        directoryKeyAuth: await import('@/auth/accountDirectory/accountDirectoryKeyAuth'),
         approvalClient: await import('@/auth/approval/homeDeviceApprovalClient'),
         homeEnrollmentTransport: await import('@/auth/enrollment/homeEnrollmentTransport'),
         serverFeatures: await import('@/sync/api/capabilities/serverFeaturesClient'),
@@ -239,6 +248,8 @@ describe('core e2e: Account Directory Home enrollment through the production cal
             extraEnv: {
                 HAPPIER_SERVER_IDENTITY_ID: 'srv_accountDirectoryComposedCallerA1',
                 HAPPIER_PUBLIC_SERVER_URL: accountServiceBaseUrl,
+                HAPPIER_CANONICAL_SERVER_URL: accountServiceBaseUrl,
+                AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
                 HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: '0',
                 AUTH_SIGNUP_PROVIDERS: 'github',
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
@@ -357,6 +368,265 @@ describe('core e2e: Account Directory Home enrollment through the production cal
         approverHomeBToken = approver.token;
     }, 300_000);
 
+    async function readAccountKeys(token: string, mode: 'e2ee' | 'plain', homeIds: string[] = []) {
+        const response = await fetchJson<unknown>(`${accountServiceBaseUrl}/v1/account-directory/me`, {
+            headers: bearer(token),
+        });
+        expect(response.status).toBe(200);
+        const account = AccountDirectoryMeResponseV1Schema.parse(response.data);
+        expect(account.encryptionMode).toBe(mode);
+        const homes = await fetchJson<unknown>(`${accountServiceBaseUrl}${ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1}`, {
+            headers: bearer(token),
+        });
+        expect(homes.status).toBe(200);
+        expect(AccountDirectoryHomesResponseV1Schema.parse(homes.data).homes.map(home => home.homeServerIdentityId)).toEqual(homeIds);
+
+        if (!accountService?.databaseUrl) throw new Error('Missing Account Service database URL');
+        const database = await createServerLightDatabaseClient('sqlite', accountService.databaseUrl);
+        try {
+            const rows = await database.$queryRawUnsafe(
+                'SELECT "pqSigningPublicKey", "xWingContentPublicKey" FROM "Account" WHERE "id" = ?',
+                account.accountId,
+            ) as ReadonlyArray<{
+                pqSigningPublicKey: Uint8Array | null;
+                xWingContentPublicKey: Uint8Array | null;
+            }>;
+            if (rows.length !== 1) throw new Error('Account Service did not store the Account');
+            const row = rows[0]!;
+            return { accountId: account.accountId, signing: row.pqSigningPublicKey, recipient: row.xWingContentPublicKey };
+        } finally {
+            await database.$disconnect();
+        }
+    }
+
+    function expectEncryptedAccountKeys(keys: Awaited<ReturnType<typeof readAccountKeys>>) {
+        expect({ signing: Boolean(keys.signing?.length), recipient: Boolean(keys.recipient?.length) })
+            .toEqual({ signing: true, recipient: true });
+    }
+
+    function expectUnchangedAccountKeys(
+        before: Awaited<ReturnType<typeof readAccountKeys>>,
+        after: Awaited<ReturnType<typeof readAccountKeys>>,
+    ) {
+        expect(after.accountId === before.accountId).toBe(true);
+        expect(Buffer.from(after.signing ?? []).equals(Buffer.from(before.signing ?? []))).toBe(true);
+        expect(Buffer.from(after.recipient ?? []).equals(Buffer.from(before.recipient ?? []))).toBe(true);
+    }
+
+    it('enrolls a new App Account before linking any Home and preserves its keys after sign-in', async () => {
+        const client = await createProductionClient(`${requesterClient.storageScope}_new_key`);
+        const created = await client.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithGeneratedKey({
+            service: directoryService,
+        });
+        expect(created.kind).toBe('authenticated');
+        if (created.kind !== 'authenticated') throw new Error('Account Service creation failed');
+        const target = { endpoint: accountServiceBaseUrl, serverIdentityId: accountServiceIdentity };
+        try {
+            const credential = await client.modules.tokenStorage.accountDirectoryAuthCredentials.get(target);
+            if (!credential) throw new Error('Account Service credential was not stored');
+            const before = await readAccountKeys(credential.token, 'e2ee');
+            expectEncryptedAccountKeys(before);
+
+            const reloaded = await createProductionClient(client.storageScope);
+            const session = reloaded.modules.directorySession.createAccountDirectorySession(target, {
+                capability: directoryCapability,
+            });
+            expect((await session.readAccountSummary()).accountId === before.accountId).toBe(true);
+            const realFetch = globalThis.fetch;
+            const proofs: Array<{ suite: unknown; contentKeyBinding: boolean }> = [];
+            const observeProof: typeof fetch = async (input, init) => {
+                const request = new Request(input, init);
+                if (request.url === `${accountServiceBaseUrl}/v1/auth/account-directory` && request.method === 'POST') {
+                    const body = await request.json() as Record<string, unknown>;
+                    proofs.push({
+                        suite: body.proofSuite,
+                        contentKeyBinding: 'contentPublicKey' in body || 'contentPublicKeySig' in body,
+                    });
+                }
+                return await realFetch(input, init);
+            };
+            const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(observeProof);
+            const signedIn = await reloaded.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithKey({
+                service: directoryService,
+                secret: created.recoverySecret,
+            }).finally(() => fetchSpy.mockRestore());
+            expect(proofs).toEqual([{ suite: 'ml-dsa-65', contentKeyBinding: false }]);
+            expect(signedIn.kind).toBe('authenticated');
+            if (signedIn.kind !== 'authenticated') throw new Error('App Account Service sign-in failed');
+            const renewed = await reloaded.modules.tokenStorage.accountDirectoryAuthCredentials.get(target);
+            if (!renewed) throw new Error('Renewed App Account Service credential was not stored');
+            expect(renewed.token !== credential.token).toBe(true);
+            expectUnchangedAccountKeys(before, await readAccountKeys(renewed.token, 'e2ee'));
+
+            try {
+                const home = await createTestAuth(homeABaseUrl);
+                await reloaded.modules.adoptWithCredentials.adoptHomeProfileWithCredentials({
+                    descriptor: homeDescriptor({ homeServerIdentityId: homeAIdentity, baseUrl: homeABaseUrl }),
+                    source: 'manual',
+                    credentials: { token: home.token },
+                });
+                const linked = await reloaded.modules.provisionHomeLink.provisionAuthenticatedHomeLink({
+                    session: signedIn.session,
+                    homeServerIdentityId: homeAIdentity,
+                    issuerServerIdentityId: accountServiceIdentity,
+                    capability: directoryCapability,
+                });
+                expect(linked.kind).toBe('linked');
+                expectUnchangedAccountKeys(before, await readAccountKeys(renewed.token, 'e2ee', [homeAIdentity]));
+            } finally {
+                signedIn.session.takeKeyAuthSecret()?.fill(0);
+            }
+        } finally {
+            created.session.takeKeyAuthSecret()?.fill(0);
+            created.recoverySecret.fill(0);
+        }
+    });
+
+    function cliService() {
+        return {
+            endpoint: accountServiceBaseUrl,
+            serverIdentityId: accountServiceIdentity,
+            canonicalServerUrl: accountServiceBaseUrl,
+            advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
+        };
+    }
+
+    it('enrolls a new CLI Account before linking any Home and preserves its keys after sign-in', async () => {
+        const cliHomeDir = run.testDir('account-directory-key-enrollment-cli');
+        await mkdir(cliHomeDir, { recursive: true, mode: 0o700 });
+        vi.stubEnv('HAPPIER_HOME_DIR', cliHomeDir);
+        const service = cliService();
+        try {
+            const { createCliAccountServiceSessionOwner } = await import('../../../../apps/cli/src/auth/accountService/cliAccountServiceSession');
+            const { authenticateCliAccountService } = await import('../../../../apps/cli/src/auth/accountService/cliAccountServiceAuth');
+            const session = createCliAccountServiceSessionOwner({ happyHomeDir: cliHomeDir });
+            await session.selectService(service);
+            const created = await session.authenticate({
+                service,
+                timeoutMs: 30_000,
+                acquireCredential: async signal => {
+                    const result = await authenticateCliAccountService({
+                        service, method: { kind: 'key', action: 'provision', mode: 'keyed' }, signal,
+                    }, { write: () => {} });
+                    if (result.kind !== 'authenticated') throw new Error(`CLI Account Service creation failed (${result.kind})`);
+                    result.recoveryKey?.fill(0);
+                    return result.credential;
+                },
+            });
+            expect(created.kind).toBe('authenticated');
+            if (created.kind !== 'authenticated') throw new Error('CLI Account Service creation failed');
+            const before = await readAccountKeys(created.credential.token, 'e2ee');
+            expectEncryptedAccountKeys(before);
+
+            const env = {
+                ...process.env, CI: '1', HAPPIER_HOME_DIR: cliHomeDir,
+                HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+            };
+            const launch = await resolveCliTestLaunchSpec({ testDir: cliHomeDir, env }, { preferSourceEntrypoint: true });
+            const signedIn = await new Promise<boolean>(resolve => {
+                execFile(launch.command, [...launch.args, 'auth', 'service', 'use', accountServiceBaseUrl],
+                    { cwd: launch.cwd, env: { ...env, ...launch.env } }, error => resolve(!error));
+            });
+            expect(signedIn).toBe(true);
+            const reloaded = createCliAccountServiceSessionOwner({ happyHomeDir: cliHomeDir });
+            const renewed = await reloaded.readCredential(service);
+            if (!renewed) throw new Error('Renewed CLI Account Service credential was not stored');
+            expect(Boolean(renewed.refreshCredential)).toBe(true);
+            expect(renewed.token !== created.credential.token).toBe(true);
+            expectUnchangedAccountKeys(before, await readAccountKeys(renewed.token, 'e2ee'));
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('keeps the App recovery key when enrollment fails and signs in to the earlier Account', async () => {
+        const client = await createProductionClient(`${requesterClient.storageScope}_interrupted_key`);
+        const realFetch = globalThis.fetch;
+        const fetchWithEnrollmentFailure: typeof fetch = async (input, init) => {
+            const request = new Request(input, init);
+            if (request.url === `${accountServiceBaseUrl}/v1/account/encryption` && request.method === 'PATCH') {
+                return new Response(null, { status: 503 });
+            }
+            return await realFetch(input, init);
+        };
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(fetchWithEnrollmentFailure);
+        const created = await client.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithGeneratedKey({
+            service: directoryService,
+        }).finally(() => fetchSpy.mockRestore());
+        expect(created.kind).toBe('failed');
+        const secret = created.recoverySecret;
+        if (!secret) throw new Error('The App did not retain the recovery key');
+        try {
+            const reloaded = await createProductionClient(client.storageScope);
+            const signedIn = await reloaded.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithKey({
+                service: directoryService, secret,
+            });
+            expect(signedIn.kind).toBe('authenticated');
+            if (signedIn.kind !== 'authenticated') throw new Error('The recovery key did not sign in');
+            signedIn.session.takeKeyAuthSecret()?.fill(0);
+            const credential = await reloaded.modules.tokenStorage.accountDirectoryAuthCredentials.get({
+                endpoint: accountServiceBaseUrl, serverIdentityId: accountServiceIdentity,
+            });
+            if (!credential) throw new Error('The App did not store the recovered sign-in');
+            const keys = await readAccountKeys(credential.token, 'e2ee');
+            expect({ signing: Boolean(keys.signing), recipient: Boolean(keys.recipient) })
+                .toEqual({ signing: false, recipient: false });
+        } finally {
+            secret.fill(0);
+        }
+    });
+
+    it.each(['enrollment failure', 'abort after creation'] as const)(
+        'keeps the CLI recovery key after %s and signs in to the earlier Account',
+        async interruption => {
+            const { authenticateCliAccountService, parseCliAccountServiceRecoveryKey } =
+                await import('../../../../apps/cli/src/auth/accountService/cliAccountServiceAuth');
+            const service = cliService();
+            const controller = new AbortController();
+            const disclosure: { key?: ReturnType<typeof parseCliAccountServiceRecoveryKey> } = {};
+            let askedAgain = false;
+            const recoveryKeyPrefix = 'Account recovery key: ';
+            const request = async (path: string, init?: RequestInit): Promise<Response> => {
+                if (interruption === 'enrollment failure' && path === '/v1/account/encryption') {
+                    return new Response(null, { status: 503 });
+                }
+                const response = await fetch(`${accountServiceBaseUrl}${path}`, init);
+                if (interruption === 'abort after creation' && path === '/v1/auth/account-directory' && response.ok) {
+                    controller.abort();
+                    controller.signal.throwIfAborted();
+                }
+                return response;
+            };
+            const created = await authenticateCliAccountService({
+                service, method: { kind: 'key', action: 'provision', mode: 'keyed' }, signal: controller.signal,
+            }, {
+                request,
+                prompt: async () => { askedAgain = true; return 'n'; },
+                write: line => {
+                    if (line.startsWith(recoveryKeyPrefix)) disclosure.key = parseCliAccountServiceRecoveryKey(line.slice(recoveryKeyPrefix.length));
+                },
+            });
+            const shownKey = disclosure.key;
+            if (!shownKey) throw new Error('The CLI did not show the recovery key');
+            try {
+                expect(created.kind).not.toBe('authenticated');
+                if (interruption === 'abort after creation') expect(created.kind).toBe('cancelled');
+                expect(askedAgain).toBe(false);
+                const signedIn = await authenticateCliAccountService({
+                    service, method: { kind: 'key', action: 'login', mode: 'keyed' }, key: shownKey,
+                });
+                expect(signedIn.kind).toBe('authenticated');
+                if (signedIn.kind !== 'authenticated') throw new Error('The recovery key did not sign in');
+                const keys = await readAccountKeys(signedIn.credential.token, 'e2ee');
+                expect({ signing: Boolean(keys.signing), recipient: Boolean(keys.recipient) })
+                    .toEqual({ signing: false, recipient: false });
+            } finally {
+                if (shownKey instanceof Uint8Array) shownKey.fill(0);
+                else shownKey.bytes.fill(0);
+            }
+        },
+    );
+
     it('enrolls without focus on Settings intent, rejects a second request, and survives Account Service outage', async () => {
         const requesterModules = useProductionClient(requesterClient);
 
@@ -454,6 +724,9 @@ describe('core e2e: Account Directory Home enrollment through the production cal
         });
         expect(meResponse.status).toBe(200);
         accountAAccountId = AccountDirectoryMeResponseV1Schema.parse(meResponse.data).accountId;
+        const keylessKeys = await readAccountKeys(directoryToken, 'plain');
+        expect({ signing: Boolean(keylessKeys.signing), recipient: Boolean(keylessKeys.recipient) })
+            .toEqual({ signing: false, recipient: false });
         directoryTarget = { endpoint: accountServiceBaseUrl, serverIdentityId: accountServiceIdentity };
         const storedApproverDirectory = await approverModules.tokenStorage.TokenStorage
             .accountDirectoryAuthCredentials

@@ -1,3 +1,4 @@
+import { createDirectoryEnrollmentFixture } from '@/testkit/auth/directoryEnrollment';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -349,7 +350,7 @@ async function configureProductionJourney(options: Readonly<{
   linkedHome?: AccountDirectoryHomeEntryV1;
   liveHome?: AccountDirectoryHomeEntryV1;
   sameServiceProvision?: boolean;
-  directorySignIn?: (path: string, init?: RequestInit) => Response | undefined;
+  directorySignIn?: (path: string, init?: RequestInit) => Response | undefined | Promise<Response>;
   selection?: 'explicit' | 'preferred' | 'sole' | 'chooser' | 'other_only';
   recommendService?: boolean;
   authenticatedObservationProvenance?: 'authenticated' | 'public';
@@ -496,7 +497,7 @@ async function configureProductionJourney(options: Readonly<{
         ...(signInService ? { signInService } : {}),
       });
     }
-    const signInResponse = options.directorySignIn?.(path, init);
+    const signInResponse = await options.directorySignIn?.(path, init);
     if (signInResponse) return signInResponse;
     const redirected = new URL(url).origin === 'https://other.example.test';
     if (path === options.redirectPath && !redirected) {
@@ -1758,6 +1759,8 @@ describe('production CLI Account Service approval continuation', () => {
     };
     let provisionedPublicKey: string | undefined;
     let keyQuestions = 0;
+    const directoryToken = createJwtWithSub('account-1', 'directory');
+    const enrollment = createDirectoryEnrollmentFixture(home.homeServerIdentityId, 'account-1', directoryToken);
     authenticateCliAccountServiceMock.mockImplementation(async (auth, deps) =>
       await authenticateCliAccountServiceActual.fn!(
         auth as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
@@ -1767,6 +1770,7 @@ describe('production CLI Account Service approval continuation', () => {
       sameServiceProvision: true, directoryLabel: null, mode: 'e2ee', directoryEncryptionMode: 'e2ee', immediateRedemption: true, homeToken,
       ...(retryMaterial ? { modeStatus: 503 } : {}),
       directorySignIn(path, init) {
+        if (path === '/v1/account/encryption' && init?.method === 'PATCH') return enrollment.request(init);
         if (path === '/v1/auth/account-directory/challenge') return Response.json(challenge);
         if (path === '/v1/auth/account-directory') {
           const body = JSON.parse(String(init?.body));
@@ -1776,11 +1780,12 @@ describe('production CLI Account Service approval continuation', () => {
             if (keyQuestions === 1) throw new TypeError('fetch failed');
             if (body.proofSuite === 'ml-dsa-65') return Response.json({ error: 'Invalid signature' }, { status: 401 });
             expect(body.publicKey).toBe(provisionedPublicKey);
-            return Response.json({ token: createJwtWithSub('account-1', 'directory') });
+            return Response.json({ token: directoryToken });
           }
           provisionedPublicKey = body.publicKey;
+          enrollment.created(body.publicKey);
           if (answerLost) throw new TypeError('fetch failed');
-          return Response.json({ token: createJwtWithSub('account-1', 'directory') });
+          return Response.json({ token: directoryToken });
         }
         return undefined;
       },

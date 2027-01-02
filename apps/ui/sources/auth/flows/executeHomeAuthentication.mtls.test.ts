@@ -1,3 +1,4 @@
+import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { createElement } from 'react';
@@ -346,6 +347,9 @@ describe('executeHomeAuthentication native mTLS', () => {
         const input = directoryIntent(serverIdentityId);
         const schemas = await certificateRouteSchemas();
         const code = 'encrypted-enrollment';
+        const accountId = 'new-certificate-account';
+        const token = createAccountTokenForTests(accountId);
+        const enrollment = createDirectoryEnrollmentFixture(serverIdentityId, accountId, token);
         const requests: string[] = [];
         if (entry === 'direct') boundary.approvedCertificateOrigin.current = serviceOrigin;
         boundary.request.mockImplementation(async (requestUrl, init) => {
@@ -354,6 +358,7 @@ describe('executeHomeAuthentication native mTLS', () => {
                 return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
             }
             if (url.pathname.endsWith('/health')) return Response.json({});
+            if (url.pathname === '/accounts/v1/account/encryption') return enrollment.request(init);
             const body = JSON.parse(String(init?.body));
             if (url.pathname === '/accounts/v1/auth/mtls') {
                 expect(MtlsDirectSignInInputV1Schema.safeParse(body).success).toBe(true);
@@ -384,7 +389,8 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(requests.at(-1)).toBe('challenge');
             expect(body.challengeId).toBe('directory-challenge');
             requests.push('final claim');
-            return Response.json({ success: true, token: 'directory-enrollment-fixture' });
+            enrollment.created(body.publicKey);
+            return Response.json({ success: true, token });
         });
         const started = await beginAccountDirectoryCertificateSignIn({ ...input, provisioningMode: 'e2ee' });
         if (entry === 'browser') {
@@ -399,6 +405,7 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(started.kind).toBe('authenticated');
         }
         expect(requests).toEqual([entry === 'direct' ? 'direct start' : 'browser claim', 'challenge', 'final claim']);
+        expect(enrollment.read()).toMatchObject({ binding: { mlDsa65Pk: expect.any(String), xWingDraft11Pk: expect.any(String) } });
         expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: serviceEndpoint, serverIdentityId }))).toBe(true);
     });
 

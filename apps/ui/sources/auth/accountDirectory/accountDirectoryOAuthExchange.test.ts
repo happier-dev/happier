@@ -1,3 +1,4 @@
+import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -441,7 +442,9 @@ describe('Account Directory OAuth exchange custody', () => {
             audience: { origin: fixture.service.canonicalServerUrl, serverIdentityId: fixture.service.serverIdentityId },
         };
         let issued = false;
+        const enrollment = createDirectoryEnrollmentFixture(fixture.service.serverIdentityId, fixture.state.me.accountId, fixture.directoryToken);
         boundary.request.mockImplementation(async (endpoint, path, init) => {
+            if (path === '/v1/account/encryption') return enrollment.request(init);
             if (path === '/v1/auth/challenge') {
                 const payload: unknown = JSON.parse(String(init?.body));
                 expect(payload).toEqual({ continuation: operation });
@@ -461,12 +464,14 @@ describe('Account Directory OAuth exchange custody', () => {
                 if (!sodium.crypto_sign_verify_detached(decodeBase64(parsed.data.signature), transcript, locator)) {
                     return new Response(JSON.stringify({ error: 'invalid-signature' }), { status: 400 });
                 }
+                if (accountCreated) enrollment.created(parsed.data.publicKey);
                 const accepted = await fixture.request(endpoint, path, init);
                 return Response.json({ ...await accepted.json(), ...(accountCreated ? { accountCreated: true } : {}) });
             }
             return fixture.request(endpoint, path, init);
         });
         const exchanged = await accountDirectoryAuthClient.exchangeOAuth({ ...input, mode: 'keyed', pending: await TokenStorage.getPendingAccountDirectoryAuth(record) });
+        expect(enrollment.read() !== null).toBe(accountCreated);
         if (exchanged.kind !== 'authenticated') throw new Error('Exchange failed');
         expect(JSON.stringify(exchanged)).not.toContain(record.secret);
         const { consumeAccountServiceOAuthReturn } = await import('@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn');
@@ -491,14 +496,16 @@ describe('Account Directory OAuth exchange custody', () => {
         { scenario: 'created with an unusable answer', answer: 'invalid', probes: 0, disclosed: true, kind: 'failed', code: 'invalid-response' },
         { scenario: 'typed refusal', answer: 'refused', probes: 0, disclosed: false, kind: 'failed', code: 'not-eligible' },
         { scenario: 'ordinary success', answer: 'created', probes: 0, disclosed: false, kind: 'authenticated' },
+        { scenario: 'enrollment is unavailable', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'token-exchange-failed', refuseEnrollment: true },
     ])('protects the generated key when $scenario', async ({
-        answer, accountExists, probes, disclosed, kind, code, probeUnavailable, failSave, leavePage,
+        answer, accountExists, probes, disclosed, kind, code, probeUnavailable, failSave, leavePage, refuseEnrollment,
     }) => {
         fixture = createDirectoryHttpFixture({ sameServiceHome: true });
         const input = await storedInput();
         const controller = new AbortController();
         const target = { endpoint: input.endpointUrl, serverIdentityId: input.serverIdentityId };
         let signingPublicKey: string | undefined;
+        const enrollment = createDirectoryEnrollmentFixture(input.serverIdentityId, fixture.state.me.accountId, fixture.directoryToken);
         let finalizations = 0;
         let existingAccountProbes = 0;
         let homeSilent = probeUnavailable;
@@ -517,6 +524,9 @@ describe('Account Directory OAuth exchange custody', () => {
             });
         }
         boundary.request.mockImplementation(async (endpoint, path, init) => {
+            if (path === '/v1/account/encryption') return refuseEnrollment
+                ? Response.json({ error: 'temporary_unavailable' }, { status: 503 })
+                : enrollment.request(init);
             if (path === '/v1/auth/challenge' || path === '/v1/auth/account-directory/challenge') {
                 return Response.json({
                     challengeId: path.includes('account-directory') ? 'existing-account-proof' : 'oauth-proof',
@@ -531,6 +541,7 @@ describe('Account Directory OAuth exchange custody', () => {
                 expect(body.contentPublicKey).toBeTruthy();
                 expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toEqual(input.pending);
                 signingPublicKey = body.publicKey;
+                enrollment.created(body.publicKey);
                 if (answer === 'lost') throw new TypeError('Network request failed');
                 if (answer === 'invalid-pending' || answer === 'invalid-signature') return Response.json({ error: answer }, { status: 400 });
                 if (answer === 'refused') return Response.json({ error: 'not-eligible' }, { status: 403 });
