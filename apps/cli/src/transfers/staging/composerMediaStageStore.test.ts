@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ComposerContentHandleV1, ComposerRefV1 } from '@happier-dev/protocol';
 
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerComposerMediaStageLifecycleRpcHandlers } from '@/transfers/rpc/registerComposerMediaStageLifecycleRpcHandlers';
 import { createOneBitGrayscalePng } from '@/testkit/media/pngFixtures';
 
 import {
@@ -15,14 +18,23 @@ import {
   runComposerMediaStageStartupMaintenance,
 } from './composerMediaStageStore';
 
-const filesystemFault = vi.hoisted(() => ({ removePath: '' }));
-// Model an interrupted OS deletion; stage parsing, claiming and release remain real.
+const filesystemFault = vi.hoisted(() => ({ removePath: '', inaccessiblePath: '' }));
+// Inject filesystem errors at the OS boundary; stage parsing, claiming and release remain real.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, rm: async (...args: Parameters<typeof actual.rm>) => {
-    if (args[0] === filesystemFault.removePath) throw new Error('OS deletion interrupted');
-    return actual.rm(...args);
-  } };
+  return {
+    ...actual,
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      if (args[0] === filesystemFault.inaccessiblePath) {
+        throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      }
+      return actual.lstat(...args);
+    },
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      if (args[0] === filesystemFault.removePath) throw new Error('OS deletion interrupted');
+      return actual.rm(...args);
+    },
+  };
 });
 
 const executionTarget = { serverId: 'server-current', machineId: 'machine-current' } as const;
@@ -61,9 +73,58 @@ describe('Composer media stage store', () => {
 
   afterEach(async () => {
     filesystemFault.removePath = '';
+    filesystemFault.inaccessiblePath = '';
     await Promise.all(tempDirectories.splice(0).map(async (directory) => {
       await rm(directory, { recursive: true, force: true });
     }));
+  });
+
+  it.each([
+    { entry: '', label: 'stage' },
+    { entry: 'claim.json', label: 'claim row' },
+    { entry: 'content', label: 'file' },
+  ])('separates an unreadable $label from an absent $label when returning scheduled files', async ({ entry }) => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'happier-scheduled-stage-absence-')));
+    tempDirectories.push(directory);
+    const rootDirectory = join(directory, 'stages');
+    const store = createComposerMediaStageStore({ rootDirectory, executionTarget });
+    const tempPath = join(directory, 'upload');
+    const bytes = Buffer.from('scheduled words');
+    await writeFile(tempPath, bytes);
+    const upload = await store.finalizeAttachmentUpload({
+      tempPath, sizeBytes: bytes.length, sha256: sha256(bytes), executionTarget,
+      accountId: 'alice', kind: 'file', name: 'notes.txt',
+    });
+    if (!upload.success) throw new Error(upload.error);
+    const source = { automationId: 'scheduled' };
+    const held = await store.claimAttachment({ handle: upload.handle, claimant: { ...source, accountId: 'alice' } });
+    if (held.status !== 'claimed') throw new Error(held.reason);
+    const stage = join(rootDirectory, 'completed', held.handle.id);
+    const path = join(stage, entry);
+    const destination = { draftId: 'composer-draft' };
+    const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+    registerComposerMediaStageLifecycleRpcHandlers({
+      registerHandler: (method, handler) => { handlers.set(method, handler as RpcHandler<unknown, unknown>); },
+    }, { store });
+    const claim = handlers.get(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CLAIM)!;
+    const context = {
+      signal: new AbortController().signal,
+      machineAdmission: { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: executionTarget.machineId,
+        installationId: 'install', role: 'use' as const, encryptionMode: 'plain' as const },
+    };
+    const request = { t: 'composer_attachment_claim_v1', handle: held.handle, source, destination };
+
+    filesystemFault.inaccessiblePath = path;
+    expect(await store.claimAttachment({
+      handle: held.handle, sourceClaimant: { ...source, accountId: 'alice' }, claimant: { ...destination, accountId: 'alice' },
+    })).toEqual({ status: 'unavailable', reason: 'corrupt' });
+    expect(await claim(request, context)).toEqual({ success: false, error: 'Composer attachment stage is unavailable' });
+    filesystemFault.inaccessiblePath = '';
+    expect(await store.readAttachment({ handle: held.handle, claimant: { ...source, accountId: 'alice' } }))
+      .toMatchObject({ status: 'ready' });
+
+    await rm(path, { recursive: entry === '' });
+    expect(await claim(request, context)).toEqual({ success: false, error: 'attachment_source_unavailable' });
   });
 
   it('marks only store-produced submission snapshots and retains their custody while offline', async () => {

@@ -74,8 +74,10 @@ export function registerComposerMediaStageLifecycleRpcHandlers(
         try {
           const claimed = await deps.store.claimAttachment({ handle, claimant: { ...destination, accountId },
             ...(source ? { sourceClaimant: { ...source, accountId } } : {}) });
-          return claimed.status === 'claimed' ? { success: true, handle: claimed.handle }
-            : { success: false, error: 'Composer attachment stage is unavailable' };
+          if (claimed.status === 'claimed') return { success: true, handle: claimed.handle };
+          return { success: false, error: claimed.reason === 'notFound'
+            ? 'attachment_source_unavailable'
+            : 'Composer attachment stage is unavailable' };
         } catch {
           return { success: false, error: 'Composer attachment stage is unavailable' };
         }

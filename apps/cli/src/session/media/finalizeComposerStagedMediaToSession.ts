@@ -1,3 +1,4 @@
+import { namesStageExecutionTarget } from '@/transfers/staging/stageExecutionTarget';
 import { dirname } from 'node:path';
 
 import { ComposerAttachmentDraftV1Schema, ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -117,15 +118,15 @@ function assertNoExistingSessionMediaEnvelope(meta: MetadataRecord): void {
   }
 }
 
-function assertSupportedHandle(
+async function assertSupportedHandle(
   rawHandle: unknown,
   executionTarget: SessionExecutionTargetV1,
   owner: PluginContributionIdentityV1,
-): ComposerContentHandleV1 {
+): Promise<ComposerContentHandleV1> {
   const parsed = ComposerContentHandleV1Schema.safeParse(rawHandle);
   if (!parsed.success) fail('composer_staged_media_attachment_invalid');
   const handle = parsed.data;
-  if (!sameExecutionTarget(handle.executionTarget, executionTarget)) {
+  if (!await namesStageExecutionTarget(handle.executionTarget, executionTarget)) {
     fail('composer_staged_media_target_mismatch');
   }
   if (!sameOwner(handle.owner, owner)) {
@@ -162,7 +163,7 @@ async function inspectReadyStagedMedia(params: Readonly<{
     if (!attachment.success) fail('composer_staged_media_attachment_invalid');
     if (!attachment.data.content) continue;
 
-    const handle = assertSupportedHandle(
+    const handle = await assertSupportedHandle(
       attachment.data.content.handle,
       params.executionTarget,
       attachment.data.attachment,

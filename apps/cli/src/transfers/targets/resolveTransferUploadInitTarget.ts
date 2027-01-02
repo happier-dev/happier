@@ -38,7 +38,7 @@ type WorkspaceLikeTransferUploadTarget = Extract<
 
 type ResolvedTransferUploadTarget = WorkspaceLikeTransferUploadTarget
   | ComposerMediaStageUploadTarget
-  | Extract<ReturnType<typeof resolveComposerAttachmentStageUploadTarget>, { success: true }>['target'];
+  | Extract<Awaited<ReturnType<typeof resolveComposerAttachmentStageUploadTarget>>, { success: true }>['target'];
 
 export type SessionFileUploadInitRequest = Readonly<{
   t?: 'session_file_upload_v1';
@@ -95,7 +95,7 @@ async function resolveTransferUploadInitTarget(
 ): Promise<ResolveTransferUploadInitTargetResult> {
   if (params.request.t === 'composer_attachment_stage_upload_v1') {
     if (!params.composerMediaStage) return { success: false, error: 'Composer attachment staging is unavailable' };
-    const resolved = resolveComposerAttachmentStageUploadTarget({
+    const resolved = await resolveComposerAttachmentStageUploadTarget({
       request: params.request, deps: params.composerMediaStage, accountId: params.requesterAccountId,
       sessionRpcTransferMaxBytes: params.sessionRpcTransferMaxBytes,
     });
@@ -107,7 +107,7 @@ async function resolveTransferUploadInitTarget(
     if (!params.composerMediaStage) {
       return { success: false, error: 'Composer media staging is unavailable' };
     }
-    const target = resolveComposerMediaStageUploadTarget({
+    const target = await resolveComposerMediaStageUploadTarget({
       request: params.request,
       deps: params.composerMediaStage,
       sessionRpcTransferMaxBytes: params.sessionRpcTransferMaxBytes ?? null,

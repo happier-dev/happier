@@ -14,6 +14,9 @@ import { createComposerMediaStageStore, runComposerMediaStageStartupMaintenance 
 import { registerTransferUploadRpcHandlers } from '@/transfers/rpc/registerTransferUploadRpcHandlers';
 import { uploadBytesViaLocalRpc } from '@/transfers/rpc/uploadComposerMediaStageViaLocalRpc';
 import { materializeSessionAttachments } from './materializeSessionAttachments';
+import { configuration } from '@/configuration';
+import { saveHttpHomeIdentityId, writeStoredCredentialsForServerId } from '@/persistence';
+import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 
 it('keeps scheduled files across restart and expiry and materializes an exact folder once per message', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-scheduled-stage-'));
@@ -161,12 +164,20 @@ it('keeps scheduled files across restart and expiry and materializes an exact fo
 });
 
 
-it('stages an App import under its admitted Account and hands a scheduled attachment back through the draft claim RPC', async () => {
+it.each(['profile', 'portable'] as const)('stages an App import that names the Home by its %s id and hands a scheduled attachment back through the draft claim RPC', async name =>
+  withConfiguredDaemonTestHome({ prefix: 'happier-attachment-import-home-' }, async ({ homeDir }) => {
+  const ownServerId = configuration.activeServerId;
+  await writeDaemonSettingsFixture(homeDir, { activeServerId: ownServerId, servers: { [ownServerId]: {
+    id: ownServerId, name: ownServerId, serverUrl: configuration.serverUrl, webappUrl: configuration.serverUrl, createdAt: 0, updatedAt: 0,
+  } } });
+  await writeStoredCredentialsForServerId(ownServerId, { token: 'daemon-token', encryption: null });
+  await saveHttpHomeIdentityId({ serverId: ownServerId, serverUrl: configuration.serverUrl, homeServerIdentityId: 'srv_portable' });
   const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-attachment-import-'));
   const rootDirectory = join(workingDirectory, 'stages');
-  const executionTarget = { serverId: 'home', machineId: 'machine' };
-  const stages = createComposerMediaStageStore({ rootDirectory, executionTarget });
-  const transfers = createDirectTransferImportSessionManager({ composerMediaStage: { executionTarget, store: stages } });
+  const ownTarget = { serverId: ownServerId, machineId: 'machine' };
+  const executionTarget = { serverId: name === 'portable' ? 'srv_portable' : ownServerId, machineId: 'machine' };
+  const stages = createComposerMediaStageStore({ rootDirectory, executionTarget: ownTarget });
+  const transfers = createDirectTransferImportSessionManager({ composerMediaStage: { executionTarget: ownTarget, store: stages } });
   const bytes = Buffer.from('scheduled file');
   const admission = { homeId: 'home', accountId: 'alice', grantId: 'grant' };
   try {
@@ -175,6 +186,8 @@ it('stages an App import under its admitted Account and hands a scheduled attach
     expect(DirectTransferImportOpenRequestSchema.safeParse(raw).success).toBe(true);
     const request = DirectTransferImportOpenRequestSchema.parse(raw);
     expect(await transfers.openTrustedImportSession(request)).toMatchObject({ success: false });
+    expect(await transfers.openTrustedImportSession({ ...request, executionTarget: { ...executionTarget, serverId: 'srv_other' } } as typeof request,
+      { rootPath: workingDirectory, requesterAccountId: admission.accountId })).toMatchObject({ success: false });
     const opened = await transfers.openTrustedImportSession(request, { rootPath: workingDirectory, requesterAccountId: admission.accountId });
     if (!opened.success) throw new Error(opened.error);
     const sender = createFiniteUploadSender(opened.response, admission);
@@ -208,8 +221,9 @@ it('stages an App import under its admitted Account and hands a scheduled attach
     const restoredHandle = ComposerAttachmentStageHandleV1Schema.parse((restored as { handle: unknown }).handle);
     expect(await stages.readAttachment({ handle: restoredHandle, claimant: { ...draft, accountId: 'alice' } }))
       .toMatchObject({ status: 'ready' });
+    expect(restoredHandle.executionTarget).toEqual(executionTarget);
   } finally {
     await transfers.close();
     await rm(workingDirectory, { recursive: true, force: true });
   }
-});
+}));

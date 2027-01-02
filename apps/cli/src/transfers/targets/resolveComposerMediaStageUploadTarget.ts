@@ -10,6 +10,7 @@ import {
   SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR,
 } from '@/transfers/policy/serverRoutedTransferPolicy';
 import type { ComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
+import { namesStageExecutionTarget } from '@/transfers/staging/stageExecutionTarget';
 
 import type { UploadTransferTarget } from '@happier-dev/transfers/node';
 
@@ -56,10 +57,6 @@ function hasExactKeys(value: Readonly<Record<string, unknown>>, keys: readonly s
   return actualKeys.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-function sameExecutionTarget(left: SessionExecutionTargetV1, right: SessionExecutionTargetV1): boolean {
-  return left.serverId === right.serverId && left.machineId === right.machineId;
-}
-
 function readRequest(value: ComposerMediaStageUploadInitRequest): ParsedComposerMediaStageUploadRequest | null {
   if (!isRecord(value) || !hasExactKeys(value, [
     't',
@@ -101,14 +98,14 @@ function readRequest(value: ComposerMediaStageUploadInitRequest): ParsedComposer
   };
 }
 
-export function resolveComposerMediaStageUploadTarget(input: Readonly<{
+export async function resolveComposerMediaStageUploadTarget(input: Readonly<{
   request: ComposerMediaStageUploadInitRequest;
   deps: ComposerMediaStageUploadTargetDeps;
   sessionRpcTransferMaxBytes?: number | null;
-}>): ResolveComposerMediaStageUploadTargetResult {
+}>): Promise<ResolveComposerMediaStageUploadTargetResult> {
   const request = readRequest(input.request);
   if (!request) return { success: false, error: 'Invalid Composer media stage request' };
-  if (!sameExecutionTarget(request.executionTarget, input.deps.executionTarget)) {
+  if (!await namesStageExecutionTarget(request.executionTarget, input.deps.executionTarget)) {
     return { success: false, error: 'Composer media stage target does not match target daemon' };
   }
   if (isServerRoutedTransferOverSizeLimit(request.sizeBytes, input.sessionRpcTransferMaxBytes ?? null)) {
@@ -151,19 +148,20 @@ export function resolveComposerMediaStageUploadTarget(input: Readonly<{
   };
 }
 
-export function resolveComposerAttachmentStageUploadTarget(input: Readonly<{
+export async function resolveComposerAttachmentStageUploadTarget(input: Readonly<{
   request: unknown;
   accountId?: string;
   deps: ComposerMediaStageUploadTargetDeps;
   sessionRpcTransferMaxBytes?: number | null;
-}>):
+}>): Promise<
   | Readonly<{ success: true; target: UploadTransferTarget<ComposerAttachmentStageHandleV1> & { destPath: string }; sha256Expected: string }>
-  | Readonly<{ success: false; error: string }> {
+  | Readonly<{ success: false; error: string }>
+> {
   const request = ComposerAttachmentStageUploadRequestV1Schema.safeParse(input.request);
   const accountId = input.accountId;
   if (!request.success || !accountId) return { success: false, error: 'Invalid Composer attachment stage request' };
   const { executionTarget, kind, name, sizeBytes, sha256 } = request.data;
-  if (!sameExecutionTarget(executionTarget, input.deps.executionTarget)) {
+  if (!await namesStageExecutionTarget(executionTarget, input.deps.executionTarget)) {
     return { success: false, error: 'Composer attachment stage target does not match target daemon' };
   }
   if (isServerRoutedTransferOverSizeLimit(sizeBytes, input.sessionRpcTransferMaxBytes ?? null)) {
