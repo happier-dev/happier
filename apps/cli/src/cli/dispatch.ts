@@ -722,25 +722,16 @@ async function dispatchSelectedCli(
         let message = describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.');
         const terminalDetails: string[] = [];
         if (isPluginCensusHomeUnreachable(withheldAgent)) {
-          const { readBundledAgentPresentation } = await import('@happier-dev/agents/presentation');
-          const name = readBundledAgentPresentation(agentId)?.name;
-          if (name) message = `Couldn't reach your Home, so Happier can't start ${name} yet.`;
-
+          const { readUnavailableAgentTerminalFallback } = await import('./readUnavailableAgentTerminalFallback');
           const startedBy = readStartedByArg(globalOptionArgs);
-          if (interactiveTerminal && !sessionStart && (!startedBy.present || startedBy.value === 'terminal')
-            && isPlainTerminalCommand(args)) {
-            const [{ getAgentCore }, { getAgentCliRuntimeSpec }] = await Promise.all([
-              import('@happier-dev/agents/manifest'),
-              import('@happier-dev/agents/cli/runtime'),
-            ]);
-            const agent = getAgentCore(agentId);
-            // Catalog launchers may have a detection key without a fixed native executable.
-            if (agent && getAgentCliRuntimeSpec(agentId)) {
-              terminalDetails.push(`To work now, run: ${agent.detectKey}`);
-              const resumeArguments = agent.resume.terminalRecovery?.arguments;
-              if (resumeArguments) {
-                terminalDetails.push(`When your Home is back, continue it in Happier from the same folder: ${readCliToolName()} ${subcommand} ${resumeArguments}`);
-              }
+          const fallback = readUnavailableAgentTerminalFallback(agentId,
+            interactiveTerminal && !sessionStart && (!startedBy.present || startedBy.value === 'terminal')
+              && isPlainTerminalCommand(args));
+          if (fallback.name) message = `Couldn't reach your Home, so Happier can't start ${fallback.name} yet.`;
+          if (fallback.nativeCommand) {
+            terminalDetails.push(`To work now, run: ${fallback.nativeCommand}`);
+            if (fallback.resumeArguments) {
+              terminalDetails.push(`When your Home is back, continue it in Happier from the same folder: ${readCliToolName()} ${subcommand} ${fallback.resumeArguments}`);
             }
           }
         }
