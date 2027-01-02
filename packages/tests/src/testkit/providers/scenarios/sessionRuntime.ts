@@ -278,8 +278,7 @@ export async function waitForAssistantMessageContaining(params: {
   timeoutMs: number;
 }): Promise<void> {
   const deadline = Date.now() + params.timeoutMs;
-  let afterSeq = typeof params.afterSeqStart === 'number' ? params.afterSeqStart : 0;
-  const streamedTextByKey = new Map<string, string>();
+  const afterSeq = typeof params.afterSeqStart === 'number' ? params.afterSeqStart : 0;
   const requiredSubstring = typeof params.requiredSubstring === 'string' && params.requiredSubstring.length > 0
     ? params.requiredSubstring
     : null;
@@ -297,10 +296,8 @@ export async function waitForAssistantMessageContaining(params: {
       sessionId: params.sessionId,
       afterSeq,
     }).catch(() => []);
-
-    if (rows.length > 0) {
-      afterSeq = Math.max(afterSeq, ...rows.map((row) => row.seq));
-    }
+    // A reply that is still being written grows in the row it began in, so every look reads all rows again.
+    const streamedTextByKey = new Map<string, string>();
 
     for (const row of rows) {
       try {
