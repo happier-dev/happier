@@ -37,7 +37,7 @@ import { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccount
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { linkCliHomeToAccountService, unlinkCliHomeFromAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { writeStoredCredentialsForServerId } from '@/persistence';
+import { readStoredCredentialCustodyForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, listServerProfiles, removeServerProfile } from '@/server/serverProfiles';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
@@ -82,7 +82,7 @@ async function createDirectoryRecipient(recoverySecret: Uint8Array, directorySig
 }
 
 async function withCertificateGateway(
-  options: { listedHomeLabel?: NonNullable<AccountDirectoryHomeEntryV1['label']>; recoverySecret?: Uint8Array; keyLoginAvailable?: boolean; preferredMountedHome?: () => string; initiallyActive?: boolean; mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  options: { listedHomeLabel?: NonNullable<AccountDirectoryHomeEntryV1['label']>; recoverySecret?: Uint8Array; keyLoginAvailable?: boolean; preferredMountedHome?: () => string; otherHomeRevision?: number; initiallyActive?: boolean; mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
   run: (input: { origin: string; homeDir: string; otherOrigin: string; replacementOrigin: string; replacementCalls: string[]; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
 ) {
   const directorySigningKey = options.recoverySecret && tweetnacl.sign.keyPair.fromSeed(options.recoverySecret).publicKey;
@@ -114,7 +114,8 @@ async function withCertificateGateway(
   const otherRequests: boolean[] = [];
   const homeLinks: unknown[] = [];
   const mountedHomeDescriptor = (address: string, identity: string) => ({
-    v: 1 as const, homeServerIdentityId: identity, canonicalServerUrl: address, revision: 1,
+    v: 1 as const, homeServerIdentityId: identity, canonicalServerUrl: address,
+    revision: identity === homeServerIdentityId ? options.otherHomeRevision ?? 1 : 1,
     endpoints: [{ kind: 'https' as const, url: address }],
   });
   const replyMountedHome = async (
@@ -435,6 +436,129 @@ it('keeps the proven service Home certificate through directory setup and later 
       expect((await getActiveServerProfile()).id).toBe(other.id);
       expect(otherRequests.length).toBeGreaterThan(1);
       expect(otherRequests).not.toContain(true);
+    });
+}, 60_000);
+
+it.each([
+  { certificateFirst: false, certificateActive: false },
+  { certificateFirst: true, certificateActive: false },
+  { certificateFirst: false, certificateActive: true },
+])('reuses the saved directory Home at its certificate address ($certificateFirst, $certificateActive)', async ({
+  certificateFirst, certificateActive,
+}) => {
+  let preferred = serverIdentityId;
+  await withCertificateGateway({ mount: '/service', initiallyActive: false, preferredMountedHome: () => preferred },
+    async ({ origin, otherOrigin, otherRequests }) => {
+      const service = (await listServerProfiles()).find(profile => profile.serverUrl === origin);
+      if (!service?.clientCertificate) throw new Error('Expected the service certificate profile');
+      const ordinaryUrl = 'https://home-b.example.test';
+      const saveOrdinary = () => addServerProfile({
+        name: 'Home B', serverUrl: ordinaryUrl, webappUrl: ordinaryUrl, use: false,
+      });
+      const saveCertificate = () => addServerProfile({
+        name: 'Home G', serverUrl: otherOrigin, webappUrl: otherOrigin, use: certificateActive,
+        clientCertificate: service.clientCertificate,
+      });
+      const [first, second] = certificateFirst
+        ? [await saveCertificate(), await saveOrdinary()]
+        : [await saveOrdinary(), await saveCertificate()];
+      const [ordinary, certificate] = certificateFirst ? [second, first] : [first, second];
+      expect(ordinary.homeConnectionDescriptor).toBeUndefined();
+      expect(certificate.homeConnectionDescriptor).toBeUndefined();
+      reloadConfiguration();
+      await handleAuthServiceCommand(['use', origin], undefined, {
+        isInteractiveTerminal: () => true, promptInput: async () => '',
+      });
+      expect(process.exitCode).toBeUndefined();
+      const entry = {
+        context: { kind: 'none' },
+        // The enrollment owner registers the machine. This caller needs no service or agent setup.
+        continueMachineAndService: async () => ({ kind: 'continued' as const }),
+      } as const;
+      await expect(runCliAccountServiceSetupEntry(entry)).resolves.toMatchObject({
+        kind: 'home_entered', profileId: service.id,
+      });
+      expect(otherRequests).toEqual([]);
+      const profiles = await listServerProfiles();
+      expect(profiles.filter(profile => profile.serverUrl === otherOrigin).map(profile => profile.id))
+        .toEqual([certificate.id]);
+      expect(profiles.find(profile => profile.id === certificate.id)).toEqual(certificate);
+      expect(profiles.find(profile => profile.id === ordinary.id)).toEqual(ordinary);
+      expect(await readStoredCredentialCustodyForServerId(certificate.id)).toBeNull();
+
+      preferred = homeServerIdentityId;
+      reloadConfiguration();
+      await expect(runCliAccountServiceSetupEntry(entry)).resolves.toMatchObject({
+        kind: 'home_entered', profileId: certificate.id,
+      });
+      expect(otherRequests.length).toBeGreaterThan(0);
+      expect(otherRequests).not.toContain(false);
+      expect(await readStoredCredentialCustodyForServerId(certificate.id)).not.toBeNull();
+      expect(await readStoredCredentialCustodyForServerId(ordinary.id)).toBeNull();
+      expect((await listServerProfiles()).find(profile => profile.id === ordinary.id)).toEqual(ordinary);
+    });
+}, 60_000);
+
+it('continues directory setup when two saved entries at the same address have no certificate files', async () => {
+  await withCertificateGateway({ mount: '/service', preferredMountedHome: () => homeServerIdentityId },
+    async ({ origin, otherOrigin }) => {
+      const first = await addServerProfile({
+        name: 'First Home', serverUrl: otherOrigin, webappUrl: otherOrigin, use: false,
+      });
+      const second = await addServerProfile({
+        name: 'Second Home', serverUrl: otherOrigin, webappUrl: otherOrigin, use: false,
+      });
+      reloadConfiguration();
+      await handleAuthServiceCommand(['use', origin], undefined, {
+        isInteractiveTerminal: () => true, promptInput: async () => '',
+      });
+      expect(process.exitCode).toBeUndefined();
+      await expect(runCliAccountServiceSetupEntry({
+        context: { kind: 'none' },
+        continueMachineAndService: async () => ({ kind: 'continued' }),
+      })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId });
+      const active = await getActiveServerProfile();
+      expect(active.serverUrl).toBe(otherOrigin);
+      expect(active.homeConnectionDescriptor?.homeServerIdentityId).toBe(homeServerIdentityId);
+      expect(await readStoredCredentialCustodyForServerId(active.id)).not.toBeNull();
+      const profiles = await listServerProfiles();
+      expect(profiles).toEqual(expect.arrayContaining([first, second]));
+    });
+}, 60_000);
+
+it('keeps the identity owner when directory setup reports a new address already saved separately', async () => {
+  await withCertificateGateway({ mount: '/service', preferredMountedHome: () => homeServerIdentityId, otherHomeRevision: 2 },
+    async ({ origin, otherOrigin }) => {
+      const oldAddress = 'https://old-home.example.test';
+      const { profile: owner } = await adoptServerProfileHomeConnectionDescriptor({
+        descriptor: {
+          v: 1, homeServerIdentityId, canonicalServerUrl: oldAddress, revision: 1,
+          endpoints: [{ kind: 'https', url: oldAddress }],
+        },
+        suggestedName: 'Home X',
+        observation: 'exact',
+      });
+      const unbound = await addServerProfile({
+        name: 'Home Y', serverUrl: otherOrigin, webappUrl: otherOrigin, use: false,
+      });
+      expect(owner.serverUrl).toBe(oldAddress);
+      expect(unbound.homeConnectionDescriptor).toBeUndefined();
+      reloadConfiguration();
+      await handleAuthServiceCommand(['use', origin], undefined, {
+        isInteractiveTerminal: () => true, promptInput: async () => '',
+      });
+      expect(process.exitCode).toBeUndefined();
+      await expect(runCliAccountServiceSetupEntry({
+        context: { kind: 'none' },
+        continueMachineAndService: async () => ({ kind: 'continued' }),
+      })).resolves.toMatchObject({ kind: 'home_entered', profileId: owner.id });
+      expect(await getActiveServerProfile()).toMatchObject({
+        id: owner.id, serverUrl: otherOrigin,
+        homeConnectionDescriptor: { homeServerIdentityId, revision: 2 },
+      });
+      expect(await readStoredCredentialCustodyForServerId(owner.id)).not.toBeNull();
+      expect(await readStoredCredentialCustodyForServerId(unbound.id)).toBeNull();
+      expect((await listServerProfiles()).find(profile => profile.id === unbound.id)).toEqual(unbound);
     });
 }, 60_000);
 

@@ -731,6 +731,29 @@ export async function reconcileActiveServerProfileHomeConnectionDescriptor(
   });
 }
 
+function findSavedDirectoryHomeProfile(
+  servers: NonNullable<Settings['servers']>,
+  descriptor: HomeConnectionDescriptorV1,
+): ServerProfile | undefined {
+  const address = resolveDescriptorApplicationOrigin(descriptor);
+  if (!address) return undefined;
+  const profiles = Object.values(servers).map(coerceProfile).filter((profile): profile is ServerProfile => {
+    if (!profile) return false;
+    try {
+      if (parseApplicationUrl(resolveServerProfileApiUrl(profile)) !== address) return false;
+    } catch {
+      return false;
+    }
+    const identity = profile.homeConnectionDescriptor?.homeServerIdentityId
+      ?? readSignedInHomeIdentityId(profile.id, profile.localServerUrl ?? profile.serverUrl);
+    return !identity || identity === descriptor.homeServerIdentityId;
+  });
+  if (profiles.length <= 1) return profiles[0];
+  const certificateProfileId = configuration.readHomeClientCertificateForUrl
+    .exactAccountServiceProfileId(address, descriptor.homeServerIdentityId);
+  return profiles.find(profile => profile.id === certificateProfileId);
+}
+
 /**
  * Identity-first, non-credential-moving Home adoption. The local profile id is
  * immutable; descriptor routes may advance only on the one identity owner.
@@ -774,6 +797,14 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     assertValidStoredHomeDescriptors(servers);
     const identityMatch = findUniqueProfileByHomeServerIdentityId(servers, incoming.homeServerIdentityId);
     const identityMatchId = identityMatch?.[0] ?? null;
+    if (!identityMatch && opts.observation === 'advisory' && !expectedProfileId && opts.use !== true) {
+      // The exact route can select a saved entry. Only authenticated reconciliation can bind its Home identity.
+      const saved = findSavedDirectoryHomeProfile(servers, incoming);
+      if (saved) {
+        adoptedProfile = saved;
+        return current;
+      }
+    }
     if (opts.replacesHomeServerIdentityId && identityMatch && identityMatchId !== expectedProfileId) {
       throw new ServerProfileIdentityMismatchError(
         `The new Home identity already belongs to the saved entry "${identityMatch[1].name}", so nothing was changed.`,
