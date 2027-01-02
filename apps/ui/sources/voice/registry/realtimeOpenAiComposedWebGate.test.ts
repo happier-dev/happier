@@ -1,4 +1,6 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { COMPUTER_CAPTURE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE } from '@happier-dev/protocol/voice/hostedVoice';
@@ -3499,7 +3501,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     },
   );
 
-  it('returns to listening after a shared Hold question fails and answers the next question without its picture', async () => {
+  it('lets the next Hold question use its shared target after recognition fails', async () => {
     const { EventEmitter } = await import('node:events');
     const { randomUUID } = await import('node:crypto');
     const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
@@ -3514,6 +3516,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     let disposeBridge: (() => void) | undefined;
     const bridgeEvents: string[] = [];
     const modelInputs: Array<Parameters<VoiceProviders['llm']>[0]> = [];
+    const captureCallId = 'capture-next';
 
     class BridgeSocket extends XaiVoiceWebSocket {
       private readonly wire = new EventEmitter();
@@ -3523,7 +3526,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         disposeBridge ??= openVoiceSession(this.wire as Parameters<typeof openVoiceSession>[0], 'hold-with-picture', 'conversation', {
           async *llm(messages) {
             modelInputs.push(structuredClone(messages));
-            yield { text: 'The mark is in the corner.' };
+            if (modelInputs.length === 1) {
+              yield { calls: [{ id: captureCallId, type: 'function', function: {
+                name: VOICE_ACTION_EXECUTE_TOOL_NAME,
+                arguments: JSON.stringify({ actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }),
+              } }] };
+            } else {
+              yield { text: 'The mark is in the corner.' };
+            }
           },
           stt(emit) {
             recognize = emit;
@@ -3545,8 +3555,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
       const accountLifetime = captureActiveServerAccountScopeLifetime();
       if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+      const target = { kind: 'window', displayId: ':1', windowId: 7, pid: 3 } as const;
       const shared = await feature.reviewComputerShare({
-        source: { machineId: 'machine', provider: 'cua', target: { kind: 'window', displayId: ':1', windowId: 7, pid: 3 } },
+        source: { machineId: 'machine', provider: 'cua', target },
         access: 'see', processingDestination: 'Happier Voice',
       }, { sourceId: 'shared-window', accountLifetime, signal: mount.signal }).share();
       if (!('marks' in shared)) throw new Error('Expected the shared window');
@@ -3571,31 +3582,57 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(bridgeEvents).toContain('conversation.item.created');
       expect(call.replyRequests()).toBe(1);
       expect(recognize).toBeTypeOf('function');
+      const beforeFailure = bridgeEvents.length;
       recognize!({ type: 'error' });
       await settleHostedVoiceEvents();
+      expect.soft(bridgeEvents.slice(beforeFailure).filter(type => type.startsWith('response.')))
+        .toEqual(['response.created', 'response.done']);
       expect(bridgeEvents).toContain('conversation.item.input_audio_transcription.failed');
       expect.soft(getVoiceSessionSnapshot().mode).toBe('listening');
       expect(modelInputs).toEqual([]);
 
       const nextImage = { ...image, width: 140 };
       const nextPicture = { id: 'next-frame', image: nextImage, uri: raster.noise(nextImage.width, nextImage.height) };
-      shared.marks.present(nextPicture);
-      shared.marks.update(nextPicture, 'person', [{ id: 'next-mark', kind: 'step', color: 'red', size: 's', at: { x: 25, y: 25 } }]);
+      const captured = feature.presentComputerCapture(shared, { ok: true, result: {
+        status: 'captured', sourceId: 'shared-window', target, provider: 'cua', captureId: nextPicture.id,
+        geometry: { captureWidth: nextImage.width, captureHeight: nextImage.height,
+          nativeWidth: nextImage.width, nativeHeight: nextImage.height, scaleX: 1, scaleY: 1,
+          originX: 0, originY: 0, crop: { x: 0, y: 0, width: nextImage.width, height: nextImage.height } },
+        frame: { mimeType: 'image/png', base64: nextPicture.uri.split(',')[1]! },
+      } });
+      expect(captured.ok).toBe(true);
+      const markedPicture = shared.marks.read()!.picture;
+      shared.marks.update(markedPicture, 'person', [
+        { id: 'next-mark', kind: 'step', color: 'red', size: 's', at: { x: 25, y: 25 } },
+        { id: 'cover', kind: 'blur', size: 's', rect: { x: 0, y: 0, width: 10, height: 10 } },
+      ]);
       const nextQuestion = 'Where is the new mark?';
       await releaseHold();
       expect(call.replyRequests()).toBe(2);
-      expect(picturesSent().map(part => part.image_url)).toEqual([picture.uri, nextPicture.uri]);
+      const sentPictures = picturesSent();
+      expect(sentPictures).toHaveLength(2);
+      expect(sentPictures[0]!.image_url).toBe(picture.uri);
+      const newImageUri = sentPictures[1]!.image_url;
+      expect(raster.size(newImageUri)).toMatchObject({ width: nextImage.width, height: nextImage.height });
+      expect(raster.pixel(newImageUri, 5, 5)).toEqual([0, 0, 0, 255]);
       expect(call.sent().some(event => event.type === 'conversation.image.clear')).toBe(false);
       recognize!({ type: 'final', text: nextQuestion });
+      const toolResult = await vi.waitFor(() => {
+        const output = call.sent().find(event =>
+          event.item?.type === 'function_call_output' && event.item.call_id === captureCallId)?.item.output;
+        expect(output).toBeTypeOf('string');
+        return JSON.parse(output);
+      });
+      expect.soft(toolResult, JSON.stringify(toolResult)).toMatchObject({ ok: true, result: { captureId: nextPicture.id } });
       await vi.waitFor(() => expect(call.speaker.sources[0]?.start).toHaveBeenCalled());
       call.speaker.sources[0]!.onended?.();
       await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
-      expect(modelInputs).toHaveLength(1);
+      expect(modelInputs).toHaveLength(2);
       const userInput = modelInputs[0]!.filter(message => message.role === 'user');
       expect(userInput.map(message => message.content).filter(Boolean)).toEqual([nextQuestion]);
       const pictureLabels = new Map([
         [picture.uri.split(',')[1], 'previous picture'],
-        [nextPicture.uri.split(',')[1], 'new picture'],
+        [newImageUri.split(',')[1], 'new picture'],
       ]);
       const modelPictures = userInput.flatMap(message => message.parts ?? [])
         .flatMap(part => part.type === 'image' ? [pictureLabels.get(part.data) ?? 'unrecognized picture'] : []);

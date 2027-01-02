@@ -141,10 +141,14 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let detectTurns = !dictation;
   let sttDetectsTurns = detectTurns;
   let interruptResponse = true;
-  let active: { id: string; abort: AbortController; awaitingUsage: boolean; reserveInterruptedUsage: () => boolean } | undefined;
+  let active: {
+    id: string; abort: AbortController; awaitingUsage: boolean; reserveInterruptedUsage: () => boolean;
+    heldQuestion: Message | undefined; message: Output['message'];
+  } | undefined;
   let playingResponseId: string | undefined;
   let stt: ReturnType<Stt> | undefined;
   let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
+  let heldQuestion: Message | undefined;
   const pendingTools = new Map<Message, {
     responseId: string; calls: ToolCall[]; results: Map<string, ToolMessage>; requested: boolean;
     ordinarySend: ToolCall | undefined; media: TurnMedia;
@@ -251,23 +255,51 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   }
 
   function beginPersonQuestion(message: Message, spoken = false) {
+    heldQuestion = undefined;
     // A picture queued before the first spoken words still belongs to that question.
     if (!spoken || ![...turnMedia].every(([item, media]) => item.role === 'user' && media.queued)) {
       releaseTurnMedia();
     }
     latestPersonQuestion = message;
-    personQuestions.add(message);
+    const leadingPicture = [...turnMedia].find(([, media]) => media.scope === 'pendingSpeech')?.[0];
+    personQuestions.add(leadingPicture ?? message);
   }
 
   function hasPersonQuestionAfter(anchorIndex: number): boolean {
     return latestPersonQuestion !== undefined && history.indexOf(latestPersonQuestion, anchorIndex + 1) !== -1;
   }
 
+  function discardUnansweredHold() {
+    const turn = active?.heldQuestion && active.id !== playingResponseId ? active : undefined;
+    const question = heldQuestion ?? turn?.heldQuestion;
+    if (!question) return;
+
+    const index = history.indexOf(question);
+    if (index >= pendingHistoryStart) pendingContextBytes -= messageJsonBytes(question) + 1;
+    else if (index >= 0) pendingHistoryStart--;
+    if (index >= 0) history.splice(index, 1);
+    if (latestPersonQuestion === question) latestPersonQuestion = undefined;
+    if (heldQuestion) {
+      heldQuestion = undefined;
+      responseReady = false;
+      responseRequested = false;
+    } else if (turn) {
+      turn.message.content = '';
+      messageBytesCache.delete(turn.message);
+    }
+  }
+
   function cancel(responseId?: string, includeQueued = false) {
     if (!responseId || responseId === active?.id) exactSpeech = undefined;
     const id = active?.id ?? playingResponseId;
-    // A client barge-in cancels the previous reply while the new input finishes.
-    if (includeQueued && !responseId && !id && input?.committed) discardAudioInput();
+    // A client barge-in cancels the previous reply while unrequested input finishes.
+    if (includeQueued && !responseId) {
+      if (input?.committed && (input.requested || !id)) {
+        if (discardAudioInput()?.requested) settleEmptyResponse();
+      } else if (!input) {
+        discardUnansweredHold();
+      }
+    }
     const turnId = active?.id ?? [...pendingTools.values()].find(group => group.media === turnMedia)?.responseId;
     if (responseId ? responseId === turnId : turnId !== undefined || includeQueued) releaseTurnMedia();
     if (!id || (responseId && responseId !== id)) return;
@@ -430,8 +462,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const outputTokens = Math.min(limits.maxLlmOutputTokens, remainingTokens - inputTokens);
     let turnUsage: AccumulatedLlmUsage = { input: 0, output: 0, cached: 0 };
     let streaming = !exact;
+    const message: Output['message'] = { role: 'assistant', content: '' };
     const turn = {
-      id, abort, awaitingUsage: !exact,
+      id, abort, awaitingUsage: !exact, message, heldQuestion: exact ? undefined : heldQuestion,
       reserveInterruptedUsage() {
         if (!streaming) return false;
         // Providers may omit the final usage frame when an active stream is aborted.
@@ -441,10 +474,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         return true;
       },
     };
+    if (!exact) heldQuestion = undefined;
     active = turn;
     const fields = { response_id: id, item_id, output_index: 0, content_index: 0 };
     const chunker = createStreamingSpeechTextChunker({ firstClauseTargetChars: 1 });
-    const message: Output['message'] = { role: 'assistant', content: '' };
     const segments: Output['segments'] = [];
     let calls: ToolCall[] = [];
     let providerParts: Output['message']['providerParts'];
@@ -659,8 +692,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       warnVoiceBridge('speech recognition failed', 'voice_stt_failed', event.diagnostic);
       const failed = discardAudioInput();
       if (failed) {
-        releaseTurnMedia('pendingSpeech');
         send('conversation.item.input_audio_transcription.failed', { item_id: failed.id, error: { code: 'voice_stt_failed' } });
+        if (failed.requested) settleEmptyResponse();
+        else releaseTurnMedia('pendingSpeech');
       }
       return;
     }
@@ -701,6 +735,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       const message = { role: 'user', content: event.text } as const;
       beginPersonQuestion(message, true);
       if (!queueContextMessage(message)) return;
+      if (committed && !detectTurns) heldQuestion = message;
       responseReady = true;
       if (autoResponse || requested) void respond();
     }
