@@ -255,25 +255,27 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     function closeReactorList() {
         panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.close();
     }
+    function snapshotDraft(): PublicShareReviewDraft {
+        return {
+            text: text.value, name: nameInput.value, email: emailInput.value, picked: resume?.picked ?? picked,
+            editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts),
+            nextBeforeSeq: resume ? resume.nextBeforeSeq : nextBeforeSeq,
+            visibleDraftTargets: resume?.visibleDraftTargets ?? new Map(comments
+                .filter(({ id }) => editing === id || replying === id || editDrafts.has(id) || replyDrafts.has(id))
+                .map(comment => [comment.id, comment.opened?.text])),
+            withdrawnDrafts: Array.from(withdrawnDrafts.querySelectorAll('textarea'), area => ({
+                kind: area.dataset.commentDraft === 'withdrawn-edit' ? 'edit' : 'reply',
+                text: area.value,
+            })),
+        };
+    }
     function fail(failure: PublicShareReviewFailure, read?: 'newest' | 'earlier') {
         if (failure === 'consent_required') {
             if (signal.aborted) return;
-            const snapshot = (): PublicShareReviewDraft => ({
-                text: text.value, name: nameInput.value, email: emailInput.value, picked,
-                editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts),
-                nextBeforeSeq: resume ? resume.nextBeforeSeq : nextBeforeSeq,
-                visibleDraftTargets: resume?.visibleDraftTargets ?? new Map(comments
-                    .filter(({ id }) => editing === id || replying === id || editDrafts.has(id) || replyDrafts.has(id))
-                    .map(comment => [comment.id, comment.opened?.text])),
-                withdrawnDrafts: Array.from(withdrawnDrafts.querySelectorAll('textarea'), area => ({
-                    kind: area.dataset.commentDraft === 'withdrawn-edit' ? 'edit' : 'reply',
-                    text: area.value,
-                })),
-            });
             // Paging can challenge an already admitted write. Show consent now and transfer the
             // draft after that write has reconciled it. A write's own challenge must not await itself.
             const pendingWrite = read === 'earlier' ? writing : null;
-            input.onConsentRequired?.(pendingWrite ? pendingWrite.then(snapshot, snapshot) : Promise.resolve(snapshot()));
+            input.onConsentRequired?.(pendingWrite ? pendingWrite.then(snapshotDraft, snapshotDraft) : Promise.resolve(snapshotDraft()));
             return;
         }
         const reviewEnded = failure === 'comments_disabled' || failure === 'unavailable';
@@ -286,18 +288,21 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!reviewEnded) return;
         newestReadFailure = null;
         closeReactorList();
+        if (failure === 'comments_disabled') resume ??= snapshotDraft();
         review = null;
-        resume = undefined;
         comments = [];
         listRead = false;
         nextBeforeSeq = null;
         selected = null;
         setPicked([]);
-        editing = null;
-        editDrafts.clear();
-        if (replying !== null) discardReply(replying);
-        replyDrafts.clear();
-        withdrawnDrafts.replaceChildren();
+        if (failure === 'unavailable') {
+            resume = undefined;
+            editing = null;
+            editDrafts.clear();
+            if (replying !== null) discardReply(replying);
+            replyDrafts.clear();
+            withdrawnDrafts.replaceChildren();
+        }
         deleting = null;
         reacting = null;
     }
@@ -316,11 +321,22 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         }
         if (signal.aborted) return;
         // The write refusal also covers view-only review and individual missing comments. Its read supersedes any pending refresh.
-        const lastReview = review;
+        let lastReview = review;
         refreshing = null;
         review = null;
-        const result = await client.list();
+        const first = await client.list();
         if (signal.aborted) return;
+        const result = first.ok && failure === 'comment_missing'
+            ? await readLoadedRange(first.value, lastReview, comments, () => !signal.aborted,
+                beforeSeq => client.list(beforeSeq), page => {
+                    review = lastReview;
+                    applyNarrowerAudience(page);
+                    lastReview = review;
+                    review = null;
+                    return client.list();
+                }, true)
+            : first;
+        if (!result || signal.aborted) return;
         if (result.ok) {
             acceptNewest(result.value, lastReview);
             if (!draftRecovered) notice = FAILURE_COPY[failure];
@@ -732,6 +748,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 field.setSelectionRange(activeDraft.selectionStart, activeDraft.selectionEnd, activeDraft.selectionDirection);
             }
         }
+        withdrawnDrafts.hidden = review === null;
         if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void loadEarlier(nextBeforeSeq!); }, { 'data-comments-more': '' }));
         if (!client.readable) composerSlot.replaceChildren(element('p', { 'data-comments-note': '' }, 'Comments on this link can’t be opened with this key.'));
         else if (review?.commentMode === 'open') {
@@ -857,6 +874,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!comments.some(comment => comment.id === selected)) selected = null;
         }
         review = newest.review;
+        if (previous === null && resume) setPicked(resume.picked);
         resume = undefined;
         if (typeof notice === 'object' || notice === FAILURE_COPY.comment_missing
             || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
@@ -911,19 +929,24 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         isCurrent: () => boolean,
         readPage: PublicShareReviewClient['list'],
         restart: (page: PublicShareReviewPage) => ReturnType<typeof client.list>,
+        reconcileRefusedTarget = false,
     ) {
         const newestIds = new Set(newest.comments.map(comment => comment.id));
         let cursor = newest.nextBeforeSeq;
         const resumeEarlier = resume && [...resume.visibleDraftTargets.keys()].some(id => !newestIds.has(id)) ? resume : undefined;
-        // A resumed editor may be on an earlier page. Regular refreshes need a shared row to join the pages.
-        if (previous?.commentVisibility !== newest.review.commentVisibility
-            || (!resumeEarlier && (!loaded || !overlappingRows.some(comment => newestIds.has(comment.id))))) {
+        // After Off, re-read the previously loaded range under the newly admitted policy.
+        const resumedRange = previous === null ? resume : resumeEarlier;
+        const joinsEarlier = reconcileRefusedTarget
+            ? cursor !== null && overlappingRows.some(comment => !newestIds.has(comment.id))
+            : overlappingRows.some(comment => newestIds.has(comment.id));
+        if ((previous && previous.commentVisibility !== newest.review.commentVisibility)
+            || (!resumedRange && (!previous || !loaded || !joinsEarlier))) {
             return { ok: true as const, value: newest };
         }
 
         const admitted = [...newest.comments];
         // Home orders by sequence. Re-read through the previous cursor, taking the entire last page Home admits.
-        const through = resumeEarlier ? resumeEarlier.nextBeforeSeq : nextBeforeSeq;
+        const through = resumedRange ? resumedRange.nextBeforeSeq : nextBeforeSeq;
         while (cursor !== null && (through === null || cursor > through)) {
             const earlier = await readPage(cursor);
             if (!isCurrent()) return null;

@@ -1516,6 +1516,77 @@ it.each(["refused edit", "untouched edit"] as const)(
   },
 );
 
+it.each(["comments off", "target removed while off", "target refused"] as const)(
+  "keeps guest drafts and the admitted earlier page after %s", async outcome => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    onTestFinished(() => controller.abort());
+    const latest = plainComment("latest", "Latest comment", 4);
+    const removed = plainComment("removed", "Withdrawn comment", 3);
+    const reply = plainComment("reply", "Reply target", 2);
+    const kept = plainComment("kept", "Earlier comment", 1);
+    let open = true;
+    let changed = false;
+    let replyRemoved = false;
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      if (init?.method === "PATCH") return Response.json({ error: "discussion_not_found" }, { status: 404 });
+      if (!open) return Response.json({ error: "public_share_comments_disabled" }, { status: 403 });
+      const before = new URL(String(url)).searchParams.has("beforeSeq");
+      return Response.json({ ...openReview, nextBeforeSeq: before ? null : 4,
+        comments: before ? [kept, ...(replyRemoved ? [] : [reply]), ...(changed ? [] : [removed])] : [latest] });
+    });
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Latest comment"));
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
+    layer.pick!({ frameId: "frame", nodeId: "node", x: 0.4, y: 0.7 }, "Selection");
+    typeIn(panel, 'textarea[aria-label="Comment"]', "Root draft");
+    clickButton(threadFor(panel, "Reply target"), "Reply");
+    typeIn(panel, replyEditor, "Reply draft");
+    clickButton(threadFor(panel, "Withdrawn comment"), "Edit");
+    typeIn(panel, '[data-comment-draft="edit"]', "Edit draft");
+    const returnToTab = () => document.dispatchEvent(new Event("visibilitychange"));
+
+    if (outcome !== "target refused") {
+      // Recover a draft, then turn comments off while a separate edit and reply remain open.
+      changed = true;
+      returnToTab();
+      await vi.waitFor(() => expect(panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="withdrawn-edit"]')?.value).toBe("Edit draft"));
+      clickButton(threadFor(panel, "Earlier comment"), "Edit");
+      typeIn(panel, '[data-comment-draft="edit"]', "Another edit draft");
+      open = false;
+      returnToTab();
+      await vi.waitFor(() => expect(panel.textContent).toContain("The owner turned off new comments"));
+      expect(panel.querySelector("[data-comments-composer]")).toBeNull();
+      expect(panel.querySelector("[data-comment-thread]")).toBeNull();
+      const recovered = panel.querySelector('[data-comment-draft="withdrawn-edit"]');
+      expect(Boolean(recovered?.closest("[hidden]"))).toBe(true);
+      replyRemoved = outcome === "target removed while off";
+      open = true;
+      returnToTab();
+    } else {
+      changed = true;
+      clickButton(panel.querySelector<HTMLElement>('[data-comment-thread="removed"]')!, "Save");
+    }
+
+    await vi.waitFor(() => {
+      expect(Boolean(panel.querySelector('[data-comment-thread="kept"]'))).toBe(true);
+      expect(Boolean(panel.querySelector('[data-comment-thread="removed"]'))).toBe(false);
+      const replyDraft = replyRemoved ? '[data-comment-draft="withdrawn-reply"]' : replyEditor;
+      expect(panel.querySelector<HTMLTextAreaElement>(replyDraft)?.value).toBe("Reply draft");
+      expect(panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="withdrawn-edit"]')?.value).toBe("Edit draft");
+    });
+    expect(Boolean(panel.querySelector('[data-comment-draft="withdrawn-edit"]')?.closest("[hidden]"))).toBe(false);
+    expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Root draft");
+    expect(panel.querySelector("[data-comments-context]")?.textContent).toContain("Selection");
+    expect(panel.textContent).not.toContain("Withdrawn comment");
+    if (outcome !== "target refused") {
+      expect(panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="edit"]')?.value).toBe("Another edit draft");
+    }
+  },
+);
+
 it("keeps a withdrawn reply draft without offering another send to its parent", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
