@@ -2351,6 +2351,111 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
+    it('settles the exact Built mark when the hosted Design page disconnects after Accept', async () => {
+        const { createPluginHostedWebHostApiBridgeHandler } = await import('../hostApi/hostedWebAdapter');
+        const { createDesignMixFixture, pinned, frameId, session } =
+            await import('../../../../../../packages/plugins/design/testkit/designMixFixture');
+        const { DESIGN_PLUGIN_ID, DESIGN_ACTION_IDS } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { CanvasEditDecisionInputV1Schema, DesignBuildDecisionsV1Schema } = await import('@happier-dev/plugin-sdk/actions');
+        const { ref, revision, frameRevision } = pinned('destination');
+        const proposalCommitted = createDeferred<void>();
+        const releaseAcceptance = createDeferred<void>();
+        const source = { sourceSessionId: session.sessionId, sourceInputId: 'request-footer' };
+        const mark = (id: string, number: number) => ({ id, number, viewId: 'desktop', text: id });
+        const manifest = {
+            v: 1, design: ref, author: { kind: 'person', accountId: 'requester' },
+            selection: { kind: 'revision', revision },
+            views: [{ id: 'desktop', frameId, modeId: 'light', viewportId: 'desktop', missing: { reference: 'unavailable', built: 'unavailable' } }],
+            observations: [mark('heading', 1), mark('footer', 2)],
+        };
+        const original = DesignBuildDecisionsV1Schema.parse({ v: 1, decisions: {}, repairs: [
+            { kind: 'change', observationId: 'heading', sessionId: session.sessionId, inputId: 'request-heading', at: 1 },
+            { kind: 'change', observationId: 'footer', sessionId: session.sessionId, inputId: source.sourceInputId, at: 2 },
+        ] });
+        let saved = original;
+        const home = await createDesignMixFixture({
+            proposalSessionId: session.sessionId, proposalRootSource: () => source,
+            afterCanvasAccepted: () => { proposalCommitted.resolve(); return releaseAcceptance.promise; },
+            designBuilds: {
+                newestNumber: async () => 2,
+                async list() { throw new Error('Expected the newest-number projection'); },
+                async read(_ref, number) {
+                    const base = { number, createdAt: number, bytes: 0 };
+                    return number === 1 ? { ...base, manifest, decisionSnapshot: { version: 1, decisions: saved },
+                        decisionHistory: { incomplete: false, earlier: [] } }
+                        : { ...base, manifest: { ...manifest, observations: [] }, decisionSnapshot: { version: 0 },
+                            decisionHistory: { incomplete: false, earlier: [{ number: 1, manifest, decisions: saved }] } };
+                },
+                async putDecisions({ number, expectedVersion, decisions }) {
+                    expect([number, expectedVersion]).toEqual([1, 1]);
+                    saved = DesignBuildDecisionsV1Schema.parse(decisions);
+                },
+                async delete() { throw new Error('Unexpected delete'); },
+            },
+        });
+        const lifetime = clientAccountLifetime();
+        const active = createClientActionActivation({
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.proposalsDecide, accountPlacement: true,
+            invokingUi: true, accountLifetime: lifetime, surfaces: ['ui'],
+            inputSchema: { type: 'object', additionalProperties: true },
+            accountHandler: (value, { signal }) => home.decideProposal(CanvasEditDecisionInputV1Schema.parse(value), 'ui', signal),
+        });
+        const disconnected = vi.fn();
+        const identity = { instanceId: 'design-page', mountNonce: 'review' };
+        const surface = { ...surfaceContext(DESIGN_PLUGIN_ID), sessionId: session.sessionId };
+        const requestCompleted = createDeferred<void>();
+        let response: Awaited<ReturnType<typeof dispatchPluginSurfaceAction>> | undefined;
+        const bridge = createPluginHostedWebHostApiBridgeHandler({
+            surface, requestIdPrefix: 'design-review', identity, postToFrame: disconnected,
+            canonicalHostApi: { identity, methods: ['context', 'executeAction'], surface: createPluginSurfaceContextFixture({
+                mount: { kind: 'destination', destination: { pluginId: DESIGN_PLUGIN_ID, localId: 'design-page' }, container: 'rightPane' },
+                target: { kind: 'session', sessionId: session.sessionId },
+            }) },
+            async handleRequest(request, options) {
+                try {
+                    const payload = request.payload as { input: JsonValue };
+                    response = await dispatchPluginSurfaceAction({
+                        callerPluginId: DESIGN_PLUGIN_ID,
+                        action: { pluginId: DESIGN_PLUGIN_ID, localId: active.action.id }, input: payload.input,
+                        clientAction: {}, signal: options?.signal,
+                        pluginUiProjection: active.projection, resolveContributedAction: resolveExactClientAction(active.action),
+                    });
+                    return response.ok ? response.result : null;
+                } finally { requestCompleted.resolve(); }
+            },
+        });
+        await active.composition.unload();
+        try {
+            await active.composition.reconcile([active.activation]);
+            const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+                target: { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' },
+                operations: [{ op: 'set_text', nodeId: 'copy', text: 'Footer as built' }], localId: 'footer-proposal',
+            }, { surface: 'agent', sessionId: session.sessionId }) as { firstMessage: { messageRef: JsonValue } };
+            await bridge({ version: 1, identity, sequence: 1, kind: 'ready', payload: { ready: true } });
+            await bridge({ version: 1, identity, sequence: 2, kind: 'hostApi',
+                payload: { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' } });
+            const pending = bridge({ version: 1, identity, sequence: 3, kind: 'hostApi',
+                payload: { wireVersion: 1, kind: 'request', identity, requestId: 'accept-footer', method: 'executeAction',
+                    payload: { action: { pluginId: DESIGN_PLUGIN_ID, localId: active.action.id },
+                        input: { proposalRef: result.firstMessage.messageRef, decision: 'accept', expectedRevision: revision } } } });
+            await Promise.race([proposalCommitted.promise, pending]);
+            expect(home.revisions.get(ref.artifactId)?.bodyVersion).toBe(revision.bodyVersion + 1);
+            bridge.dispose();
+            expect(disconnected).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ kind: 'disconnected' }) }));
+            releaseAcceptance.resolve();
+            await requestCompleted.promise;
+            await pending;
+            expect(response).toMatchObject({ ok: true, result: { builtSettlement: { state: 'settled' } } });
+            expect(saved.decisions).toEqual({ footer: 'accepted' });
+        } finally {
+            releaseAcceptance.resolve();
+            bridge.dispose();
+            await active.composition.unload();
+            lifetime.retire();
+            await home.dispose();
+        }
+    });
+
     it('refuses an admitted Account Action until its exact executable registration commits, and again after withdrawal', async () => {
         const { t } = await import('@/text');
         const accountLifetime = clientAccountLifetime();

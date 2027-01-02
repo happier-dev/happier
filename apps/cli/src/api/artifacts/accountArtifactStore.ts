@@ -3794,7 +3794,7 @@ export function createAccountArtifactStore(params: Readonly<{
       return await executeCanvasEditDecisionV1(input, context, {
         readDiscussion,
         decline: request => send(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, request),
-        accept: async (request, proposal) => {
+        accept: async (request, proposal, source) => {
           if (!proposal) return send(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept, request);
           const { artifactId } = proposal.target.ref;
           const stored = await fetchStored(artifactId, signal);
@@ -3808,7 +3808,7 @@ export function createAccountArtifactStore(params: Readonly<{
             || artifact.revision.bodyVersion !== request.expectedRevision.bodyVersion) return refuse('version_mismatch');
           if (artifact.body === null) return refuse('content_unavailable');
           const bytes = typeof artifact.body === 'string' ? undefined : await openArtifactBinary(artifactId, artifact.body, codec, { signal });
-          const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes);
+          const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes, source);
           const content = await prepareWriteContent(codec, typeof candidate === 'string' ? { body: candidate } : { binary: candidate });
           const preparation = { canvas: { ref: { serverId: request.proposalRef.discussion.serverId, artifactId },
             revision: request.expectedRevision }, body: codec.encode(createArtifactBodyEnvelopeV1(content.body)) };

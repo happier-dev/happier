@@ -1,4 +1,4 @@
-import { CanvasEditProposeInputV1Schema, DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditProposeInputV1Schema, DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { z } from 'zod';
 import { z as mini } from 'zod/mini';
 
@@ -29,3 +29,10 @@ export const DesignProposalDiscussionReceiptSchema: z.ZodUnion<[
 ]> = z.union([
     DesignProposalCreateResultSchema, DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema,
 ]);
+
+export const DesignProposalDecisionResultSchema = z.intersection(DocEditDecisionResultV1Schema, z.object({
+    builtSettlement: z.discriminatedUnion('state', [
+        z.object({ state: z.literal('settled') }),
+        z.object({ state: z.literal('failed'), code: z.string(), message: z.string().optional(), historyIncomplete: z.literal(true).optional() }),
+    ]).optional(),
+}));

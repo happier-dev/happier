@@ -22,13 +22,13 @@ import { ArtifactAccessActionOutputSchemasV1, ArtifactActionOutputSchemasV1, Art
 import { DiscussionDetailsResultV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
-import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditDecisionInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { createSavedDesignBuildHandoff, type SavedDesignBuildRequest } from './built/savedDesignBuildHandoff.js';
 import { designBuiltName } from './built/DesignBuiltSwitch.js';
-import { answerDesignBuildChange, createDesignBuiltSource, designBuiltActions, type DesignBuiltSource } from './built/designBuiltSource.js';
+import { createDesignBuiltSource, designBuiltActions, type DesignBuiltSource } from './built/designBuiltSource.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DesignPreviewListResultSchema, readDesignPreviewLinkQuestion } from '../actions/designPreviewContracts.js';
@@ -46,7 +46,7 @@ import {
 import { DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import { designCommentPerson, isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions, readDesignDiscussionMessages,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentProjection.js';
-import { DesignProposalCreateInputSchema, DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
+import { DesignProposalCreateInputSchema, DesignProposalDecisionResultSchema, DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
@@ -2078,45 +2078,46 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     async function applyDecision(refuse?: RefuseSave) {
       const result = await input.executeAction(DESIGN_ACTION_IDS.proposalsDecide, action, options);
       if (!root || input.signal.aborted || awaitingApproval(result, 'proposal', refuse)) return;
-      const { proposalRef, docEditProposalDispositionV1 } = DocEditDecisionResultV1Schema.parse(result);
+      const receipt = DesignProposalDecisionResultSchema.parse(result);
+      const { proposalRef, docEditProposalDispositionV1 } = receipt;
       const discussion = discussions.get(proposalRef.discussion.discussionId);
       const message = discussion?.messages.get(proposalRef.messageId);
-      if (!discussion || !message) return docEditProposalDispositionV1;
+      if (!discussion || !message) return receipt;
       storeMessage(discussion, { ...message.row, docEditProposalDispositionV1 });
       projectDiscussion(discussion);
-      return docEditProposalDispositionV1;
+      return receipt;
     }
     if (decision === 'accept') enqueueReopeningMutation(async (refuse, snapshot) => {
-      // A revision can answer a different Session input within the original proposal discussion.
-      const producer = discussions.get(proposalRef.discussion.discussionId)?.first.producerV1;
-      const cause = producer?.kind === 'agent' ? producer.sourceSession : undefined;
-      const disposition = await applyDecision(refuse);
-      if (disposition?.state !== 'accepted') return;
+      const receipt = await applyDecision(refuse);
+      if (!receipt || receipt.docEditProposalDispositionV1.state !== 'accepted') return;
+      const disposition = receipt.docEditProposalDispositionV1;
       continuation = undefined;
       const { target: { frameId }, operations } = proposal;
       const revision = disposition.acceptedRevision;
       const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
       const frameRevision = edited.frames[frameId]!.frameRevision;
-      const source = cause?.sourceInputId
-        ? { sourceSessionId: cause.sourceSessionId, sourceInputId: cause.sourceInputId }
-        : undefined;
-      return { result: { revision }, frameId, frameRevision, inverse, source };
-    }, async ({ result: { revision }, frameId, frameRevision, inverse, source }) => {
+      return { result: { revision }, frameId, frameRevision, inverse, settlement: receipt.builtSettlement, decidedAt: disposition.decidedBy.atMs };
+    }, async ({ result: { revision }, frameId, frameRevision, inverse, settlement, decidedAt }) => {
       try {
-        if (source) {
-          const answered = builtSource
-            ? await builtSource.takenOver(source, revision.bodyVersion)
-            : await answerDesignBuildChange(
-                designBuiltActions(input.executeAction, proposal.target.ref, { mayDelete: false, mayAnswer: true }), source, observationSignal);
-          if (answered) input.onStatus(say('plugins.design.built.designIsChanged', 'The design is changed'));
+        if (committed?.frames[frameId]?.frameRevision === frameRevision && artifactBasis().revision.bodyVersion === revision.bodyVersion) {
+          layerHistory.record({ frameId, inverse });
         }
-        if (committed?.frames[frameId]?.frameRevision !== frameRevision || artifactBasis().revision.bodyVersion !== revision.bodyVersion) return;
-        layerHistory.record({ frameId, inverse });
       } finally {
         await retireProducerBadge();
       }
+      if (stopped()) return;
+      if (settlement?.state === 'settled') {
+        builtSource?.showTakenOver(revision.bodyVersion, decidedAt);
+        input.onStatus(say('plugins.design.built.designIsChanged', 'The design is changed'));
+      } else if (settlement?.state === 'failed') {
+        const message = settlement.historyIncomplete
+          ? say('plugins.design.built.answersMissing', 'Answers from other versions could not all be read. Something accepted or repaired may show as open.')
+          : await failureText(new PluginError(settlement), say('plugins.design.built.failed', 'That didn’t work. Try again.'), input.presentFailure, observationSignal);
+        if (!stopped()) input.onStatus(message);
+      }
     }, ({ result: { revision }, frameId, frameRevision }) => reopen({ frameId, frameRevision }, revision));
-    else void applyDecision().then(async disposition => {
+    else void applyDecision().then(async receipt => {
+      const disposition = receipt?.docEditProposalDispositionV1;
       if (!disposition) return;
       render();
       if (disposition.state === 'declined') await retireProducerBadge(proposalRef);

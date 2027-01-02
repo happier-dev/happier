@@ -109,11 +109,19 @@ export const CanvasEditDecisionInputV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type CanvasEditDecisionInputV1 = z.infer<typeof CanvasEditDecisionInputV1Schema>;
 
+/** The committed message and its parent reader stay inside the admitted decision handler. */
+export type CanvasEditProposalSource = Readonly<{
+  message: DiscussionOpenedMessageV1;
+  afterAccept(effect: () => Promise<void>): void;
+  readParent(message: DiscussionOpenedMessageV1): Promise<
+    { ok: true; message: DiscussionOpenedMessageV1 } | { ok: false; errorCode: string; error: string } | undefined>;
+}>;
+
 export type PrepareCanvasEditCandidateV1 = (proposal: z.infer<typeof CanvasEditProposalV1Schema>, artifact: Readonly<{
   header: Readonly<Record<string, unknown>>;
   body: unknown;
   revision: z.infer<typeof ArtifactRevisionV1Schema>;
-}>, bytes?: Uint8Array) => string | Readonly<{ bytes: Uint8Array; mime: string }>;
+}>, bytes?: Uint8Array, source?: CanvasEditProposalSource) => string | Readonly<{ bytes: Uint8Array; mime: string }>;
 
 /** The canvas root's existing semantic creation identity, shared with protected publication. */
 export function deriveCanvasCommentDiscussionCreationLocalIdV1(input: Readonly<{

@@ -226,6 +226,17 @@ it('accepts the second proposal that came while the design was closed, and hands
 
 it.each([
     { scenario: 'after reopening', matched: true },
+    { scenario: 'from CLI against an older Built', matched: true, cli: true, newer: true },
+    { scenario: 'Look again before a fresh request', matched: true, reopenOrder: 'fresh' },
+    { scenario: 'Look again after an earlier request', matched: true, reopenOrder: 'stale' },
+    { scenario: 'Look again on the linked Built while a newer Built exists', matched: true, reopenOrder: 'stale', newer: true },
+    { scenario: 'Look again on the newer Built only', matched: true, reopenOrder: 'newer', newer: true },
+    { scenario: 'while another observation is answered', matched: true, cli: true, contested: 'sibling' },
+    { scenario: 'while the linked observation is reopened', matched: true, cli: true, contested: 'linked' },
+    { scenario: 'a reply for a different Built mark', matched: true, ownReply: true, newer: true },
+    { scenario: 'a revision of the same proposal', matched: true, revisionReply: true, newer: true },
+    { scenario: 'with incomplete Built history', matched: false, incompleteHistory: true, newer: true },
+    { scenario: 'a view-only person', matched: false, viewer: true },
     { scenario: 'from Session Refine', matched: true, sessionRefine: true },
     { scenario: 'on another device after a newer Built', matched: true, newer: true, otherDevice: true },
     { scenario: 'another proposal for the same frame and Session', matched: false },
@@ -235,6 +246,7 @@ it.each([
     { scenario: 'retrying after the send was declined', matched: true, reject: true },
     { scenario: 'retrying after the Session refused the send', matched: true, refuseSend: true },
     { scenario: 'an accepted proposal whose drawing could not reopen', matched: true, failReopen: true },
+    { scenario: 'an accepted proposal whose drawing could not reopen and Built answer failed', matched: true, failReopen: true, failAnswer: true },
     { scenario: 'an accepted proposal whose Built answer failed to save', matched: true, failAnswer: true },
     { scenario: 'an approval lookup that rejects', matched: false, lookup: 'reject' },
     { scenario: 'an approval lookup that ends unsettled', matched: false, lookup: 'unsettled' },
@@ -243,10 +255,12 @@ it.each([
     type BuildStore = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
     type StoredBuild = Awaited<ReturnType<BuildStore['read']>>;
     const builds = new Map<number, StoredBuild>();
-    const reads: { number: number; sourceInput: boolean }[] = [];
+    const newestNumber = vi.fn(async () => builds.size || undefined);
     let refuseAnswer = false;
     let refuseReopen = false;
     const decide = vi.fn();
+    const settlementWrites = vi.fn();
+    let competingAnswer: { id: string; state: 'accepted' | 'reopened' } | undefined;
     let source: { sourceSessionId: string; sourceInputId: string } | undefined;
     const picture = { mime: 'image/png' as const, sizeBytes: 120, sha256: 'a'.repeat(64), width: 1440, height: 900 };
     const designBuilds: BuildStore = {
@@ -259,6 +273,7 @@ it.each([
                 laterBuilds: { incomplete: false, entries: [] } });
             return { number };
         },
+        newestNumber,
         async list() { return [...builds.values()].reverse(); },
         async read(_ref, number, selectPicture) {
             const stored = builds.get(number)!;
@@ -268,11 +283,28 @@ it.each([
             }
             const earlier = [...builds.values()].flatMap(build => build.number < number && build.decisionSnapshot?.decisions
                 ? [{ number: build.number, manifest: build.manifest, decisions: build.decisionSnapshot.decisions }] : []);
-            return { ...stored, decisionHistory: { incomplete: false, earlier } };
+            return { ...stored, decisionHistory: { incomplete: 'incompleteHistory' in scenario, earlier } };
         },
         async putDecisions(input) {
             if ('failWrite' in scenario || refuseAnswer) throw new PluginError({ code: 'artifact_content_unavailable', message: 'Decision store unavailable' });
-            const stored = builds.get(input.number)!;
+            let stored = builds.get(input.number)!;
+            if ('contested' in scenario && input.decisions.decisions[observation.id] === 'accepted') settlementWrites();
+            if (competingAnswer) {
+                const { id, state } = competingAnswer;
+                competingAnswer = undefined;
+                const current = stored.decisionSnapshot!;
+                const payload = current.decisions!;
+                stored = { ...stored, decisionSnapshot: { version: current.version + 1,
+                    decisions: { ...payload, decisions: { ...payload.decisions, [id]: state },
+                        ...(state === 'reopened' ? { repairs: [
+                            ...payload.repairs?.filter(entry => entry.kind !== 'change' || entry.observationId !== id) ?? [],
+                            { kind: 'change', observationId: id, sessionId: session.sessionId, inputId: 'fresh-input', at: 2 },
+                        ] } : {}) } } };
+                builds.set(input.number, stored);
+            }
+            if (input.expectedVersion !== stored.decisionSnapshot?.version) {
+                throw new PluginError({ code: 'artifact_design_build_decisions_conflict' });
+            }
             builds.set(input.number, { ...stored, decisionSnapshot: { version: input.expectedVersion + 1, decisions: input.decisions } });
         },
         async delete() { throw new Error('Unexpected delete'); },
@@ -283,8 +315,11 @@ it.each([
     let approval = waitForApprovalDecision();
     let refuseSend = 'refuseSend' in scenario;
     const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+    const builtFailureWords = Promise.withResolvers<string>();
     const home = await createDesignMixFixture({
         designBuilds, proposalSessionId: session.sessionId, requireHandoffApproval: needsApproval,
+        mayDecide: () => !('viewer' in scenario),
+        proposalReplySource: () => source!,
         sessionSendRefusal: () => refuseSend
             ? { ok: false, errorCode: 'session_access_denied', error: 'session_access_denied', requestId: 'refused-built-send' }
             : undefined,
@@ -315,7 +350,8 @@ it.each([
     }, { surface: 'agent', sessionId: session.sessionId }) as { number: number };
 
     const sibling = { ...observation, id: 'sibling-gap', number: 2, text: 'The header has a second gap.' };
-    const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', 'approve' in scenario ? [observation, sibling] : [observation]);
+    const withSibling = 'approve' in scenario || 'ownReply' in scenario || 'contested' in scenario || 'reopenOrder' in scenario;
+    const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', withSibling ? [observation, sibling] : [observation]);
     const executeAction = homeActions(home);
     const sessionInputCaller = { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_ACTION_IDS.mixHandoff };
     async function open(device: Map<string, JsonValue>, canEdit = true, sessionRefine = false) {
@@ -325,6 +361,8 @@ it.each([
         await act(async () => { view.detach = mountDesignEditor({
             element: view.element, signal: view.signal, serverId: ref.serverId, canEdit, onStatus, sessionInputCaller,
             ...(sessionRefine ? { chrome: 'details', refinement: true, sessionId: session.sessionId } : { chrome: 'studio' }),
+            presentFailure: async error => error.code === 'artifact_content_unavailable' && 'failReopen' in scenario
+                ? builtFailureWords.promise : undefined,
             waitForHandoffApproval: async (receipt, signal) => {
                 await approval;
                 signal.throwIfAborted();
@@ -336,10 +374,6 @@ it.each([
             },
             executeAction: (id, value, options) => {
                 if (id === DESIGN_ACTION_IDS.proposalsDecide) decide();
-                if (id === DESIGN_ACTION_IDS.builtRead) {
-                    const { number, sourceInput } = value as { number: number; sourceInput?: unknown };
-                    reads.push({ number, sourceInput: sourceInput !== undefined });
-                }
                 return id === DESIGN_ACTION_IDS.builtList || id === DESIGN_ACTION_IDS.builtRead || id === DESIGN_ACTION_IDS.builtAccept
                     ? home.invoke(id, value as Invocation) : executeAction(id, value, options);
             },
@@ -436,8 +470,8 @@ it.each([
     const before = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
     expect(before).toMatchObject({ decisions: {} });
     expect(before).not.toHaveProperty('repairs.0');
-    if ('newer' in scenario) await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3b', []);
-    if (!matched && !('noSource' in scenario)) {
+    if ('newer' in scenario) await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3b', 'reopenOrder' in scenario ? [observation] : []);
+    if (!matched && !('noSource' in scenario || 'viewer' in scenario || 'incompleteHistory' in scenario)) {
         // A different input really reaches the same Session with the same target.
         await home.executeNative(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
             v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
@@ -469,13 +503,142 @@ it.each([
         otherProposal = result.firstMessage.messageRef;
         source = linkedInput;
     }
-    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('With a gap'), target: askedTarget } as Invocation, agent);
+    const original = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('With a gap'), target: askedTarget } as Invocation, agent) as { firstMessage: { messageRef: ProposalRef } };
+    if ('reopenOrder' in scenario) {
+        const originalLink = records!.at(-1)!;
+        const siblingLink = { kind: 'change', observationId: sibling.id, sessionId: session.sessionId, inputId: 'sibling-input', at: 1 } as const;
+        const repair = { kind: 'repair', observationId: observation.id, sessionId: session.sessionId, at: 2 } as const;
+        const stored = (buildNumber = number) => builds.get(buildNumber)?.decisionSnapshot?.decisions;
+        const mark = (buildNumber: number, accepted: boolean) => home.invoke(DESIGN_ACTION_IDS.builtAccept, {
+            designArtifactRef, number: buildNumber, observationId: observation.id, accepted,
+        });
+        const link = (update: typeof repair | typeof siblingLink) => home.invoke(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, number, update });
+        const accept = (proposalRef = original.firstMessage.messageRef, expectedRevision = revision) =>
+            home.decideProposal({ proposalRef, decision: 'accept', expectedRevision }, 'cli');
+        await link(siblingLink);
+
+        const selected = scenario.reopenOrder === 'newer' ? number + 1 : number;
+        if (scenario.reopenOrder === 'fresh') {
+            await expect(accept()).resolves.toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' }, builtSettlement: { state: 'settled' } });
+            await mark(selected, false);
+            const view = await open(new Map());
+            await view.press(`Built ${number}`);
+            await view.press('Change the design');
+            await view.close();
+            const resent = home.sends.at(-1)!;
+            expect(resent.idempotencyKey).not.toEqual(sent.idempotencyKey);
+            const [reply] = (await home.resolveAttachment(resent.input.attachments![0]!)).attachments;
+            expect(reply?.status).toBe('ready');
+            const { target: freshTarget } = JSON.parse(reply!.context!);
+            const currentRevision = home.revisions.get(ref.artifactId)!;
+            const next = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+                ...change('Fresh gap'), target: freshTarget,
+            } as Invocation, agent) as typeof original;
+            await link(repair);
+            await expect(accept(next.firstMessage.messageRef, currentRevision)).resolves.toMatchObject({
+                docEditProposalDispositionV1: { state: 'accepted' }, builtSettlement: { state: 'settled' },
+            });
+            expect(stored()?.decisions[observation.id]).toBe('accepted');
+            expect(stored()?.repairs).toEqual([siblingLink, expect.objectContaining({ kind: 'change', observationId: observation.id,
+                inputId: source!.sourceInputId }), repair]);
+        } else {
+            await link(repair);
+            await mark(selected, true);
+            await mark(selected, false);
+            const result = await accept();
+            expect(result).toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+            if (scenario.reopenOrder === 'newer') {
+                expect(result).toMatchObject({ builtSettlement: { state: 'settled' } });
+                expect(stored()?.decisions[observation.id]).toBe('accepted');
+                expect(stored()?.repairs).toEqual([originalLink, siblingLink, repair]);
+                expect(stored(selected)?.decisions[observation.id]).toBe('reopened');
+            } else {
+                expect(result).not.toHaveProperty('builtSettlement');
+                expect(stored()?.decisions[observation.id]).toBe('reopened');
+                expect(stored()?.repairs).toEqual([siblingLink, repair]);
+            }
+        }
+        return;
+    }
+    if ('cli' in scenario || 'ownReply' in scenario || 'revisionReply' in scenario || 'viewer' in scenario || 'incompleteHistory' in scenario) {
+        let proposalRef = original.firstMessage.messageRef;
+        if ('ownReply' in scenario || 'revisionReply' in scenario) {
+            const round = await open(new Map(), true, true);
+            await act(async () => round.chip()!.click());
+            await round.askAgain('Adjust the gap.');
+            const revisionSend = home.sends.at(-1)!;
+            expect(revisionSend.idempotencyKey).not.toEqual(sent.idempotencyKey);
+            const [revised] = (await home.resolveAttachment(revisionSend.input.attachments![0]!)).attachments;
+            expect(revised?.status).toBe('ready');
+            const refinement = JSON.parse(revised!.context!);
+            expect(refinement.parentMessageRef).toEqual(proposalRef);
+            await round.close();
+            if ('ownReply' in scenario) {
+                await home.invoke(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, number, update: {
+                    kind: 'change', observationId: sibling.id, sessionId: session.sessionId, inputId: source.sourceInputId, at: 1,
+                } });
+            }
+            const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate,
+                { ...change('Revised gap'), target: refinement.target, parentMessageRef: refinement.parentMessageRef } as Invocation, agent) as { message: { messageRef: ProposalRef } };
+            proposalRef = result.message.messageRef;
+        }
+        const accept = () => home.decideProposal({ proposalRef, decision: 'accept', expectedRevision: revision }, 'cli');
+        if ('viewer' in scenario) {
+            await expect(accept()).rejects.toMatchObject({ code: 'artifact_access_denied' });
+            expect(newestNumber).not.toHaveBeenCalled();
+            return;
+        }
+        if ('contested' in scenario) {
+            competingAnswer = scenario.contested === 'linked'
+                ? { id: observation.id, state: 'reopened' } : { id: sibling.id, state: 'accepted' };
+        }
+        const result = await accept();
+        expect(result).toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+        const expected = 'ownReply' in scenario ? sibling.id : observation.id;
+        const read = () => home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+        if ('incompleteHistory' in scenario) {
+            expect(result).toMatchObject({ builtSettlement: { state: 'failed', code: 'artifact_content_unavailable' } });
+            expect(await read()).not.toHaveProperty(['decisions', expected]);
+            return;
+        }
+        if ('contested' in scenario) {
+            const decisions = builds.get(number)?.decisionSnapshot?.decisions?.decisions;
+            if (scenario.contested === 'linked') {
+                expect(result).not.toHaveProperty('builtSettlement');
+                expect(decisions).toEqual({ [observation.id]: 'reopened' });
+                expect(settlementWrites).toHaveBeenCalledTimes(1);
+            } else {
+                expect(result).toMatchObject({ builtSettlement: { state: 'settled' } });
+                expect(decisions).toEqual({ [observation.id]: 'accepted', [sibling.id]: 'accepted' });
+                expect(settlementWrites).toHaveBeenCalledTimes(2);
+            }
+            return;
+        }
+        expect(result).toMatchObject({ builtSettlement: { state: 'settled' } });
+        expect(await read()).toMatchObject({ decisions: { [expected]: { state: 'accepted' } } });
+        if ('ownReply' in scenario) expect(await read()).not.toHaveProperty(['decisions', observation.id]);
+        await home.invoke(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, number, observationId: expected, accepted: false });
+        await expect(accept()).resolves.toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+        expect(builds.get(number)?.decisionSnapshot?.decisions?.decisions[expected]).toBe('reopened');
+        if ('cli' in scenario) {
+            const currentRevision = home.revisions.get(ref.artifactId)!;
+            const currentFrame = home.rows.get(ref.artifactId)!.frames[frameId]!;
+            const replacement = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+                ...change('Another edit from the same input'), target: { ...askedTarget, baseRevision: currentRevision,
+                    frameRevision: currentFrame.frameRevision },
+            } as Invocation, agent) as { firstMessage: { messageRef: ProposalRef } };
+            await expect(home.decideProposal({ proposalRef: replacement.firstMessage.messageRef, decision: 'accept',
+                expectedRevision: currentRevision }, 'cli')).resolves.toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
+            expect(builds.get(number)?.decisionSnapshot?.decisions?.decisions[expected]).toBe('reopened');
+        }
+        return;
+    }
     const viewer = await open(new Map(), false);
     await viewer.press(`Built ${'newer' in scenario ? number + 1 : number}`);
     expect(viewer.button('Change the design')).toBeUndefined();
     await viewer.close();
     const view = await open('otherDevice' in scenario ? new Map() : sendingDevice, true, 'sessionRefine' in scenario);
-    reads.length = 0;
+    newestNumber.mockClear();
     await act(async () => view.chip()!.click());
     expect(view.review()).toContain('Why With a gap');
     refuseAnswer = 'failAnswer' in scenario;
@@ -492,6 +655,9 @@ it.each([
         expect(decide).toHaveBeenCalledOnce();
         expect(onStatus).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
         const retry = onStatus.mock.lastCall?.[1];
+        await act(async () => { builtFailureWords.resolve('Decision store unavailable'); });
+        expect(onStatus).toHaveBeenLastCalledWith(expect.any(String), retry);
+        expect(onStatus).not.toHaveBeenCalledWith('The design is changed');
         await act(async () => retry!.run());
         expect(decide).toHaveBeenCalledOnce();
         expect(view.chip()).toBeNull();
@@ -499,7 +665,7 @@ it.each([
     const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
     if ('failAnswer' in scenario) {
         expect(read).not.toHaveProperty(['decisions', observation.id]);
-        expect(onStatus).not.toHaveBeenCalledWith('The design is changed');
+        expect(onStatus).toHaveBeenCalledWith('Decision store unavailable');
         await view.close();
         const reopened = await open(sendingDevice);
         expect(reopened.chip()).toBeNull();
@@ -508,10 +674,8 @@ it.each([
         expect(read).not.toHaveProperty(['decisions', sibling.id]);
     }
     else expect(read).not.toHaveProperty(["decisions", observation.id]);
-    if ('noSource' in scenario) expect(reads.filter(read => read.sourceInput)).toEqual([]);
-    if (matched) expect(reads.filter(read => read.sourceInput)).toEqual([
-        { number: 'newer' in scenario ? number + 1 : number, sourceInput: true },
-    ]);
+    if ('noSource' in scenario) expect(newestNumber).not.toHaveBeenCalled();
+    if (matched) expect(newestNumber).toHaveBeenCalledOnce();
 });
 
 it.each([2, 20])('checks access with one newest-number read for %i Builts', async count => {

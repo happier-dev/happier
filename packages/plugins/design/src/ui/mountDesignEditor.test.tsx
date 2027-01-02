@@ -2244,18 +2244,16 @@ describe('hosted Design editor mounted observation', () => {
                 const acceptedRevision = { ...saved, bodyVersion: persisted.revision.bodyVersion + 1 };
                 persisted = { work: editDesignWorkLayers(persisted.work, frame.frameId, decidedProposal.content.proposal.operations, acceptedRevision.bodyVersion).work, revision: acceptedRevision };
                 decided.add(decidedProposal.discussionId);
-                return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision } };
+                const settled = record && decidedProposal.discussionId === 'answer';
+                if (settled) decisions.colour = { state: 'accepted', fromBuild: 1 };
+                return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision },
+                    ...(settled ? { builtSettlement: { state: 'settled' } } : {}) };
             }
             if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 1, createdAt: 1, bytes: 10 }] };
             if (id === DESIGN_ACTION_IDS.builtAccept) {
-                if (input.update) record = input.update;
-                else decisions[input.observationId] = { state: 'accepted', fromBuild: 1 };
+                expect(input.update).toMatchObject({ kind: 'change', sessionId: 'make', inputId: expect.any(String), observationId: 'colour' });
+                record = input.update;
                 return {};
-            }
-            if (id === DESIGN_ACTION_IDS.builtRead && input.sourceInput) {
-                const { sourceSessionId, sourceInputId } = input.sourceInput;
-                return record && record.sessionId === sourceSessionId && record.inputId === sourceInputId
-                    ? { change: { number: 1, observationId: record.observationId } } : {};
             }
             if (id === DESIGN_ACTION_IDS.builtRead) return input.picture ? { picture: { data: 'AA==', mime: 'image/png' } } : { decisions: { ...decisions }, manifest: {
                 v: 1, design: ref, author: { kind: 'agent', accountId: 'me', sessionId: 'make' }, selection: { kind: 'revision', revision },
@@ -2280,6 +2278,7 @@ describe('hosted Design editor mounted observation', () => {
         await press('Built 1');
         await press('Change the design');
         const asked = executeAction.mock.calls.find(([id]) => id === 'session.input.handoff')![1];
+        expect(record).toMatchObject({ inputId: sentInputId });
         expect(asked).toMatchObject({ sessionChoice: { session: { addresses: [{ serverId: 'home', sessionId: 'make' }] } }, delivery: 'send',
             input: { text: 'Change the design so that it matches Built 1: The shop has a fifth colour' } });
         // The change comes to the canvas, where it is accepted.

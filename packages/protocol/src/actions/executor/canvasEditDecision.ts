@@ -1,5 +1,5 @@
 import type { CanvasEditAcceptTransportInputV1, CanvasEditProposalV1 } from '../../artifacts/artifactCollaborationV1.js';
-import { DocEditDecisionResultV1Schema, type CanvasEditDecisionInputV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
+import { DocEditDecisionResultV1Schema, type CanvasEditDecisionInputV1, type CanvasEditProposalSource } from '../../artifacts/artifactCollaborationActionsV1.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
@@ -18,7 +18,7 @@ export function isCanvasEditDecisionPerson(context: ActionExecutorContext): bool
 /** Present-person hosts read the committed proposal before handing its exact operations to the Design reducer. */
 export async function executeCanvasEditDecisionV1(input: CanvasEditDecisionInputV1, context: ActionExecutorContext, ports: Readonly<{
   readDiscussion: NonNullable<ActionExecutorDeps['discussionAction']>;
-  accept(input: CanvasEditAcceptTransportInputV1, proposal?: CanvasEditProposalV1): Promise<unknown>;
+  accept(input: CanvasEditAcceptTransportInputV1, proposal?: CanvasEditProposalV1, source?: CanvasEditProposalSource): Promise<unknown>;
   decline(input: Pick<CanvasEditDecisionInputV1, 'proposalRef'>): Promise<unknown>;
 }>) {
   if (!isCanvasEditDecisionPerson(context)) {
@@ -29,6 +29,7 @@ export async function executeCanvasEditDecisionV1(input: CanvasEditDecisionInput
   const { proposalRef } = input;
   if (!context.serverId || !sameHome(proposalRef.discussion.serverId, context.serverId)) return refuse('server_target_mismatch');
   context.signal?.throwIfAborted();
+  let afterAccept: (() => Promise<void>) | undefined;
   let result: unknown;
   if (input.decision === 'decline') {
     result = await ports.decline({ proposalRef });
@@ -47,7 +48,16 @@ export async function executeCanvasEditDecisionV1(input: CanvasEditDecisionInput
       if (proposal.target.baseRevision.bodyVersion !== input.expectedRevision.bodyVersion) {
         return refuse('version_mismatch');
       }
-      result = await ports.accept(request, proposal);
+      result = await ports.accept(request, proposal, {
+        message,
+        afterAccept(effect) { afterAccept = effect; },
+        async readParent(child) {
+          if (child.replyTarget?.kind !== 'message') return;
+          if (child.seq <= 1) return refuse('invalid_action_output');
+          return readCommittedDiscussionMessage({ ...proposalRef, messageId: child.replyTarget.messageId },
+            context, ports.readDiscussion, { throughSeq: child.seq - 1 }, sameHome);
+        },
+      });
     } else {
       // The endpoint owns the first decision and handles opposite and same-decision retries.
       result = await ports.accept(request);
@@ -60,5 +70,6 @@ export async function executeCanvasEditDecisionV1(input: CanvasEditDecisionInput
   if (!parsed.success || parsed.data.proposalRef.messageId !== proposalRef.messageId
     || parsed.data.proposalRef.discussion.discussionId !== proposalRef.discussion.discussionId
     || !sameHome(parsed.data.proposalRef.discussion.serverId, proposalRef.discussion.serverId)) return refuse('invalid_action_output');
+  if (parsed.data.docEditProposalDispositionV1.state === 'accepted') await afterAccept?.();
   return parsed.data;
 }

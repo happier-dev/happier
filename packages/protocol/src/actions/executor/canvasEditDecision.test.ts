@@ -28,7 +28,8 @@ describe('Canvas review on a keyholding host', () => {
     const ports = { readDiscussion, accept, decline };
     expect(await executeCanvasEditDecisionV1({ decision: 'accept', proposalRef, expectedRevision: revision }, context, ports))
       .toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
-    expect(accept.mock.calls).toEqual([[{ proposalRef, expectedRevision: revision }, proposal]]);
+    expect(accept).toHaveBeenCalledExactlyOnceWith({ proposalRef, expectedRevision: revision }, proposal,
+      expect.objectContaining({ message: expect.objectContaining({ messageRef: proposalRef }) }));
     expect(await executeCanvasEditDecisionV1({ decision: 'decline', proposalRef }, context, ports))
       .toMatchObject({ docEditProposalDispositionV1: { state: 'declined' } });
     expect(readDiscussion).toHaveBeenCalledTimes(1);
@@ -37,7 +38,8 @@ describe('Canvas review on a keyholding host', () => {
     const renamed = { ...revision, headerVersion: 2 };
     expect(await executeCanvasEditDecisionV1({ decision: 'accept', proposalRef, expectedRevision: renamed }, context, ports))
       .toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
-    expect(accept).toHaveBeenLastCalledWith({ proposalRef, expectedRevision: renamed }, proposal);
+    expect(accept).toHaveBeenLastCalledWith({ proposalRef, expectedRevision: renamed }, proposal,
+      expect.objectContaining({ message: expect.objectContaining({ messageRef: proposalRef }) }));
     expect(await executeCanvasEditDecisionV1({ decision: 'accept', proposalRef, expectedRevision: { ...revision, bodyVersion: 4 } }, context, ports))
       .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
     expect(accept).toHaveBeenCalledTimes(2);

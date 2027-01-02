@@ -11,7 +11,7 @@ import { designSessionImageAccess } from './designSourceActions.js';
 import { DESIGN_BUILD_SAVE_REQUIRES_PERSON, invalidDesignBuildInput, invalidDesignBuildSchema } from '../artifacts/designBuildInputFailure.js';
 import { isRasterImage } from '../artifacts/designMediaImport.js';
 import { designId } from '../artifacts/designMarkup.js';
-import { readBuildObservationDispositions, readBuildRepairs, readBuildRightSince, savedDesignBuildOrigin, setBuildFollowup, setBuildObservationDecision,
+import { readBuildObservationDispositions, readBuildRepairs, readBuildRightSince, retryDesignBuildDecisionConflict, savedDesignBuildOrigin, setBuildFollowup, setBuildObservationDecision,
     type BuildDecisionBasis, type DesignBuildDisposition, type LaterBuildDecisionBasis } from '../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
     DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, hasDesignBuildPicturePair, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
@@ -393,12 +393,45 @@ export async function readDesignBuild({ designArtifactRef, number, picture, sour
 type WriteDesignBuildDecision = z.output<typeof acceptInput>
     | (z.output<typeof DesignBuildNumberAddressV1Schema> & { update: DesignBuildFailedLookV1 });
 
-export async function writeDesignBuildDecision(input: WriteDesignBuildDecision, context: PluginAccountActionContext) {
+export async function settleDesignBuildChange(designArtifactRef: z.output<typeof DesignBuildAddressV1Schema>['designArtifactRef'],
+    sources: AsyncIterable<DesignBuildChangeSource>, context: PluginAccountActionContext) {
+    // Read Built only when the committed proposal provides a Session input to match.
+    const host = context.services.designBuilds;
+    let bases: BuildDecisionBasis[] | undefined;
+    let incomplete = false;
+    for await (const source of sources) {
+        if (!bases) {
+            if (!host) return fail('artifact_content_unavailable');
+            const number = await readNewestBuildNumber(host, designArtifactRef);
+            if (number === undefined) return;
+            const opened = await host.read(designArtifactRef, number, undefined, { includeDecisions: true });
+            const snapshot = openCurrentDecisionBasis(opened, readManifest(opened.manifest));
+            if (!snapshot) return { state: 'failed' as const, code: 'artifact_content_unavailable', historyIncomplete: true as const };
+            const earlier = openEarlierDecisionBases(opened.decisionHistory);
+            incomplete = earlier === undefined;
+            bases = [snapshot.current, ...(earlier ?? [])];
+        }
+        const change = findDesignChange(source, bases);
+        if (change) {
+            const saved = await retryDesignBuildDecisionConflict(() =>
+                writeDesignBuildDecision({ designArtifactRef, ...change, accepted: true }, context, source));
+            return saved ? { state: 'settled' as const } : undefined;
+        }
+        if (incomplete) return { state: 'failed' as const, code: 'artifact_content_unavailable', historyIncomplete: true as const };
+    }
+}
+
+export async function writeDesignBuildDecision(input: WriteDesignBuildDecision, context: PluginAccountActionContext): Promise<ReturnType<typeof projectBuildDecisions> & { number: number }>;
+export async function writeDesignBuildDecision(input: WriteDesignBuildDecision, context: PluginAccountActionContext, source: DesignBuildChangeSource):
+    Promise<(ReturnType<typeof projectBuildDecisions> & { number: number }) | undefined>;
+export async function writeDesignBuildDecision(input: WriteDesignBuildDecision, context: PluginAccountActionContext, source?: DesignBuildChangeSource) {
     const { designArtifactRef, number } = input;
     const host = buildHost(context);
     const opened = await host.read(designArtifactRef, number, undefined, { includeDecisions: true });
     const { version, current } = openCurrentDecisionBasis(opened, readManifest(opened.manifest))
         ?? fail('artifact_content_unavailable');
+    if (source && !('update' in input) && (current.decisions?.decisions[input.observationId] === 'accepted'
+        || findDesignChange(source, [current])?.observationId !== input.observationId)) return;
     const decisions = ('update' in input
         ? setBuildFollowup(current, input.update, 'remove' in input && input.remove)
         : setBuildObservationDecision(current, input.observationId, input.accepted))
@@ -437,7 +470,7 @@ export const designBuildActions = {
             }
             return readDesignBuild(input, context, input.projection === undefined);
         }, { invalidInput: invalidDesignBuildSchema, returnsContent: 'files' }),
-    [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, writeDesignBuildDecision,
+    [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, (input, context) => writeDesignBuildDecision(input, context),
         { invalidInput: invalidDesignBuildSchema, changesAccount: true, editsRefArtifact: 'designArtifactRef' }),
     [ids.builtDelete]: defineDesignAccountAction(ids.builtDelete, 'Delete Build', DesignBuildNumberAddressV1Schema, true,
         ({ designArtifactRef, number }, context) => buildHost(context).delete(designArtifactRef, number),

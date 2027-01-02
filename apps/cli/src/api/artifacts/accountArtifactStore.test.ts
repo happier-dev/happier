@@ -1610,10 +1610,17 @@ describe('createAccountArtifactStore', () => {
       state: 'accepted', acceptedRevision: { ...expectedRevision, bodyVersion: 4 }, decidedBy } } });
     const context = { surface: 'cli', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } } as const;
     const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
-    const prepare = vi.fn(() => 'reviewed replacement');
+    const afterAccept = vi.fn(async () => { expect(mockPost).toHaveBeenCalledTimes(1); });
+    const prepare = vi.fn<import('@happier-dev/protocol/artifacts/artifactCollaborationActionsV1').PrepareCanvasEditCandidateV1>(
+      (_proposal, _artifact, _bytes, source) => {
+        source?.afterAccept(afterAccept);
+        return 'reviewed replacement';
+      });
     await expect(store.decideCanvasEditProposal({ decision: 'accept', proposalRef, expectedRevision }, context, discussion, prepare))
       .resolves.toMatchObject({ docEditProposalDispositionV1: { state: 'accepted' } });
-    expect(prepare).toHaveBeenCalledWith(proposal, { header: { kind: 'design_work.v1' }, body: 'original', revision: expectedRevision }, undefined);
+    expect(prepare).toHaveBeenCalledWith(proposal, { header: { kind: 'design_work.v1' }, body: 'original', revision: expectedRevision }, undefined,
+      expect.objectContaining({ message: expect.objectContaining({ messageRef: proposalRef }) }));
+    expect(afterAccept).toHaveBeenCalledOnce();
     const [url, packet] = mockPost.mock.calls[0]!;
     expect(new URL(url).pathname).toBe(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept);
     const wire = CanvasEditAcceptTransportInputV1Schema.parse(packet);

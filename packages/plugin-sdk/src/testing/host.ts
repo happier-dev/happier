@@ -1333,6 +1333,7 @@ export async function createPluginTestkit(
                     // set. Machine services cannot accidentally make this test pass.
                     const accountHandler = handler as unknown as PluginAccountActionHandler;
                     const designBuilds = invocationOptions.services?.designBuilds ?? defaultServicesFixture.designBuilds;
+                    const decideCanvasEditProposal = invocationOptions.services?.decideCanvasEditProposal ?? defaultServicesFixture.decideCanvasEditProposal;
                     return await executeOrObserve(accountHandler, Object.freeze({ ...commonContext,
                         ...(invocationOptions.agentCaller === undefined ? {} : { agentCaller: invocationOptions.agentCaller }),
                         ...(invocationOptions.authority === undefined ? {} : { authority: invocationOptions.authority }),
@@ -1341,6 +1342,7 @@ export async function createPluginTestkit(
                         services: Object.freeze({
                         http: invocationServices.http,
                         ...(designBuilds ? { designBuilds } : {}),
+                            ...(decideCanvasEditProposal ? { decideCanvasEditProposal } : {}),
                         ...(invocationServices.growthPlacement ? { growthPlacement: invocationServices.growthPlacement } : {}),
                         ...(invocationServices.homeMedia ? { homeMedia: invocationServices.homeMedia } : {}),
                         secrets: invocationServices.secrets,

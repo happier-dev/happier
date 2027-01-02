@@ -17,9 +17,24 @@ export type DesignBuildDisposition = Readonly<{
     note: string;
 }>;
 
+/** A competing answer may have updated the Built. The second attempt reads its decisions again. */
+export async function retryDesignBuildDecisionConflict<T>(answer: () => Promise<T>): Promise<T> {
+    try {
+        return await answer();
+    } catch (error) {
+        if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'artifact_design_build_decisions_conflict') throw error;
+        return answer();
+    }
+}
+
 export function setBuildObservationDecision(current: BuildDecisionBasis, id: string, accepted: boolean): DesignBuildDecisionsV1 | null {
     if (!current.manifest.observations?.some(observation => observation.id === id)) return null;
-    return { ...current.decisions, v: 1, decisions: { ...current.decisions?.decisions, [id]: accepted ? 'accepted' : 'reopened' } };
+    const repairs = current.decisions?.repairs;
+    return {
+        ...current.decisions, v: 1,
+        decisions: { ...current.decisions?.decisions, [id]: accepted ? 'accepted' : 'reopened' },
+        ...(!accepted && repairs ? { repairs: repairs.filter(entry => entry.kind !== 'change' || entry.observationId !== id) } : {}),
+    };
 }
 
 export function setBuildFollowup(current: BuildDecisionBasis, update: NonNullable<DesignBuildDecisionsV1['repairs']>[number] | DesignBuildFailedLookV1,

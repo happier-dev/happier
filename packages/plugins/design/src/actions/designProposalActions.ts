@@ -1,15 +1,16 @@
 import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineComposerAttachment, isRecord } from '@happier-dev/plugin-sdk';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CanvasEditDecisionInputV1Schema, CanvasEditProposeInputV1Schema,
     prepareCanvasDiscussionMutationV1, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { z } from 'zod';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';
 import { groupDesignProposalOperations, startsDesignDiscussion } from './designCommentActions.js';
-import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
+import { settleDesignBuildChange } from './designBuildActions.js';
+import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema, type DesignProposalDecisionResultSchema } from './designProposalContracts.js';
 import { requireEditableDesignArtifact } from '../artifacts/designRepoBuildSource.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { DesignImprovementRoundIdentitySchema, type DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
@@ -86,11 +87,49 @@ export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposa
     return media?.rewriteSnapshot ? { mime: DESIGN_PACKAGE_MIME_V1, bytes: media.rewriteSnapshot(snapshot) } : snapshot;
 };
 
+async function* designBuildProposalSources({ message, readParent }: NonNullable<CanvasEditCandidateArgs[3]>) {
+    const targetOf = (row: typeof message) => {
+        if (!row.content) throw new PluginError({ code: 'discussion_content_unavailable' });
+        if ('kind' in row.content && row.content.kind === 'canvas_edit_proposal') {
+            const { baseRevision, ...target } = row.content.proposal.target;
+            return { ...target, bodyVersion: baseRevision.bodyVersion };
+        }
+    };
+    let current = message;
+    while (current.producerV1?.kind === 'agent') {
+        const { sessionId, sourceSession } = current.producerV1;
+        if (sourceSession?.sourceInputId) {
+            yield { sourceSessionId: sourceSession.sourceSessionId, sourceInputId: sourceSession.sourceInputId };
+        }
+        // Studio requests a revision as a direct reply from the same authoring Session to the same drawing target.
+        const parent = await readParent(current);
+        if (!parent) return;
+        if (!parent.ok) throw new PluginError({ code: parent.errorCode, message: parent.error });
+        const producer = parent.message.producerV1;
+        if (producer?.kind !== 'agent' || producer.sessionId !== sessionId
+            || !pluginJsonValuesEqual(targetOf(current), targetOf(parent.message))) return;
+        current = parent.message;
+    }
+}
+
 async function decideCanvasEdit(input: z.infer<typeof CanvasEditDecisionInputV1Schema>, context: PluginAccountActionContext) {
     if (!context.services.decideCanvasEditProposal) throw new PluginError({ code: 'doc_edit_proposal_present_person_required' });
-    const result = await context.services.decideCanvasEditProposal(input, prepareCanvasEditCandidate);
+    let builtSettlement: z.output<typeof DesignProposalDecisionResultSchema>['builtSettlement'];
+    const result = await context.services.decideCanvasEditProposal(input, (edit, artifact, bytes, source) => {
+        source?.afterAccept(async () => {
+            try {
+                builtSettlement = await settleDesignBuildChange({ kind: 'artifact', ...edit.target.ref }, designBuildProposalSources(source), context);
+            } catch (error) {
+                const details = isPluginError(error) ? error.data : undefined;
+                const code = details?.code ?? (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed');
+                const message = details?.message ?? (error instanceof Error ? error.message : undefined);
+                builtSettlement = { state: 'failed', code, ...(message && message !== code ? { message } : {}) };
+            }
+        });
+        return prepareCanvasEditCandidate(edit, artifact, bytes);
+    });
     if ('ok' in result && !result.ok) throw new PluginError({ code: result.errorCode, message: result.error });
-    return projectNativeJsonValueForTransport(result);
+    return projectNativeJsonValueForTransport({ ...result, ...(builtSettlement ? { builtSettlement } : {}) });
 }
 
 export const designProposalActions = {

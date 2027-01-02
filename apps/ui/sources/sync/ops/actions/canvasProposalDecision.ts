@@ -38,7 +38,7 @@ export async function decideUiCanvasProposal(account: LazyActionAccountContext, 
     return await executeCanvasEditDecisionV1(input, decisionContext, {
         readDiscussion: async args => executeDiscussionActionInAccountContext(account, await readHomeCollaborationAvailability(account.serverId), args),
         decline: request => decide(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, request),
-        accept: async (request, proposal) => {
+        accept: async (request, proposal, source) => {
             if (!proposal) return decide(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept, request);
             const { artifactId } = proposal.target.ref;
             const artifact = await account.readArtifactPublicLinkResource(artifactId, signal, { prepareRecipientKeys: false });
@@ -49,7 +49,7 @@ export async function decideUiCanvasProposal(account: LazyActionAccountContext, 
                 return refuse('version_mismatch');
             const bytes = typeof artifact.body === 'string' ? undefined : await account.readArtifactBinary(artifactId, artifact.body, signal);
             current();
-            const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes);
+            const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes, source);
             const encryption = artifact.dataKey ? new ArtifactEncryption(artifact.dataKey) : null;
             const encode = (body: string | ArtifactBlobReferenceV1) => {
                 const envelope = createArtifactBodyEnvelopeV1(body);

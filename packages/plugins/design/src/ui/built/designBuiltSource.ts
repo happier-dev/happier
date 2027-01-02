@@ -5,9 +5,8 @@ import { z } from 'zod';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { failedLookViewIds } from '../../actions/savedDesignBuildHandoff.js';
-import type { DesignBuildChangeSource } from '../../actions/designBuildActions.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { readBuildRepairState, savedDesignBuildOrigin } from '../../artifacts/designBuildDecisionsV1.js';
+import { readBuildRepairState, retryDesignBuildDecisionConflict, savedDesignBuildOrigin } from '../../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { say } from '../designText.js';
@@ -34,7 +33,6 @@ const ReadSchema = z.object({
     decisionsIncomplete: z.literal(true).optional(),
     rightSinceIncomplete: z.literal(true).optional(),
 });
-const MatchedChangeSchema = z.object({ change: z.object({ number: z.number(), observationId: z.string() }).optional() });
 const PictureSchema = z.object({ picture: z.object({ data: z.string(), mime: z.string() }) });
 const PictureReferenceSchema = z.object(ArtifactBlobReferenceV1Schema.shape);
 
@@ -86,7 +84,6 @@ export type DesignBuiltActions = Readonly<{
     delete?(number: number): Promise<void>;
     accept?(number: number, observationId: string, accepted: boolean): Promise<void>;
     recordChange?(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
-    findChange?(number: number, sourceInput: DesignBuildChangeSource, signal: AbortSignal): Promise<z.output<typeof MatchedChangeSchema>['change']>;
     prepareComment?(number: number, viewId: string, strokes: Strokes, text: string): () => Promise<void>;
     clear?(threadId: string, cleared: boolean): Promise<void>;
     /** Names the Session that took it; nothing when it still waits for the person. */
@@ -109,11 +106,8 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         if (waiting && isPluginActionApprovalRequestCreated(result)) throw new Error(waiting);
     };
     const designArtifactRef = { kind: 'artifact' as const, serverId: ref.serverId, artifactId: ref.artifactId };
-    const decide = async (input: { number: number } & Record<string, JsonValue>, waiting?: string) => {
-        const answer = () => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, ...input }, waiting);
-        // Somebody answered another observation in between; the Action reads their answer first.
-        try { await answer(); } catch (error) { if (!isConflict(error)) throw error; await answer(); }
-    };
+    const decide = (input: { number: number } & Record<string, JsonValue>, waiting?: string) =>
+        retryDesignBuildDecisionConflict(() => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, ...input }, waiting));
     return {
         list: async (signal, options) => ListedSchema.parse(await (may.readList && !options?.includeAuthors
             ? may.readList(signal)
@@ -130,8 +124,6 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
             recordChange: (number, observationId, sessionId, inputId) =>
                 decide({ number, update: { kind: 'change', observationId, sessionId, inputId, at: Date.now() } },
                     say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.')),
-            findChange: async (number, sourceInput, signal) =>
-                MatchedChangeSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number, sourceInput }, { signal })).change,
         } : {}),
         ...(may.ask ? { ask: (request) => may.ask!({ ...request, designArtifactRef }) } : {}),
         ...(comment ? {
@@ -150,8 +142,6 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         ...(may.clear ? { clear: may.clear } : {}),
     };
 }
-
-const isConflict = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === 'artifact_design_build_decisions_conflict';
 
 type SourceInput = Readonly<{
     initialNumber?: number;
@@ -190,23 +180,9 @@ export type DesignBuiltSource = Readonly<{
     commented(): void;
     /** Reserve the source input on the Built before requesting a change. */
     recordChange(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
-    /** Answer the observation belonging to the accepted proposal's source input. */
-    takenOver(sourceInput: DesignBuildChangeSource, designVersion: number): Promise<boolean>;
+    /** Show the committed design revision which took over what was built. */
+    showTakenOver(version: number, at: number): void;
 }>;
-
-export async function answerDesignBuildChange(actions: DesignBuiltActions, source: DesignBuildChangeSource,
-    signal: AbortSignal, newestNumber?: number): Promise<boolean> {
-    const { findChange, accept } = actions;
-    if (!findChange || !accept) return false;
-    const listed = newestNumber === undefined ? await actions.list(signal).catch(() => undefined) : undefined;
-    const number = newestNumber ?? listed?.reduce<number | undefined>((latest, build) =>
-        latest === undefined || build.number > latest ? build.number : latest, undefined);
-    if (number === undefined) return false;
-    const change = await findChange(number, source, signal).catch(() => undefined);
-    if (!change) return false;
-    // Unsaved, the observation stays open and can be answered again.
-    return accept(change.number, change.observationId, true).then(() => true, () => false);
-}
 
 const linePoints = (line: Strokes[number]): DesignBuiltDrawing[number] => line.map(({ x, y }) => [x, y] as const);
 
@@ -445,11 +421,9 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             if (!actions.recordChange) throw new PluginError({ code: 'artifact_content_unavailable' });
             await actions.recordChange(number, observationId, sessionId, inputId);
         },
-        async takenOver(sourceInput, version) {
-            if (!await answerDesignBuildChange(actions, sourceInput, signal, controls?.versions[0]?.number)) return false;
-            own = { version, at: Date.now() };
+        showTakenOver(version, at) {
+            own = { version, at };
             again();
-            return true;
         },
     };
 }

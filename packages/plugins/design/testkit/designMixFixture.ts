@@ -1,7 +1,7 @@
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionGetInputV1Schema, DiscussionReadInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PluginActionInputById, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
+import { DocEditDecisionResultV1Schema, DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PluginActionInputById, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -25,7 +25,6 @@ import { normalizeActionsSettingsV1 } from '../../../protocol/src/actions/action
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../../../protocol/src/actions/actionIds.js';
 import { activate, activateAccount, manifest } from '../src/manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../src/actions/designActionIds.js';
-import { designProposalActions } from '../src/actions/designProposalActions.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../src/artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../src/artifacts/designWorkV1.js';
 
@@ -63,8 +62,10 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, teamAccess = 'edit', firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput, requireHandoffApproval = false }: {
+export async function createDesignMixFixture({ team = false, teamAccess = 'edit', firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput, requireHandoffApproval = false, mayDecide, afterCanvasAccepted }: {
     team?: boolean;
+    mayDecide?: () => boolean;
+    afterCanvasAccepted?: () => Promise<void>;
     teamAccess?: 'comment' | 'edit';
     designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
@@ -120,34 +121,42 @@ export async function createDesignMixFixture({ team = false, teamAccess = 'edit'
     const disposition = (content: object | null) => content && 'kind' in content && content.kind === 'canvas_edit_proposal'
         ? { docEditProposalDispositionV1: { state: 'open' } } : {};
     /** The Home's own decision: both versions have to be the current ones before the edit is saved. */
-    async function decideProposal(input: CanvasEditDecisionInputV1) {
+    function decideProposal(input: CanvasEditDecisionInputV1, surface: 'ui' | 'cli' = 'ui', signal?: AbortSignal) {
+        return kit.invokeAction(DESIGN_ACTION_IDS.proposalsDecide, input, { accountScope, surface, signal,
+            services: { decideCanvasEditProposal: (decision, prepare) => decideCanvasEditProposal(decision, prepare, surface, signal) } });
+    }
+    function decideCanvasEditProposal(decision: CanvasEditDecisionInputV1, prepare: PrepareCanvasEditCandidateV1,
+        surface: 'ui' | 'cli', signal?: AbortSignal) {
         const settle = (proposalRef: CanvasEditDecisionInputV1['proposalRef'], outcome: object) => {
             const docEditProposalDispositionV1 = { ...outcome, decidedBy: { accountId: accountScope.accountId, atMs: 42 } };
             const messages = threads.get(proposalRef.discussion.discussionId)!.messages;
             const index = messages.findIndex(message => message.id === proposalRef.messageId);
             messages[index] = { ...messages[index]!, docEditProposalDispositionV1 } as ThreadMessage;
-            return { proposalRef, docEditProposalDispositionV1 };
+            return DocEditDecisionResultV1Schema.parse({ proposalRef, docEditProposalDispositionV1 });
         };
-        return designProposalActions[DESIGN_ACTION_IDS.proposalsDecide].run(input, { accountScope, signal, services: {
-            decideCanvasEditProposal: (decision: CanvasEditDecisionInputV1, prepare: PrepareCanvasEditCandidateV1) => executeCanvasEditDecisionV1(decision,
-                { serverId, serverIdentityId: serverId, surface: 'ui', authority: 'present_user' }, {
-                    readDiscussion: async ({ actionId, input: read }) => nativeActions.execute(actionId, read),
-                    async accept({ proposalRef, expectedRevision }, proposal) {
-                        if (!proposal) throw new Error('The proposal was already decided');
-                        const { artifactId } = proposal.target.ref;
-                        const current = revisions.get(artifactId)!;
-                        if (current.headerVersion !== expectedRevision.headerVersion || current.bodyVersion !== expectedRevision.bodyVersion) {
-                            return { ok: false, errorCode: 'version_mismatch', error: 'version_mismatch' };
-                        }
-                        const { body, bytes } = storedBody(rows.get(artifactId)!);
-                        const candidate = prepare(proposal, { header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body, revision: current }, bytes);
-                        advance(artifactId, DesignWorkV1Schema.parse(JSON.parse(typeof candidate === 'string'
-                            ? candidate : decodeDesignPackageV1(candidate.bytes).snapshot)));
-                        return settle(proposalRef, { state: 'accepted', acceptedRevision: revisions.get(artifactId)! });
-                    },
-                    decline: async ({ proposalRef }) => settle(proposalRef, { state: 'declined' }),
-                }),
-        } } as unknown as PluginAccountActionContext);
+        return executeCanvasEditDecisionV1(decision, { serverId, serverIdentityId: serverId, surface, signal, authority: 'present_user' }, {
+            readDiscussion: async ({ actionId, input: read }) => nativeActions.execute(actionId, read),
+            async accept({ proposalRef, expectedRevision }, proposal, source) {
+                if (!proposal) {
+                    const message = threads.get(proposalRef.discussion.discussionId)!.messages.find(row => row.id === proposalRef.messageId)!;
+                    return { proposalRef, docEditProposalDispositionV1: message.docEditProposalDispositionV1 };
+                }
+                const { artifactId } = proposal.target.ref;
+                if (mayDecide?.() === false) return { ok: false, errorCode: 'artifact_access_denied', error: 'artifact_access_denied' };
+                const current = revisions.get(artifactId)!;
+                if (current.headerVersion !== expectedRevision.headerVersion || current.bodyVersion !== expectedRevision.bodyVersion) {
+                    return { ok: false, errorCode: 'version_mismatch', error: 'version_mismatch' };
+                }
+                const { body, bytes } = storedBody(rows.get(artifactId)!);
+                const candidate = prepare(proposal, { header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body, revision: current }, bytes, source);
+                advance(artifactId, DesignWorkV1Schema.parse(JSON.parse(typeof candidate === 'string'
+                    ? candidate : decodeDesignPackageV1(candidate.bytes).snapshot)));
+                const receipt = settle(proposalRef, { state: 'accepted', acceptedRevision: revisions.get(artifactId)! });
+                await afterCanvasAccepted?.();
+                return receipt;
+            },
+            decline: async ({ proposalRef }) => settle(proposalRef, { state: 'declined' }),
+        });
     }
     const currentSelection = { ...selection, variants: [
         { ...selection.variants[0]!, ...firstVariant }, ...selection.variants.slice(1),
