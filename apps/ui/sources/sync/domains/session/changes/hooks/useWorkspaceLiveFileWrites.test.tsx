@@ -154,6 +154,20 @@ describe('live file-write hooks', () => {
         expect(hook.getCurrent().size).toBe(0);
     });
 
+    it('shows a running write after a page load, before the page has observed the Session online', async () => {
+        storage.setState({ sessionMessages: { 'session-1': transcript([call('unobserved', 'src/one.ts')]) },
+            sessions: { 'session-1': session('session-1', { presence: undefined, thinking: false }) } });
+        const hook = await renderHook(() => ({ workspace: useWorkspaceLiveFileWrites(scope),
+            session: useSessionLiveFileWrites({ serverId: 'home-a', sessionId: 'session-1' }, '/repo') }));
+        expect([...hook.getCurrent().workspace.keys()]).toEqual(['src/one.ts']);
+        expect([...hook.getCurrent().session.keys()]).toEqual(['src/one.ts']);
+        // A Session seen going offline keeps its unfinished call, but nobody is writing any more.
+        await act(async () => storage.setState({ sessions: { 'session-1': session('session-1', {
+            presence: Date.now(), thinking: false }) } }));
+        expect(hook.getCurrent().workspace.size).toBe(0);
+        expect(hook.getCurrent().session.size).toBe(0);
+    });
+
     it('unions only attached sessions on the same Home and Machine and rejects same-id transcript leakage', async () => {
         storage.setState({ sessions: {
             one: session('one'), two: session('two'),

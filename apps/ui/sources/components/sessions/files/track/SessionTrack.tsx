@@ -15,7 +15,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useSessionLiveFileWrites } from '@/sync/domains/session/changes/hooks/useSessionLiveFileWrites';
-import { projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
+import { isSessionRuntimeRunning, projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
@@ -56,7 +56,7 @@ function selectSessionTrackSessionFacts(session: Session | null) {
   if (!session) return { sessionActive: false, agentId: null as string | null };
   const awareness = projectUiSessionRuntimeAwareness(session);
   return {
-    sessionActive: awareness.live && (awareness.working || awareness.backgroundActive),
+    sessionActive: isSessionRuntimeRunning(session) && (awareness.working || awareness.backgroundActive),
     agentId: readSessionPresentationAgentId(session),
   };
 }

@@ -58,7 +58,7 @@ afterEach(async () => {
 type ScriptedWrite = Readonly<{ id: string; name: string; input: Record<string, unknown> }>;
 
 /** A Session whose agent is running one scripted write tool call, with the real Track composition mounted. */
-async function renderSessionTrack(tool: ScriptedWrite) {
+async function renderSessionTrack(tool: ScriptedWrite, runtime: Parameters<typeof createSessionFixture>[0] = {}) {
     const serverUrl = 'https://session-track-composition.test';
     const serverId = await homes.addHome({ name: 'session-track-composition', serverUrl, accountId: 'alice', currentAccount: true });
     const emptySessions = V2SessionListResponseSchema.parse({ sessions: [], hasNext: false, nextCursor: null });
@@ -73,7 +73,7 @@ async function renderSessionTrack(tool: ScriptedWrite) {
     const scopeId = createSessionPaneScopeId(sessionId, serverId, 'retained-track-session');
     const session = createSessionFixture({ id: sessionId, serverId, active: true, activeAt: Date.now(),
         thinking: true, thinkingAt: Date.now(), latestTurnStatus: 'in_progress',
-        metadata: { machineId: 'machine', path: '/repo', host: 'test' } });
+        metadata: { machineId: 'machine', path: '/repo', host: 'test' }, ...runtime });
     const message = createToolCallMessageFixture({ id: tool.id, tool: {
         ...tool, state: 'running', createdAt: 1, startedAt: 2, completedAt: null, description: null,
     } });
@@ -133,6 +133,14 @@ describe('Session Track composition', () => {
         });
         expect(hook.getCurrent().pane.scopeState?.details.tabs.map(tab => tab.key)).toEqual(['file:a.ts']);
         expect(hook.getCurrent().front).toBe(true);
+        await hook.unmount();
+    });
+
+    it('follows a write that was already running when the page was opened', async () => {
+        const { hook } = await renderSessionTrack({ id: 'cold-page', name: 'Write', input: { file_path: '/repo/a.ts', content: 'hello' } },
+            { presence: undefined, thinking: false });
+        await act(async () => { await waitForHomeGovernance(() => expect(hook.getCurrent().track.target?.path).toBe('a.ts')); });
+        expect(hook.getCurrent().track).toMatchObject({ enabled: true, paused: false });
         await hook.unmount();
     });
 

@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { deriveLiveFileWrites, type LiveFileWrite } from '../derivation/deriveLiveFileWrites';
 import { useFileWriteSessionRunningSnapshots, type FileWriteSessionRunningSnapshot } from './fileWriteSessionSnapshots';
-import { projectUiSessionRuntimeAwareness, readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
+import { isSessionRuntimeRunning, projectUiSessionRuntimeAwareness, readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 
 const EMPTY: ReadonlyMap<string, LiveFileWrite> = Object.freeze(new Map<string, LiveFileWrite>());
@@ -34,7 +34,8 @@ export function useLiveFileWritesFromSessionSnapshots(snapshots: readonly FileWr
         for (const snapshot of snapshots) {
             // Protocol's owner defeats stale thinking with terminal turns, offline state and crashes.
             const activity = projectUiSessionRuntimeAwareness({ ...snapshot.session, nowMs });
-            if (!activity.live || (!activity.working && !activity.backgroundActive)) continue;
+            // A page opened while the agent works has not observed its presence yet; only an observed stop ends a write.
+            if (!isSessionRuntimeRunning(snapshot.session) || (!activity.working && !activity.backgroundActive)) continue;
             const root = workspaceRoot ?? snapshot.workspaceRoot;
             let projection = projected.current.get(snapshot.session.id);
             if (!projection || projection.runningCalls !== snapshot.runningCalls || projection.root !== root || projection.includeSidechains !== includeSidechains) {
