@@ -1,5 +1,7 @@
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { View } from 'react-native';
+import { installNativeHostDom } from '@/dev/testkit/mocks/nativeHostDom';
 import { renderScreen } from '@/dev/testkit';
 import { buildCodeLinesFromFile } from '../model/buildCodeLinesFromFile';
 import { CodeLinesReadingAnchor } from './CodeLinesReadingAnchor';
@@ -10,38 +12,30 @@ vi.mock('react-native', async () => {
     return createReactNativeNativeMock({ platformOS: 'android' });
 });
 
-class NativeHostElement {}
-
-function createAndroidHost() {
-    vi.stubGlobal('HTMLElement', NativeHostElement);
-    vi.stubGlobal('document', undefined);
-    vi.stubGlobal('getComputedStyle', undefined);
-    return new NativeHostElement();
-}
-
 afterEach(() => vi.unstubAllGlobals());
 
 it('restores the native reading anchor when inserted lines move the passage', async () => {
-    const host = createAndroidHost();
+    const createNativeHost = installNativeHostDom();
     const scrollToIndex = vi.fn();
     const nativeAnchor = { current: { index: 2, offset: -7 } };
+    const hostRef = React.createRef<View>();
     const view = (text: string) => (
         <CodeLinesReadingAnchor
             lines={buildCodeLinesFromFile({ text })}
             viewId="file"
-            getRoot={() => host}
+            getRoot={() => hostRef.current}
             nativeAnchor={nativeAnchor}
             scrollToIndex={scrollToIndex}
-        >{null}</CodeLinesReadingAnchor>
+        ><View ref={hostRef} /></CodeLinesReadingAnchor>
     );
-    const screen = await renderScreen(view('a\nb\nreading\nd'));
+    const screen = await renderScreen(view('a\nb\nreading\nd'), { createNodeMock: createNativeHost });
     await screen.update(view('inserted\na\nb\nreading\nd'));
     expect(scrollToIndex).toHaveBeenCalledWith(3, -7);
     await screen.unmount();
 });
 
 it('remembers the native reading line when the code view unmounts', async () => {
-    const host = createAndroidHost();
+    const host = installNativeHostDom()();
     const remember = vi.fn();
     const screen = await renderScreen(
         <CodeLinesReadingAnchor
@@ -56,6 +50,6 @@ it('remembers the native reading line when the code view unmounts', async () => 
 });
 
 it('opens and closes the caption sheet room without a browser scroller on Android', () => {
-    const releaseRoom = reserveScrollerBottomRoom(createAndroidHost(), 240);
+    const releaseRoom = reserveScrollerBottomRoom(installNativeHostDom()(), 240);
     releaseRoom();
 });
