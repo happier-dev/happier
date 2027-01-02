@@ -683,19 +683,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             showDraftRetry(reconcilePartEdit);
             return;
         }
-        // Apply only the local additions and removals to the choices saved in either view.
-        const before = new Set(baseParts.map(designMixPartKey));
-        const after = new Set(parts.map(designMixPartKey));
-        const kept = current.parts.filter(part => {
-            const key = designMixPartKey(part);
-            return !before.has(key) || after.has(key);
-        });
-        const saved = new Set(kept.map(designMixPartKey));
-        const added = parts.filter(part => {
-            const key = designMixPartKey(part);
-            return !before.has(key) && !saved.has(key);
-        });
-        const merged = [...kept, ...added];
+        const merged = sameMixParts(current.parts, baseParts) ? parts : mergeMixPartEdit(baseParts, parts, current.parts);
         if (sameMixParts(current.parts, merged)) {
             draftWrites.current = { unsettled: false };
             setDraftNotice(undefined);
@@ -988,6 +976,34 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             executeAction={input.executeAction} signal={input.signal} onPosted={() => readComments(feedbackOn.ref, true)} onClose={() => setFeedbackOn(undefined)}
             {...(input.presentFailure ? { presentFailure: input.presentFailure } : {})} /> : null}
     </div>;
+}
+
+function mergeMixPartEdit(base: readonly DesignMixPart[], local: readonly DesignMixPart[], saved: readonly DesignMixPart[]) {
+    const before = new Set(base.map(designMixPartKey));
+    const after = new Set(local.map(designMixPartKey));
+    const kept = saved.filter(part => {
+        const key = designMixPartKey(part);
+        return !before.has(key) || after.has(key);
+    });
+    const keptKeys = new Set(kept.map(designMixPartKey));
+    // Keep the other view's order and insert new picks before the next surviving local pick.
+    const insertBefore = new Map<string, DesignMixPart[]>();
+    let added: DesignMixPart[] = [];
+    for (const part of local) {
+        const key = designMixPartKey(part);
+        if (keptKeys.has(key)) {
+            if (added.length) {
+                insertBefore.set(key, added);
+                added = [];
+            }
+        } else if (!before.has(key)) {
+            added.push(part);
+        }
+    }
+    return [...kept.flatMap(part => {
+        const earlier = insertBefore.get(designMixPartKey(part));
+        return earlier ? [...earlier, part] : [part];
+    }), ...added];
 }
 
 function sameMixParts(left: readonly DesignMixPart[], right: readonly DesignMixPart[]) {

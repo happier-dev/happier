@@ -3650,6 +3650,78 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(native.revisions.get('first')?.bodyVersion).toBe(1);
     });
 
+    it.each(['return read', 'first pick', 'remove and pick again'] as const)(
+        'keeps the Mix pick order when the return overlaps selection: %s', async order => {
+            const { native, applied, hostApi } = await mixedDesigns();
+            const releasePick = Promise.withResolvers<void>();
+            const releaseReturn = Promise.withResolvers<void>();
+            onTestFinished(() => { releasePick.resolve(); releaseReturn.resolve(); });
+            let holdPick = false;
+            let holdReturn = false;
+            const card = await mountJourney(runId, { ...hostApi, async deviceState(request, options) {
+                if (holdPick && request.operation === 'read' && request.key.startsWith('displayedRevision:') && request.key.includes('destination')) {
+                    holdPick = false;
+                    await releasePick.promise;
+                }
+                const value = await hostApi.deviceState!(request, options);
+                if (holdReturn && request.operation === 'read' && request.key.startsWith('panelMix:')) {
+                    holdReturn = false;
+                    await releaseReturn.promise;
+                }
+                return value;
+            } });
+
+            await card.click('Select parts');
+            holdPick = true;
+            await card.pick(['ArrowDown', ' ']);
+            expect(holdPick).toBe(false);
+            await act(async () => findVariantTab(card.element, 2)!.click());
+            await card.pick(['ArrowDown', ' ']);
+            expect(selectedIn(card, 2)).toContain('1 selected');
+
+            holdReturn = true;
+            await comeBack();
+            expect(holdReturn).toBe(false);
+            if (order === 'return read') await act(async () => releaseReturn.resolve());
+            await act(async () => releasePick.resolve());
+            await act(async () => releaseReturn.resolve());
+            expect(selectedIn(card, 1)).toContain('1 selected');
+
+            const preview = await mountJourney(runId, hostApi);
+            await preview.click('Mix');
+            expect([...preview.element.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain('Apply to Pricing');
+
+            if (order === 'remove and pick again') {
+                await preview.click('Back to parts');
+                await act(async () => findVariantTab(preview.element, 1)!.click());
+                await preview.pick(['ArrowDown', ' ']);
+                expect(selectedIn(preview, 1)).not.toContain('selected');
+                await preview.pick([' ']);
+                expect(selectedIn(preview, 1)).toContain('1 selected');
+                await preview.click('Mix');
+            }
+            const destination = order === 'remove and pick again' ? 'first' : 'destination';
+            const other = destination === 'first' ? 'destination' : 'first';
+            const label = destination === 'first' ? 'First' : 'Pricing';
+            const shown = preview.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+            expect(shown).toBeTruthy();
+            await preview.click(`Apply to ${label}`);
+            expect(applied).toHaveLength(1);
+            const saved = native.revisions.get(destination)!;
+            expect(saved.bodyVersion).toBe(2);
+            expect(native.revisions.get(other)?.bodyVersion).toBe(1);
+            expect(preview.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toBe(shown);
+
+            await preview.click('Build this');
+            expect(native.sends).toHaveLength(1);
+            expect(await deliveredFrame(native)).toMatchObject({
+                destination: { ref: pinned(destination).ref, revision: saved },
+                bundle: { destination: { frame: { layerTree: native.rows.get(destination)!.frames[frameId]!.layerTree } } },
+            });
+        },
+    );
+
+
     it('draws the Mix at the viewer width and sends it without saving that width', async () => {
         const { native, hostApi } = await mixedDesigns();
         const original = native.rows.get('destination')!;
