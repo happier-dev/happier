@@ -54,6 +54,18 @@ export function isPendingTerminalTeamRefusal(state: string | null | undefined, r
   return state === 'blocked' && reason === TEAM_ACCESS_REMOVED;
 }
 
+/** Stopped inputs stay available for the person's next choice without fencing later input. */
+export function isStoppedPendingInput(
+  state: string | null | undefined,
+  reason: string | null | undefined,
+  issueCode: unknown,
+): boolean {
+  return state === 'blocked' && (
+    (reason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE && issueCode === INPUT_STOPPED_BEFORE_READ)
+    || (reason === 'delivery_outcome_uncertain' && issueCode === INPUT_STOPPED_DELIVERY_UNCERTAIN)
+  );
+}
+
 export const PendingDeliveryBlockedReasonSchema = lazyZodSchema(() => z.enum(PENDING_DELIVERY_BLOCKED_REASONS));
 
 export type PendingDeliveryBlockedReason = z.infer<typeof PendingDeliveryBlockedReasonSchema>;

@@ -18,7 +18,7 @@ import {
     resolveSessionDeliveryFailure,
     type PendingMessageVisualStateKind,
 } from './pendingMessageVisualState';
-import { INPUT_STOPPED_BEFORE_READ, PENDING_DELIVERY_BLOCKED_REASONS } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN, PENDING_DELIVERY_BLOCKED_REASONS } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions';
 import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -71,13 +71,32 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
-    it('says that a message stopped before the Agent read it was not sent, and keeps its send choices', async () => {
+    it.each(['unknown', 'agent_session_error'] as const)('shows a stopped input and lets a later input go past it (%s)', (source) => {
         const refused = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance' });
         const stopped = { ...refused, pendingDeliveryRuntimeIssue: {
-            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 123, code: INPUT_STOPPED_BEFORE_READ,
+            v: 1, scope: 'primary_session', status: 'failed', source, occurredAt: 123, code: INPUT_STOPPED_BEFORE_READ,
         } } satisfies PendingMessage;
         expect(getPendingDeliveryBlockedReasonPresentation(stopped).message).toBe(t('session.runtimeFailure.inputStopped'));
         expect(canUseDirectPendingDeliveryActions(stopped)).toBe(canUseDirectPendingDeliveryActions(refused));
+        const later = pendingMessage({ id: 'later', pendingDeliveryStatus: 'server_queued' });
+        const presentation = resolvePendingMessagesPresentation([stopped, later]);
+        expect(presentation.shownRows[0]).toMatchObject({ canMutate: true, visualState: { kind: 'blocked' } });
+        expect(presentation.shownRows[1]).toMatchObject({ hasEarlierRow: false, hasBlockedEarlierRow: false });
+    });
+
+    it('keeps a stopped input with uncertain delivery visible without fencing another Send', () => {
+        const stopped = pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'delivery_outcome_uncertain',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                occurredAt: 123, code: INPUT_STOPPED_DELIVERY_UNCERTAIN,
+            },
+        });
+        const next = pendingMessage({ id: 'later', pendingDeliveryStatus: 'server_queued' });
+        const [held, later] = resolvePendingMessagesPresentation([stopped, next]).shownRows;
+        expect(held.visualState).toMatchObject({ kind: 'blocked', deliveryMutationPolicy: 'effect_possible' });
+        expect(later).toMatchObject({ hasEarlierRow: false, hasBlockedEarlierRow: false });
     });
 
     it('resolves a split queue once and reads only each visible record when deriving its row presentation', () => {

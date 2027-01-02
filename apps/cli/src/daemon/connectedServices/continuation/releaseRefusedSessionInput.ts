@@ -14,6 +14,7 @@ export async function releaseRefusedSessionInput(input: Readonly<{
   refused: Readonly<{ localId: string; occurredAt: number }>;
   isCurrent: () => boolean | Promise<boolean>;
   signal?: AbortSignal;
+  resumeWhenAvailable?: false;
   recordLocalId?: RuntimeAuthRecoveryContinuationAdmission['recordLocalId'];
 }>): Promise<Readonly<{ status: 'released' | 'superseded' }>
   | Readonly<{ status: 'not_ready'; error: unknown }>> {
@@ -31,6 +32,7 @@ export async function releaseRefusedSessionInput(input: Readonly<{
     const result = await updatePendingQueueV2RequestedAction({
       token, sessionId, localId: refused.localId, requestedAction: { v: 1, kind: 'enqueue' },
       expectedQuotaRefusalAtMs: refused.occurredAt, signal, resolveAuthorizationHeaders,
+      ...(input.resumeWhenAvailable === false ? { resumeWhenAvailable: false } : {}),
     });
     return result.requestedAction.kind === 'enqueue' ? { status: 'released' } as const : null;
   };

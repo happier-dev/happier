@@ -13,7 +13,7 @@ import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessi
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureRuntimeIssueV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, resolvePendingPriorityInvocation, type PendingForegroundState, type PendingMessageRequestedActionV1, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { isPendingTerminalTeamRefusal, normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { isPendingTerminalTeamRefusal, isStoppedPendingInput, normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { followInputNeedsYou, isAgentSentInput, isHostOnboardingInput, isHostWrittenInput, isNextTurnReturnedAnswer } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
@@ -286,7 +286,9 @@ export function resolvePendingMessagesPresentation(
     const groups = groupFollowNoticesBySource(inputs.map(row => ({ id: row.message.id, followInput: row.followInput,
         foldable: row.visualState.kind === 'queued' || row.visualState.kind === 'delivering' })));
     const isQueuePredecessor = (row: typeof inputs[number]) => !isPendingNativeAnswer(row.message)
-        && !isPendingTerminalTeamRefusal(row.message.pendingDeliveryStatus, row.message.pendingDeliveryBlockedReason);
+        && !isPendingTerminalTeamRefusal(row.message.pendingDeliveryStatus, row.message.pendingDeliveryBlockedReason)
+        && !isStoppedPendingInput(row.message.pendingDeliveryStatus, row.message.pendingDeliveryBlockedReason,
+            row.message.pendingDeliveryRuntimeIssue?.code);
     const blockedIndex = inputs.findIndex(row => row.visualState.kind === 'blocked' && isQueuePredecessor(row));
     let hasEarlierRow = false;
     const rows = inputs.map(row => {

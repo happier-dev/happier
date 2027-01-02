@@ -1,3 +1,4 @@
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { randomUUID } from 'node:crypto';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -60,6 +61,7 @@ const guestPickCases = [
   { name: 'answers the plain guest’s held message after reopening an ordinary refused start and choosing an account', variant: 'ordinary' },
   { name: 'reopens an archived refused Start on a plain Full guest’s first account choice', variant: 'first-choice' },
   { name: 'reopens an archived Session and answers the plain Full guest’s held message once even after Send again', variant: 'archived-held' },
+  { name: 'keeps a stopped Full guest input waiting through two account choices', variant: 'stopped-guest' },
   { name: 'answers the owner’s held message after choosing an account on their own computer', variant: 'own' },
   { name: 'removes retained requester custody when a refused Crew Session is deleted before another start', variant: 'delete' },
   { name: 'removes the requester sign-in when Machine access is withdrawn after an ordinary refused Start', variant: 'withdraw' },
@@ -85,8 +87,9 @@ async function runGuestPick(variant: typeof guestPickCases[number]['variant'] | 
 
   const testDir = createRunDirs({ runLabel: 'guest-pick-after-refused-start' }).testDir('claude-plain');
   const friendCli = variant === 'friend-cli';
+  const stoppedGuest = variant === 'stopped-guest';
   const archivedHeld = variant === 'archived-held' || friendCli;
-  const choiceReopens = variant === 'first-choice' || archivedHeld;
+  const choiceReopens = variant === 'first-choice' || archivedHeld || stoppedGuest;
   const ordinary = variant === 'ordinary' || variant === 'withdraw' || choiceReopens;
   const shared = variant === 'owner-held' || variant === 'guest-held';
   const nativeRecovery = shared || variant === 'native' || variant === 'discard';
@@ -325,7 +328,7 @@ async function runGuestPick(variant: typeof guestPickCases[number]['variant'] | 
   }
 
   const needsLaterSend = await author.withPersonActionClient(async (execute, compose, openSession) => {
-    const hasHeldSend = variant === 'held' || variant === 'ordinary' || archivedHeld || ownComputer;
+    const hasHeldSend = variant === 'held' || variant === 'ordinary' || archivedHeld || stoppedGuest || ownComputer;
     let heldLocalId: string | undefined;
     if (hasHeldSend) {
       const submitted = await compose(sessionId, first);
@@ -351,7 +354,10 @@ async function runGuestPick(variant: typeof guestPickCases[number]['variant'] | 
       return heldLocalId;
     }
 
-    if (archivedHeld) {
+    if (stoppedGuest) {
+      expect(await execute('session.stop', { sessionId })).toMatchObject({ ok: true });
+    }
+    if (archivedHeld || stoppedGuest) {
       expect(await execute('session.archive', { sessionId })).toMatchObject({ ok: true });
     }
     if (choiceReopens) {
@@ -412,6 +418,55 @@ async function runGuestPick(variant: typeof guestPickCases[number]['variant'] | 
       expect(await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
         sessionId, localId: heldLocalId, deliveryIntent: 'interrupt_and_send',
       })).toMatchObject({ ok: false, errorCode: 'pending_message_not_loaded' });
+    }
+    if (stoppedGuest) {
+      if (!heldLocalId) throw new Error('The original Send has no Pending id');
+      const waiting = expect.objectContaining({
+        localId: heldLocalId,
+        deliveryStatus: {
+          status: 'blocked', reason: 'provider_rejected_before_acceptance',
+          runtimeIssueV1: expect.objectContaining({ code: INPUT_STOPPED_BEFORE_READ, source: 'agent_session_error' }),
+        },
+      });
+      await waitForApi(async () => (await readPending()).some(row => row.localId === heldLocalId
+        && row.deliveryStatus.reason === 'provider_rejected_before_acceptance'), {
+        context: 'the first choice replaces the sign-in refusal with the per-input Stop hold',
+        timeoutMs: 15_000,
+      });
+      expect(await readPending()).toEqual([waiting]);
+      expect(usedAccounts).toEqual([]);
+
+      expect(await compose(sessionId, next)).toMatchObject({ type: 'success' });
+      await waitForApi(async () => (await readReplies(next)).length === 1,
+        { context: 'an ordinary later Send answers without sending the stopped input', timeoutMs: 65_000 });
+      expect(usedAccounts).toEqual([{ prompt: next, account: 'first' }]);
+      expect(await readPending()).toEqual([waiting]);
+
+      const replacementProfile = 'guest-anthropic-replacement';
+      await saveUiConnectedAccountCredential({ service, accountId: replacementProfile }, 'api-key',
+        { v: 1, values: { token: replacementKey } });
+      expect(await pickUiGuestSessionConnectedAccount({
+        ...choice, routing: { ...choice.routing, bindings: { v: 2, bindingsByServiceId: {
+          [serviceKey]: { source: 'connected', selection: 'profile', profileId: replacementProfile },
+        } } },
+      }, execute)).toMatchObject({ ok: true });
+      expect(await compose(sessionId, secondHeld)).toMatchObject({ type: 'success' });
+      await waitForApi(async () => (await readReplies(secondHeld)).length === 1,
+        { context: 'only the later Send reaches the second account', timeoutMs: 65_000 });
+      expect(usedAccounts).toEqual([{ prompt: next, account: 'first' }, { prompt: secondHeld, account: 'replacement' }]);
+      expect(await readPending()).toEqual([waiting]);
+
+      expect(await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
+        sessionId, localId: heldLocalId, deliveryIntent: 'interrupt_and_send',
+      })).toMatchObject({ ok: true });
+      await waitForApi(async () => (await readReplies(first)).length === 1,
+        { context: 'the stopped input answers once after its author sends it', timeoutMs: 65_000 });
+      expect(usedAccounts).toEqual([
+        { prompt: next, account: 'first' }, { prompt: secondHeld, account: 'replacement' },
+        { prompt: first, account: 'replacement' },
+      ]);
+      expect(await readPending()).toEqual([]);
+      return undefined;
     }
     // Give the account choice a chance to deliver by itself. A subsequent Send must never be its trigger.
     const deliveredByChoice = !hasHeldSend || await waitForApi(async () => (await readReplies(first)).length > 0, {

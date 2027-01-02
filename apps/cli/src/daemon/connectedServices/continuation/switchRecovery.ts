@@ -261,11 +261,15 @@ export function createConnectedServiceContinuationHandler(
       const metadata = tryReadSessionMetadataRecord({
         rawSession: interruptedSession, credentials: params.credentials, accountEncryptionMode: mode,
       });
-      if (resolveSessionAutoResumeAdmissionV1({
+      const admission = resolveSessionAutoResumeAdmissionV1({
         metadata, machineAvailable: true, authorityAvailable: metadata != null,
-      }) !== 'eligible') return;
+      });
+      if (admission !== 'eligible' && admission !== 'held_by_person') return;
       for (const refused of refusedStarts) {
-        const released = await releaseRefusedSessionInput({ token, sessionId, refused, isCurrent: isRepairCurrent });
+        const released = await releaseRefusedSessionInput({
+          token, sessionId, refused, isCurrent: isRepairCurrent,
+          ...(admission === 'held_by_person' ? { resumeWhenAvailable: false } : {}),
+        });
         if (released.status === 'not_ready') throw released.error;
       }
       return;

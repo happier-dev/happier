@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN, isPendingTerminalTeamRefusal, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { isPendingTerminalTeamRefusal, isStoppedPendingInput, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     normalizePendingRequestedActionV1,
     resolvePendingPriorityInvocation,
@@ -95,9 +95,8 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
 }>): boolean {
     if (row.deliveryState !== 'blocked') return false;
     const failure = row.deliveryFailure;
-    if (typeof failure === 'object' && failure !== null && 'code' in failure
-        && ((row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE && failure.code === INPUT_STOPPED_BEFORE_READ)
-            || (row.deliveryBlockedReason === 'delivery_outcome_uncertain' && failure.code === INPUT_STOPPED_DELIVERY_UNCERTAIN))) return true;
+    const issueCode = typeof failure === 'object' && failure !== null && 'code' in failure ? failure.code : undefined;
+    if (isStoppedPendingInput(row.deliveryState, row.deliveryBlockedReason, issueCode)) return true;
     if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row)
         || isRunInputRefusedBeforeDispatch(row);
     if (row.deliveryBlockedReason === 'runtime_config_blocked' && row.providerAction === null) return true;

@@ -2,7 +2,7 @@ import { installationKeyPairFixture } from '../../../../../../packages/protocol/
 import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
@@ -6297,6 +6297,7 @@ describe("pendingMessageService (shared sessions)", () => {
         { authorRole: "guest", requesterRole: "owner" },
         { authorRole: "owner", requesterRole: "guest" },
         { authorRole: "owner", requesterRole: "owner" },
+        { authorRole: "guest", requesterRole: "guest" },
     ] as const)("releases a signed-out start for its author only ($authorRole input, $requesterRole request)", async ({
         authorRole, requesterRole,
     }) => {
@@ -6333,7 +6334,20 @@ describe("pendingMessageService (shared sessions)", () => {
             ...(byAuthor ? { resumeWhenAvailable: false } : {}),
         });
         if (byAuthor) {
-            expect(result).toMatchObject({ ok: true, didUpdate: true, pendingBlockedCount: 0 });
+            expect(result).toMatchObject({ ok: true, didUpdate: true, pendingBlockedCount: 1 });
+            const waiting = await readRow();
+            expect(waiting).toMatchObject({
+                deliveryState: "blocked", deliveryBlockedReason: "provider_rejected_before_acceptance",
+                deliveryFailure: { code: INPUT_STOPPED_BEFORE_READ, occurredAt },
+            });
+            expect(waiting.deliveryFailure).not.toHaveProperty("failureCause");
+            const retry = { ...author, requestedAction, expectedQuotaRefusalAtMs: occurredAt, resumeWhenAvailable: false } as const;
+            expect(await updatePendingRequestedAction(retry))
+                .toMatchObject({ ok: true, didUpdate: false, pendingBlockedCount: 1 });
+            expect(await updatePendingRequestedAction({
+                ...retry, actorUserId: authorRole === "guest" ? owner.id : guest.id,
+            })).toMatchObject({ ok: false, error: "forbidden" });
+            expect(await readRow()).toEqual(waiting);
         } else {
             expect(result).toEqual({ ok: false, error: "forbidden" });
             expect(await readRow()).toEqual(held);

@@ -4475,14 +4475,20 @@ export async function updatePendingRequestedAction(params: Readonly<{
         if (params.expectedQuotaRefusalAtMs !== undefined) {
             const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
             const startupSignIn = isPendingStartSignInRefusal(issue);
+            const alreadyKeptAfterSignIn = params.resumeWhenAvailable === false
+                && existing.status === "queued" && existing.deliveryState === "blocked"
+                && existing.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+                && issue?.code === INPUT_STOPPED_BEFORE_READ
+                && issue.occurredAt === params.expectedQuotaRefusalAtMs;
             if (existing.authorAccountId !== actorUserId
-                && (startupSignIn || accessDecision?.access.level !== "owner" || asksWithLimitedAccess(params.authentication))) {
+                && (startupSignIn || alreadyKeptAfterSignIn
+                    || accessDecision?.access.level !== "owner" || asksWithLimitedAccess(params.authentication))) {
                 return { ok: false, error: "forbidden" } as const;
             }
             // The original input can already be queued or delivering when the
             // daemon retries after losing the release response. Acknowledge it
             // without resetting its delivery or reopening its reply again.
-            if (currentAction.kind === "enqueue" && (canReplaceQueued
+            if (currentAction.kind === "enqueue" && (canReplaceQueued || alreadyKeptAfterSignIn
                 || (existing.status === "queued" && existing.deliveryState === "delivering"))) {
                 const session = await db.session.findUnique({
                     where: { id: sessionId },
@@ -4574,6 +4580,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 ?? (resetTarget && { accountId: resetTarget.accountId, sessionId, level: "owner" as const });
             const releasesSignedOutStart = isPendingStartSignInRefusal(matchedRefusal);
             const resumeWhenAvailable = releasesSignedOutStart ? (params.resumeWhenAvailable ?? true) : params.resumeWhenAvailable;
+            const stoppedRefusal = releasesSignedOutStart && resumeWhenAvailable === false && requested.kind === "enqueue"
+                ? matchedRefusal : undefined;
             const shouldArmActivation = targetExecutionRunId === null && shouldArmPendingActivationAuthorization({
                 requestedAction: requested, resumeWhenAvailable,
             });
@@ -4636,6 +4644,16 @@ export async function updatePendingRequestedAction(params: Readonly<{
                             ? wasRefusedInputSentAgain(existing.requestedAction)
                             : isRefusedInputSentAgainByPerson(existing, params.authentication)),
                     ),
+                    // Sign-in clears the startup refusal. The existing per-input Stop hold
+                    // keeps this input out of automatic delivery, even after a later Send.
+                    ...(stoppedRefusal ? {
+                        deliveryState: "blocked",
+                        deliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+                        deliveryFailure: {
+                            v: 1, scope: "primary_session", status: "failed", source: "agent_session_error",
+                            code: INPUT_STOPPED_BEFORE_READ, occurredAt: stoppedRefusal.occurredAt,
+                        } satisfies SessionRuntimeIssueV1,
+                    } : {}),
                     // A later Send now that already waited can use the retained refusal and
                     // this release's updatedAt to preserve the interrupted input's queue place.
                     ...(targetExecutionRunId === null && isSessionCredentialRefusal(matchedRefusal)
