@@ -48,6 +48,11 @@ import './auth/apiTokens';
 await import('../../../../ui/sources/sync/syncEngine');
 const { getStorage } = await import('../../../../ui/sources/sync/domains/state/storage');
 const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
+const { ApprovalReviewFacts } = await import('../../../../ui/sources/components/approvals/ApprovalReviewFacts');
+const { renderScreen } = await import('../../../../ui/sources/dev/testkit');
+const { preloadTranslations, setPreferredLanguageFromSettings } = await import('../../../../ui/sources/text');
+const { createElement } = await import('react');
 
 const REVOKE_ACTION = 'account.apiTokens.revoke';
 const TOKEN_ID = '12345678-1234-4234-8234-123456789abc';
@@ -316,11 +321,6 @@ describe('original CLI API-token approval', () => {
         const storage = getStorage().getState();
         storage.applySettingsForScope({ serverId: restoredApp.serverId, accountId: ACCOUNT_ID }, storage.settings, 0);
         if (asksForCreate && encrypted) {
-          const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
-          const { ApprovalReviewFacts } = await import('../../../../ui/sources/components/approvals/ApprovalReviewFacts');
-          const { renderScreen } = await import('../../../../ui/sources/dev/testkit');
-          const { preloadTranslations, setPreferredLanguageFromSettings } = await import('../../../../ui/sources/text');
-          const { createElement } = await import('react');
           const account = await captureLazyActionAccountContext(restoredApp.serverId);
           try {
             const artifact = await account.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false });
