@@ -1128,10 +1128,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
   const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
   const showFeaturePages = presented && activeTab === 'qa' && tryIt.features.length > 0;
-  const featurePages = useTryItFeaturePages({ lifetime: binding,
-    checkout: showFeaturePages && capture && !capture.input.sessionId
-      ? { machineId: capture.target.machineId, rootPath: capture.input.cwd } : null,
-    sessionId: showFeaturePages ? tryIt.testers.find(({ report }) => report.sourceTurn)?.report.sourceTurn?.sessionId ?? null : null });
+  const capturedSessionId = resolveReviewSourceSessionIdV1(capture ?? undefined);
+  const featurePages = useTryItFeaturePages({
+    lifetime: binding,
+    checkout: showFeaturePages && capture && !capturedSessionId
+      ? { machineId: capture.target.machineId, rootPath: capture.input.cwd, workspaceId: capture.target.project?.workspaceRefId } : null,
+    sessionId: showFeaturePages ? capturedSessionId ?? (capture ? undefined : workerSessionId || undefined)
+      ?? tryIt.testers.find(({ report }) => report.sourceTurn)?.report.sourceTurn?.sessionId ?? null : null,
+  });
   const findingChecks = countedRounds.find(item => item.ordinal === round?.ordinal)?.findingChecks;
   // A read that changes one finding leaves the other rows' checks, and so those rows, as they were.
   const previousChecks = React.useRef<ReadonlyMap<string, ReviewFindingCheckView | null>>(new Map());

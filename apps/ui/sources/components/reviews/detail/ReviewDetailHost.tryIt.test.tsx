@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -28,17 +29,29 @@ afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixtu
 const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
   targetId: 'desktop', occurrence: 1, attempt: 1 });
 
-async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string; access?: 'view'; checkout?: boolean; howToTry?: string; workflow?: boolean; onlyNotCovered?: string }>) {
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed' | 'features_none'; sessionCheckout?: boolean; step?: string; focusThreadId?: string; access?: 'view'; checkout?: boolean; howToTry?: string; workflow?: boolean; onlyNotCovered?: string }>) {
   const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
     findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
     finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
-  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url =>
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`,
+    ...(options.sessionCheckout ? {
+      sessionId: 'reviewed-session', machineId: 'laptop', rootPath: '/work/ledger',
+      rpc: ({ method, payload }: { method: string; payload: unknown }) => {
+        if (typeof payload !== 'object' || !payload || !('path' in payload)
+          || typeof payload.path !== 'string' || !payload.path.startsWith('/work/ledger/.happier/app')) return undefined;
+        if (method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'directory' };
+        if (method === RPC_METHODS.LIST_DIRECTORY) return { success: true, entries: [{ type: 'file', name: 'filter.md', size: 60 }] };
+        if (method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || method === RPC_METHODS.READ_FILE) return { success: true, content: btoa('# Keep a filter\nYou know it works when the filter stays after reopening.\n') };
+        return undefined;
+      },
+    } : {}),
+    request: async url =>
     new URL(String(url)).pathname === '/v1/reviews/comments' ? Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null })
       : Response.json({}, { status: 404 }) });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Add saved filters', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' },
-      ...(options.checkout ? { comparisonCapture: { target: { kind: 'machine', machineId: 'laptop' }, input: { cwd: '/work/ledger', comparisonId: 'c'.repeat(64), source: { kind: 'workingTree' } } } } : {}), runs: options.workflow ? [{ kind: 'workflow', runId: '11111111-1111-4111-8111-111111111111' }] : [],
+      ...(options.checkout || options.sessionCheckout ? { comparisonCapture: { target: { kind: 'machine', machineId: 'laptop' }, input: { cwd: options.sessionCheckout ? '/work/review-ledger' : '/work/ledger', ...(options.sessionCheckout ? { sessionId: 'reviewed-session' } : {}), comparisonId: 'c'.repeat(64), source: { kind: 'workingTree' } } } } : {}), runs: options.workflow ? [{ kind: 'workflow', runId: '11111111-1111-4111-8111-111111111111' }] : [],
       ...(options.failed ? { tryItReviewerIds: ['qa'] } : {}),
       reviewerOutcomes: [{ reviewerId: 'qa', outcome: options.failed ? 'failed' : 'completed', ...(options.failed || options.tester === false ? {} : { tryIt: options.onlyNotCovered ? { v: 1, targets: [], scenarios: [], recordings: [], steps: [], notCovered: [options.onlyNotCovered] }
         : { ...buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }), howToTry: options.howToTry } }) }] }] }),
@@ -62,6 +75,15 @@ it('leaves the step out of the address once the person goes to another tab, so t
     await screen.pressByTestIdAsync('review-detail:tab:findings');
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:findings')).not.toBeNull());
     expect(vi.mocked(router.setParams)).toHaveBeenLastCalledWith({ step: undefined });
+  } finally { await screen.unmount(); }
+});
+
+it('opens the saved feature page through the captured Session when there is no tester turn', async () => {
+  const screen = await open('qa-session-map', { story: 'features_none', sessionCheckout: true });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.getTextContent(), JSON.stringify(fixture?.requests.map(({ method, payload }) => ({ method, payload })))).toContain('the filter stays after reopening.'));
   } finally { await screen.unmount(); }
 });
 

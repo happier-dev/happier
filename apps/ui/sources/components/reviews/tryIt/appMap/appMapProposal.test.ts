@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { parseAppFeaturePageV1, writeAppFeaturePageV1, type AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 
+import { createDeferred } from '@/dev/testkit';
+
 import { readAppMapDraft, writeAppMapDraft, type AppFeaturePictureChoice, type AppMapEdit } from './appMapDraft';
 import { readExistingAppFeaturePages } from './readExistingAppFeaturePages';
 
@@ -102,6 +104,26 @@ describe('reading and keeping App Map inputs', () => {
         expect(readAppMapDraft({ ...scope, serverId: 'another-home' }, 'first-review')).toEqual([]);
         writeAppMapDraft(scope, 'first-review', []);
         expect(readAppMapDraft(scope, 'first-review')).toEqual([]);
+    });
+
+    it('starts sibling reads together and keeps readable pages when another file disappears', async () => {
+        const target = { serverId: 'home', machineId: 'machine', rootPath: '/ledger' };
+        const text = '# Sale\n';
+        const slow = createDeferred<{ success: false; errorCode: string }>();
+        filesystem.stat.mockResolvedValue({ success: true, exists: true, kind: 'directory' });
+        filesystem.list.mockResolvedValue({ success: true, entries: [{ type: 'file', name: 'gone.md' }, { type: 'file', name: 'sale.md' }] });
+        filesystem.read.mockReturnValueOnce(slow.promise).mockResolvedValueOnce({ success: true, content: btoa(text) });
+        const reading = readExistingAppFeaturePages(target);
+        try {
+            await vi.waitFor(() => expect(filesystem.read).toHaveBeenCalledTimes(2));
+        } finally {
+            slow.resolve({ success: false, errorCode: 'not_found' });
+            await reading;
+            filesystem.read.mockReset();
+        }
+        await expect(reading).resolves.toMatchObject({
+            state: 'ready', unreadable: 1, pages: [{ page: { name: 'sale' }, text }],
+        });
     });
 
     it('keeps existing page text and distinguishes a missing folder from a missing checkout or failed read', async () => {

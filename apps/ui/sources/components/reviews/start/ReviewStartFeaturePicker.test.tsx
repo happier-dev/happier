@@ -49,7 +49,9 @@ it('leaves one out and takes another from the rest of the map, each control name
 it('shows a feature as its own picture, and says when it works only where there is none', async () => {
   const uri = 'data:image/png;base64,iVBORw0KGgo=';
   const screen = await renderScreen(<Harness initial={PAGES.slice(0, 2).map(({ name, title }) => ({ name, title, reason: 'Uses the same list' }))}
-    faceOf={name => name === 'filter' ? { source: { kind: 'uri', uri }, worksWhen: 'The filter is still there' } : { worksWhen: 'The payment is in the list' }} />);
+    faceOf={name => name === 'filter'
+      ? { kind: 'saved', source: { kind: 'uri', uri }, worksWhen: 'The filter is still there' }
+      : { kind: 'unavailable', worksWhen: 'The payment is in the list' }} />);
   const pictures = (testID: string) => screen.findByTestId(testID)!.findAll(node => node.props?.source?.uri === uri);
   await vi.waitFor(() => expect(pictures('features:chosen:filter')).not.toHaveLength(0));
   expect(pictures('features:chosen:find')).toHaveLength(0);

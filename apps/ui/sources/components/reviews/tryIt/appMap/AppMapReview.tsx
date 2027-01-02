@@ -114,6 +114,9 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
         return () => controller.abort();
     }, [attempt, phase.making, projectScope]);
     const pages = existing?.state === 'ready' ? existing.pages : NO_EXISTING;
+    const existingUnread = existing?.state === 'ready' ? Boolean(existing.unreadable)
+        : existing?.reason === 'unreadable';
+    const canKeep = existing?.state === 'ready' && !existingUnread;
 
     const [edits, setEdits] = React.useState<readonly AppMapEdit[]>(() => readAppMapDraft(scope, reviewId));
     const latest = React.useRef(edits);
@@ -208,7 +211,7 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
 
     const covers = proposal.pagesToWrite.filter(({ cover }) => cover !== undefined).length;
     const write = async (way: AppMapWriteWay, signal: AbortSignal): Promise<AppMapWriteResult> => {
-        if (!writer || signal.aborted || !lifetime.isCurrent()) return { kind: 'not_run' };
+        if (!writer || !canKeep || signal.aborted || !lifetime.isCurrent()) return { kind: 'not_run' };
         const before = new Map(pages.map(({ page, text }) => [`${APP_FEATURE_PAGE_FOLDER}/${page.name}.md`, text]));
         const files: AppMapFile[] = proposal.filesToRemove.map(path => ({ path, content: null, previousText: before.get(path) }));
         for (const { cover, page, previousText, text } of proposal.pagesToWrite) {
@@ -224,7 +227,7 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
         return writer.write({ way, title: t('appMap.commitTitle', { app: appName }), files }, signal);
     };
     const keep = useEventCallback(() => {
-        if (!writer) return;
+        if (!writer || !canKeep) return;
         let writing = false;
         const counts = { pages: proposal.pagesToWrite.length, pictures: covers };
         Modal.show({ component: AppMapKeepSheet, chrome: keepSheetChrome(counts), onDismissRequest: () => !writing, props: {
@@ -249,8 +252,8 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
     } else if (items.length === 0 && found.length === 0) {
         page = <AppMapOutcome testID="app-map:nothing" title={t('appMap.goingThrough', { app: appName })} headline={props.stopped || t('appMap.stoppedEarly')} line={t('appMap.nothingLine')} pictures={[]} />;
     } else {
-        page = <AppMapProposal appName={appName} items={items} writer={existing?.state === 'ready' ? writer : null} changes={proposal.pagesToWrite.length + proposal.filesToRemove.length > 0} stopped={props.stopped}
-            unread={unreachable || resolved.unread || existing?.state === 'unavailable' && existing.reason === 'unreadable' ? () => setAttempt(count => count + 1) : null} enterFrom={phase.from} onEdit={edit} onOpenPicture={openPicture} onKeep={keep} onLeave={leave} />;
+        page = <AppMapProposal appName={appName} items={items} writer={canKeep ? writer : null} changes={proposal.pagesToWrite.length + proposal.filesToRemove.length > 0} stopped={props.stopped}
+            unread={unreachable || resolved.unread || existingUnread ? () => setAttempt(count => count + 1) : null} enterFrom={phase.from} onEdit={edit} onOpenPicture={openPicture} onKeep={keep} onLeave={leave} />;
     }
     return <>{props.stopWatch}{page}{pictures.holders}</>;
 }

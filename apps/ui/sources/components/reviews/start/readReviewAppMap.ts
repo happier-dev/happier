@@ -1,5 +1,5 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ReviewTryItComparisonAddressV1Schema, ReviewTryItStepRefV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { AppFeaturePageV1Schema, type AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 import { z } from 'zod/v4-mini';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -7,27 +7,12 @@ import { randomUUID } from '@/platform/randomUUID';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
-// U8 wire shape while the app-map producer is being integrated.
-const AppFeaturePageSchema = z.object({
-    name: z.string().check(z.minLength(1)),
-    title: z.string().check(z.minLength(1)),
-    group: z.optional(z.string()),
-    order: z.optional(z.number()),
-    worksWhen: z.optional(z.string()),
-    notReached: z.optional(z.string()),
-    way: z.array(z.string()),
-    alsoTry: z.optional(z.string()),
-    picture: z.optional(z.object({ file: z.string(), date: z.optional(z.string()) })),
-    tests: z.array(z.object({ path: z.string(), title: z.string() })),
-    recording: z.optional(z.union([ReviewTryItStepRefV1Schema, ReviewTryItComparisonAddressV1Schema])),
-});
-
 const AppMapReadSchema = z.discriminatedUnion('state', [
-    z.object({ state: z.literal('ready'), pages: z.array(AppFeaturePageSchema), unreadable: z.number() }),
+    z.object({ state: z.literal('ready'), pages: z.array(AppFeaturePageV1Schema), unreadable: z.number() }),
     z.object({ state: z.literal('unavailable'), reason: z.enum(['no_checkout', 'unreadable']) }),
 ]);
 
-export type ReviewAppFeaturePage = z.infer<typeof AppFeaturePageSchema>;
+export type ReviewAppFeaturePage = AppFeaturePageV1;
 
 export async function readReviewAppMap(
     scope: ServerAccountScope,

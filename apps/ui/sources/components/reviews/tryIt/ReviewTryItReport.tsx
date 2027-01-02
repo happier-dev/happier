@@ -362,7 +362,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     const stop = stopped && tryItKeyStep(stopped);
     const here = own.find(item => item.targetId === step.targetId);
     const seen = here ? pictures.pictureOf(here.key) : null;
-    return { id: scenarioId, title, reason, came, face: seen?.uri ? { uri: seen.uri } : featurePages?.get(scenarioId) ?? (seen?.pictured ? null : undefined),
+    return { id: scenarioId, title, reason, came, face: seen?.uri ? { kind: 'fresh', uri: seen.uri } : featurePages?.get(scenarioId) ?? (seen?.pictured ? null : undefined),
       cause: came === 'not_reached' ? t('reviewWalkthrough.detail.tryIt.featureNotGotTo', { name: testersOfFeature(reported, scenarioId) }) : came === 'not_checked' ? stop?.reason ?? stop?.observed : undefined };
   }), [expectations, featurePages, features, pictures.pictureOf, reported, step.targetId]);
   const untried = React.useMemo(() => untriedTryItFeatures(features, expectations, step.targetId).map(({ scenarioId, title }) =>

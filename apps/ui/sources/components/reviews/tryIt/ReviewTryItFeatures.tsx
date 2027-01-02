@@ -23,7 +23,10 @@ const NARROW_WIDTH = 560;
 const ROW_PADDING = 8;
 
 /** How a feature looks: what the tester saw of it, else its page in the app's map; `worksWhen` stands where there is no picture. */
-export type TryItFeatureFace = Readonly<{ uri?: string; source?: FilePreviewSource; worksWhen?: string }>;
+export type TryItFeatureFace =
+  | Readonly<{ kind: 'fresh'; uri: string }>
+  | Readonly<{ kind: 'saved'; source: FilePreviewSource; worksWhen?: string }>
+  | Readonly<{ kind: 'unavailable'; worksWhen: string }>;
 /** What the app's map has of the chosen features, by their id. */
 export type TryItFeaturePages = ReadonlyMap<string, TryItFeatureFace>;
 
@@ -31,7 +34,8 @@ export type TryItFeaturePages = ReadonlyMap<string, TryItFeatureFace>;
 export function readTryItFeaturePageFace(page: Readonly<{ picture?: Readonly<{ file: string }>; worksWhen?: string }>, project: WorkspaceScopeBase | null): TryItFeatureFace | null {
   const source: FilePreviewSource | undefined = page.picture && project
     ? { kind: 'workspace', scope: project, filePath: `${APP_FEATURE_PAGE_FOLDER}/${page.picture.file}` } : undefined;
-  return source || page.worksWhen ? { ...(source ? { source } : {}), ...(page.worksWhen ? { worksWhen: page.worksWhen } : {}) } : null;
+  if (source) return { kind: 'saved', source, worksWhen: page.worksWhen };
+  return page.worksWhen ? { kind: 'unavailable', worksWhen: page.worksWhen } : null;
 }
 
 const NO_SOURCE: FilePreviewSource = { kind: 'uri', uri: '' };
@@ -114,10 +118,11 @@ const FeatureCard = React.memo(function FeatureCard(props: Readonly<{
 export function FeaturePicture(props: Readonly<{ face: TryItFeatureFace | null; width: number | null; small: boolean; dimmed: boolean;
   /** Words of the small size in a frame of the large shape, and how many lines of them fit under what lies over it. */ words?: 'small'; lines?: number }>) {
   const { face, small, width } = props;
-  const preview = useFilePreviewSource({ enabled: face?.source !== undefined, source: face?.source ?? NO_SOURCE });
-  const uri = face?.uri ?? (face?.source && preview.status === 'loaded' ? preview.uri : null);
+  const source = face?.kind === 'saved' ? face.source : undefined;
+  const preview = useFilePreviewSource({ enabled: source !== undefined, source: source ?? NO_SOURCE });
+  const uri = face?.kind === 'fresh' ? face.uri : source && preview.status === 'loaded' ? preview.uri : null;
   // Its words don't stand in for a picture that is still on its way.
-  const worksWhen = face?.source && preview.status !== 'error' ? undefined : face?.worksWhen;
+  const worksWhen = face?.kind === 'unavailable' || (face?.kind === 'saved' && preview.status === 'error') ? face.worksWhen : undefined;
   const smallWords = small || props.words === 'small';
   return <View style={[styles.picture, small ? styles.pictureSmall : null, width === null ? null : { width, flexShrink: 0 }, props.dimmed ? styles.dimmed : null]}>
     <View style={[StyleSheet.absoluteFill, styles.wash]} />
