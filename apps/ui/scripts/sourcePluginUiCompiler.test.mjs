@@ -12,11 +12,11 @@ import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture
 import { bundledPluginManifestAssetRelativePath } from '../../cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
 import { renderIndexedBundledDeclaration } from '../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
-async function writeCliAccountDeclaration(repoRoot, directory, exportName = 'activateAccount') {
+async function writeCliAccountDeclaration(repoRoot, directory, exportName = 'activateAccount', { displayName = directory, ui } = {}) {
   const declarationPath = join(repoRoot, 'apps/cli', bundledPluginManifestAssetRelativePath(directory));
   const manifest = {
-    schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0', displayName: directory,
-    runtime: { apiVersion: 1 }, contributes: { actions: [{
+    schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0', displayName,
+    runtime: { apiVersion: 1 }, contributes: { ...(ui ? { ui } : {}), actions: [{
       id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
       inputSchema: { type: 'object' }, resultSchema: { type: 'object' },
       execution: { target: 'account', account: { artifactId: 'account-runtime', exportName } },
@@ -192,6 +192,53 @@ test('an unchanged source Plugin UI rerun reuses every bundle and rewrites no pu
   await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: ['plugins-alpha'] });
   const after = await census();
   assert.deepEqual([...after.keys()].filter(path => after.get(path) !== before.get(path)), []);
+});
+
+test('editing a plugin adds no second copy to the folder the source CLI prepares', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-ui-source-cli-copies-' });
+  const repoRoot = fixture.path('repo');
+  const root = join(repoRoot, 'packages/plugins/alpha');
+  const write = async (path, bytes) => {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  };
+  const page = async text => {
+    await write(join(root, 'web/index.html'), `<!doctype html><title>${text}</title>`);
+    await writeCliAccountDeclaration(repoRoot, 'alpha', 'activateAccount', { displayName: text, ui: {
+      renderers: [{ id: 'page', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'page' } }],
+      views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'page', title: text }],
+    } });
+  };
+  await write(join(repoRoot, 'apps/ui/package.json'), '{}');
+  await write(join(root, 'package.json'), JSON.stringify({
+    name: '@happier-dev/plugins-alpha', version: '0.0.0', exports: {
+      './happier-plugin-ui/account-runtime': { 'happier-source': './src/account.ts' },
+      './happier-plugin-ui/hosted-web/page/index.html': './web/index.html',
+    },
+  }));
+  await write(join(root, 'src/account.ts'), 'export function activateAccount() { return "alpha-ready"; }');
+  const { prepareSourceCliPluginUiArtifacts } = await import('../../cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const { readBundledPluginUiArtifactsRetainedInventory } = await import('./generateBundledPluginUiArtifacts.mjs');
+  const folder = join(repoRoot, '.project/tmp/source-cli-plugin-ui');
+  const prepare = async () => {
+    const result = await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: ['plugins-alpha'] });
+    assert.deepEqual(result.pluginFailures, []);
+    const retained = readBundledPluginUiArtifactsRetainedInventory(join(folder, 'inventory.js'));
+    return {
+      files: (await readdir(folder, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile()).length,
+      root: retained.roots.get('happier.alpha'),
+      name: retained.declarations.get('happier.alpha')?.normalizedManifest.displayName,
+      page: await readFile(join(root, 'dist/happier-plugin-ui/hosted-web/page/index.html'), 'utf8'),
+    };
+  };
+  await page('First');
+  const first = await prepare();
+  await page('Second');
+  const second = await prepare();
+  assert.match(second.page, /Second/);
+  assert.equal(second.name, 'Second', 'the next preparation still finds the declaration in force');
+  assert.equal(second.root, join(root, 'dist/happier-plugin-ui'));
+  assert.equal(second.files, first.files);
 });
 
 test('the Plugin UI compiler key ignores unrelated lockfile, install-marker and host manifest edits but follows the installed tools it imports', async t => {

@@ -358,7 +358,7 @@ function artifactCoordinate({ pluginId, artifactId, tier, packageVersion }) {
 }
 
 export async function collectBundledPluginUiArtifactSources(repoRoot, initialPluginFailures = [], artifactRoots, pluginManifests = {}, artifactOutputDirs = {}, artifactStoreDir, writePackagedResources = false, {
-  retainedRootOnly = false, admittedPluginArtifacts, retainedArtifactDirectories, dataAssetStore,
+  retainedRootOnly = false, admittedPluginArtifacts, retainedArtifactDirectories, dataAssetStore, bundled = true,
 } = {}) {
   const {
     PluginUiArtifactsManifestV2Schema,
@@ -558,7 +558,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
       if (retainedArtifactDirectories?.has(pluginDirectory)) {
         const files = entry.files.map(file => ({
           relativePath: file.relativePath,
-          specifier: entry.tier === 'hostedWeb'
+          specifier: bundled && entry.tier === 'hostedWeb'
             ? bundledDataAssetPath(dataAssetStore, 'hosted-ui-files', file.digest, 'asset.bundle')
             : assertArtifactPath(artifactsRoot, file.relativePath, packageName),
         })).sort((left, right) => left.relativePath.localeCompare(right.relativePath));
@@ -977,6 +977,8 @@ export async function generateBundledPluginUiArtifacts({
   retainedArtifactDirectories,
   retainedRows,
   updatedPackages,
+  // False when no App bundles this inventory. Only Metro needs content addresses, which add a copy with every change.
+  bundled = true,
 } = {}) {
   if (mode !== 'write' && mode !== 'check') {
     throw new Error(`Unsupported bundled Plugin UI artifact generation mode '${String(mode)}'`);
@@ -997,7 +999,7 @@ export async function generateBundledPluginUiArtifacts({
   const collected = await collectBundledPluginUiArtifactSources(repoRoot, initialFailures, artifactRoots, pluginManifests,
     mode === 'write' ? artifactOutputDirs : {}, mode === 'write' ? artifactStoreDir : undefined, mode === 'write',
     { admittedPluginArtifacts: sourceWrite ? admittedPluginArtifacts : undefined,
-      retainedArtifactDirectories: sourceWrite ? retainedArtifactDirectories : undefined, dataAssetStore });
+      retainedArtifactDirectories: sourceWrite ? retainedArtifactDirectories : undefined, dataAssetStore, bundled });
   // A compiler failure can still have a validated retained byte graph. Only
   // unavailable graphs enter the existing failure set; every error is reported.
   const compilationFailureByPackage = new Map(compilationFailures.map((failure) => [failure.packageName, failure]));
@@ -1024,19 +1026,20 @@ export async function generateBundledPluginUiArtifacts({
     pluginId, ...diagnostic,
   }));
   const { computePluginUiArtifactSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui');
-  const publishBundledDataAsset = async (directory, relativePath, bytes) => {
-    const digest = computePluginUiArtifactSha256DigestV1(bytes);
-    const path = bundledDataAssetPath(dataAssetStore, directory, digest, relativePath);
+  const publishBundledDataAsset = async (directory, owner, relativePath, bytes) => {
+    const path = bundled
+      ? bundledDataAssetPath(dataAssetStore, directory, computePluginUiArtifactSha256DigestV1(bytes), relativePath)
+      : resolve(dataAssetStore, directory, owner, relativePath);
     if (mode === 'write') await materializeArtifactGraph(dirname(path), [{ relativePath, bytes }], Boolean(artifactStoreDir));
     else if (!(await readFile(path)).equals(bytes)) throw new Error(`Bundled Plugin UI data asset is out of date: ${path}`);
     return path;
   };
   // Hosted files are guest bytes regardless of their filename. Give Metro only
   // the opaque asset path and keep the original guest URL and digest.
-  for (const { files } of sources) {
+  for (const { pluginId, files } of bundled ? sources : []) {
     for (const file of files) {
       if (file.hostedAssetBytes) {
-        file.specifier = await publishBundledDataAsset('hosted-ui-files', 'asset.bundle', file.hostedAssetBytes);
+        file.specifier = await publishBundledDataAsset('hosted-ui-files', pluginId, 'asset.bundle', file.hostedAssetBytes);
       }
     }
   }
@@ -1045,18 +1048,18 @@ export async function generateBundledPluginUiArtifacts({
   for (const mark of brands.marks) {
     brandMarkAssetPaths.set(
       mark.pluginId,
-      await publishBundledDataAsset('hosted-ui-files', 'brand-mark.bundle', mark.bytes),
+      await publishBundledDataAsset('hosted-ui-files', mark.pluginId, 'brand-mark.bundle', mark.bytes),
     );
   }
   const render = async (targetSources, declarations) => {
     const declarationPaths = new Map();
     const targetedDeclarationPaths = new Map();
     for (const declaration of declarations) {
-      declarationPaths.set(declaration.pluginId, await publishBundledDataAsset('declarations', 'declaration.json.bundle',
+      declarationPaths.set(declaration.pluginId, await publishBundledDataAsset('declarations', declaration.pluginId, 'declaration.json.bundle',
         Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
       const targetedPaths = [];
       for (const targeted of projectBundledPluginUiTargetDeclarations(declaration)) {
-        const path = await publishBundledDataAsset('declarations', 'targeted-declaration.json.bundle',
+        const path = await publishBundledDataAsset('declarations', join(declaration.pluginId, targeted.targetPluginId), 'targeted-declaration.json.bundle',
           Buffer.from(renderBundledPluginUiDeclarationSource(targeted.manifest)));
         targetedPaths.push({ targetPluginId: targeted.targetPluginId, path });
       }

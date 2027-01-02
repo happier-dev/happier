@@ -123,7 +123,7 @@ export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNam
   await import('../../../packages/cli-common/registerSourceRuntime.mjs');
   const { prepareSourcePluginUiArtifacts } = await import('../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
   const result = await prepareSourcePluginUiArtifacts({ repoRoot, plugins, artifactOutputDirs, retainedArtifactOutputDirs, inputCacheDir,
-    outputDir: resolve(repoRoot, '.project/tmp/source-cli-plugin-ui') });
+    outputDir: resolve(repoRoot, '.project/tmp/source-cli-plugin-ui'), bundled: false });
   if (startedAt) {
     await Promise.all(result.reusedInputRecords.map(async path => {
       const dates = await lstat(path);
