@@ -193,12 +193,12 @@ describe('streamVoiceAgentTurn', () => {
         }
     });
 
-    it('carries a delivered instruction receipt through the daemon strict reader once per stream', async () => {
+    it('publishes a delivered instruction receipt from a newer daemon once per stream', async () => {
         const receipt = { serverId: home.id, sessionId: 'target' };
         const receipts: unknown[] = [];
         let reads = 0;
         const client = serveVoiceStream({ start: async () => ({ streamId: 'receipt-stream' }),
-            read: async () => ({ streamId: 'receipt-stream', preparedInstructionsFor: receipt,
+            read: async () => ({ streamId: 'receipt-stream', preparedInstructionsFor: { ...receipt, futureField: true },
                 events: ++reads === 1 ? [{ t: 'delta', textDelta: 'ready' }] : [{ t: 'done', assistantText: 'ready' }],
                 nextCursor: reads, done: reads === 2 }), cancel: async () => ({ ok: true }) });
         await streamVoiceAgentTurn({ sessionId: 'sys_voice', handle: { client, voiceAgentId: 'run', rpcSessionId: 'sys_voice' },
@@ -209,7 +209,7 @@ describe('streamVoiceAgentTurn', () => {
         const receipts: unknown[] = [];
         const client = serveVoiceStream({ start: async () => ({ streamId: 'receipt-stream' }),
             read: async () => ({ streamId: invalid === 'stream' ? 'superseded-stream' : 'receipt-stream',
-                preparedInstructionsFor: { serverId: home.id, sessionId: 'target', ...(invalid === 'identity' ? { extra: true } : {}) },
+                preparedInstructionsFor: { serverId: home.id, sessionId: invalid === 'identity' ? '' : 'target' },
                 events: [], nextCursor: 0, done: true }), cancel: async () => ({ ok: true }) });
         await expect(streamVoiceAgentTurn({ sessionId: 'sys_voice', handle: { client, voiceAgentId: 'run', rpcSessionId: 'sys_voice' },
             userText: 'hello', displayUserText: 'hello', options: { onPreparedInstructionsFor: fact => { receipts.push(fact); } } }))
