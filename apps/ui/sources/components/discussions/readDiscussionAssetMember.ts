@@ -19,6 +19,7 @@ import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExe
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { createUiRegistryHttpV1 } from '@/registries/registryHttpV1';
 import { APP_HAPPIER_COMMUNITY_SOURCE } from '@/registries/appRegistrySources';
+import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { readRegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { captureActionAccountTransport, captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -101,10 +102,10 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
     } finally { transport.dispose(); }
 }
 
-/** The published pack a message names. An older reference has the Community listing's name alone. */
-function readPublishedPackId(reference: RegistryAssetMessageReferenceV1): string | null {
-    const publication = readRegistryPublishedAssetReferenceV1(reference);
-    return publication && makeRegistryPublishedAssetPackIdV1({ itemId: publication.itemId, sourceId: publication.sourceId ?? HAPPIER_COMMUNITY_SOURCE_ID });
+/** The published pack a message names. An older reference has the name of a listing in the message's own Home alone. */
+function readPublishedPackId(reference: RegistryAssetMessageReferenceV1, serverId: string): string | null {
+    const listing = resolvePublicPackAssetStoreReference(reference, serverId);
+    return listing && makeRegistryPublishedAssetPackIdV1(listing);
 }
 
 // These reads share pending work within one credential binding. A later reopen
@@ -133,9 +134,9 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
     try {
         let held: ReturnType<typeof readLoadedInstalledAssetPacks> | undefined;
         let installed: ReturnType<typeof readInstalledAssetPacks> | undefined;
-        const packIds = references.map(reference => readPublishedPackId(reference) ?? reference.packId);
+        const packIds = references.map(reference => readPublishedPackId(reference, scope.serverId) ?? reference.packId);
         const readInstalledMember = (packs: Awaited<ReturnType<typeof readInstalledAssetPacks>>, reference: RegistryAssetMessageReferenceV1) => {
-            const publishedPackId = readPublishedPackId(reference);
+            const publishedPackId = readPublishedPackId(reference, scope.serverId);
             for (const entry of packs) {
                 if (publishedPackId === null ? entry.packId !== reference.packId : entry.publishedPackId !== publishedPackId) continue;
                 const member = readRegistryAssetMemberBytesV1(entry.pack, reference);

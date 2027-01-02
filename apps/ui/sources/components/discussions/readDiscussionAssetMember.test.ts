@@ -159,15 +159,16 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
     publication = 503;
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([exactMember]);
-    // The same installed pack under its private name, and the same listing under its older, unqualified name.
+    // The same installed pack under its private name, and a listing of the same name under its older, unqualified name.
     const privateSticker = { ...sticker, packId: privatePackId };
     const oldSticker = { ...sticker, packId: publicPackId };
     // The Home's own refusal wins while it answers.
     homeAnswer = 403;
     await expect(readDiscussionAssetMembers(scope, [privateSticker, oldSticker])).resolves.toEqual([null, null]);
+    // An unqualified name is that Home's own listing: a pack of the same name from the official Store isn't it.
     homeAnswer = 'offline';
     await expect(readDiscussionAssetMembers(scope, [privateSticker, oldSticker, { ...privateSticker, version: '2' }, { ...oldSticker, packId: 'another-pack' }]))
-        .resolves.toEqual([exactMember, exactMember, null, null]);
+        .resolves.toEqual([exactMember, null, null, null]);
     homeAnswer = 'served';
     publication = 403;
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
