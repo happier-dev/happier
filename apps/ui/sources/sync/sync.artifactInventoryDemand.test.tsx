@@ -472,7 +472,7 @@ describe('Sync mounted Artifact inventory demand', () => {
             await fixture.settleInventory();
             const cold = { pages: censusPages().length, headers: Object.keys(storage.getState().artifacts).length,
                 requestedLimit: censusPages()[0]?.searchParams.get('limit'), count: summary.count };
-            expect(cold).toEqual({ pages: 1, headers: 100, requestedLimit: '100', count: withNotice ? null : 100 });
+            expect(cold).toEqual({ pages: 1, headers: 100, requestedLimit: '100', count: withNotice ? 99 : 100 });
             await act(async () => { openInbox(true); });
             await vi.waitFor(() => expect(model?.artifactSource.phase).toBe('current'));
             await fixture.settleInventory();
@@ -845,12 +845,12 @@ describe('Sync mounted Artifact inventory demand', () => {
             await act(async () => { await expect(fixture.recoverSnapshot()).rejects.toMatchObject({
                 name: 'HappyError', status: 403, canTryAgain: false,
             }); });
-            // Retained rows stay visible, but neither the shell nor its Action certifies a total.
+            // Retained rows stay counted in the shell; the popover and the Action certify no total.
             await vi.waitFor(async () => expect({ total: screen.findByTestId('inbox.popover.count')?.props.children ?? null,
                 action: await readInbox(), summary, phase: model?.artifactSource.phase }).toMatchObject({
                 total: null, action: { status: 'partial', refreshFailed: true,
                     coverage: { sources: [{ source: 'notices', status: 'partial', reason: 'content_unavailable' }] } },
-                summary: { count: null, hasContent: null }, phase: 'failed',
+                summary: { count: 3, needsYouCount: 1, hasContent: true }, phase: 'failed',
             }));
             expect(model?.openApprovals).toHaveLength(1);
             expect(model?.openAccountNotices).toHaveLength(2);
@@ -858,7 +858,7 @@ describe('Sync mounted Artifact inventory demand', () => {
             fixture.holdList = () => { retryStarted.resolve(); return releaseRetry.promise; };
             await act(async () => { model?.artifactSource.retry(); });
             await retryStarted.promise;
-            expect(summary).toEqual({ count: null, needsYouCount: null, hasContent: null });
+            expect(summary).toEqual({ count: 3, needsYouCount: 1, hasContent: true });
             expect(await readInbox()).toMatchObject({ status: 'partial', refreshFailed: true });
             fixture.holdList = null;
             releaseRetry.resolve();
