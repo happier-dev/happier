@@ -357,7 +357,11 @@ export type SessionControlActionInputById = {
             title: string;
         }[];
     };
-    readonly "session.goal.clear": ActionDtoShape_6e5aa040a4b4f07c;
+    readonly "session.goal.clear": {
+        [x: string]: unknown;
+        sessionId: SessionTargetV1<true>;
+        expectedRevision?: null | string | undefined;
+    };
     readonly "session.model.unarm": {
         sessionId: string;
     };

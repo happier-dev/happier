@@ -25057,7 +25057,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.goal.clear`
 
-**Clear Session goal** — Clear the native session goal.
+**Clear Session goal** — Clear the Session Goal. First read session.goal.get. If pendingPersonConditionIds is nonempty, use the Goal’s revision as expectedRevision (use null if the Goal has no revision). For a change that drops a condition still waiting for the person, carry it out directly if the person clearly instructed you to make that exact change. Otherwise call approval.request.create once with this actionId, the full actionArgs, a summary, and createdBy &#123; surface: "agent" &#125;. Keep its artifactId and use approval.request.get for the outcome. Approval runs the change, so do not issue it again.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -25068,10 +25068,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Input guidance**
 
 - `sessionId` (select, required): Session id
+- `expectedRevision` (json): Expected revision
 
 ## `session.goal.get`
 
-**Get Session goal** — Get the editable session goal when the provider supports native goals.
+**Get Session goal** — Get the current Session Goal, including its revision and pendingPersonConditionIds. Those IDs identify open conditions that still need the person’s yes for this revision.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -25085,7 +25086,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.goal.set`
 
-**Set Session goal** — Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start. For a qualitative condition answered by a Review, use proof "independent" and conditions[].source &#123; kind: "review", round: &#123; reviewId, roundOrdinal &#125; &#125;.
+**Set Session goal** — Save or update a Session Goal. Saving leaves an idle Session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start. For a qualitative condition answered by a Review, use proof "independent" and conditions[].source &#123; kind: "review", round: &#123; reviewId, roundOrdinal &#125; &#125;. Before changing a Goal’s conditions, read session.goal.get and use the Goal’s revision as expectedRevision (null for a Goal without a revision). Removing or replacing any pendingPersonConditionIds is a scope change. This includes emptying the list, replacing a condition under the same ID, or changing its proof away from "person". Keep the current conditions while awaiting approval, including if you intend to finish the Goal. For a change that drops a condition still waiting for the person, carry it out directly if the person clearly instructed you to make that exact change. Otherwise call approval.request.create once with this actionId, the full actionArgs, a summary, and createdBy &#123; surface: "agent" &#125;. Keep its artifactId and use approval.request.get for the outcome. Approval runs the change, so do not issue it again.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
