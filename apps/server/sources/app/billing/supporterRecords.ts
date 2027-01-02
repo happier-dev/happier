@@ -215,10 +215,17 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     const ranges = facts.storeReceiptRanges ?? [];
     const grantCouldBeEarlierStorePeriod = grantAt !== null && ranges.some(({ firstPurchaseAt, latestPurchaseAt }) =>
         firstPurchaseAt <= grantAt && grantAt < latestPurchaseAt);
-    // The subscriber response cannot report corrections to previous Store periods. Use the settled receipts.
+    const hasStoreCorrection = snapshotRefundedGrant || (grantCouldBeEarlierStorePeriod
+        && (params.storeReceiptCorrected || Boolean(facts.refundedPeriodStarts?.length)));
+    // A refund sent to a former holder appears only in the settled receipts on this holder's Restore.
+    const checkStandingStoreGrant = !hasStoreCorrection && existing?.kind === "plan"
+        && existing.revokedAt === null && grantCouldBeEarlierStorePeriod;
     const storeHistory = params.transferredStoreHistory ?? (params.accountId && !independentlyEarned && ranges.length > 0
-        && (snapshotRefundedGrant || (grantCouldBeEarlierStorePeriod && (params.storeReceiptCorrected || facts.refundedPeriodStarts?.length)))
-        ? await readEarlierRevenueCatPaidPeriodsInTx(tx, params.accountId, ranges, grantAt, params.correctionSubscription) : null);
+        && (hasStoreCorrection || checkStandingStoreGrant)
+        ? await readEarlierRevenueCatPaidPeriodsInTx(tx, params.accountId, ranges, grantAt, {
+            correctionSubscription: params.correctionSubscription,
+            requireBookedGrantRefund: checkStandingStoreGrant,
+        }) : null);
     const grantRefunded = snapshotRefundedGrant || storeHistory?.grantRefunded === true;
     const earlierStorePurchaseAt = grantRefunded || existing?.revokedAt != null ? storeHistory?.earliestPaidAt ?? null : null;
     const earned = facts.earned || earlierStorePurchaseAt !== null;

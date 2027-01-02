@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { buildOperatorEconomicsGroupCsv } from "@/app/economics/operatorEconomicsCsv";
@@ -43,13 +43,20 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-function createStore() {
-    const snapshots = new Map<string, object>();
+function createStore({
+    snapshots = new Map<string, object>(),
+    registerBilling = billingRoutes,
+    beforeSubscriberRead,
+}: {
+    snapshots?: Map<string, object>;
+    registerBilling?: typeof billingRoutes;
+    beforeSubscriberRead?: () => Promise<void>;
+} = {}) {
     const app = createAuthenticatedTestApp({ authentication: "real" });
     const polarSubscriptions = new Map<string, object>();
     const polarOrders = new Map<string, object>();
     registerAccountPlanRoute(app);
-    billingRoutes(app, {
+    registerBilling(app, {
         env,
         fetchImpl: async (input) => {
             const url = new URL(String(input));
@@ -60,6 +67,7 @@ function createStore() {
                 return Response.json({ items: item ? [item] : [], pagination: { total_count: item ? 1 : 0, max_page: 1 } });
             }
             const snapshot = snapshots.get(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""));
+            await beforeSubscriberRead?.();
             return snapshot ? Response.json({ subscriber: snapshot }) : new Response(null, { status: 404 });
         },
     });
@@ -984,7 +992,12 @@ it.each(["outbound first", "return first"])("keeps the original number when both
     }
 }, 120_000);
 
-it.each(["Restore first", "notice first"])("dates the moved number to the first still-paid receipt with %s", async order => {
+it.each([
+    { order: "Restore first", restoreFirst: true, lateRefund: false },
+    { order: "notice first", restoreFirst: false, lateRefund: false },
+    { order: "Restore first and a later refund", restoreFirst: true, lateRefund: true },
+    { order: "notice first and a later refund", restoreFirst: false, lateRefund: true },
+])("dates the moved number to the first still-paid receipt with $order", async ({ restoreFirst, lateRefund }) => {
     const [a, b] = await newTransferAccounts();
     const store = transferFixture(periodDates("2025-06-11", "2025-07-11", "2025-08-11", "2025-09-11"));
     vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
@@ -998,13 +1011,23 @@ it.each(["Restore first", "notice first"])("dates the moved number to the first 
         vi.setSystemTime(day("2025-08-12"));
         store.snapshots.delete(a.id);
         store.snapshots.set(b.id, store.snapshot(2));
-        if (order === "Restore first") {
+        if (restoreFirst) {
             await store.restore(b.id);
             const ring = await store.app.inject({ method: "PUT", url: "/v1/account/supporter/ring",
                 headers: await accountHeaders(b.id), payload: { visible: true } });
             expect(ring.statusCode, ring.body).toBe(200);
         }
+        if (lateRefund) {
+            await store.transfer(a.id, b.id);
+            await store.restore(b.id);
+            expect(await store.record(b.id)).toMatchObject({ number: original?.number, grantedAt: store.dates[0] });
+        }
         await store.notice("CANCELLATION", 0, a.id);
+        if (lateRefund) {
+            expect(await store.record(b.id)).toMatchObject({ number: original?.number, grantedAt: store.dates[0] });
+            await store.restore(b.id);
+            expect(await store.record(b.id)).toMatchObject({ number: original?.number, grantedAt: store.dates[1] });
+        }
         const cash = await store.cash();
         expect(cash.map(row => row.grossCents).sort((a, b) => a - b)).toEqual([-400, 400, 400, 400]);
         expect(cash.every(row => row.accountId === a.id)).toBe(true);
@@ -1015,9 +1038,16 @@ it.each(["Restore first", "notice first"])("dates the moved number to the first 
         expect(await store.record(a.id)).toBeNull();
         const plan = await store.app.inject({ url: "/v1/account/plan", headers: await accountHeaders(b.id) });
         expect(plan.statusCode, plan.body).toBe(200);
-        expect(plan.json()).toMatchObject({ supporterRing: order === "Restore first",
+        expect(plan.json()).toMatchObject({ supporterRing: restoreFirst,
             supporter: { active: true, number: original?.number, since: store.dates[1].getTime() } });
         expect(await store.record(b.id)).toMatchObject({ grantedAt: store.dates[1], revokedAt: null });
+        if (lateRefund) {
+            expect(cash.reduce((sum, entry) => sum + entry.netCents, 0)).toBe(800);
+            const wall = await store.app.inject("/v1/supporters/public");
+            expect(wall.statusCode, wall.body).toBe(200);
+            const entries = wall.json().entries as { number: number }[];
+            expect(entries.filter(entry => entry.number === original?.number)).toHaveLength(1);
+        }
 
         vi.setSystemTime(day("2025-08-13"));
         await store.notice("CANCELLATION", 1, a.id);
@@ -1034,3 +1064,111 @@ it.each(["Restore first", "notice first"])("dates the moved number to the first 
         await store.app.close();
     }
 }, 120_000);
+
+describe("Store transfer across Homes", () => {
+    let registerBilling: typeof billingRoutes;
+    let closeReplica: (() => Promise<void>) | undefined;
+
+    beforeAll(async () => {
+        // Use the real routes with a separate request queue and client on the same disposable database.
+        vi.resetModules();
+        const replicaDb = await import("@/storage/db");
+        const provider = process.env.HAPPIER_DB_PROVIDER;
+        if (provider === "postgres") replicaDb.initDbPostgres();
+        else if (provider === "mysql") await replicaDb.initDbMysql();
+        else await replicaDb.initDbSqlite();
+        closeReplica = replicaDb.shutdownDbClient;
+        const { auth: replicaAuth } = await import("@/app/auth/auth");
+        await replicaAuth.init();
+        ({ billingRoutes: registerBilling } = await import("./registerBillingRoutes"));
+    }, 120_000);
+
+    afterAll(async () => { await closeReplica?.(); });
+
+    it.each(["source", "destination"] as const)("replays the whole Store transfer after a newer %s refresh", async side => {
+        const [a, b] = await newTransferAccounts();
+        const store = transferFixture();
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            await store.buy(0, a.id);
+            const original = await store.record(a.id);
+            expect(original?.number).toEqual(expect.any(Number));
+            const sourceRing = await store.app.inject({ method: "PUT", url: "/v1/account/supporter/ring",
+                headers: await accountHeaders(a.id), payload: { visible: true } });
+            expect(sourceRing.statusCode, sourceRing.body).toBe(200);
+            const cash = await store.cash();
+            expect(cash).toMatchObject([{ accountId: a.id, grossCents: 400, netCents: 400 }]);
+
+            store.snapshots.delete(a.id);
+            store.snapshots.set(b.id, store.snapshot(0));
+            await store.restore(b.id);
+            const provisional = await store.record(b.id);
+            expect(provisional?.number).toBeGreaterThan(original!.number!);
+
+            const reading = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            const replica = createStore({
+                snapshots: store.snapshots,
+                registerBilling,
+                beforeSubscriberRead: async () => {
+                    reading.resolve();
+                    await release.promise;
+                },
+            });
+            const event = { type: "TRANSFER", transferred_from: [a.id], transferred_to: [b.id] };
+            const plan = async (id: string) => {
+                const response = await store.app.inject({ url: "/v1/account/plan", headers: await accountHeaders(id) });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const readback = () => Promise.all([
+                plan(a.id), plan(b.id), store.record(a.id), store.record(b.id),
+                transferReadback(a.id, b.id, "2026-01-01", "2026-04-01"),
+            ]);
+            try {
+                const delivery = replica.app.inject({
+                    method: "POST", url: "/v1/billing/revenuecat", headers: { authorization: auth },
+                    payload: { event: { environment: "PRODUCTION", is_family_share: false, ...event } },
+                });
+                let before;
+                try {
+                    await Promise.race([reading.promise, delivery.then(() => { throw new Error("Transfer returned before reading the Store"); })]);
+                    await store.restore(side === "source" ? a.id : b.id);
+                    before = await readback();
+                } finally {
+                    release.resolve();
+                    await delivery;
+                }
+                const response = await delivery;
+                expect(response.statusCode, response.body).toBe(502);
+                expect(response.json()).toEqual({ error: "provider_unavailable" });
+                expect(await readback()).toEqual(before);
+                expect(await store.cash()).toEqual(cash);
+
+                await replica.send(event);
+                await replica.send(event);
+                expect(await store.record(a.id)).toBeNull();
+                expect(await store.record(b.id)).toMatchObject({ number: original?.number, revokedAt: null });
+                expect(await plan(a.id)).toMatchObject({ supporterRing: false, supporter: { active: false, number: null } });
+                expect(await plan(b.id)).toMatchObject({
+                    plan: { id: "plus", source: "app_store" }, supporter: { active: true, number: original?.number },
+                });
+                expect(await db.supporterRecord.findUnique({ where: { code: `retired-number:${provisional?.number}` } }))
+                    .toMatchObject({ accountId: null, number: provisional?.number, revokedAt: expect.any(Date) });
+                const wall = await store.app.inject("/v1/supporters/public");
+                expect(wall.statusCode, wall.body).toBe(200);
+                const entries = wall.json().entries as { number: number }[];
+                expect(entries.filter(entry => entry.number === original?.number)).toHaveLength(1);
+                expect(entries).not.toContainEqual(expect.objectContaining({ number: provisional?.number }));
+                expect(await store.cash()).toEqual(cash);
+            } finally {
+                await replica.app.close();
+            }
+        } finally {
+            vi.useRealTimers();
+            vi.unstubAllEnvs();
+            await store.app.close();
+        }
+    }, 120_000);
+});

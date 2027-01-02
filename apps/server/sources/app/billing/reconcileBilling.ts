@@ -612,7 +612,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             const freshEntries: Awaited<ReturnType<typeof derive>>[] = [];
             for (const snapshot of snapshots) {
                 const epoch = issuedEpochByRef.get(snapshot.id) ?? 0;
-                if (!await acceptBillingReconcileEpochInTx(tx, snapshot.id, epoch)) continue;
+                if (!await acceptBillingReconcileEpochInTx(tx, snapshot.id, epoch)) {
+                    // A partial transfer would strand the number or payer history. Roll back the
+                    // accepted epochs too and let the next delivery issue fresh ones for both sides.
+                    if (rest.length > 0) throw new RevenueCatRequestError("Store transfer superseded by a newer billing read");
+                    continue;
+                }
                 const restored = freshEntries[0];
                 const readTransferRefunds = rest.length === 1 && snapshot.id === rest[0] && restored?.id === first
                     && restored.revenueCat.standaloneSupporterPurchase !== null;

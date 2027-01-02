@@ -745,23 +745,43 @@ export async function matchRevenueCatTransferredPlanGrantsInTx(
 /** Read settled receipts before the current periods, which the Store snapshot covers. */
 export async function readEarlierRevenueCatPaidPeriodsInTx(
     tx: Tx, accountId: string, ranges: readonly RevenueCatSubscriptionReceiptRange[], grantAt: Date | null,
-    correctionSubscription?: RevenueCatSubscriptionIdentity,
+    options: Readonly<{ correctionSubscription?: RevenueCatSubscriptionIdentity; requireBookedGrantRefund: boolean }>,
 ): Promise<RevenueCatPaidPeriodHistory> {
+    const { correctionSubscription, requireBookedGrantRefund } = options;
+    const emptyHistory = { earliestPaidAt: null, grantRefunded: false };
+    if (requireBookedGrantRefund) {
+        if (grantAt === null) return emptyHistory;
+        const productIds = ranges.flatMap(range => range.latestTransactionId
+            && range.firstPurchaseAt <= grantAt && grantAt < range.latestPurchaseAt ? [range.productId] : []);
+        if (productIds.length === 0) return emptyHistory;
+        // Skip the history read unless a booked refund could apply to the standing grant.
+        const candidate = await tx.billingRevenueEntry.findFirst({
+            where: {
+                ...revenueCatPaidReceipt,
+                featureKey: { in: productIds },
+                occurredAt: grantAt,
+                corrections: { some: { kind: 'refund' } },
+            },
+            select: { id: true },
+        });
+        if (!candidate) return emptyHistory;
+    }
     const scopes = await readRevenueCatSubscriptionReceiptScopesInTx(tx, ranges);
+    const periods = ranges.flatMap((range, index) => {
+        const scope = scopes[index]?.scope;
+        if (requireBookedGrantRefund && !scope) return [];
+        const correctionScope = correctionSubscription?.store === range.store
+            ? revenueCatSubscriptionReceiptScope(range, range.store + ':' + correctionSubscription.originalTransactionId)
+            : null;
+        return [{
+            featureKey: range.productId,
+            occurredAt: { gte: range.firstPurchaseAt, lt: range.latestPurchaseAt },
+            AND: [scope ?? (correctionScope ? { OR: [{ accountId }, correctionScope] } : { accountId })],
+        }];
+    });
+    if (periods.length === 0) return emptyHistory;
     const receipts = await tx.billingRevenueEntry.findMany({
-        where: {
-            ...revenueCatPaidReceipt,
-            OR: ranges.map((range, index) => {
-                const correctionScope = correctionSubscription?.store === range.store
-                    ? revenueCatSubscriptionReceiptScope(range, range.store + ':' + correctionSubscription.originalTransactionId)
-                    : null;
-                return {
-                    featureKey: range.productId,
-                    occurredAt: { gte: range.firstPurchaseAt, lt: range.latestPurchaseAt },
-                    AND: [scopes[index]?.scope ?? (correctionScope ? { OR: [{ accountId }, correctionScope] } : { accountId })],
-                };
-            }),
-        },
+        where: { ...revenueCatPaidReceipt, OR: periods },
         select: { occurredAt: true, corrections: latestNativeCorrection },
         orderBy: { occurredAt: 'asc' },
     });
