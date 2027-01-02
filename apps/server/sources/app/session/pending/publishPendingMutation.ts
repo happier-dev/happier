@@ -96,6 +96,7 @@ async function readPendingActivationPublicationStatesInTx(tx: Tx, sessionIds: re
 export type PendingResetStartWakeTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
 
 type PendingChangedPublication = {
+    wakeQueuedPending?: false;
     remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
     sessionId: string;
     changedByAccountId: string;
@@ -120,7 +121,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
     // Held reply waits re-read their input's committed Pending delivery, e.g. a block.
     eventRouter.announceSessionInputReplyChange({
         sessionId: params.sessionId,
-        ...(params.pendingCount > 0 ? { queuedPending: true } : {}),
+        ...(params.wakeQueuedPending !== false && params.pendingCount > 0 ? { queuedPending: true } : {}),
     });
     if (params.recipientCursors.length === 0 && !params.activationTarget && !params.resetStartWakeTarget) return;
     // Capture publication facts, activation, primary delivery, and queued Execution Run targets in one

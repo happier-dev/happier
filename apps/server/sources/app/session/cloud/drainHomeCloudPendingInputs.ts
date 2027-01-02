@@ -81,8 +81,21 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
                 ? { kind: 'admit', finalContent: turn.finalContent }
                 : turn,
         });
+        if (!result.ok) {
+            if (result.error === 'internal') {
+                // The admission transaction failed before dispatch. Return only this exact claim to its queue position.
+                const returned = await blockPendingDelivery({
+                    ...target, localId, reason: 'preparation_pending', claimUpdatedAt: claim.message.updatedAt.getTime(),
+                });
+                if (!returned.ok) reportPublicationFailure(new PluginError({ code: returned.error, effectAttempted: false }));
+                // Publish the queue change without waking this failed dispatch again.
+                await publishBlockedPendingDelivery({
+                    actorUserId, sessionId, result: returned, wakeQueuedPending: false,
+                }).catch(reportPublicationFailure);
+            }
+            throw new PluginError({ code: result.error, effectAttempted: false });
+        }
         await publishPendingInputAdmissionSettlement({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
-        if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
         if (result.result.status === 'held' || result.result.status === 'rejected') continue;
         // An explicit retry reuses the already settled original and its transcript position.
         const userMessageSeq = result.message?.seq ?? (result.result.status === 'alreadyAccepted' ? claim.message.seq : null);

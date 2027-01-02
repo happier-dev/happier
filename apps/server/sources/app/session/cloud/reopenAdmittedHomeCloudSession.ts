@@ -3,6 +3,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissionV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
+import { eventRouter } from '@/app/events/eventRouter';
 import { readSessionManagerInTx } from '@/app/session/follow/sessionManagerService';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import { blockPendingDelivery } from '@/app/session/pending/pendingMessageService';
@@ -49,10 +50,14 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     }
     const opened = { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
         address: { sessionId, serverId: homeId } } } as const;
-    if (!metadata.active && await recoverAdmittedHomeCloudStart({ ...params, metadata })) return opened;
+    if (metadata.active) {
+        eventRouter.announceSessionInputReplyChange({ sessionId, queuedPending: true });
+        return opened;
+    }
+    if (await recoverAdmittedHomeCloudStart({ ...params, metadata })) return opened;
     const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
     if (!selection) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
-    const [runningTurn] = !metadata.active && metadata.runningTurnId
+    const [runningTurn] = metadata.runningTurnId
         ? await readHomeCloudRunningTurns([{ sessionId, turnId: metadata.runningTurnId }])
         : [];
     const prepared = await prepareAdmittedHomeCloudRuntime({

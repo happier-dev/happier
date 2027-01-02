@@ -2571,6 +2571,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'keeps Cursor words and tools ordered across Home restart without vendor replay', branch: 'take_up_tools_no_replay' },
         { name: 'keeps a last Cursor tool last when the final result repeats the opening across Home restart', branch: 'take_up_tool_last' },
         { name: 'settles a running Cursor tool when the vendor cancels after Home restart', branch: 'take_up_tool_cancelled' },
+        { name: 'completes a taken-up Cursor turn when both repeated Begin writes fail', branch: 'take_up_begin_write' },
         { name: 'stores both rows of a failed Cursor take-up and the next answer', branch: 'take_up_failed' },
         { name: 'refuses a withdrawn Cursor credential on Home take-up and explicit reopen', branch: 'take_up_withdrawn' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
@@ -2626,7 +2627,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'saves the next Cursor answer after an answer write fails', branch: 'answer_write' },
         { name: 'saves the next Cursor answer for an encrypted Account after an answer write fails', branch: 'answer_write_encrypted' },
         { name: 'reports a Cursor turn mutation failure only for the affected turn', branch: 'turn_write' },
-        { name: 'reports a Cursor turn begin failure once', branch: 'turn_begin_write' },
+        { name: 'records a Cursor turn after its first Begin write fails', branch: 'turn_begin_write' },
+        { name: 'records a Cursor turn after its first Begin write fails on an encrypted Account', branch: 'turn_begin_write_encrypted' },
+        { name: 'advances to the next Cursor input when Home cannot record an accepted Begin', branch: 'turn_begin_unavailable' },
+        { name: 'returns an undelivered Cursor input to its queue position after a Home admission write fails', branch: 'admission_write' },
+        { name: 'delivers the waiting Cursor input when Open follows a Home admission write failure', branch: 'admission_write_open' },
         { name: 'reports a Cursor conversation id write failure and still saves the answer', branch: 'conversation_id_write' },
     ] as const;
     for (const testCase of cursorRuntimeCases) {
@@ -2777,7 +2782,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const pullRequestGit = { branches: [{ prUrl: pullRequestUrl }, { prUrl: pullRequestUrl }] };
         const pullRequestLocalId = 'cursor-pull-request:' + createHash('sha256').update(pullRequestUrl).digest('hex');
         const lostReplyId = recoverPullRequestOnly ? pullRequestLocalId + ':' + lostRun : lostRun;
-        const publicationWriteFailure = streamsFirstAnswer ? {
+        const beginUnavailable = branch === 'turn_begin_unavailable';
+        const beginWriteFails = branch === 'turn_begin_write' || branch === 'turn_begin_write_encrypted' || beginUnavailable;
+        const admissionWriteFails = branch === 'admission_write' || branch === 'admission_write_open';
+        const publicationWriteFailure = admissionWriteFails ? {
+            target: 'UPDATE OF "content" ON "SessionPendingMessage"',
+            match: `OLD."deliveryState" = 'delivering'`, sessionId: 'NEW."sessionId"',
+        } : streamsFirstAnswer ? {
             target: 'INSERT ON "SessionMessage"',
             match: streamedAnswerFails
                 ? `json_extract(NEW."content", '$.v.meta.happierStreamSegmentV1.segmentState') = 'complete'
@@ -2791,8 +2802,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 ? `instr(json_extract(NEW."content", '$.v.content.data.message'), '${pullRequestUrl}') > 0`
                 : `NEW."localId" = '${lostReplyId}'`,
             sessionId: 'NEW."sessionId"',
-        } : branch === 'turn_begin_write' ? {
-            target: 'INSERT ON "SessionTurn"', match: `NEW."status" = 'in_progress'`, sessionId: 'NEW."sessionId"',
+        } : beginWriteFails ? {
+            target: 'INSERT ON "SessionTurn"',
+            match: beginUnavailable ? `NEW."agentTurnId" = 'run-1'` : `NEW."status" = 'in_progress' AND NOT EXISTS (
+                SELECT 1 FROM "SessionMessage" WHERE "sessionId" = NEW."sessionId" AND "messageRole" = 'agent'
+            )`,
+            sessionId: 'NEW."sessionId"',
         } : branch === 'turn_write' ? {
             target: 'UPDATE OF "status" ON "SessionTurn"', match: `NEW."status" = 'completed'`, sessionId: 'NEW."sessionId"',
         } : branch === 'conversation_id_write' ? {
@@ -2802,6 +2817,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const pictures = branch === 'pictures';
         const encryptedPictures = branch === 'encrypted_pictures';
         const takeUpFails = branch === 'take_up_failed';
+        const takeUpBeginWriteFails = branch === 'take_up_begin_write';
         const checksModels = branch === 'model_start' || branch === 'model_send' || pictures || encryptedPictures;
         const selectedModelId = 'composer-2';
         const removesKey = branch === 'key_removed';
@@ -2823,10 +2839,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const closing = branch === 'take_up_tool_last' || cancelsRunningTool ? '' : 'All tests pass.';
         const toolSequence = ['list_directory', opening, 'read_file', 'grep'];
         let streamsOpened = 0;
-        const takesUp = restartsDuringReply || restartsAfterTools || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
+        const takesUp = restartsDuringReply || restartsAfterTools || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails || takeUpBeginWriteFails;
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
-            ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' || refreshEncryptedAnswer ? await createRotatedE2eeAccount() : null);
+            ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' || branch === 'turn_begin_write_encrypted' || refreshEncryptedAnswer ? await createRotatedE2eeAccount() : null);
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
         if (rotated) await db.account.update({ where: { id: owner.id }, data: {
@@ -4494,7 +4510,46 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await reopen();
                 }
                 await vi.waitFor(() => expect(failures()).toEqual([expectedFailure]), { timeout: 10_000 });
-                await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
+                if (admissionWriteFails) {
+                    const [first] = await readPending();
+                    expect(vendorSubmissions).toEqual([]);
+                    expect(await readTurns()).toEqual([]);
+                    expect.soft(first).toMatchObject({ localId: expect.any(String), deliveryStatus: { status: 'queued' } });
+                    await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
+                    if (branch === 'admission_write_open') {
+                        const generation = (await readSession()).publisherGeneration;
+                        await reopen();
+                        await waitForReply('reply from run-1');
+                        await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                            { agentTurnId: 'run-1', status: 'completed' },
+                        ]));
+                        await vi.waitFor(async () => expect(await readPending()).toEqual([]));
+                        expect((await readSession()).publisherGeneration).toBe(generation);
+                        expect(vendorSubmissions.map(({ input }) => input)).toMatchObject([
+                            { prompt: { text: 'first prompt' } },
+                        ]);
+                        return;
+                    }
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                        { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(() => expect(vendorSubmissions.some(({ input }) =>
+                        JSON.stringify(input).includes('follow-up prompt'))).toBe(true));
+                    expect.soft(vendorSubmissions.map(({ input }) => input)).toMatchObject([
+                        { prompt: { text: 'first prompt' } }, { prompt: { text: 'follow-up prompt' } },
+                    ]);
+                    await vi.waitFor(async () => expect(await readTurns()).toContainEqual(
+                        expect.objectContaining({ agentTurnId: `run-${vendorSubmissions.length}`, status: 'completed' })), { timeout: 10_000 });
+                    await vi.waitFor(async () => expect(await readPending()).toEqual([]));
+                    const response = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/messages?role=user`,
+                        headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const messages = SessionMessagesPageV1Schema.parse(response.json()).messages;
+                    expect(messages.sort((a, b) => a.seq - b.seq).map(message => message.localId))
+                        .toEqual([first.localId, expect.any(String)]);
+                    return;
+                }
+                if (!beginUnavailable) await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
                 const failedAnswer = expect.objectContaining({
                     agentTurnId: lostRun, status: 'failed',
                     transcriptAnchors: expect.objectContaining({
@@ -4639,9 +4694,40 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(vendorSubmissions).toHaveLength(submissions.length);
                     return;
                 }
-                if (branch === 'turn_begin_write') {
-                    await endRuntime();
-                    expect(vendorSubmissions).toHaveLength(1);
+                if (beginWriteFails) {
+                    await waitForReply('reply from run-1');
+                    const pending = beginUnavailable ? [expect.objectContaining({
+                        localId: expect.any(String),
+                        deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' },
+                        recovery: { canSendAsNew: true },
+                    })] : [];
+                    await vi.waitFor(async () => expect(await readPending()).toEqual(pending), { timeout: 10_000 });
+                    const replies = await readReplyMessages();
+                    expect(replies.map(message => message.localId)).toEqual(['run-1']);
+                    const firstTurns = beginUnavailable ? [] : [{
+                        agentTurnId: 'run-1', status: 'completed', lastRuntimeIssue: null,
+                        transcriptAnchors: { finalAssistantMessageSeq: replies[0].seq },
+                    }];
+                    if (!beginUnavailable) {
+                        await endRuntime();
+                        await reopen();
+                        await observe();
+                        expect(await readPending()).toEqual(pending);
+                    }
+                    expect(await readTurns()).toMatchObject(firstTurns);
+                    const generation = (await readSession()).publisherGeneration;
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                        { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await waitForReply('reply from run-2');
+                    await vi.waitFor(async () => expect(await readTurns()).toContainEqual(
+                        expect.objectContaining({ agentTurnId: 'run-2', status: 'completed' })));
+                    expect((await readSession()).publisherGeneration).toBe(generation);
+                    await vi.waitFor(async () => expect(await readPending()).toEqual(pending), { timeout: 10_000 });
+                    expect(vendorSubmissions.map(({ input }) => input)).toMatchObject([
+                        { prompt: { text: 'first prompt' } }, { prompt: { text: 'follow-up prompt' } },
+                    ]);
+                    expect(await readReplyIds()).toEqual(['run-1', 'run-2']);
                 } else if (branch === 'conversation_id_write') {
                     const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
                     expect(JSON.stringify(ownerEnvelope)).not.toContain(vendorAgentId);
@@ -4914,7 +5000,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }
 
                 const beforeTakeUp = vendorRequests.length;
-                holdTakeUpRead = takeUpFails;
+                holdTakeUpRead = takeUpFails || takeUpBeginWriteFails;
+                const beforeReplayedBegin = reportCloudFailure.mock.calls.length;
+                if (takeUpBeginWriteFails) {
+                    await db.$executeRawUnsafe(`CREATE TRIGGER reject_taken_up_begin BEFORE UPDATE OF "status" ON "SessionTurn"
+                        WHEN OLD."sessionId" = '${sessionId}' AND OLD."agentTurnId" = 'run-1' AND NEW."status" = 'in_progress'
+                        BEGIN SELECT RAISE(ABORT, 'fixture repeated Begin write failed'); END`);
+                    onTestFinished(async () => { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_taken_up_begin'); });
+                }
                 await homeCloud.takeUpRunningTurns([sessionId]);
                 if (restartsDuringReply) {
                     await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
@@ -4932,6 +5025,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await expect(readSession()).resolves.toMatchObject({ active: true });
                 await expect(readTurns()).resolves.toEqual([running]);
                 expect(vendorSubmissions).toHaveLength(1);
+                if (takeUpBeginWriteFails) {
+                    try {
+                        await vi.waitFor(() => expect(reportCloudFailure.mock.calls.slice(beforeReplayedBegin))
+                            .toContainEqual([expect.objectContaining({ name: 'PluginError', code: 'internal' })]));
+                    } finally {
+                        firstRunFinished = true;
+                        releaseTakeUpRead.resolve();
+                    }
+                }
                 if (takeUpFails) {
                     // The vendor read is waiting while the real SQLite writer is held.
                     const beforeTerminal = diagnosticCodes.length;

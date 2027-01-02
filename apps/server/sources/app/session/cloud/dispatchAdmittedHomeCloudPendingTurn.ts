@@ -43,12 +43,16 @@ async function persistHomeCloudProviderInputOutcome(params: Readonly<{
                 }),
             } : {}),
         });
-        await publishAcceptedPendingSettlement({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
-        if (!result.ok) throw new PluginError({ code: result.error });
-        return;
+        if (result.ok || result.error !== 'turn-publication-pending') {
+            await publishAcceptedPendingSettlement({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
+            if (!result.ok) throw new PluginError({ code: result.error });
+            return;
+        }
     }
+    // An accepted input whose Turn cannot be recorded keeps its existing Send as New recovery.
+    const reason = outcome.kind === 'accepted' ? 'delivery_outcome_uncertain' : resolveSessionProviderInputBlockReason(outcome);
     const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());
-    const result = await blockPendingDelivery({ ...target, reason: resolveSessionProviderInputBlockReason(outcome), runtimeIssueV1 });
+    const result = await blockPendingDelivery({ ...target, reason, runtimeIssueV1 });
     await publishBlockedPendingDelivery({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
     if (!result.ok) throw new PluginError({ code: result.error });
 }
@@ -141,9 +145,7 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             const projectionFailure = projection[0]?.status === 'rejected' ? { error: projection[0].reason } : undefined;
             const failure = turnFailure ?? settlementFailure ?? projectionFailure;
             if (turnFailure && settlementFailure) reportPublicationFailure(settlementFailure.error);
-            // A rejected Turn begin can reach both Pending settlement and the publication drain.
-            if ((turnFailure || settlementFailure) && projectionFailure
-                && (!settlementFailure || !Object.is(settlementFailure.error, projectionFailure.error))) {
+            if ((turnFailure || settlementFailure) && projectionFailure) {
                 reportPublicationFailure(projectionFailure.error);
             }
             if (failure) throw failure.error;

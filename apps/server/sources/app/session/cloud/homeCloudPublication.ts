@@ -13,7 +13,7 @@ import { publishRuntimeSessionEvent } from '@happier-dev/agent-session-host/publ
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSessionTurnLifecycle, type SessionTurnLifecycleParams } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
 import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/plugin-sdk';
 import { runtimeFailureDiagnosticLocalId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { BundledAgentId } from '@happier-dev/agents';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
@@ -45,7 +45,7 @@ export function createHomeCloudPublication(params: Readonly<{
     signal: AbortSignal;
     protectProviderContent(value: unknown, omitUnfinishedTail?: boolean): unknown;
     readAdmittedRequester(): HomeCloudRequester | undefined;
-    poolTransport?: Parameters<typeof createHomeCloudTurnPort>[2];
+    poolTransport?: Parameters<typeof createHomeCloudTurnPort>[1];
     classifyTurnFailure: SessionTurnLifecycleParams['classifyTurnFailure'];
     onRuntimeEnded(recoverReply?: true): void;
 }>) {
@@ -95,13 +95,44 @@ export function createHomeCloudPublication(params: Readonly<{
                 if (publicationFailure) params.reportPublicationFailure(error);
                 else publicationFailure = { error };
             };
-            const turnPort = createHomeCloudTurnPort(publisher, params.readAdmittedRequester, params.poolTransport);
+            const turnPort = createHomeCloudTurnPort(publisher, params.poolTransport);
             const turnBegins = createSessionTurnBeginPublication();
+            let failedBegin: Readonly<{ turnId: string; publish(): Promise<void> }> | undefined;
+            let recoverDisconnectedBegin: Promise<void> | undefined;
+            const recoverBegin = async (turnId: string): Promise<void> => {
+                if (failedBegin?.turnId !== turnId) return;
+                const begin = failedBegin;
+                failedBegin = undefined;
+                // The native Turn already exists. Reuse its original mutation and requester under the publisher fence.
+                await transcriptTail;
+                await begin.publish().catch(() => undefined);
+            };
             const lifecycle = createSessionTurnLifecycle({
                 session: {
                     ...turnPort,
                     async enqueueSessionTurnMutation(mutation) {
+                        if (mutation.action === 'begin') {
+                            const begin = mutation;
+                            const requester = params.readAdmittedRequester();
+                            const publish = async () => { await turnPort.enqueueSessionTurnMutation(begin, requester); };
+                            const publication = publish();
+                            turnBegins.record(begin.turnId, publication);
+                            try {
+                                await publication;
+                            } catch (error) {
+                                // Only an internal write failure can use the existing native run as recovery evidence.
+                                if (begin.agentTurnId && isPluginError(error) && error.code === 'internal') {
+                                    failedBegin = { turnId: begin.turnId, publish };
+                                }
+                                params.reportPublicationFailure(error);
+                            }
+                            return;
+                        }
                         try {
+                            if ((mutation.action === 'complete' || mutation.action === 'fail' || mutation.action === 'cancel')
+                                && mutation.turnId) {
+                                await recoverBegin(mutation.turnId);
+                            }
                             if (mutation.action === 'complete') {
                                 await transcriptTail;
                                 const receipt = reply?.turnId === mutation.turnId ? reply : undefined;
@@ -110,11 +141,12 @@ export function createHomeCloudPublication(params: Readonly<{
                                     if (unannouncedTurnId === mutation.turnId) unannouncedTurnId = undefined;
                                     const { transcriptAnchors: _transcriptAnchors, ...terminal } = mutation;
                                     // The vendor completed its run. Only Home's record of saving the answer failed.
-                                    return await turnPort.enqueueSessionTurnMutation({ ...terminal, action: 'fail', issue: {
+                                    await turnPort.enqueueSessionTurnMutation({ ...terminal, action: 'fail', issue: {
                                         v: 1, scope: 'primary_session', source: 'dependency_failure', status: 'failed',
                                         code: SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE,
                                         occurredAt: terminal.observedAt, agentId, agentTurnId: terminal.agentTurnId,
                                     } });
+                                    return;
                                 }
                                 const result = await session.readCommittedTurnResult(mutation.turnId);
                                 if (!result && !publicationFailure) {
@@ -144,9 +176,11 @@ export function createHomeCloudPublication(params: Readonly<{
                                     } };
                                 }
                             }
-                            const publication = turnPort.enqueueSessionTurnMutation(mutation);
-                            if (mutation.action === 'begin') turnBegins.record(mutation.turnId, publication);
-                            return await publication;
+                            const result = await turnPort.enqueueSessionTurnMutation(mutation);
+                            if (mutation.action === 'complete' && unannouncedTurnId === mutation.turnId
+                                && result.reason === 'no-current-turn') {
+                                unannouncedTurnId = undefined;
+                            }
                         } catch (error) {
                             recordPublicationFailure(error);
                             throw error;
@@ -188,7 +222,10 @@ export function createHomeCloudPublication(params: Readonly<{
                     recordPublicationFailure(error);
                 });
                 if (event.kind === 'runtime-ended' && event.diagnostic?.code === HOME_BROKER_REPLY_STREAM_LOST) {
-                    // The reply stream ended. Its vendor turn may still be running.
+                    // The reply stream ended. Give the usual take-up path the accepted vendor handle before closing.
+                    recoverDisconnectedBegin = lifecycle.drainAcceptedLifecycle().then(async () => {
+                        if (failedBegin) await recoverBegin(failedBegin.turnId);
+                    });
                     void params.publishTurnProgress(null);
                     params.onRuntimeEnded(true);
                     return;
@@ -239,12 +276,18 @@ export function createHomeCloudPublication(params: Readonly<{
                         return { assistant, closedAssistant, reasoning, tools: toolCheckpoints };
                     }
                 },
-                async awaitTurnBegin(turnId: string, signal: AbortSignal) {
+                async awaitTurnBegin(turnId: string, signal: AbortSignal): Promise<void> {
                     await turnBegins.waitUntilOffered(turnId, signal);
-                    const begin = turnBegins.read(turnId);
-                    if (!begin) throw new PluginError({ code: 'turn-publication-pending' });
-                    try { await begin; }
-                    finally { turnBegins.forget(turnId); }
+                    try {
+                        await turnBegins.read(turnId);
+                    } catch {
+                        // Let the admitted Turn finish its recovery before Pending settles against the stored Turn.
+                        if (!signal.aborted) {
+                            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                        }
+                    } finally {
+                        turnBegins.forget(turnId);
+                    }
                 },
                 /** The Session has answered and nothing more waits. */
                 async announceReady() {
@@ -253,7 +296,7 @@ export function createHomeCloudPublication(params: Readonly<{
                     if (turnId) await session.commitReady(turnId);
                 },
                 async drain() {
-                    await Promise.all([transcriptTail, lifecycle.drainAcceptedLifecycle()]);
+                    await Promise.all([transcriptTail, lifecycle.drainAcceptedLifecycle(), recoverDisconnectedBegin]);
                     const failure = publicationFailure;
                     publicationFailure = undefined;
                     if (failure) throw failure.error;

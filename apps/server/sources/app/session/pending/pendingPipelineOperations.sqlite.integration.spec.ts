@@ -491,7 +491,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         await drain(async ({ turn, localId }) => {
             dispatched.push(localId);
             const mutation = beginMutation(session.id, randomUUID(), localId);
-            await createHomeCloudTurnPort(publisher, () => turn.requester).enqueueSessionTurnMutation(mutation);
+            await createHomeCloudTurnPort(publisher).enqueueSessionTurnMutation(mutation, turn.requester);
             expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: mutation.turnId } } }))
                 .toMatchObject({ usageActorAccountId: allowedId, teamCredentialResourceId: resourceId, credentialDeliveryMode: mode });
             expect(await resolveAcceptedPendingDelivery({ ...target, localId })).toMatchObject({ ok: true, didResolve: true });

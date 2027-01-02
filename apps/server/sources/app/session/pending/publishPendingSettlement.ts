@@ -172,6 +172,7 @@ export async function publishBlockedPendingDelivery(params: Readonly<{
     sessionId: string;
     executionRunId?: string;
     result: BlockPendingDeliveryResult;
+    wakeQueuedPending?: false;
 }>): Promise<void> {
     const { result: res, sessionId, actorUserId, executionRunId } = params;
     if (!res.ok) return;
@@ -179,6 +180,7 @@ export async function publishBlockedPendingDelivery(params: Readonly<{
         sessionId,
         changedByAccountId: actorUserId,
         pendingCount: res.pendingCount,
+        ...(params.wakeQueuedPending === false ? { wakeQueuedPending: false } : {}),
         pendingBlockedCount: res.pendingBlockedCount,
         pendingVersion: res.pendingVersion,
         ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),

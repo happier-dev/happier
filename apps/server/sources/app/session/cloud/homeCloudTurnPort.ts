@@ -1,4 +1,4 @@
-import type { SessionTurnLifecycleMutationPort } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
+import type { RuntimeSessionTurnMutationV1 } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import type { SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
@@ -14,15 +14,13 @@ import type { HomeCloudRequester } from './homeCloudRequester';
 /** Fulfill the shared lifecycle's Turn publication on the active Home generation. */
 export function createHomeCloudTurnPort(
     homePublisher: HomeSessionPublisherAuthority,
-    readAdmittedRequester: () => HomeCloudRequester | undefined,
     poolTransport?: SessionLifecyclePoolTransport,
 ) {
     const { sessionId, accountId } = homePublisher;
     return {
         sessionId,
-        async enqueueSessionTurnMutation(mutation) {
+        async enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1, homeTurnRequester?: HomeCloudRequester) {
             const applyStartedAtMs = Date.now();
-            const homeTurnRequester = mutation.action === 'begin' ? readAdmittedRequester() : undefined;
             const workflow = homeTurnRequester?.workflowInvocation;
             const result = await applySessionTurnMutation({
                 homePublisher, homeTurnRequester, poolTransport,
@@ -41,8 +39,9 @@ export function createHomeCloudTurnPort(
                 sessionId, actorUserId: accountId, result, action: mutation.action,
                 applyStartedAtMs, committedAtMs: Date.now(),
             });
+            return result;
         },
-    } satisfies SessionTurnLifecycleMutationPort;
+    };
 }
 
 /** Resolve the vendor handles of the exact running turns selected for Home recovery. */
