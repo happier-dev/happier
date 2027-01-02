@@ -1,5 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createConnection, createServer as createTcpServer } from 'node:net';
+import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
+import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { act, createElement, Fragment } from 'react';
 import {
     DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1,
@@ -30,7 +34,7 @@ import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema, AutomationTriggerPatchRequestSchema, type AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema, AutomationTriggerPatchRequestSchema, type AutomationCloudDataViewTarget, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
     HOME_BROKER_ENTRIES_PATH_V1,
@@ -71,9 +75,22 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await impo
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 
+const databaseBoundary = vi.hoisted(() => ({ port: 0 }));
+vi.mock('node:net', async importOriginal => {
+    const net = await importOriginal<typeof import('node:net')>();
+    return { ...net, createConnection: (options: import('node:net').NetConnectOpts) => {
+        if ('port' in options && options.host === '127.0.0.1' && options.port === 5432 && databaseBoundary.port) {
+            return net.createConnection({ ...options, port: databaseBoundary.port });
+        }
+        return net.createConnection(options);
+    } };
+});
+
 it.each([
     { name: 'preserves report approvals through replacements', companionCheck: null },
     { name: 'saves and runs the default report on a single-Home Broker', companionCheck: 'readSingle' },
+    { name: 'resumes a paused database check after turning it on first', companionCheck: 'resumeDatabaseCheck', allowFirst: false },
+    { name: 'resumes a paused database check after allowing it first', companionCheck: 'resumeDatabaseCheck', allowFirst: true },
     { name: 'refuses a shared-Broker Analytics report when saving', companionCheck: 'readShared' },
     { name: 'saves a separate broker-held login for each report schedule', companionCheck: 'databaseLogin' },
     { name: 'saves and reopens a Home check experiment, then changes to Tell me', companionCheck: 'experiment' },
@@ -83,7 +100,8 @@ it.each([
     { name: 'saves a Home check with a saved Automation and changes only its limit', companionCheck: 'ownAutomation' },
     { name: 'Monitoring Stop removes the Home check and its armed companion Workflow', companionCheck: 'stop' },
     { name: 'Monitoring Undo restores the companion Workflow for the restored Home check', companionCheck: 'undo' },
-] as const)('$name', async ({ companionCheck }) => {
+] as const)('$name', async (scenario) => {
+    const { companionCheck } = scenario;
     const ownResponse = companionCheck === 'ownScript' || companionCheck === 'ownPrompt' || companionCheck === 'ownAutomation';
     if (companionCheck === 'experiment' || companionCheck === 'deadline' || ownResponse) {
         const { createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, installProviderSettingsRpcBoundary } =
@@ -177,6 +195,11 @@ it.each([
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let storage: Awaited<ReturnType<typeof createBrokerTestDatabase>> | undefined;
+    let sourceDatabase: Awaited<ReturnType<typeof createBrokerTestDatabase>> | undefined;
+    let sourceTls: Awaited<ReturnType<typeof createEphemeralTlsServerFixture>> | undefined;
+    let sourceListener: ReturnType<typeof createTcpServer> | undefined;
+    let sourceUrl: string | undefined;
+    const certificates = getCACertificates('default');
     let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
     const sends: string[] = [];
     const replacementToken = '123456789:BBBBBBB_123456789012345678901234';
@@ -213,6 +236,42 @@ it.each([
         const wrappingKey = { keyId: key.keyId, publicKey: encodeBase64(publicKey, 'base64url') };
         const proofLifetimeMs = 30_000;
         storage = await createBrokerTestDatabase();
+        if (companionCheck === 'resumeDatabaseCheck') {
+            sourceDatabase = await createBrokerTestDatabase();
+            sourceTls = await createEphemeralTlsServerFixture();
+            const { secureContext } = sourceTls;
+            setDefaultCACertificates([...certificates, await readFile(sourceTls.caCertificatePath, 'utf8')]);
+            const upstream = new URL(sourceDatabase.url);
+            const target = new URL(upstream);
+            target.port = '5432';
+            target.searchParams.delete('sslmode');
+            sourceUrl = target.href;
+            // Negotiate TLS at the fixture boundary, then forward to the separate SQL engine.
+            const listener = createTcpServer(socket => {
+                socket.once('data', request => {
+                    if (typeof request === 'string' || request.length !== 8 || request.readUInt32BE(4) !== 80877103) {
+                        socket.destroy();
+                        return;
+                    }
+                    socket.write('S');
+                    const encrypted = new TLSSocket(socket, { isServer: true, secureContext });
+                    const postgres = createConnection({ host: upstream.hostname, port: Number(upstream.port) });
+                    encrypted.on('error', () => postgres.destroy());
+                    postgres.on('error', () => encrypted.destroy());
+                    encrypted.on('close', () => postgres.destroy());
+                    postgres.on('close', () => encrypted.destroy());
+                    encrypted.pipe(postgres).pipe(encrypted);
+                });
+            });
+            sourceListener = listener;
+            await new Promise<void>((ready, reject) => {
+                listener.once('error', reject);
+                listener.listen(0, '127.0.0.1', ready);
+            });
+            const endpoint = listener.address();
+            if (!endpoint || typeof endpoint === 'string') throw new Error('Expected the database TLS listener');
+            databaseBoundary.port = endpoint.port;
+        }
         const token = randomUUID();
         await new Promise<void>((ready, reject) => {
             clickhouse.once('error', reject);
@@ -225,6 +284,9 @@ it.each([
             submissionTokens: [{ homeId, token }, ...(companionCheck === 'readShared'
                 ? [{ homeId: `srv_${'e'.repeat(32)}`, token: randomUUID() }] : [])],
             proofLifetimeMs: proofLifetimeMs,
+            ...(companionCheck === 'resumeDatabaseCheck' ? {
+                databaseEnv: { NODE_ENV: 'test', HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: '{"hostnames":["127.0.0.1"],"cidrs":["127.0.0.0/8"]}' },
+            } : {}),
             analyticsEnv: { NODE_ENV: 'test', HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: `http://127.0.0.1:${address.port}` },
             resolveProviderAddresses: async () => ['1.1.1.1'],
             fetchProvider: async (target, init) => {
@@ -505,7 +567,7 @@ it.each([
                     brokerId: brokerId, wrappingKey: wrappingKey,
                     entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
                         destination: null, settings: {}, ref: { savedSecret: randomUUID(), revision: 1, purpose: 'data_view_query' } },
-                    secret: 'postgresql://localhost/private-check-fixture',
+                    secret: sourceUrl ?? 'postgresql://localhost/private-check-fixture',
                 });
                 if (!database) throw new Error('Expected a signed database credential');
                 const registeredDatabase = await relay(BROKER_ENTRIES_PATH_V1, database.enrollment);
@@ -515,7 +577,9 @@ it.each([
                     savedQuery: { rowId: randomUUID(), ownerAccountId: accountId, revision: 1 },
                     definition: {
                         connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() },
-                        statement: { sql: 'SELECT CURRENT_TIMESTAMP AS period, 13 AS amount', parameters: [] },
+                        statement: { sql: sourceUrl
+                            ? `SELECT TIMESTAMPTZ '${new Date(Math.floor(startsAt / 3_600_000) * 3_600_000 - 3_600_000).toISOString()}' AS period, 13 AS amount`
+                            : 'SELECT CURRENT_TIMESTAMP AS period, 13 AS amount', parameters: [] },
                         parameters: [], series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' },
                     },
                     entryDigest: database.entryDigest,
@@ -537,6 +601,139 @@ it.each([
                 expect(automations.rows.get(privateIdentity.automationId)).toMatchObject({
                     name, observationOnly: { brokerDelivery: privateApproval.brokerDelivery },
                 });
+
+                if (companionCheck === 'resumeDatabaseCheck') {
+                    const { allowPausedBrokerPermissions, prepareBrokerSignerChange } = await import('@/sync/ops/account/brokerSignerChange');
+                    const { withInstalledBrokerJobSigningSeed } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+                    const { plainInstalledBrokerSignerKey } = await import('@/sync/ops/actions/plainInstalledBrokerSigner');
+                    const { writeDeviceLocalStorageString } = await import('@/auth/storage/deviceLocalStorage');
+                    const { ModalProvider } = await import('@/modal');
+                    const pin = privateApproval.brokerDelivery;
+                    const keptDraft = newHostedDataViewAutomationDraft(artifactId, privateDelivery);
+                    const keptIdentity = deriveWorkflowObservationTriggerIdentityV1(accountId, keptDraft.actionRequestId);
+                    const keptApproval = await prepareHostedDataViewBrokerDelivery(custody.broker, {
+                        ...keptIdentity, artifactId, target, triggerRevision: 0, delivery: privateDelivery, startsAt, schedule, name,
+                        source: databaseSource, entries: [database],
+                    });
+                    keptDraft.brokerAttempt = { reviewed: { startsAt, schedule }, target, prepared: keptApproval };
+                    await expect(saveHostedDataViewAutomation(keptDraft, trigger, accountLifetime, name)).resolves.toBe(true);
+                    const publication = target;
+                    const { automationId } = privateIdentity;
+                    home.answer(serverId, `POST ${HOME_BROKER_ENTRIES_PATH_V1}`, { select: async input => {
+                        const reply = await relay(BROKER_ENTRIES_PATH_V1, input);
+                        return { status: reply.statusCode, body: reply.json() };
+                    } });
+                    const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
+                    try {
+                        const binding = bindUiBrokerAccount(account, signal);
+                        if (binding.kind !== 'bound') throw new Error('Expected the installed Broker');
+                        const { broker: bound } = binding;
+                        const nextSeed = new Uint8Array(32).fill(83);
+                        const saved = automations.rows.get(automationId)!;
+                        const former = await bound.authority();
+                        const { buildAccountEncryptionMigrationAutomations } = await import('@/sync/ops/account/buildAccountEncryptionMigrationAutomations');
+                        const { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } =
+                            await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+                        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+                        const { parseAutomationObservationOnlyDefinitionV1 } = await import('@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2');
+                        const encryptedCredentials = { token: account.credentials.token, secret: encodeBase64(nextSeed, 'base64url') };
+                        const encrypted = await buildAccountEncryptionMigrationAutomations({
+                            accountId, fromMode: 'plain', toMode: 'e2ee', plainBrokerReviewAuthority: former,
+                            sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials: encryptedCredentials,
+                            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                            inventory: { templates: [{ automationId, expectedTemplateVersion: saved.templateVersion,
+                                templateCiphertext: JSON.stringify(saved.observationOnly), triggerDefinitionEnvelopes: [] }], runs: [] },
+                        });
+                        if (encrypted.action !== 'migrate') throw new Error('Expected the encrypted review');
+                        const signed = await withInstalledBrokerJobSigningSeed(await bound.authority(), false, async (_homeId, seed) => {
+                            const signerChange = await prepareBrokerSignerChange(bound, { accountId, seed, nextSeed, choose: async held => {
+                                expect(held).toEqual(expect.arrayContaining([expect.objectContaining({
+                                    permissionDigest: pin.permission.permissionDigest, confirmable: true,
+                                })]));
+                                return [keptApproval.brokerDelivery.permission.permissionDigest];
+                            } });
+                            if (!signerChange) throw new Error('Expected a new signer');
+                            return relay(BROKER_ENTRIES_PATH_V1, { signerChange });
+                        });
+                        expect(signed?.statusCode, signed?.body).toBe(200);
+                        await writeDeviceLocalStorageString(await plainInstalledBrokerSignerKey(homeId, accountId), encodeBase64(nextSeed, 'base64url'));
+                        const restored = await buildAccountEncryptionMigrationAutomations({
+                            accountId, fromMode: 'e2ee', toMode: 'plain', plainBrokerReviewAuthority: await bound.authority(),
+                            sourceStorage: createE2eeAccountScopedStorageFixture(encryptedCredentials), targetCredentials: null,
+                            inventory: { templates: [{ ...encrypted.templates[0]!,
+                                expectedTemplateVersion: saved.templateVersion + 1 }], runs: [] },
+                        });
+                        if (restored.action !== 'migrate') throw new Error('Expected the restored review');
+                        const observationOnly = parseAutomationObservationOnlyDefinitionV1(restored.templates[0]!.templateCiphertext);
+                        if (!observationOnly?.brokerDelivery?.input || !observationOnly.brokerDeliveryReview) throw new Error('Expected the retained input');
+                        const triggerId = saved.triggers[0]!.id;
+                        const target = { automationId, triggerId, artifactId };
+                        function detail(row: AutomationDefinitionDetail) {
+                            const { brokerDelivery, brokerDeliveryReview } = row.observationOnly!;
+                            return AutomationDefinitionDetailSchema.parse({ ...row, hostedDataViewArtifactId: artifactId,
+                                hostedDataViewDeliveryReview: { kind: 'broker_delivery', target: publication, brokerDelivery, brokerDeliveryReview } });
+                        }
+                        automations.rows.set(automationId, detail({ ...saved, enabled: false, observationOnly,
+                            templateVersion: observationOnly.templateVersion,
+                            triggers: saved.triggers.map(item => ({ ...item, revision: 0, nextRunAt: null })) }));
+                        home.answer(serverId, `GET /v3/automations/${automationId}`, {
+                            select: () => ({ body: detail(automations.rows.get(automationId)!) }),
+                        });
+                        home.answer(serverId, `PUT /v3/automations/${automationId}`, {
+                            select: async (raw, request) => {
+                                const proposed = AutomationDefinitionReconcileRequestSchema.parse(raw);
+                                expect(proposed.cloudDataView).toEqual(publication);
+                                expect(proposed.triggers[0]).toMatchObject({ intervalStartsAt: startsAt });
+                                const response = await automations.handle(new URL(request.url), request.init);
+                                if (!response?.ok) throw new Error('Expected the Home to save the check');
+                                const committed = AutomationDefinitionDetailSchema.parse(await response.json());
+                                const written = detail({ ...committed,
+                                    triggers: committed.triggers.map(item => ({ ...item, nextRunAt: startsAt })) });
+                                automations.rows.set(automationId, written);
+                                return { body: written };
+                            },
+                        });
+                        const run = async (delivery: typeof pin, scheduledFor: number) => {
+                            vi.useFakeTimers({ toFake: ['Date'] });
+                            try {
+                                vi.setSystemTime(scheduledFor);
+                                return (await relay(BROKER_JOBS_PATH_V1, {
+                                    occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId: accountId,
+                                        permission: delivery.permission, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor },
+                                    input: delivery.input,
+                                })).json();
+                            } finally {
+                                vi.useRealTimers();
+                            }
+                        };
+                        expect(await run(pin, startsAt)).toMatchObject({ ok: false, errorCode: 'broker_permission_unconfirmed' });
+                        const keptResult = await run(keptApproval.brokerDelivery, startsAt);
+                        expect(keptResult.errorCode, JSON.stringify(keptResult)).toBeUndefined();
+                        expect(keptResult).toMatchObject({ ok: true, result: { reading: { at: startsAt } } });
+                        const allow = () => expect(allowPausedBrokerPermissions(account, [pin.permission.permissionDigest], signal))
+                            .resolves.toEqual([pin.permission.permissionDigest]);
+                        if (scenario.allowFirst) await allow();
+                        const screen = await renderScreen(createElement(ModalProvider, null, null));
+                        try {
+                            await expect(renewHostedDataViewAutomation(target, newHostedDataViewAutomationDraft(artifactId), operation, true))
+                                .resolves.toBe(true);
+                            expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
+                        } finally {
+                            await screen.unmount();
+                        }
+                        const resumed = automations.rows.get(automationId)!;
+                        expect(resumed).toMatchObject({ enabled: true, triggers: [{ id: triggerId, enabled: true, schedule,
+                            nextRunAt: startsAt }], observationOnly: { brokerDelivery: pin } });
+                        if (!scenario.allowFirst) {
+                            expect(await run(pin, startsAt)).toMatchObject({ ok: false, errorCode: 'broker_permission_unconfirmed' });
+                            await allow();
+                        }
+                        expect(await run(pin, startsAt)).toMatchObject({ ok: true });
+                    } finally {
+                        account.dispose();
+                    }
+                    return;
+                }
 
                 const privateRow = automations.rows.get(privateIdentity.automationId)!;
                 automations.rows.set(privateIdentity.automationId, reportDetail(privateRow, privateRow.observationOnly));
@@ -1852,7 +2049,23 @@ it.each([
             try { await broker?.close(); } finally {
                 clickhouse.closeAllConnections();
                 await new Promise<void>(resolve => clickhouse.close(() => resolve()));
-                await storage?.close();
+                databaseBoundary.port = 0;
+                if (sourceTls) setDefaultCACertificates(certificates);
+                try {
+                    if (sourceListener?.listening) await new Promise<void>((done, reject) => {
+                        sourceListener!.close(error => error ? reject(error) : done());
+                    });
+                } finally {
+                    try {
+                        await sourceTls?.cleanup();
+                    } finally {
+                        try {
+                            await sourceDatabase?.close();
+                        } finally {
+                            await storage?.close();
+                        }
+                    }
+                }
             }
         }
     }

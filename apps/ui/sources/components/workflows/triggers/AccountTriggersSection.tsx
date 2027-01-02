@@ -214,35 +214,40 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     const { open, setOpen, sets, workflowOptions, refresh, toggle, openTriggerAsWorkflow } = props;
     const actionOptions = props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime };
     const openTrigger = open.triggerId == null ? undefined : open.set.triggers.find((trigger) => trigger.id === open.triggerId);
-    const openEnabled = open.set.turnOffPending === true || (open.set.enabled && openTrigger?.enabled !== false);
+    const currentSet = sets.find(set => set.automationId === open.set.automationId) ?? open.set;
+    const currentTrigger = currentSet.triggers.find(trigger => trigger.id === open.triggerId);
+    const openEnabled = currentSet.turnOffPending === true || (currentSet.enabled && currentTrigger?.enabled !== false);
+    const keyPaused = usePausedTriggerIds(props.accountLifetime).has(open.triggerId ?? '');
     // A one-time schedule that already ran stays enabled on the server; Turn off/on would read as armed (R12 M12).
     const openSpent = openTrigger ? presentSpentOnceSchedule(openTrigger) : null;
-    const limitPause = (part: string) => open.triggerId !== null && open.set.enabled ? <><PausedPermissionLine testID={`workflows-column-trigger-key-pause${part}`}
-        automationId={open.set.automationId} triggerId={open.triggerId} accountLifetime={props.accountLifetime} /><ScheduleLimitPause testID={`workflows-column-trigger-limit-pause${part}`}
-        set={open.set} triggerId={open.triggerId} accountLifetime={props.accountLifetime}
-        onResumed={(written) => { refresh(written); setOpen(null); }} /></> : null;
+    const keyPause = (suffix = '') => open.triggerId === null ? null : <PausedPermissionLine testID={`workflows-column-trigger-key-pause${suffix}`}
+        automationId={open.set.automationId} triggerId={open.triggerId} accountLifetime={props.accountLifetime} />;
+    const limitPause = (suffix = '') => open.triggerId !== null && openEnabled && !open.refusal
+        ? <ScheduleLimitPause testID={`workflows-column-trigger-limit-pause${suffix}`}
+            set={currentSet} triggerId={open.triggerId} accountLifetime={props.accountLifetime}
+            onResumed={(written) => { refresh(written); setOpen(null); }} /> : null;
     // History reads the current list's occurrence, not the revision kept open for editing.
-    const liveSet = open.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
-    const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open.triggerId);
+    const liveSet = open.history ? currentSet : undefined;
+    const liveTrigger = open.history ? currentTrigger : undefined;
     const hosted = !open.refusal && openTrigger && readRecurringDataViewDelivery(open.set)?.id === openTrigger.id;
     const history = openTrigger && open.history ? { title: t('workflows.destination.history.title'),
         onBack: () => setOpen({ ...open, history: false }),
         content: <WorkflowTriggerRunHistory automationId={open.set.automationId} triggerId={openTrigger.id}
             triggerName={formatTriggerSummary(openTrigger)} {...actionOptions} trigger={liveTrigger ?? openTrigger}
-            nextRunAt={liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
+            nextRunAt={!keyPaused && liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
             hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined}
-            pause={openEnabled ? limitPause('-history') : null} /> } : undefined;
+            pause={<>{keyPause('-history')}{limitPause('-history')}</>} /> } : undefined;
     const onToggleEnabled = openSpent || (open.refusal !== undefined && !open.sourceUnavailable) || open.set.legacy?.lockedReason === 'review_required'
         ? undefined : { enabled: openEnabled, onPress: () => {
-            setOpen(null);
+            if (!hosted || openEnabled || !keyPaused) setOpen(null);
             void toggle({ automationId: open.set.automationId, triggerId: open.triggerId }, !openEnabled);
         } };
     if (hosted && openTrigger && open.set.hostedDataViewArtifactId) return <HostedDataViewScheduleEditor
         key={`${open.set.automationId}:${openTrigger.id}`}
-        set={open.set} triggerId={openTrigger.id} artifactId={open.set.hostedDataViewArtifactId}
+        set={currentSet} keyPaused={keyPaused} triggerId={openTrigger.id} artifactId={open.set.hostedDataViewArtifactId}
         anchorRef={open.anchor} {...actionOptions} onRequestClose={() => setOpen(null)}
         onHistory={() => setOpen({ ...open, history: true })} pushedPage={history} onToggleEnabled={onToggleEnabled}
-        pause={openEnabled ? limitPause('') : null} onWritten={refresh} />;
+        pause={<>{keyPause()}{limitPause()}</>} onWritten={refresh} />;
     return (
         <AccountTriggerPopover
             key={`${open.set.automationId}:${open.triggerId ?? 'manual'}`}
@@ -257,7 +262,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             onRequestClose={() => setOpen(null)}
             {...(openTrigger ? { onHistory: () => setOpen({ ...open, history: true }) } : {})}
             pushedPage={history}
-            limitPause={openEnabled && !open.refusal ? limitPause('') : null}
+            limitPause={openEnabled && !open.refusal ? <>{keyPause()}{limitPause()}</> : null}
             onWritten={refresh}
             {...(openSpent ? { subtitle: joinHappierFacts(openSpent.line, t('workflows.triggers.once.runAgain')) } : {})}
             onToggleEnabled={onToggleEnabled}

@@ -137,9 +137,16 @@ import { admitSessionApprovalConsentWriteInTx, mayRemoveSessionApprovalConsents 
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
-async function invalidateHostedDataViewsForArtifactInTx(tx: Tx, artifactId: string, nextViewRevision: number): Promise<void> {
+async function invalidateHostedDataViewsForArtifactInTx(
+    tx: Tx, artifactId: string, previousViewRevision: number, nextViewRevision: number,
+): Promise<void> {
     await tx.dataView.updateMany({
-        where: { viewArtifactId: artifactId, invalidatedAt: null },
+        where: {
+            viewArtifactId: artifactId,
+            invalidatedAt: null,
+            // A Broker publication holds no View body on the Home. Its approved revision still refers to the same body.
+            ...(previousViewRevision === nextViewRevision ? { sourceKind: { not: 'broker_delivery' } } : {}),
+        },
         data: { invalidatedAt: new Date(), invalidatedForViewRevision: nextViewRevision },
     });
 }
@@ -971,7 +978,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         }
         const deploymentHeadMoved = await moveDeploymentContentHeadInTx(params.tx, { id: item.artifactId, kind: replacement.kind },
             { headerVersion: item.expectedHeaderVersion, bodyVersion: item.expectedBodyVersion }, nextHead);
-        await invalidateHostedDataViewsForArtifactInTx(params.tx, item.artifactId, nextHead.bodyVersion);
+        await invalidateHostedDataViewsForArtifactInTx(params.tx, item.artifactId, item.expectedBodyVersion, nextHead.bodyVersion);
         if (item.reviewGraph) await writeArtifactReviewGraphInTx(params.tx, item.artifactId, item.reviewGraph.expected, item.reviewGraph.target);
         if (item.actionTriggerDefinitions && !await writeArtifactActionTriggerDefinitionsInTx(params.tx, item.artifactId,
             actionRowsByArtifactId.get(item.artifactId) ?? [], item.actionTriggerDefinitions.target,
@@ -2542,7 +2549,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
                 cause: { updating: readSavedProfileRules(mode, params.header?.bytes ?? openedCurrent.header, params.body.bytes, params.approvalProfileRulesChange) } });
         }
     }
-    if (params.body) await invalidateHostedDataViewsForArtifactInTx(tx, current.id, params.body.expectedVersion + 1);
+    if (params.body) await invalidateHostedDataViewsForArtifactInTx(tx, current.id, params.body.expectedVersion, params.body.expectedVersion + 1);
     if (batch && admittedHint) {
         batch.admitted.push(admittedHint);
         return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };

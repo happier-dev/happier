@@ -528,6 +528,21 @@ export async function renewHostedDataViewAutomation(
             }
 
             if (edit && definition.revision !== edit.expectedRevision) brokerRefusal('currentness_conflict');
+            if (activate && !edit && !staged && brokerReview) {
+                const { readReusableScheduledBrokerPermission } = await import('@/sync/ops/account/brokerSignerChange');
+                const permission = await readReusableScheduledBrokerPermission(
+                    account, brokerReview.brokerDelivery.permission.permissionDigest, signal,
+                );
+                if (permission?.subject.kind === 'schedule' && permission.subject.automationId === identity.automationId
+                    && permission.subject.triggerId === identity.triggerId
+                    && sameStrictJsonValue(permission.subject.schedule, schedule)) {
+                    await updateWorkflowTrigger({ ...identity, expectedRevision: definition.revision,
+                        patch: { enabled: true, cloudDataView: brokerReview.target,
+                            ...(schedule.kind === 'interval' ? { intervalStartsAt: permission.startsAt } : {}) },
+                    }, operation);
+                    return true;
+                }
+            }
             const selection = brokerReview && await readHostedDataViewBrokerReviewForRearm(broker,
                 brokerReview.brokerDelivery, brokerReview.brokerDeliveryReview, { ...identity, artifactId: target.artifactId, target: brokerReview.target });
             const nextSchedule = edit?.schedule ?? schedule;
@@ -544,7 +559,7 @@ export async function renewHostedDataViewAutomation(
                     () => broker.persistence.content.readStorage('identity'), { ...identity, artifactId: target.artifactId }, broker.authority).catch(() => null)
                 : null;
             const name = privateCheck ? edit?.name?.trim() || selection?.name || historicalReview?.name : undefined;
-            if (edit && selection?.delivery && !selection.scheduleCredential && !cadenceChanged && nextOverlap === overlapPolicy && name === selection.name
+            if (edit && !activate && selection?.delivery && !selection.scheduleCredential && !cadenceChanged && nextOverlap === overlapPolicy && name === selection.name
                 && sameStrictJsonValue(nextDelivery, selection.delivery)) return true;
             const restart = activate || cadenceChanged || withdrawnPin !== undefined;
             const startsAt = nextSchedule.kind === 'once' ? nextSchedule.scheduledAt

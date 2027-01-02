@@ -12,6 +12,7 @@ import {
 import { removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 import { Item } from '@/components/ui/lists/Item';
+import { refreshPausedTriggerPermission } from '@/components/settings/account/standingPermissions/pausedPermissions';
 import { t } from '@/text';
 import { isWorkflowLibraryTriggerSetOff } from '../library/workflowLibraryCollection';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
@@ -39,6 +40,7 @@ type EditorProps = Readonly<{
     onWritten: () => void;
     /** Why it doesn't start at the moment, with the way to go on. */
     pause?: React.ReactNode;
+    keyPaused?: boolean;
 }>;
 
 /** The When a saved schedule was written with; its listed and its reviewed copy read the same way. */
@@ -51,6 +53,7 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
         ? captureActiveServerAccountScopeLifetime() : props.accountLifetime);
     const { anchorRef, onRequestClose, onHistory, onWritten, pushedPage, onToggleEnabled, triggerId, artifactId, set } = props;
     const { automationId } = set;
+    const listed = readRecurringDataViewDelivery(set);
     const [read, setRead] = React.useState<
         { kind: 'loading' } | { kind: 'unavailable'; error: unknown } | { kind: 'ready'; value: SavedSchedule }
     >({ kind: 'loading' });
@@ -71,12 +74,11 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
             if (!controller.signal.aborted) setRead({ kind: 'unavailable', error });
         });
         return () => { retirement.dispose(); controller.abort(); };
-    }, [lifetime, automationId, triggerId, artifactId]);
+    }, [lifetime, automationId, triggerId, artifactId, set.revision, set.enabled, listed?.enabled]);
     const saved = read.kind === 'ready' ? read.value : null;
     const needsRearm = saved?.kind === 'rearm_required';
     const savedDelivery = saved?.delivery;
     // The list already knows this schedule's cadence: it opens the form at once, and only what is sent is read.
-    const listed = readRecurringDataViewDelivery(set);
     const savedTrigger = saved?.trigger ?? listed;
     if (!savedTrigger) return null;
     const when = readSavedWhen(savedTrigger);
@@ -86,7 +88,7 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
     } : needsRearm ? initialHostedScheduleDelivery : null);
     const selected = delivery ? readHostedScheduleDelivery(delivery) : undefined;
     const enabled = saved?.enabled ?? !isWorkflowLibraryTriggerSetOff(set);
-    const canEdit = enabled || needsRearm;
+    const canEdit = enabled || needsRearm || props.keyPaused === true;
     const refusal = read.kind === 'unavailable' || lifetime === null
         ? formatWorkflowProblemMessage(read.kind === 'unavailable' ? read.error : null, 'schedule') : undefined;
     const known = savedDelivery ?? readListedHostedDataViewDelivery(set.observationOnly?.brokerDeliveryReview);
@@ -97,7 +99,7 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
         onToggleEnabled={needsRearm ? undefined : onToggleEnabled}
         accountLifetime={lifetime} serverId={lifetime?.scope.serverId} workflowOptions={[]} sessionId={null}
         initial={{ enabled, when }}
-        savedNextRunAt={refusal === undefined ? savedTrigger.nextRunAt : null} whenKinds={['schedule']} recurringOnly showThen={false}
+        savedNextRunAt={refusal === undefined && !props.keyPaused ? savedTrigger.nextRunAt : null} whenKinds={['schedule']} recurringOnly showThen={false}
         recurringScheduleTimezone={savedTrigger.schedule.kind === 'once' ? undefined : savedTrigger.schedule.timezone ?? undefined}
         lockWhileSubmitting hostComplete={selected !== undefined} problemScope="schedule"
         submitRefusal={refusal}
@@ -128,11 +130,12 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
             const retirement = lifetime.onRetire(() => controller.abort());
             try {
                 const receipt = await renewHostedDataViewAutomation({ automationId, triggerId, artifactId }, draft,
-                    { accountLifetime: lifetime, signal: controller.signal }, needsRearm && !saved.enabled,
+                    { accountLifetime: lifetime, signal: controller.signal }, !saved.enabled && (needsRearm || props.keyPaused === true),
                     { expectedRevision: saved.revision, schedule: trigger.schedule, overlapPolicy: trigger.overlapPolicy,
                         name: saved.kind === 'rearm_required' ? saved.name ?? set.name ?? undefined : undefined });
                 if (!receipt) return false;
                 if (lifetime.isCurrent()) {
+                    if (props.keyPaused) refreshPausedTriggerPermission(lifetime, triggerId);
                     onWritten();
                     if (receipt !== true) publishBrokerPermissionWithdrawalNotice(receipt);
                 }

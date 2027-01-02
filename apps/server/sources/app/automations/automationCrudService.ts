@@ -6836,6 +6836,16 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             && (params.input.workflowDefinitionId === undefined || params.input.workflowDefinitionId === existing.workflowDefinitionId)
             && (params.input.scopeSessionId === undefined || params.input.scopeSessionId === existing.scopeSessionId)
             && automationAssignmentsMatch(existing.assignments, params.input.assignments);
+        const savedDataViewSchedule = params.input.triggers[0];
+        const savedTrigger = savedDataViewSchedule?.kind === 'existing' ? existingTriggersById.get(savedDataViewSchedule.triggerId) : undefined;
+        const resumedDataViewTrigger = cloudDataView && retainsDefinition && params.input.enabled && savedTrigger
+            && (!existing.enabled || !savedTrigger.enabled) && savedDataViewSchedule?.kind === 'existing'
+            && savedDataViewSchedule.enabled === true && savedDataViewSchedule.trigger === undefined
+            && savedDataViewSchedule.triggerDefinitionEnvelope === undefined
+            && existing.cloudJobKind === 'data_view_run' && cloudDataView.dataViewId === existing.cloudDataViewId
+            && cloudDataView.revision === existing.cloudDataViewRevision
+            && parseAutomationObservationOnlyDefinitionV1(existing.templateCiphertext)?.brokerDelivery?.input
+            ? savedTrigger : undefined;
         const retainsTriggers = (matches: (item: AutomationTriggerMutationPatch) => boolean) =>
             params.input.triggers.every(item => item.kind === 'existing'
                 && (automationTriggerPatchMatches(existing, existingTriggersById.get(item.triggerId)!, item, settledWebhookFingerprints)
@@ -6945,7 +6955,11 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 continue;
             }
             const trigger = existingTriggersById.get(item.triggerId)!;
-            if (item.intervalStartsAt !== undefined) {
+            const resumingDataView = trigger.id === resumedDataViewTrigger?.id;
+            if (resumingDataView && trigger.scheduleKind === 'interval' && item.intervalStartsAt === undefined) {
+                throw new AutomationValidationError('A reviewed start requires an enabled hosted schedule');
+            }
+            if (item.intervalStartsAt !== undefined && !(resumingDataView && trigger.scheduleKind === 'interval')) {
                 const retainedGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.broker !== undefined
                     && existing.cloudJobKind === 'gsc_sync' && existing.cloudSiteId === cloudGrowth.siteId
                     && trigger.scheduleKind === 'interval';
@@ -6963,7 +6977,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 if (reviewedDataView) assertReviewedHostedDataViewStart(item.trigger.schedule, item.intervalStartsAt, new Date());
             }
             const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
-            if (!unchanged || (homeCheckStarts && item.trigger?.kind === "schedule" && (item.enabled ?? trigger.enabled))) {
+            if (!unchanged || resumingDataView || (homeCheckStarts && item.trigger?.kind === "schedule" && (item.enabled ?? trigger.enabled))) {
                 changedTriggerIds.add(item.triggerId);
             }
 
@@ -7145,7 +7159,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             const trigger = existingTriggersById.get(item.triggerId)!;
             const nextEnabled = item.enabled ?? trigger.enabled;
             const { intervalStartsAt } = item;
-            const nextRevision = trigger.revision + 1;
+            const resumingDataView = trigger.id === resumedDataViewTrigger?.id;
+            const nextRevision = resumingDataView ? trigger.revision : trigger.revision + 1;
             let nextKind = trigger.kind;
             let data: Prisma.AutomationTriggerUncheckedUpdateInput;
             if (item.trigger) {
@@ -7197,6 +7212,20 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                         ...(trigger.kind === "schedule" && trigger.subjectKind === homeViewCheckStartsSubjectKind
                             ? { subjectKind: null, subjectKey: null } : {}) } : {}),
                 };
+                if (resumingDataView && intervalStartsAt !== undefined) {
+                    const intervalAnchor = new Date(intervalStartsAt);
+                    const policy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+                    const pause = resolveScheduleTriggerPauseV1(policy);
+                    if ((resolveSchedulePauseThrough(pause) ?? 0) > now.getTime()) {
+                        data.schedulePolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1(
+                            { ...policy, pausedIntervalAnchor: intervalStartsAt }, trigger.schedulePolicyEnvelope,
+                        );
+                    }
+                    data.nextRunAt = resolveScheduledRunDueAt({
+                        ...trigger, scheduleKind: 'interval', now, nextRunAt: null, intervalAnchor, pause,
+                    });
+                    afterTx(tx, emitAutomationScheduleWake);
+                }
                 if (trigger.kind === "sessionLifecycle" && !trigger.enabled && nextEnabled) {
                     await validateSessionLifecycleTriggerRegistrationTx({
                         tx,

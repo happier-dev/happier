@@ -134,6 +134,15 @@ export function readPermissionTrigger({ permission: { subject } }: StandingPermi
     return subject.kind === 'schedule' ? subject : subject.kind === 'event' ? subject.trigger ?? null : null;
 }
 
+/** Refresh a displayed permission after a newly approved rule has superseded it. */
+export function refreshPausedTriggerPermission(lifetime: ServerAccountScopeLifetime, triggerId: string): void {
+    const held = heldByLifetime.get(lifetime);
+    if (!held || held.revision === null || held.reading?.kind !== 'ready') return;
+    if (held.reading.permissions.some(permission => readPermissionTrigger(permission)?.triggerId === triggerId)) {
+        void read(lifetime, held.revision);
+    }
+}
+
 /** The triggers that can't start until the person allows them again. */
 export function usePausedTriggerIds(lifetime?: ServerAccountScopeLifetime | null): ReadonlySet<string> {
     const permissions = readPausedList(usePausedPermissions(lifetime));

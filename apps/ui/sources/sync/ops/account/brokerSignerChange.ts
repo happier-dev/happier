@@ -133,6 +133,15 @@ async function withCurrentSigner<T>(account: LazyActionAccountContext, signal: A
         ?? connectedAccountBrokerFailure('broker_signer_unavailable');
 }
 
+/** A saved permission can be reused while the current Broker still holds it, including an Allow again candidate. */
+export function readReusableScheduledBrokerPermission(account: LazyActionAccountContext, permissionDigest: string, signal?: AbortSignal) {
+    return withCurrentSigner(account, signal, async (broker, seed) => {
+        const { permissions } = await readBrokerHoldings(broker, account.accountId, seed);
+        return permissions.find(({ permission, permissionDigest: digest, paused, confirmable }) =>
+            digest === permissionDigest && permission.subject.kind === 'schedule' && (!paused || confirmable))?.permission;
+    });
+}
+
 /** Permissions the last switch paused. One that isn't `confirmable` continues only as a new permission. */
 export function readPausedBrokerPermissions(account: LazyActionAccountContext, signal?: AbortSignal): Promise<BrokerPermissionListAnswerV1['permissions']> {
     return withCurrentSigner(account, signal, async (broker, seed) =>

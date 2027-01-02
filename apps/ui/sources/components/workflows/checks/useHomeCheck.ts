@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { refreshPausedTriggerPermission } from '@/components/settings/account/standingPermissions/pausedPermissions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -87,6 +88,7 @@ export function useHomeCheckSave(artifactId: string | undefined, lifetime: Serve
                                 ? { expectedRevision: revision, schedule: write.trigger.schedule, overlapPolicy: write.trigger.overlapPolicy,
                                     name: record.rearm?.name ?? (record.rearm ? record.set.name ?? undefined : undefined) } : undefined);
                         if (!done) return false;
+                        if (rule || record.rearm) refreshPausedTriggerPermission(lifetime, record.triggerId);
                     } finally {
                         retirement.dispose();
                     }

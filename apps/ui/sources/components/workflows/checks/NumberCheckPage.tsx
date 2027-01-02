@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { PausedPermissionLine } from '@/components/settings/account/standingPermissions/PausedPermissionLine';
+import { usePausedTriggerIds } from '@/components/settings/account/standingPermissions/pausedPermissions';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -114,6 +116,7 @@ export function NumberCheckPage() {
 function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; set: WorkflowTriggerSetV1; lifetime: ServerAccountScopeLifetime; presented: boolean; hostedSigner: HostedCheckNowSigner | null; crossing: number | null }>) {
     const { metric, set, lifetime, presented, hostedSigner } = props;
     const { automationId, triggerId } = metric;
+    const keyPaused = usePausedTriggerIds(metric.looker === 'home' && presented ? lifetime : null).has(triggerId);
     const checkRef = React.useMemo(() => AutomationTriggerReferenceV1Schema.parse({ automationId, triggerId }), [automationId, triggerId]);
     const { serverId } = lifetime.scope;
     const router = useRouter();
@@ -164,6 +167,8 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; set: Workflo
     }, [lifetime, hostedSigner, viewId, automationId, triggerId, name]);
     return <MetricCheckActionsContext.Provider value={actions}>
         <NumberCheckDetail row={row} looks={looks} crossing={props.crossing}
+            keyPause={keyPaused ? <PausedPermissionLine testID="number-check-key-pause"
+                automationId={automationId} triggerId={triggerId} accountLifetime={lifetime} /> : undefined}
             crossingLook={props.crossing === null ? undefined : investigation.look} crossingRefusal={investigation.refusal}
             startResponse={investigation.startResponse} responseRun={investigation.responseRun} responseComputer={responseComputer}
             onOpenCrossing={crossing => router.push(buildNumberCheckHref({ automationId, triggerId, serverId, crossing }))}
@@ -200,6 +205,7 @@ export function NumberCheckDetail(props: Readonly<{
     further?: Readonly<{ sendTo: readonly NotificationSendTo[]; computer: string }>;
     /** Who else is told, and what other people keep on the same chart. */
     others?: React.ReactNode;
+    keyPause?: React.ReactNode;
     onOpenView: (() => void) | null;
     onOpenWorkflow: () => void;
     /** The Agent's own work on the crossing. */
@@ -300,7 +306,7 @@ export function NumberCheckDetail(props: Readonly<{
     const saidAbove = opened !== null && opened === last && !look;
     const seeking = props.crossing !== null && !opened && !looks.reached;
     const since = facts.since === null ? null : formatDay(facts.since);
-    const nextLookAt = metric.nextLookAt ?? null;
+    const nextLookAt = props.keyPause ? null : metric.nextLookAt ?? null;
     const again = !past && !unread && !paused && !stopped && nextLookAt !== null && nextLookAt > nowMs ? looksNext(nextLookAt, nowMs, last === undefined) : null;
     const pausedUntil = metricCheckPausedUntil(metric);
     // Past its limit or unread, the notice above says what there is to say.
@@ -380,8 +386,9 @@ export function NumberCheckDetail(props: Readonly<{
             action={startResponse && responseComputer?.on && !refusedStart?.failed?.gone ? { testID: 'number-check.start-response', label: t(onlySends ? 'common.send' : 'common.start'),
                 loading: refusedStart?.failed === null, onPress: () => void startNow(crossingRefusal, startResponse) } : null} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
-        {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
-            title={(paused ? pausedUntil : null) ?? word(metric)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
+        {props.keyPause ? <ItemGroup surface="none"><View style={styles.aligned}>{props.keyPause}</View></ItemGroup> : null}
+        {paused || (stopped && (!readyToSaveAgain || !!props.keyPause)) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
+            title={(paused ? pausedUntil : null) ?? word(metric)} description={props.keyPause ? undefined : t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
         {past && saidAbove ? askWhy ? <ItemGroup surface="none"><View style={[styles.aligned, styles.next]}>{askWhy}</View></ItemGroup> : null : past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
             title={sided && last.value.kind === 'available' ? sayPast(numberText(last.value.value), last, facts.unit, nowMs) : word(metric, last)}

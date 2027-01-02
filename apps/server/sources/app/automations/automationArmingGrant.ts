@@ -349,22 +349,11 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
 }>): Promise<AutomationDefinitionDetail['hostedDataViewDeliveryReview']> {
     const { accountId, automationId, target } = input;
     const view = await tx.dataView.findFirst({ where: { accountId, id: target.dataViewId },
-        select: { revision: true, sourceKind: true, sourceRef: true, viewArtifactId: true, invalidatedAt: true, invalidatedForViewRevision: true, consentedAt: true } });
+        select: { revision: true, sourceKind: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
     if (!view) return { kind: 'unavailable' };
-    const sameConsentedRevision = view.revision === target.revision && view.consentedAt !== null;
-    const current = sameConsentedRevision && !view.invalidatedAt;
+    const current = view.revision === target.revision && view.consentedAt !== null && !view.invalidatedAt;
     if (input.observation.brokerDelivery) {
         const { brokerDelivery, brokerDeliveryReview } = input.observation;
-        // An encryption rewrite invalidates the publication without advancing the View's body version.
-        // Leave the withdrawn definition available for review and explicit reapproval.
-        if (view.sourceKind === 'broker_delivery' && !brokerDelivery.input && sameConsentedRevision
-            && view.invalidatedAt && view.invalidatedForViewRevision === view.revision) {
-            const artifact = await tx.artifact.findFirst({
-                where: { id: view.viewArtifactId, accountId, bodyVersion: view.revision, deletedAt: null },
-                select: { id: true },
-            });
-            if (artifact) return undefined;
-        }
         if (!current) return { kind: 'view_changed' };
         if (view.sourceKind !== 'broker_delivery') return { kind: 'unavailable' };
         if (!brokerDelivery.input || brokerDeliveryReview === undefined) return undefined;
