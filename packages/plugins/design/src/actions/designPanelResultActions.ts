@@ -31,7 +31,7 @@ import {
     DesignPanelVariantRefSchema,
     designPanelVariantRevisionKey,
     designImprovementMediaSource,
-    designPanelReviewBasisDisclosure,
+    designImprovementReviewBasis, designPanelReviewBasisDisclosure,
     type DesignPanelImproveReviewBasis,
     designPanelJsonSchema,
     type DesignPanelVariantRef,
@@ -152,9 +152,7 @@ export const designPanelResultActions = {
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
                     const { source, bestRef, bestRevision, saveRevision, bestImage, reviewScene, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
-                    const basis = consumedImageCount === 0 ? 'structure'
-                        : bestImage && draftImage && consumedImageCount === 2 ? 'rendered'
-                        : bestImage ? 'best-rendered' : draftImage ? 'draft-rendered' : 'structure';
+                    const basis = designImprovementReviewBasis(consumedImageCount, Boolean(bestImage), Boolean(draftImage));
                     const best = { ref: bestRef, revision: bestRevision, ...(bestImage ? { image: bestImage } : {}) };
                     if (!decision.better) return { ...decision, basis, best: { ...best, ...(saveRevision ? { saveRevision } : {}) } };
                     const { frameRevision: _frameRevision, ...frame } = draft.frames[source.frameId]!;

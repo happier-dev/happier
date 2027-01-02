@@ -180,7 +180,9 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     const running = view.rounds.find(round => round.status === 'running');
     const failed = view.rounds.find(round => round.status === 'failed');
     const publication = view.rounds.find(round => round.status === 'saved' && round.publicationFailure);
-    const reason = publication?.status === 'saved' ? publication.publicationFailure?.reason : view.failure;
+    const unsaved = view.rounds.find(round => round.status === 'rejected' && round.saveFailure);
+    const reason = unsaved?.status === 'rejected' ? unsaved.saveFailure
+        : publication?.status === 'saved' ? publication.publicationFailure?.reason : view.failure;
     const best = view.rounds.find((round) => round.status === 'saved' && sameDesignRevision(round.revision, view.bestRevision));
     const kept = inSentence(roundTitle(best?.round ?? 0));
     const upTo = engines.improve
@@ -219,7 +221,7 @@ export function useDesignRoundFailureWords(view: DesignImprovementView | undefin
     signal: AbortSignal) {
     const [words, setWords] = useState<ReadonlyMap<string, string>>(new Map());
     const reasons = [view?.failure, view?.pause, ...(view?.rounds.map(round => round.status === 'failed' || round.status === 'running' ? round.reason
-        : round.status === 'saved' ? (round.publicationFailure ?? round.publicationPause)?.reason : undefined) ?? [])];
+        : round.status === 'saved' ? (round.publicationFailure ?? round.publicationPause)?.reason : round.saveFailure) ?? [])];
     const unworded = [...new Set(reasons.flatMap(reason => reason && !readableDesignMessage(reason.message)
         && !words.has(reason.code) ? [reason.code] : []))].join('\n');
     useEffect(() => {

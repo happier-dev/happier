@@ -1433,9 +1433,26 @@ it.each([
                 bestRevision: target.revision,
                 rounds: [
                     { round: 0, status: 'saved', revision: target.revision },
-                    { round: 1, status: 'failed', reason: { code: 'artifact_conflict' } },
+                    { round: 1, status: 'rejected', saveFailure: { code: 'artifact_conflict' } },
                 ],
             });
+            expect(noteThreads).toEqual([]);
+            for (let opening = 0; opening < 2; opening += 1) {
+                const card = await openFinishedPanel();
+                await act(async () => card.tabs()[1]!.click());
+                await vi.waitFor(() => {
+                    expect(card.element.querySelector('.dpc-preview')).toBeTruthy();
+                    expect(card.review()?.textContent).toContain('The new hierarchy works.');
+                    expect(card.notes().map(note => note.textContent)).toEqual([
+                        expect.stringContaining('Round 1 heading'), expect.stringContaining('Consider the overall flow'),
+                    ]);
+                    expect(card.element.textContent).toContain('Design revision changed');
+                });
+                await card.close();
+            }
+            expect(improvementLaunches).toHaveLength(1);
+            expect(improvementReviews).toEqual([1]);
+            expect(improvementSaves).toHaveLength(1);
             return;
         }
         if (stoppedPublishingImprovement) {
@@ -1514,7 +1531,7 @@ it.each([
                 bestRevision: target.revision,
                 rounds: [
                     { round: 0, status: 'saved', revision: target.revision },
-                    { round: 1, status: 'failed', reason: { code: 'version_mismatch' } },
+                    { round: 1, status: 'rejected', saveFailure: { code: 'version_mismatch' } },
                 ],
             });
             expect(invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID)

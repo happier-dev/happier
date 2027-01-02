@@ -109,6 +109,12 @@ const designPanelImproveReviewProjection = DesignPanelImproveReviewSchema.extend
 });
 export type DesignPanelImproveReviewBasis = z.output<typeof designPanelImproveReviewProjection.shape.basis>;
 
+export function designImprovementReviewBasis(consumedImageCount: number, bestImage: boolean, draftImage: boolean): DesignPanelImproveReviewBasis {
+    if (consumedImageCount === 0) return 'structure';
+    if (bestImage && draftImage && consumedImageCount === 2) return 'rendered';
+    return bestImage ? 'best-rendered' : draftImage ? 'draft-rendered' : 'structure';
+}
+
 export const designPanelReviewBasisDisclosure = {
     structure: ['plugins.design.ui.noRendererWasAvailableSo', 'No renderer was available, so it read the markup, not the rendering.'],
     'draft-rendered': ['plugins.design.ui.draftRenderedBestStructure', 'It saw this round as a picture, but only the structure of the best design before it.'],
@@ -141,7 +147,7 @@ type ImprovementRound = Readonly<{ round: number }> & (
     | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
     | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publicationPause?: NotePublicationFailure; publishedNoteCount?: number }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
-        review: z.infer<typeof designPanelImproveReviewProjection> }>
+        review: z.infer<typeof designPanelImproveReviewProjection>; saveFailure?: ImprovementFailure }>
 );
 
 type ImprovementInvocation = NonNullable<ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>['invocationDetails']>[number];
@@ -153,10 +159,15 @@ type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure 
     | Readonly<{ kind: 'publicationCompleted'; note: number }>
     | (Readonly<{ kind: 'publicationFailed' | 'publicationPaused' }> & NotePublicationFailure)
     | Readonly<{ kind: 'cancelled' }>
-    | Readonly<{ kind: 'evaluated'; best: z.infer<typeof designPanelImproveEvaluationProjection.shape.best>; review: z.infer<typeof designPanelImproveReviewProjection> }>
+    | Readonly<{ kind: 'evaluated'; best: z.infer<typeof designPanelImproveEvaluationProjection.shape.best>; review: z.infer<typeof designPanelImproveReviewProjection>; saveFailure?: ImprovementFailure }>
 ));
 
 const designPanelPreparedDraft = z.object({ draft: DesignWorkV1Schema });
+const designPanelAttemptedSave = z.object({
+    bestRevision: ArtifactRevisionV1Schema, saveRevision: z.optional(ArtifactRevisionV1Schema),
+    bestImage: DesignPanelVariantRefSchema.optional(), draftImage: DesignPanelVariantRefSchema.optional(),
+    decision: z.object({ value: DesignPanelImproveReviewSchema, consumedImageCount: z.number().int().nonnegative() }),
+});
 
 /** Parse an invocation when its retained content arrives. Redrawing the card never parses it again. */
 export function readDesignImprovementFact(runId: string, { index, progress }: ImprovementInvocation): ImprovementFact | undefined {
@@ -175,6 +186,14 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
     if (failure) {
         if (blockId === designPanelPublishJudgeNoteBlockId && publication?.kind === 'iteration') {
             return { round, kind: 'publicationFailed', reason: failure, firstNote: publication.index };
+        }
+        if (blockId === DESIGN_PANEL_KEEP_BEST_ID && progress.execution?.kind === 'action') {
+            const admitted = designPanelAttemptedSave.safeParse(progress.execution.input);
+            if (admitted.success) {
+                const { bestRevision, saveRevision, bestImage, draftImage, decision } = admitted.data;
+                return { round, kind: 'evaluated', best: { revision: bestRevision, saveRevision }, saveFailure: failure,
+                    review: { ...decision.value, basis: designImprovementReviewBasis(decision.consumedImageCount, Boolean(bestImage), Boolean(draftImage)) } };
+            }
         }
         return { round, kind: 'failed', reason: failure,
             ...(blockId === DESIGN_PANEL_IMPROVE_JUDGE_ID ? { reviewFailed: true as const } : {}) };
@@ -267,16 +286,18 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
                 break;
         }
     }
-    for (const { round, best, review } of evaluations.sort((a, b) => a.round - b.round)) {
+    for (const { round, best, review, saveFailure } of evaluations.sort((a, b) => a.round - b.round)) {
         bestRevision = best.revision;
         saveRevision = best.saveRevision ?? bestRevision;
         const draft = drafts.get(round);
         const publicationFailure = failedPublications.get(round);
         const publicationPause = cancelled.has(round) ? undefined : pausedPublications.get(round);
-        if (review.better) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
+        if (saveFailure && !draft) {
+            rounds.set(round, { round, status: 'failed', reason: saveFailure });
+        } else if (review.better && !saveFailure) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
             publishedNoteCount: publishedNoteCounts.get(round) ?? 0,
             ...(publicationFailure ? { publicationFailure } : {}), ...(publicationPause ? { publicationPause } : {}) });
-        else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review });
+        else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review, ...(saveFailure ? { saveFailure } : {}) });
     }
     return { bestRevision, saveRevision, lastStartedRound, ...(failure ? { failure } : {}), ...(pause ? { pause } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
         .sort((a, b) => a.round - b.round) };
