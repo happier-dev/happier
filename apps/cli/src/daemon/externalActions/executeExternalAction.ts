@@ -60,7 +60,7 @@ import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionAppro
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
   projectExternalActionContributedActionV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { isFullUseOfficeActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { isFullUseOfficeActionV1, readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { createRestrictedMachineRpcErrorV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { projectDeploymentReadAdmissionV1, projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -484,7 +484,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (rootBinding?.restrictedTarget && rootBinding.accountId !== rootBinding.custodianAccountId
     && actionId.data === ACTION_INVOKE_ACTION_ID_V1) {
     const contributedAction = parseQualifiedPluginActionId(rootBinding.contributedActionId);
-    if (contributedAction && isFullUseOfficeActionV1(contributedAction)) {
+    if (contributedAction && (isFullUseOfficeActionV1(contributedAction)
+        || rootBinding.admittedMachineRole === 'use' && readContributedActionMachineAdmissionV1(contributedAction) === 'use_on_full')) {
       // Only a refusal is possible here. A request that can proceed still goes
       // through normal signed-root verification before it can have effects.
       if (input.signal?.aborted) return cancelledBeforeOpen();

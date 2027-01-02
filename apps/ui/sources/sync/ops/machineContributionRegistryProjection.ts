@@ -1181,6 +1181,45 @@ export async function machinePluginStructuredMessageActionExecute(
         return terminal && (terminal.ok || !isActionOutcomeUnknownErrorCodeV1(terminal.errorCode))
             ? { terminal, projected: projectObservedMachinePluginActionResult(operation, terminal) } : null;
     };
+    const finishFileUpload = async (
+        result: DaemonPluginStructuredMessageActionExecuteResponse,
+        lifetime: ServerAccountScopeLifetime | null | undefined,
+        signal: AbortSignal | undefined,
+        requesterScopedLookup?: true,
+    ): Promise<MachinePluginStructuredMessageActionResult> => {
+        if (opts.actionFile && lifetime && result.ok) {
+            const { file, source } = opts.actionFile;
+            const scope = lifetime.scope;
+            const receipt = FilesystemUploadOutputAnswerSchema.safeParse(result.result).data;
+            if (!receipt?.success || receipt.status !== 'accepted' || receipt.sourceId !== source.sourceId
+                || receipt.prepared.expectedSizeBytes !== source.sizeBytes) {
+                return { supported: true, result: { ok: false, code: 'filesystem_transfer_custody_required' } };
+            }
+            return withActionAccountRequestSignal({ accountLifetime: lifetime }, signal, async ownedSignal => {
+                const { uploadBulkPayloadFromFileViaMachineCarrier } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/uploadBulkPayloadFromFileViaMachineCarrier');
+                const sent = await uploadBulkPayloadFromFileViaMachineCarrier({ machineId, serverId: scope.serverId, expectedAccountId: scope.accountId,
+                    fileReader: { sizeBytes: file.size, readBytes: async (start, length) => new Uint8Array(await file.slice(start, start + length).arrayBuffer()),
+                        close: async () => {} },
+                    preparedImport: receipt.prepared, signal: ownedSignal, parseDirectFinalizeResponse: () => ({ success: true as const }),
+                });
+                if (!sent.success) {
+                    const { isTransferFinalizeRecoveryFailure } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery');
+                    if (!isTransferFinalizeRecoveryFailure(sent)) return { supported: true, result: { ok: false,
+                        code: sent.errorCode ?? 'filesystem_transfer_failed', message: sent.error } };
+                    const { runTransferFinalizeRecovery } = await import('@/components/transfers/recovery/runTransferFinalizeRecovery');
+                    const { t } = await import('@/text');
+                    const recovered = await runTransferFinalizeRecovery({ recovery: sent.recovery, signal: ownedSignal,
+                        title: t('transferRecovery.title'), message: t('transferRecovery.message') });
+                    if (recovered?.status !== 'finalized') return { supported: true, result: { ok: false,
+                        code: sent.errorCode, message: sent.error } };
+                }
+                const operation = await observeActionOperation({ ...scope, machineId, signal: ownedSignal,
+                    operationId: receipt.operationId, actionId: opts.qualifiedActionId, requesterScopedLookup });
+                return projectObservedMachinePluginActionResult(operation);
+            });
+        }
+        return { supported: true, result };
+    };
     const recoverDirectSettlement = async () =>
         readSettlement(await lookupOperation(opts.accountLifetime, opts.signal))?.projected
         ?? { supported: false as const, reason: 'outcomeUnknown' as const };
@@ -1359,7 +1398,7 @@ export async function machinePluginStructuredMessageActionExecute(
                         requestId, scope, signal, onApprovalPending });
                 const result = await followApproval(response, opts.signal);
                 if (result.ok || !isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
-                    return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
+                    return await finishFileUpload(projectMachinePluginActionExecutionResponse(result), account.accountLifetime, opts.signal, true);
                 }
                 const unknown = { supported: false as const, reason: 'outcomeUnknown' as const,
                     ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
@@ -1402,7 +1441,7 @@ export async function machinePluginStructuredMessageActionExecute(
                             if (observation.settlement) return observation.settlement.projected;
                             const settled = await followApproval(resumed, ownedSignal);
                             if (settled.ok || !isActionOutcomeUnknownErrorCodeV1(settled.errorCode)) {
-                                return { supported: true, result: projectMachinePluginActionExecutionResponse(settled) };
+                                return await finishFileUpload(projectMachinePluginActionExecutionResponse(settled), retryAccount.accountLifetime, ownedSignal, true);
                             }
                             if (observation.missing && settled.effectAttempted !== false) {
                                 const joined = readSettlement(await lookupOperation(retryAccount.accountLifetime, ownedSignal));
@@ -1439,40 +1478,7 @@ export async function machinePluginStructuredMessageActionExecute(
             return readSettlement(await lookupOperation(opts.accountLifetime, opts.signal))?.projected
                 ?? { supported: true, result: parsed.data };
         }
-        if (opts.actionFile && opts.accountLifetime && parsed.data.ok) {
-            const { file, source } = opts.actionFile;
-            const scope = opts.accountLifetime.scope;
-            const receipt = FilesystemUploadOutputAnswerSchema.safeParse(parsed.data.result).data;
-            if (!receipt?.success || receipt.status !== 'accepted' || receipt.sourceId !== source.sourceId
-                || receipt.prepared.expectedSizeBytes !== source.sizeBytes) {
-                return { supported: true, result: { ok: false, code: 'filesystem_transfer_custody_required' } };
-            }
-            const cancellation = new AbortController();
-            const retirement = opts.accountLifetime.onRetire(() => cancellation.abort());
-            const signal = opts.signal ? AbortSignal.any([opts.signal, cancellation.signal]) : cancellation.signal;
-            try {
-                const { uploadBulkPayloadFromFileViaMachineCarrier } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/uploadBulkPayloadFromFileViaMachineCarrier');
-                const sent = await uploadBulkPayloadFromFileViaMachineCarrier({ machineId, serverId: scope.serverId, expectedAccountId: scope.accountId,
-                    fileReader: { sizeBytes: file.size, readBytes: async (start, length) => new Uint8Array(await file.slice(start, start + length).arrayBuffer()),
-                        close: async () => {} },
-                    preparedImport: receipt.prepared, signal, parseDirectFinalizeResponse: () => ({ success: true as const }),
-                });
-                if (!sent.success) {
-                    const { isTransferFinalizeRecoveryFailure } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery');
-                    if (!isTransferFinalizeRecoveryFailure(sent)) return { supported: true, result: { ok: false,
-                        code: sent.errorCode ?? 'filesystem_transfer_failed', message: sent.error } };
-                    const { runTransferFinalizeRecovery } = await import('@/components/transfers/recovery/runTransferFinalizeRecovery');
-                    const { t } = await import('@/text');
-                    const recovered = await runTransferFinalizeRecovery({ recovery: sent.recovery, signal,
-                        title: t('transferRecovery.title'), message: t('transferRecovery.message') });
-                    if (recovered?.status !== 'finalized') return { supported: true, result: { ok: false,
-                        code: sent.errorCode, message: sent.error } };
-                }
-                const operation = await observeActionOperation({ ...scope, machineId, signal,
-                    operationId: receipt.operationId, actionId: machineRequest.qualifiedActionId });
-                return projectObservedMachinePluginActionResult(operation);
-            } finally { retirement.dispose(); }
-        }
+        if (opts.actionFile && parsed.data.ok) return await finishFileUpload(parsed.data, opts.accountLifetime, opts.signal);
         const approval = parsed.data.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(parsed.data.result) : null;
         if (!opts.operation || !approval?.success) return { supported: true, result: parsed.data };
         const scope = opts.accountLifetime?.scope;

@@ -36,6 +36,7 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createSignedFileUploadReceiver } from '@/machines/transfer/receiveAcquiredFileUpload';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
@@ -98,6 +99,9 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   /** What else the Home serves. */
   homeRoutes?(app: FastifyInstance, artifacts: ReturnType<typeof registerAccountArtifactRoutes>): void;
   isInstallationCurrent?: () => boolean;
+  /** The Home's answer at the signed execution and requester custody boundaries. */
+  isExecutionAuthorizationCurrent?: () => boolean;
+  uploadLifecycle?: import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle;
   /** This Machine's own RPC receiver, which a running Action's child steps reach without Home. */
   invokeLocalMachineAction?: import('@/api/apiMachine').ApiMachineClient['invokeLocalMachineAction'];
   /** Other Actions the Home confirms as signed. */
@@ -159,7 +163,9 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
     // Home keeps only the requester's encrypted Ask row; this Machine's Account holds no key for it.
     const home = registerAccountArtifactRoutes(app, requesterId, { encryptionMode: mode });
     for (const actionId of ['approval.request.decide', ...input.signedActionIds ?? []] as const) {
-      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
+      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async (_, reply) =>
+        input.isExecutionAuthorizationCurrent?.() === false
+          ? reply.code(403).send({ error: 'forbidden', code: 'not_authenticated' }) : { ok: true });
     }
     vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
       const url = new URL(resource instanceof Request ? resource.url : String(resource));
@@ -275,7 +281,11 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         params: { machineId, serverId, serverBaseUrl: endpoint, credentials: installed,
           ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
           getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => input.encryptedCustodian ? 'e2ee' as const : 'plain' as const,
-            ...(operations ? { observeActionExecution: operations.observeExecution, runActionOperation: operations.runActionOperation } : {}) },
+            ...(operations ? { observeActionExecution: operations.observeExecution, runActionOperation: operations.runActionOperation } : {}),
+            createSignedFileUploadReceiver: (_serverId: string, context: ActionExecutorContext) => input.uploadLifecycle
+              && createSignedFileUploadReceiver({ lifecycle: input.uploadLifecycle, context, machineId,
+                installationId: installation.installationId, isHomeCurrent: async () => input.isInstallationCurrent?.() ?? true }),
+          },
             { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key) : vi.fn() }) as never,
           resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: homeId } } }) }),
@@ -318,7 +328,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
               happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController }) } : {}),
           isInstallationCurrent: input.isInstallationCurrent,
           currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
-          verifyExecutionAuthorization: async () => true, resolveTarget: async request => request.target ?? null, executor: signerId === custodianId || input.mountInstalledExecutor ? createExternal(installed) : unmounted('installedExecutor'),
+          verifyExecutionAuthorization: async () => input.isExecutionAuthorizationCurrent?.() ?? true, resolveTarget: async request => request.target ?? null, executor: signerId === custodianId || input.mountInstalledExecutor ? createExternal(installed) : unmounted('installedExecutor'),
           prepareRequesterAccountContext: request => runWithServerHttpBaseUrl(endpoint, () => prepareInstalledRequesterAccountActionContext({
             ...request, purpose: request.purpose ?? { kind: 'external_action' }, isRetainedCustodyCurrent: async () => input.isInstallationCurrent?.() ?? true,
             machineId, serverId, serverHttpBaseUrl: endpoint, ownCredentials: installed,

@@ -44,7 +44,7 @@ import { observeOwnDaemonReachability } from '@/machines/reachability/observeOwn
 import { PluginWebhookHeartbeatReceiptEphemeralV1Schema, type PluginWebhookHeartbeatReceiptHintV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { AutomationEventSourcesInvalidatedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import { isAbsolute, join } from 'node:path';
-import { receiveAcquiredFileUpload } from '@/machines/transfer/receiveAcquiredFileUpload';
+import { createSignedFileUploadReceiver, receiveAcquiredFileUpload } from '@/machines/transfer/receiveAcquiredFileUpload';
 import { admitDeploymentArchiveFilesystemForHost } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
@@ -4206,6 +4206,12 @@ export class ApiMachineClient {
                         error: result.error, ...(result.errorCode ? { errorCode: result.errorCode } : {}) });
             } finally { options.signal?.removeEventListener('abort', cancel); }
         };
+    }
+
+    createSignedFileUploadReceiver(serverId: string, context: RpcActionExecutorContext): RpcActionExecutorContext['receiveFileUpload'] {
+        const lifecycle = this.lifecycleDependencies.directPeerServerLifecycle;
+        return lifecycle && createSignedFileUploadReceiver({ lifecycle, context, machineId: this.machine.id,
+            installationId: this.machineRuntimeInstallationId, isHomeCurrent: () => this.isNativeWorkspaceHomeCurrent(serverId, context) });
     }
 
     /** Exact requester of a mounted Action from incumbent Machine admission. */

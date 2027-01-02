@@ -18,6 +18,8 @@ type OperationObservation = Readonly<{
     onUpdate?: (operation: ActionOperationSnapshotV1) => void;
     /** Return early when the owner records the fact needed by a continuation. */
     stopAt?: (operation: ActionOperationSnapshotV1) => boolean;
+    /** A scoped Action carrier can place the request on a Machine the requester cannot access directly. */
+    requesterScopedLookup?: true;
     /** A typed owner read refusal, distinct from a recoverable connection loss. */
     onUnavailable?: (errorCode: string) => void;
 }>;
@@ -25,8 +27,6 @@ type OperationObservation = Readonly<{
 type RequestIdentity = NonNullable<ActionOperationListV2Request['requestIdentity']>;
 type RequestObservation = Readonly<{
     requestIdentity: RequestIdentity;
-    /** A scoped Action carrier can place the request on a Machine the requester cannot access directly. */
-    requesterScopedLookup?: true;
     /** Keep following an issued request after its exact lookup returns no operation. */
     waitForPublication?: boolean;
     /** A foreground receipt check returns to its caller when the owner cannot answer. */
@@ -48,7 +48,7 @@ export function observeActionOperation(input: OperationObservation & (
     RequestObservation
     | Readonly<{ operationId: string; actionId: string; requestIdentity?: never }>
 )): Promise<ActionOperationSnapshotV1 | null> {
-    const requesterScopedLookup = input.requestIdentity && input.requesterScopedLookup;
+    const { requesterScopedLookup } = input;
     return new Promise(resolve => {
         let finished = false;
         let reading = false;

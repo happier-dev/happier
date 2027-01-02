@@ -3,11 +3,35 @@ import { join } from 'node:path';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { FilesystemPreparedImportSchema, type FileUploadSourceV1, type FilesystemUploadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 import { logger } from '@/ui/logger';
 import type { DirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { readFilesystemTransferErrorCode, type PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
+
+/** Bind a selected upload after signed Action ingress admits the exact requester. */
+export function createSignedFileUploadReceiver(input: Readonly<{
+    lifecycle: Parameters<typeof receiveAcquiredFileUpload>[0]['lifecycle'];
+    context: ActionExecutorContext;
+    machineId: string;
+    installationId: string | null | undefined;
+    isHomeCurrent: () => Promise<boolean>;
+}>): ActionExecutorContext['receiveFileUpload'] {
+    const { context, machineId, installationId } = input;
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    if (!binding || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || binding.machineId !== machineId
+        || binding.installationId !== installationId || binding.target.kind !== 'machine' || binding.target.machineId !== machineId
+        || context.externalActionTarget?.kind !== 'machine' || context.externalActionTarget.machineId !== machineId
+        || (binding.restrictedTarget && binding.accountId !== binding.custodianAccountId)
+        || (binding.admittedMachineRole !== 'use' && binding.admittedMachineRole !== 'manage')) return undefined;
+    return async (source, options) => {
+        if (!await input.isHomeCurrent()) {
+            throw new PluginError({ code: 'filesystem_transfer_custody_required', message: 'File upload custody is unavailable.' });
+        }
+        return await receiveAcquiredFileUpload({ lifecycle: input.lifecycle, source, requesterAccountId: binding.accountId, ...options });
+    };
+}
 
 /** The incumbent transfer owns the private payload until it settles. Only the Action can use the bytes. */
 export async function receiveAcquiredFileUpload(input: Readonly<{

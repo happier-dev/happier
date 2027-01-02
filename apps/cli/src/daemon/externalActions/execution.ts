@@ -5,6 +5,7 @@ import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -1847,11 +1848,20 @@ resolveServerFeaturesSnapshot?: () =>
                 params.workflowAcceptedAuthorizationCurrentness,
             }
           : {}),
-        invokeContributedAction: request => externalActionContributedInvoker!({ ...request,
-          context: { ...request.context, ...(apiMachineForSessions ? {
-            prepareFileDownload: apiMachineForSessions.createFileDownloadPublisher(params.serverId, request.context),
-          } : {}) },
-        }, credentials, executeAdmittedSessionCollectorRead),
+        invokeContributedAction: request => {
+          const operand = request.input;
+          const source = operand && typeof operand === 'object' && 'source' in operand
+            ? FileUploadSourceV1Schema.safeParse(operand.source) : undefined;
+          const receiveFileUpload = source?.success
+            ? apiMachineForSessions?.createSignedFileUploadReceiver(params.serverId, request.context)
+            : undefined;
+          return externalActionContributedInvoker!({ ...request,
+            context: { ...request.context, ...(receiveFileUpload ? { receiveFileUpload } : {}),
+              ...(apiMachineForSessions ? {
+                prepareFileDownload: apiMachineForSessions.createFileDownloadPublisher(params.serverId, request.context),
+              } : {}) },
+          }, credentials, executeAdmittedSessionCollectorRead);
+        },
         targetActionApprovalReplay: invocationContributedApprovalReplay!,
         isApprovalExecutionOriginCurrent: replayApprovalCurrentness,
         prepareApprovalExecutionAuthorization: prepareInvocationApprovalExecutionAuthorization,
