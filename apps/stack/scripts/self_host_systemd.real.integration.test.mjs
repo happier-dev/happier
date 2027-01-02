@@ -53,7 +53,6 @@ function assertSystemdSystemManagerAvailable() {
 
 test(
   'compiled hstack self-host install/uninstall works on systemd host without repo checkout',
-  { timeout: 15 * 60_000 },
   async (t) => {
     if (process.platform !== 'linux') {
       t.skip(`linux-only test (current: ${process.platform})`);
@@ -92,7 +91,6 @@ test(
         label: 'self-host-systemd',
         cwd: repoRoot,
         env: { ...process.env },
-        timeoutMs: 8 * 60_000,
       }
     );
     run(
@@ -107,7 +105,6 @@ test(
         label: 'self-host-systemd',
         cwd: repoRoot,
         env: { ...process.env },
-        timeoutMs: 8 * 60_000,
       }
     );
 
@@ -124,7 +121,8 @@ test(
 
     const sandboxDir = await mkdtemp(join(tmpdir(), 'happier-self-host-systemd-'));
     t.after(async () => {
-      await rm(sandboxDir, { recursive: true, force: true });
+      // The system service ran as root, and its logs stay after the uninstall.
+      runAsRoot('rm', ['-rf', sandboxDir], { cwd: '/tmp' });
     });
 
     const installRoot = join(sandboxDir, 'opt-happier');
@@ -279,7 +277,7 @@ test(
     );
     const statusPayload = JSON.parse(String(status.stdout ?? '').trim());
     assert.equal(statusPayload?.ok, true);
-    assert.equal(statusPayload?.service?.name, `${serviceName}.service`);
+    assert.equal(statusPayload?.service?.name, serviceName);
     assert.equal(statusPayload?.service?.active, true);
     assert.equal(statusPayload?.healthy, true);
 

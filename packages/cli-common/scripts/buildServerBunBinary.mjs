@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { DEFAULT_BUN_COMPILE_OPTIONS, resolveBunCompilerCommand } from '../src/componentArtifacts/commands.ts';
+import { DEFAULT_BUN_COMPILE_OPTIONS, execOrThrow, resolveBunCompilerCommand } from '../src/componentArtifacts/commands.ts';
 
 import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -44,6 +44,8 @@ const entrypoint = resolve(entrypointArg);
 const outfile = resolve(outfileArg);
 const repoRoot = process.cwd();
 resolveBunCompilerCommand({ bunCommand: process.execPath });
+// The renderer generator uses Node's ESM hooks at build time.
+await execOrThrow('node', [join(repoRoot, 'apps', 'server', 'scripts', 'preparePublicRendererAssets.mjs')], { cwd: repoRoot });
 const workspacePackages = await readWorkspacePackages(repoRoot);
 const requireFromProject = createRequire(pathToFileURL(join(repoRoot, 'apps/server/package.json')));
 const pgliteDir = dirname(requireFromProject.resolve('@electric-sql/pglite'));

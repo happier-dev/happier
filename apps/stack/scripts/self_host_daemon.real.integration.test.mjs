@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmod, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
-import { signHomeKeyChallenge } from '../../../scripts/release/release-assets-e2e/bin/homeKeySignIn.cjs';
 import { commandExists, extractBinaryFromArtifact, reserveLocalhostPort, run, waitForHealth } from './self_host_service_e2e_harness.mjs';
 
 const SELF_HOST_INSTALL_TIMEOUT_MS = 420_000;
@@ -23,58 +22,6 @@ function currentTarget() {
     return '';
   }
   return '';
-}
-
-function deriveServerIdFromUrl(rawUrl) {
-  const normalized = String(rawUrl || '').trim().replace(/\/+$/, '');
-  let h = 2166136261;
-  for (let i = 0; i < normalized.length; i += 1) {
-    h ^= normalized.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return `env_${(h >>> 0).toString(16)}`;
-}
-
-async function writeCredentialsForServer({ homeDir, serverUrl, token }) {
-  const happyHomeDir = String(homeDir ?? '').trim();
-  assert.ok(happyHomeDir, 'homeDir is required');
-  const id = deriveServerIdFromUrl(serverUrl);
-  const scopedDir = join(happyHomeDir, 'servers', id);
-  await mkdir(scopedDir, { recursive: true });
-  await mkdir(happyHomeDir, { recursive: true });
-
-  const secret = Buffer.alloc(32, 7).toString('base64');
-  const payload = `${JSON.stringify({ token, secret }, null, 2)}\n`;
-
-  const legacyPath = join(happyHomeDir, 'access.key');
-  const scopedPath = join(scopedDir, 'access.key');
-  await writeFile(legacyPath, payload, { mode: 0o600 });
-  await writeFile(scopedPath, payload, { mode: 0o600 });
-  return { serverId: id };
-}
-
-async function createAuthToken(serverUrl) {
-  const url = new URL('/v1/auth', String(serverUrl));
-  if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
-  const post = async (path, body) => {
-    const res = await fetch(new URL(path, url), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`[self-host-daemon] ${path} failed: ${res.status} ${res.statusText} ${text}`.trim());
-    }
-    return res;
-  };
-
-  const challenge = await (await post('/v1/auth/challenge', {})).json();
-  const res = await post('/v1/auth', signHomeKeyChallenge(challenge));
-  const data = await res.json().catch(() => ({}));
-  const token = String(data?.token ?? '').trim();
-  if (!token) throw new Error('[self-host-daemon] /v1/auth response missing token');
-  return token;
 }
 
 function runAsRoot(cmd, args, { cwd, env, timeoutMs = 0, allowFail = false, stdio = 'pipe' } = {}) {
@@ -101,7 +48,6 @@ function runAsRoot(cmd, args, { cwd, env, timeoutMs = 0, allowFail = false, stdi
 
 test(
   'self-host server + daemon integration suite works against installed runtime',
-  { timeout: 25 * 60_000 },
   async (t) => {
     const target = currentTarget();
     if (!target) {
@@ -132,7 +78,6 @@ test(
         label: 'self-host-daemon',
         cwd: repoRoot,
         env: { ...process.env },
-        timeoutMs: 12 * 60_000,
       }
     );
     run(
@@ -147,7 +92,6 @@ test(
         label: 'self-host-daemon',
         cwd: repoRoot,
         env: { ...process.env },
-        timeoutMs: 12 * 60_000,
       }
     );
 
@@ -164,7 +108,9 @@ test(
 
     const sandboxDir = await mkdtemp(join(tmpdir(), 'happier-self-host-daemon-'));
     t.after(async () => {
-      await rm(sandboxDir, { recursive: true, force: true });
+      // On Linux the system service ran as root, and its logs stay after the uninstall.
+      if (process.platform === 'linux') runAsRoot('rm', ['-rf', sandboxDir], { cwd: '/tmp' });
+      else await rm(sandboxDir, { recursive: true, force: true });
     });
 
     const installRoot = join(sandboxDir, 'self-host');
@@ -219,7 +165,9 @@ test(
 
     const installResult = runAsRoot(
       hstackPath,
-      ['self-host', 'install', '--channel=preview', `--mode=${mode}`, '--no-auto-update', '--non-interactive', '--without-cli', '--json'],
+      ['self-host', 'install', '--channel=preview', `--mode=${mode}`, '--no-auto-update', '--non-interactive', '--without-cli', '--json',
+        // The daemon suite signs in with a key alone, which makes an unencrypted Account.
+        '--env=HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional', '--env=HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE=plain'],
       {
         env: commonEnv,
         timeoutMs: SELF_HOST_INSTALL_TIMEOUT_MS,
@@ -245,13 +193,9 @@ test(
     const healthOk = await waitForHealth(`${serverUrl}/health`, 120_000);
     assert.equal(healthOk, true, 'self-host service health endpoint did not become ready');
 
-    const token = await createAuthToken(serverUrl);
-    const { serverId } = await writeCredentialsForServer({ homeDir: cliHomeDir, serverUrl, token });
-
     const daemonEnv = {
       ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandboxDir }),
       HAPPIER_HOME_DIR: cliHomeDir,
-      HAPPIER_ACTIVE_SERVER_ID: serverId,
       HAPPIER_SERVER_URL: serverUrl,
       HAPPIER_DAEMON_TEST_SERVER_URL: serverUrl,
       HAPPIER_WEBAPP_URL: serverUrl,

@@ -177,8 +177,6 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
       });
     }
 
-    const { preparePublicRendererAssets } = await import('../../server/scripts/preparePublicRendererAssets.mjs');
-    await preparePublicRendererAssets({ incremental: true });
     const serverBuildStartedAt = performance.now();
     const buildServer = runWithHardTimeout(
       process.execPath,

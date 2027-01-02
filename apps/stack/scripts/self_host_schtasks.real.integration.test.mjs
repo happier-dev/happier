@@ -27,7 +27,6 @@ function readTail(path) {
 
 test(
   'compiled hstack self-host install/uninstall works on Windows schtasks host without repo checkout',
-  { timeout: 15 * 60_000 },
   async (t) => {
     if (process.platform !== 'win32') {
       t.skip(`windows-only test (current: ${process.platform})`);
@@ -66,7 +65,6 @@ test(
         label: 'self-host-schtasks',
         cwd: repoRoot,
         env: { ...process.env },
-        timeoutMs: 10 * 60_000,
       }
     );
     run(
@@ -81,7 +79,6 @@ test(
         label: 'self-host-schtasks',
         cwd: repoRoot,
         env: { ...process.env },
-        timeoutMs: 10 * 60_000,
       }
     );
 

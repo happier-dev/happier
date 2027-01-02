@@ -20,6 +20,21 @@ test('tests workflow includes self-host + daemon E2E gate and runs real integrat
   );
 });
 
+test('self-host jobs keep the App assets needed by the packaged Server', async () => {
+  const workflow = await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
+  for (const service of ['systemd', 'launchd', 'schtasks', 'daemon']) {
+    const jobName = `self-host-${service}-e2e`;
+    const job = workflow.split(`\n  ${jobName}:\n`)[1]?.split(/\n  [a-z][\w-]*:/)[0];
+    assert.ok(job, jobName);
+    assert.match(
+      job,
+      /- name: Install dependencies\n        env:\n(?: {10}[^\n]*\n)*? {10}HAPPIER_INSTALL_SCOPE: ui\n/,
+      jobName,
+    );
+    assert.ok(job.includes(`node --test apps/stack/scripts/self_host_${service}.real.integration.test.mjs`), jobName);
+  }
+});
+
 test('Windows self-host prepares and validates the native launcher before packaging HStack', async () => {
   const workflow = await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
   const jobStart = workflow.indexOf('  self-host-schtasks-e2e:');

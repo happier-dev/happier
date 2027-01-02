@@ -67,7 +67,7 @@ export async function waitForHealth(url, timeoutMs = 60_000) {
       });
       if (response.ok) {
         const payload = await response.json().catch(() => ({}));
-        if (payload?.ok === true) return true;
+        if (payload?.status === 'ok') return true;
       }
     } catch {
       // keep polling until timeout
