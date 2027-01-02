@@ -406,7 +406,7 @@ describe('hosted Artifact native-frame Expo module config', () => {
         expect(messages).toEqual(['current nonce envelope']);
     });
 
-    it('retires an iOS hosted frame synchronously on UIKit detachment and can reload after a reattach', () => {
+    it('retires an iOS hosted frame on UIKit detachment and requests a fresh handshake on reattach', () => {
         const viewSource = readFileSync(join(moduleRoot, 'ios/HostedWebArtifactView.swift'), 'utf8');
         const detachmentLifecycle = viewSource.slice(
             viewSource.indexOf('override func willMove(toSuperview newSuperview: UIView?)'),
@@ -416,14 +416,15 @@ describe('hosted Artifact native-frame Expo module config', () => {
         // Expo's iOS view definition has no destruction callback. Waiting for
         // ARC/deinit leaves an active scheme handler, message handler, and
         // nonpersistent WebView alive past React detachment. UIKit's real
-        // detach callback must clear it immediately, while reattachment must
-        // remain able to reload the still-current token rather than creating a
-        // permanently disposed view reuse path.
+        // detach callback must clear it immediately. Reattachment asks the
+        // App to start a new document before the native view loads again.
         expect(viewSource).toContain('override func willMove(toSuperview newSuperview: UIView?)');
         expect(detachmentLifecycle).toContain('newSuperview == nil');
         expect(detachmentLifecycle).toContain('clearCurrentFrameState()');
         expect(detachmentLifecycle).toContain('override func didMoveToSuperview()');
         expect(detachmentLifecycle).toContain('loadIfReady()');
+        expect(detachmentLifecycle).toContain('detachedArtifactLoadKey = loadedKey');
+        expect(viewSource).toMatch(/if !inlineDocument && detachedArtifactLoadKey == key \{\s+onLoadError\(\["code": "hosted_web_artifact_detached"\]\)\s+return/);
     });
 
     it('retires an iOS WebKit renderer after process termination before publishing the canonical recoverable error', () => {

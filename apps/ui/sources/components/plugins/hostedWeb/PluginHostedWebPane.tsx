@@ -751,13 +751,17 @@ export function PluginHostedWebPane(props: Readonly<{
         : 'loading';
     const nativeArtifactCanGoBack = nativeArtifactHistoryStateForHandle.handle === nativeArtifactHandle
         && nativeArtifactHistoryStateForHandle.canGoBack;
+    const onArtifactCandidateFailure = props.onArtifactCandidateFailure;
     const handleNativeArtifactUnavailable = React.useCallback(() => {
         const handle = nativeArtifactHandle;
         if (!handle || artifactCurrentnessRef.current !== handle || !handle.isCurrent()) return;
+        if (onArtifactCandidateFailure) {
+            onArtifactCandidateFailure('hosted_web_frame_adapter_unavailable');
+            return;
+        }
         setNativeArtifactAdapterUnavailableHandle(handle);
         nativeArtifactAdoption?.dispose();
-    }, [nativeArtifactAdoption, nativeArtifactHandle]);
-    const onArtifactCandidateFailure = props.onArtifactCandidateFailure;
+    }, [nativeArtifactAdoption, nativeArtifactHandle, onArtifactCandidateFailure]);
     const handleFrameLoadError = React.useCallback(() => {
         onArtifactCandidateFailure?.('load_failed');
         lifecycle.fail('load_failed');
@@ -784,27 +788,29 @@ export function PluginHostedWebPane(props: Readonly<{
     const handleNativeArtifactLoadError = React.useCallback((event: unknown) => {
         const handle = nativeArtifactHandle;
         if (!handle || artifactCurrentnessRef.current !== handle || !handle.isCurrent()) return;
-        if (!props.onArtifactCandidateFailure && !presentation.get()) {
+        const code = readNativeArtifactLoadErrorCode(event);
+        const detached = code === 'hosted_web_artifact_detached';
+        if ((detached || !onArtifactCandidateFailure) && !presentation.get()) {
             // Lost while hidden: the page starts anew from the same package when it is shown again.
             setNativeArtifactFrameLoadStateForHandle({ handle, state: 'loading' });
             lifecycle.fail('load_failed');
             return;
         }
-        setNativeArtifactFrameLoadStateForHandle({
-            handle,
-            state: {
-                kind: 'error',
-                code: readNativeArtifactLoadErrorCode(event),
-            },
-        });
+        if (detached) {
+            setNativeArtifactFrameLoadStateForHandle({ handle, state: 'loading' });
+            setNativeArtifactHistoryStateForHandle({ handle, canGoBack: false });
+            setNativeArtifactGoBackCommand(null);
+            lifecycle.endDocument('frameMoved');
+            return;
+        }
+        setNativeArtifactFrameLoadStateForHandle({ handle, state: { kind: 'error', code } });
         // The native mount has failed and this render transitions off it. Retire
         // the adoption/bridge lifetime synchronously with that transition so no
         // late guest, bridge, or history work can settle through the dead frame.
-        const code = readNativeArtifactLoadErrorCode(event);
-        if (props.onArtifactCandidateFailure) props.onArtifactCandidateFailure(code);
+        if (onArtifactCandidateFailure) onArtifactCandidateFailure(code);
         else nativeArtifactAdoption?.dispose();
         lifecycle.fail('load_failed');
-    }, [lifecycle.fail, nativeArtifactAdoption, nativeArtifactHandle, presentation, props.onArtifactCandidateFailure]);
+    }, [lifecycle.endDocument, lifecycle.fail, nativeArtifactAdoption, nativeArtifactHandle, onArtifactCandidateFailure, presentation]);
     const handleNativeArtifactHistoryStateChange = React.useCallback((canGoBack: boolean) => {
         const handle = nativeArtifactHandle;
         if (!handle || artifactCurrentnessRef.current !== handle || !handle.isCurrent()) return;

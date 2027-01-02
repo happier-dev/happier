@@ -208,6 +208,7 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
   private var historyObservation: NSKeyValueObservation?
   private var loadedKey: String?
   private var activeInlineDocument = false
+  private var detachedArtifactLoadKey: String?
   private var disposed = false
 
   required init(appContext: AppContext? = nil) {
@@ -225,11 +226,12 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
   }
 
   /// React Native may detach an Expo view before ARC releases it. Clear the
-  /// borrowed WebKit primitive at that UIKit boundary, then allow a later
-  /// legitimate reattachment to reload the still-current opaque token.
+  /// borrowed WebKit primitive at that UIKit boundary. On reattach the
+  /// Artifact host must issue a new document handshake.
   override func willMove(toSuperview newSuperview: UIView?) {
     super.willMove(toSuperview: newSuperview)
     if newSuperview == nil {
+      if webView != nil && !activeInlineDocument { detachedArtifactLoadKey = loadedKey }
       clearCurrentFrameState()
     }
   }
@@ -355,6 +357,10 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
     }
     let key = "\(inlineDocument ? "inline" : "artifact")\u{001F}\(token)\u{001F}\(pathAndQuery)"
     guard loadedKey != key, let url = URL(string: origin.serialized + pathAndQuery) else {
+      return
+    }
+    if !inlineDocument && detachedArtifactLoadKey == key {
+      onLoadError(["code": "hosted_web_artifact_detached"])
       return
     }
 

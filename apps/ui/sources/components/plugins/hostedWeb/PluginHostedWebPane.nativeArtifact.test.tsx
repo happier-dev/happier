@@ -712,7 +712,94 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         expect(native.dispose).toHaveBeenCalled();
     });
 
-    it('reports candidate readiness and delegates candidate failure retirement to the adoption transaction', async () => {
+    it.each(['android', 'ios'] as const)('starts a new handshake after a detached %s tab returns', async (platform) => {
+        frameProps.length = 0;
+        hostMessages.length = 0;
+        const native = createHandle();
+        const adoption = createNativeArtifactAdoption(native.handle);
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const contributionId = 'hostedWeb:acme.preview:preview-web';
+        const bridgeProjection: PluginUiProjectionModel = {
+            ...projection,
+            hostedWebById: {
+                [contributionId]: { ...projection.hostedWebById[contributionId], bridge: { allowedMessages: ['hostApi'] } },
+            },
+        };
+        const tab = (shown: boolean, title: string) => <RetainedPanelSurface isActive={shown}>
+            <PluginHostedWebPane
+                mountLifetime={mountLifetime}
+                interactionEnabled
+                contributionId={contributionId}
+                surfaceContext={surfaceContext}
+                pluginUiProjection={bridgeProjection}
+                platform={platform}
+                canonicalHostApi={{
+                    authorPlugin: { id: 'acme.preview', version: '1.2.3' },
+                    mount: canonicalMount,
+                    methods: ['context'],
+                    target: { kind: 'session', sessionId: 'session-1' },
+                    accountEncryptionMode: 'e2ee',
+                    translations: { 'preview.frame.title': title },
+                    targetedContributions: canonicalTargetedContributions,
+                }}
+                nativeArtifactAdoption={adoption}
+                mountInstanceKey="native-detached-tab"
+            />
+        </RetainedPanelSurface>;
+        const screen = await renderScreen(tab(true, 'Before leaving'));
+        const captureFrame = () => {
+            const frame = frameProps.at(-1)!;
+            return {
+                address: (frame.nativeArtifact as { initialPathAndQuery: string }).initialPathAndQuery,
+                onLoadEnd: frame.onNativeArtifactLoadEnd as () => void,
+                onLoadError: frame.onNativeArtifactLoadError as (event: unknown) => void,
+                bridge: findBridge(),
+            };
+        };
+        const ready = (identity: PluginUiHostApiWireIdentityV1) => createBridgeEnvelope({
+            identity, sequence: 1, kind: 'ready', payload: { bootstrapContext: true },
+        });
+        const before = captureFrame();
+        await act(async () => { before.onLoadEnd(); });
+        await expect(before.bridge.onMessage(ready(before.bridge.identity))).resolves.toMatchObject({
+            kind: 'ack', payload: { accepted: true },
+        });
+        const mounts = frameMountCount;
+        await screen.update(tab(false, 'Before leaving'));
+        expect(frameMountCount).toBe(mounts);
+        expect(captureFrame().address).toBe(before.address);
+
+        // A physically reattached native host retires the old document and asks
+        // for a new attempt instead of loading the address again on its own.
+        await screen.update(tab(true, 'After returning'));
+        await act(async () => {
+            before.onLoadError({ nativeEvent: { code: 'hosted_web_artifact_detached' } });
+        });
+        expect(screen.findByTestId('plugin-hosted-web-frame-error')).toBeNull();
+        expect(native.dispose).not.toHaveBeenCalled();
+        expect(frameMountCount).toBe(mounts + 1);
+        expect(frameProps.at(-1)?.nativeArtifactLoadState).toBe('loading');
+        const after = captureFrame();
+        expect(after.address).not.toBe(before.address);
+        expect(after.bridge.identity.instanceId).not.toBe(before.bridge.identity.instanceId);
+        expect(after.bridge.identity.mountNonce).not.toBe(before.bridge.identity.mountNonce);
+        await act(async () => { after.onLoadEnd(); });
+        hostMessages.length = 0;
+        await after.bridge.onMessage(ready(before.bridge.identity));
+        expect(hostMessages).not.toContainEqual(expect.objectContaining({ kind: 'bootstrap' }));
+        await expect(after.bridge.onMessage(ready(after.bridge.identity))).resolves.toMatchObject({
+            kind: 'ack', payload: { accepted: true },
+        });
+        expect(hostMessages).toContainEqual(expect.objectContaining({
+            kind: 'bootstrap', payload: expect.objectContaining({
+                initialContext: expect.objectContaining({ surface: expect.objectContaining({
+                    translations: { 'preview.frame.title': 'After returning' },
+                }) }),
+            }),
+        }));
+    });
+
+    it.each(['load error', 'missing adapter'] as const)('reports candidate readiness and delegates candidate failure for %s', async failure => {
         frameProps.length = 0;
         const native = createHandle();
         const onReady = vi.fn();
@@ -734,11 +821,17 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         await act(async () => { loadEnd?.(); });
         expect(onReady).toHaveBeenCalledOnce();
 
-        const loadError = frameProps.at(-1)?.onNativeArtifactLoadError as ((event: unknown) => void) | undefined;
-        await act(async () => {
-            loadError?.({ nativeEvent: { code: 'hosted_web_candidate_load_failed' } });
-        });
-        expect(onFailure).toHaveBeenCalledWith('hosted_web_candidate_load_failed');
+        if (failure === 'missing adapter') {
+            const unavailable = frameProps.at(-1)?.onNativeArtifactUnavailable as (() => void) | undefined;
+            await act(async () => { unavailable?.(); });
+            expect(onFailure).toHaveBeenCalledWith('hosted_web_frame_adapter_unavailable');
+        } else {
+            const loadError = frameProps.at(-1)?.onNativeArtifactLoadError as ((event: unknown) => void) | undefined;
+            await act(async () => {
+                loadError?.({ nativeEvent: { code: 'hosted_web_candidate_load_failed' } });
+            });
+            expect(onFailure).toHaveBeenCalledWith('hosted_web_candidate_load_failed');
+        }
         expect(native.dispose).not.toHaveBeenCalled();
     });
 

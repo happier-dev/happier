@@ -329,6 +329,54 @@ const {
     },
     pluginSurfaceDiagnosticLog: vi.fn(),
 }));
+const hostedNativeFrame = vi.hoisted(() => ({
+    enabled: false,
+    resources: null as ReturnType<typeof import('@/components/plugins/reactNative/bundleCache').createPluginReactNativeBundleCacheWithNativeArtifactResources> | null,
+    registry: null as ReturnType<typeof import('@/sync/domains/plugins/availability/nativeArtifactResource').createPluginNativeArtifactResourceRegistry> | null,
+    register: vi.fn(async (_registration: { token: string }) => ({ kind: 'registered' })),
+    unregister: vi.fn((_token: string) => true),
+}));
+
+vi.mock('expo-modules-core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('expo-modules-core')>();
+    const ReactModule = await import('react');
+    const NativeView = ReactModule.forwardRef<unknown, Record<string, unknown>>((props, ref) =>
+        ReactModule.createElement('HostedArtifactNativeView', { ...props, ref }));
+    return {
+        ...actual,
+        requireNativeModule: (name: string) => name === 'HappierHostedWebFrame' && hostedNativeFrame.enabled
+            ? { registerArtifact: hostedNativeFrame.register, unregisterArtifact: hostedNativeFrame.unregister }
+            : actual.requireNativeModule(name),
+        requireNativeViewManager: (name: string) => name === 'HappierHostedWebFrame' && hostedNativeFrame.enabled
+            ? NativeView : actual.requireNativeViewManager(name),
+    };
+});
+
+vi.mock('@/components/plugins/reactNative/bundleCache', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/components/plugins/reactNative/bundleCache')>();
+    return {
+        ...actual,
+        // The suite boots with the browser's CacheStorage. Supply the real
+        // native composition over the test filesystem for these cases alone.
+        getInstalledPluginNativeArtifactResources: () => hostedNativeFrame.resources && hostedNativeFrame.registry
+            ? { nativePersistentStore: hostedNativeFrame.resources.nativePersistentStore, registry: hostedNativeFrame.registry }
+            : actual.getInstalledPluginNativeArtifactResources(),
+        getInstalledPluginReactNativeBundleCache: () => hostedNativeFrame.resources?.cache
+            ?? actual.getInstalledPluginReactNativeBundleCache(),
+    };
+});
+
+vi.mock('@/components/plugins/hostedWeb/PluginHostedWebFrame', async (importOriginal) => {
+    const { PluginHostedWebFrame: BrowserFrame } = await importOriginal<
+        typeof import('@/components/plugins/hostedWeb/PluginHostedWebFrame')
+    >();
+    const { PluginHostedWebFrame: NativeFrame } = await import('@/components/plugins/hostedWeb/PluginHostedWebFrame.native');
+    return {
+        PluginHostedWebFrame: (props: React.ComponentProps<typeof BrowserFrame>) => hostedNativeFrame.enabled
+            ? <NativeFrame {...props} /> : <BrowserFrame {...props} />,
+    };
+});
+
 const pluginSurfaceConnectivity = {
     endpointStatus: 'online' as 'online' | 'offline',
     machineOnline: true,
@@ -2737,7 +2785,7 @@ async function mountEncryptedAccountHostedWeb(
     observeProjection = false,
     initialLaunch?: Readonly<{ mountInstanceKey: string; subPath?: string; retainedVisible?: boolean; sessionId?: string;
         binding?: { openableContent: PluginSurfaceOpenableContentBinding } }>,
-    platform: 'web' | 'desktop' = 'web',
+    platform: 'web' | 'desktop' | 'android' | 'ios' = 'web',
     wrap?: (surface: React.ReactElement) => React.ReactElement,
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
@@ -9289,6 +9337,81 @@ describe('PluginSurfacePlacementHost', () => {
                 expect(new Set(mounts.mock.results.map(result => result.value?.mountNonce)).size).toBe(1);
                 expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
             } finally { await screen.unmount(); mounts.mockRestore(); acquisitions.mockRestore(); }
+        });
+
+        it.each(['android', 'ios'] as const)('reveals the existing native frame after quick preview on %s', async platform => {
+            const { StyleSheet } = await import('react-native');
+            hostedNativeFrame.enabled = true;
+            hostedNativeFrame.register.mockClear();
+            hostedNativeFrame.unregister.mockClear();
+            const { createReactNativePersistentArtifactStore } = await import('@/components/plugins/reactNative/artifactFileMaterializer');
+            const { createPluginReactNativeBundleCacheWithNativeArtifactResources } = await import('@/components/plugins/reactNative/bundleCache');
+            const { createPluginNativeArtifactResourceRegistry } = await import('@/sync/domains/plugins/availability/nativeArtifactResource');
+            const { createExpoPluginNativeArtifactResourceRegistrar } = await import('@/sync/domains/plugins/availability/nativeArtifactResourceRegistrar.native');
+            hostedNativeFrame.registry = createPluginNativeArtifactResourceRegistry({
+                registrar: createExpoPluginNativeArtifactResourceRegistrar(),
+            });
+            hostedNativeFrame.resources = createPluginReactNativeBundleCacheWithNativeArtifactResources({
+                persistentStore: createReactNativePersistentArtifactStore(),
+                registry: hostedNativeFrame.registry,
+            });
+            onTestFinished(() => {
+                hostedNativeFrame.enabled = false;
+                hostedNativeFrame.resources = null;
+                hostedNativeFrame.registry = null;
+            });
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ accountEncryptionMode: 'plain', quickPreview: true });
+            reactNativeSurfaceRuntime.enabled = true;
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
+            };
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+                mountInstanceKey: 'file-viewer',
+                binding: { openableContent: {
+                    ref: { kind: 'artifact', handle: 'opened-viewer' },
+                    stat: async () => ({ status: 'unavailable' }),
+                    read: async () => ({ status: 'unavailable' }),
+                } },
+            }, platform);
+            try {
+                const nativeViews = () => screen.root.findAll(node => String(node.type) === 'HostedArtifactNativeView');
+                await vi.waitFor(() => {
+                    expect(nativeViews(), JSON.stringify(screen.root.findAll(node => Boolean(node.props.diagnosticCode)).map(node => node.props.diagnosticCode))).toHaveLength(1);
+                    expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                });
+                const failed = nativeViews()[0]!;
+                await act(async () => failed.props.onLoadError({ nativeEvent: { code: 'hosted_web_artifact_load_failed' } }));
+                expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                expect(screen.findByTestId('plugin-hosted-web-unavailable-action')).toBeTruthy();
+                await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-action');
+
+                await vi.waitFor(() => expect(nativeViews()).toHaveLength(1));
+                const frame = nativeViews()[0]!;
+                const token = frame.props.artifactHandleToken;
+                const address = frame.props.initialPathAndQuery;
+                // The native renderer can omit a layout-only View from this ancestry.
+                const nativeAncestors = () => {
+                    const ancestors = [];
+                    for (let parent = frame.parent; parent; parent = parent.parent) {
+                        if (String(parent.type) !== 'View') continue;
+                        const style = StyleSheet.flatten(parent.props.style);
+                        if (parent.props.collapsable === false || style?.opacity !== undefined) ancestors.push(parent);
+                    }
+                    return ancestors;
+                };
+                const wrapper = nativeAncestors().find(parent => parent.props['aria-hidden'] === true);
+                expect(wrapper).toBeDefined();
+                const registrations = hostedNativeFrame.register.mock.calls.length;
+                await act(async () => frame.props.onLoadEnd({ nativeEvent: {} }));
+                expect(screen.findByTestId('file-quick-preview')).toBeNull();
+                expect(screen.findByTestId('plugin-hosted-web-unavailable-action')).toBeNull();
+                expect(nativeViews()).toEqual([frame]);
+                expect(frame.props.artifactHandleToken).toBe(token);
+                expect(frame.props.initialPathAndQuery).toBe(address);
+                expect(nativeAncestors()).toContain(wrapper);
+                expect(hostedNativeFrame.register).toHaveBeenCalledTimes(registrations);
+                expect(hostedNativeFrame.unregister).not.toHaveBeenCalledWith(token);
+            } finally { await screen.unmount(); }
         });
 
         it.each(['web', 'desktop'] as const)('promotes the loaded hosted candidate with one renderer mount and zero nonce changes on %s', async platform => {

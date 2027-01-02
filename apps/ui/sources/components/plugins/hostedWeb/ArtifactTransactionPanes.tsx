@@ -78,6 +78,7 @@ type PluginHostedWebArtifactAdoptionPaneProps = Readonly<{
 export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifactAdoptionPaneProps): React.ReactElement {
     const [mountedArtifact, setMountedArtifact] = React.useState<MountedHostedArtifact | null>(null);
     const [pendingArtifact, setPendingArtifact] = React.useState<MountedHostedArtifact | null>(null);
+    const pendingArtifactRef = React.useRef<MountedHostedArtifact | null>(null);
     const [unavailableDiagnosticCode, setUnavailableDiagnosticCode] = React.useState<string | null>(null);
     const [acquisitionRevision, setAcquisitionRevision] = React.useState(0);
     const [bundledPolicy, setBundledPolicy] = React.useState<Readonly<{
@@ -138,6 +139,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
     React.useEffect(() => {
         let active = true;
         setUnavailableDiagnosticCode(null);
+        pendingArtifactRef.current = null;
         setPendingArtifact(null);
 
         if (!acquisitionEligible || !isCurrent()) {
@@ -214,6 +216,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
                     artifactDigest: admission.artifactGraph.digest,
                 }),
             });
+            pendingArtifactRef.current = mounted;
             setPendingArtifact(mounted);
         })().catch(() => {
             if (active && isCurrent()) setUnavailableDiagnosticCode('transport_unavailable');
@@ -236,6 +239,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
     ]);
 
     React.useEffect(() => () => {
+        pendingArtifactRef.current = null;
         ownerRef.current?.dispose();
         ownerRef.current = null;
     }, []);
@@ -252,6 +256,13 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
     const quickPreview = policyStatus === 'appPinned' && !mountedArtifact
         ? props.renderAcquisitionFallback?.()
         : null;
+    const rejectCandidate = (mounted: MountedHostedArtifact, code: string) => {
+        if (pendingArtifactRef.current !== mounted || !isCurrent()) return;
+        pendingArtifactRef.current = null;
+        mounted.adoption.fail(code);
+        setPendingArtifact(null);
+        setUnavailableDiagnosticCode(code);
+    };
     const renderPane = (
         mounted: MountedHostedArtifact | null,
         candidate: boolean,
@@ -267,16 +278,17 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
                 focusEligible: false,
                 artifactCandidatePreparing: true,
                 onArtifactCandidateReady: () => {
-                    if (!mounted.adoption.commit()) return;
+                    if (pendingArtifactRef.current !== mounted || !isCurrent()) return;
+                    if (!mounted.adoption.commit()) {
+                        rejectCandidate(mounted, 'load_failed');
+                        return;
+                    }
+                    pendingArtifactRef.current = null;
                     setMountedArtifact(mounted);
                     setPendingArtifact(null);
                     setUnavailableDiagnosticCode(null);
                 },
-                onArtifactCandidateFailure: (code: string) => {
-                    mounted.adoption.fail(code);
-                    setPendingArtifact(null);
-                    setUnavailableDiagnosticCode(code);
-                },
+                onArtifactCandidateFailure: (code: string) => rejectCandidate(mounted, code),
             } : {})}
         />
     );
@@ -299,12 +311,12 @@ export function PluginHostedWebArtifactAdoptionPane(props: PluginHostedWebArtifa
         <>
             {quickPreview && unavailable ? <SurfaceStateSizeProvider size="line">{unavailable}</SurfaceStateSizeProvider> : unavailable}
             {quickPreview}
-            {/* Promotion changes presentation, retaining the acquired pane's key and parent. */}
+            {/* Keep the native parent when promotion removes opacity and changes presentation. */}
             {[mountedArtifact, pendingArtifact].filter((artifact) => artifact !== null).map((artifact) => {
                 const candidate = artifact === pendingArtifact;
                 const hidden = candidate && (mountedArtifact !== null || Boolean(quickPreview));
                 return (
-                    <View key={artifact.key} pointerEvents={hidden ? 'none' : undefined}
+                    <View key={artifact.key} collapsable={false} pointerEvents={hidden ? 'none' : undefined}
                         aria-hidden={hidden || undefined}
                         accessibilityElementsHidden={hidden}
                         importantForAccessibility={hidden ? 'no-hide-descendants' : undefined}
@@ -575,7 +587,7 @@ function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
                 const pending = candidate === pendingFrame;
                 const hidden = pending && appliedFrame !== null;
                 return (
-                    <View key={candidate.value.url} pointerEvents={hidden ? 'none' : undefined}
+                    <View key={candidate.value.url} collapsable={false} pointerEvents={hidden ? 'none' : undefined}
                         style={hidden ? artifactAdoptionStyles.pendingFrame : artifactAdoptionStyles.frame}>
                         {renderFramePane(candidate, pending)}
                     </View>

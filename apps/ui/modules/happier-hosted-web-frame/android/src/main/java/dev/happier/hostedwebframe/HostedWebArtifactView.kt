@@ -102,6 +102,8 @@ internal class HostedWebArtifactView(
   private var activeProfileName: String? = null
   private var loadedKey: String? = null
   private var activeInlineDocument = false
+  private var artifactLoadAddress: HostedArtifactLoadAddress? = null
+  private var detachedArtifactLoadKey: String? = null
   private var disposed = false
   private var allowedNavigationOrigins = emptySet<HostedWebOrigin>()
   private var lastAllowedNavigationOriginStrings: List<String>? = null
@@ -202,11 +204,12 @@ internal class HostedWebArtifactView(
   /**
    * React Native may detach an Expo view before `OnViewDestroys` runs (for example when
    * hiding a screen or recycling a native host). Clear the WebView, bridge listener,
-   * document-start script, and dedicated Chromium profile at that View boundary, then
-   * allow a later legitimate reattachment to reload the still-current opaque token.
+   * document-start script, and dedicated Chromium profile at that View boundary.
+   * On reattach the Artifact host must issue a new document handshake.
    */
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
+    if (webView != null && !activeInlineDocument) detachedArtifactLoadKey = loadedKey
     clearCurrentFrameState()
   }
 
@@ -302,6 +305,10 @@ internal class HostedWebArtifactView(
       }
     val key = "${if (inlineDocument) "inline" else "artifact"}\u001F$token\u001F$pathAndQuery"
     if (loadedKey == key) return
+    if (!inlineDocument && detachedArtifactLoadKey == key) {
+      onLoadError(mapOf("code" to "hosted_web_artifact_detached"))
+      return
+    }
     cleanupOrphanedProfilesIfNeeded(context)
 
     val pathHandler = TokenPathHandler(context, token, inlineDocument)
@@ -334,6 +341,8 @@ internal class HostedWebArtifactView(
     activeProfileName = profileName
     activeOrigin = origin
     activeInlineDocument = inlineDocument
+    val url = "${origin.asString()}$pathAndQuery"
+    artifactLoadAddress = if (inlineDocument) null else HostedArtifactLoadAddress(url)
     activePathHandler = pathHandler
     activeLoader = loader
     documentStartScript = installedDocumentStartScript
@@ -343,8 +352,8 @@ internal class HostedWebArtifactView(
       ViewGroup.LayoutParams.MATCH_PARENT
     ))
     onHistoryStateChange(mapOf("canGoBack" to false))
-    onLoadStart(mapOf("url" to "${origin.asString()}$pathAndQuery"))
-    nextWebView.loadUrl("${origin.asString()}$pathAndQuery")
+    onLoadStart(mapOf("url" to url))
+    nextWebView.loadUrl(url)
   }
 
   private fun clearCurrentFrameState(skipNavigation: Boolean = false) {
@@ -354,6 +363,7 @@ internal class HostedWebArtifactView(
     activeProfileName = null
     activeOrigin = null
     activeInlineDocument = false
+    artifactLoadAddress = null
     activePathHandler = null
     activeLoader = null
     runCatching { documentStartScript?.remove() }
@@ -415,7 +425,9 @@ internal class HostedWebArtifactView(
     }
     if (currentOrigin != origin.asString()) return false
     val url = currentWebView.url ?: return false
-    return if (activeInlineDocument) HostedInlineDocumentRegistry.isCurrentDocumentUrl(token, url) else parseOrigin(url) == origin
+    if (activeInlineDocument) return HostedInlineDocumentRegistry.isCurrentDocumentUrl(token, url)
+    val uri = Uri.parse(url)
+    return uri.userInfo == null && origin.matches(uri)
   }
 
   private fun profileIsolationUnavailableEvent(): Map<String, Any> {
@@ -511,10 +523,21 @@ internal class HostedWebArtifactView(
     }
 
     override fun onPageFinished(view: WebView, url: String) {
-      if (isActiveHostedPage(view)) {
-        onHistoryStateChange(mapOf("canGoBack" to view.canGoBack()))
-        onLoadEnd(mapOf("url" to url))
+      if (!isActiveHostedPage(view)) return
+      val loadAddress = artifactLoadAddress
+      if (loadAddress != null) {
+        if (activeOrigin?.matches(Uri.parse(url)) != true) return
+        when (loadAddress.finish(url, view.url ?: return)) {
+          HostedArtifactLoadEnd.IGNORE -> return
+          HostedArtifactLoadEnd.FAIL -> {
+            failCurrentMainFrameLoad()
+            return
+          }
+          HostedArtifactLoadEnd.ACCEPT -> Unit
+        }
       }
+      onHistoryStateChange(mapOf("canGoBack" to view.canGoBack()))
+      onLoadEnd(mapOf("url" to url))
     }
 
     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -551,6 +574,10 @@ internal class HostedWebArtifactView(
       HostedWebArtifactRegistryOwner.originFor(context, token)
     }
     if (currentOrigin != origin.asString()) return
+    failCurrentMainFrameLoad()
+  }
+
+  private fun failCurrentMainFrameLoad() {
     // Android can publish a late page-finished callback after a main-document
     // failure. Retire the exact bound surface before the shared error event so
     // that callback cannot restore the pane to ready or leave its bridge live.
