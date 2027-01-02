@@ -334,8 +334,8 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         setFailure({ kind: 'restore-required', returnTo: failureReturnTo });
                         return;
                     }
-                    const restoreHref = failureReturnTo === '/' ? '/restore'
-                        : admitInternalRouteHref('/restore?returnTo=' + encodeURIComponent(failureReturnTo));
+                    const restoreHref = admitInternalRouteHref(failureReturnTo === '/' ? '/restore'
+                        : '/restore?returnTo=' + encodeURIComponent(failureReturnTo));
                     await continueToHome(serverId, () => { if (mounted) router.replace(restoreHref); });
                 };
                 const proof = pending.proof;
