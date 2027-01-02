@@ -86,7 +86,7 @@ it.each([
   const runId = randomUUID();
   await owner.withPersonActionClient(async execute => {
     const definition: WorkflowDefinitionV1 = {
-      version: 1, defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+      version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
         kind: 'parallel', id: 'check', failurePolicy: 'collect_outcomes',
         branches: labels.map(label => ({ id: label, blocks: [{ kind: 'step', id: 'answer-' + label,
           document: { text: marker + '-' + label, references: [], attachments: [] }, input: [],
@@ -233,7 +233,7 @@ it('runs four approved Session steps with two places and continues as places ope
   await owner.withPersonActionClient(async execute => {
     const created = await execute('workflow.definition.create', {
       definitionId: randomUUID(), metadata: { title: 'Parallel Session steps' },
-      definition: { version: 1, defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+      definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
         kind: 'parallel', id: 'check', failurePolicy: 'collect_outcomes',
         branches: labels.map(label => ({ id: label, blocks: [{ kind: 'step', id: 'answer-' + label,
           document: { text: marker + '-' + label, references: [], attachments: [] }, input: [],
