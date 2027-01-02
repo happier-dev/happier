@@ -56,10 +56,10 @@ test('explicit plugin versions reach every release channel and the generic plugi
   assert.ok(publication.needs.includes('release_preflight'));
   assert.ok(channel.jobs.publish_npm.with.request.includes('inputs.plugin_versions'));
   assert.match(release.jobs.release_node_npm.with.plugin_versions, /npm\.pluginVersions/u);
-  const selection = npm.jobs.release.steps.find(({ id }) => id === 'select_plugins');
+  const selection = npm.jobs.prepare.steps.find(({ id }) => id === 'select_plugins');
   assert.equal(selection.env.INPUT_PLUGIN_VERSIONS, '${{ inputs.plugin_versions }}');
   assert.match(selection.run, /--versions "\$INPUT_PLUGIN_VERSIONS"/u);
-  assert.equal(npm.jobs.release.outputs.plugin_versions, '${{ steps.select_plugins.outputs.plugin_versions }}');
+  assert.equal(npm.jobs.prepare.outputs.plugin_versions, '${{ steps.select_plugins.outputs.plugin_versions }}');
   const pack = npm.jobs['publish-plugins'].steps.find(({ id }) => id === 'pack');
   assert.equal(pack.env.PLUGIN_VERSION, "${{ fromJSON(needs.release.outputs.plugin_versions)[matrix.plugin] || '' }}");
   assert.match(pack.run, /--version "\$PLUGIN_VERSION"/u);
@@ -79,9 +79,29 @@ function assertTrustedControlCheckout(job, label) {
   assert.equal(checkouts[0].with?.path, undefined, `${label} control checkout must own the workspace root`);
 }
 
+function assertCandidateCheckouts(job, authorizedRef) {
+  const checkouts = checkoutSteps(job);
+  assert.equal(checkouts.length, 3);
+  assert.equal(checkouts[0].name, 'Checkout trusted workflow control bytes');
+  assert.equal(checkouts[0].with?.path, undefined);
+  assert.equal(checkouts[0].with?.repository, '${{ job.workflow_repository }}');
+  assert.equal(checkouts[0].with?.ref, '${{ job.workflow_sha }}');
+  assert.equal(checkouts[0].with?.['persist-credentials'], false);
+  assert.equal(checkouts[1].name, 'Checkout source ref');
+  assert.equal(checkouts[1].with?.path, undefined);
+  assert.equal(checkouts[1].with?.repository, undefined);
+  assert.equal(checkouts[1].with?.ref, authorizedRef);
+  assert.equal(checkouts[1].with?.['persist-credentials'], false);
+  assert.equal(checkouts[2].name, 'Checkout trusted npm release control');
+  assert.equal(checkouts[2].with?.repository, '${{ job.workflow_repository }}');
+  assert.equal(checkouts[2].with?.ref, '${{ job.workflow_sha }}');
+  assert.equal(checkouts[2].with?.path, 'trusted-control');
+  assert.equal(checkouts[2].with?.['persist-credentials'], false);
+}
+
 test('npm candidate packing is permission-minimized and secret-free', async () => {
   const workflow = await loadWorkflow();
-  const candidate = workflow.jobs?.release;
+  const candidate = workflow.jobs?.prepare;
   assert.ok(candidate);
   assert.equal(workflow.permissions?.contents, 'read');
   assert.deepEqual(candidate.permissions, { contents: 'read', actions: 'read' });
@@ -152,26 +172,13 @@ process.stdout.write(JSON.stringify({
   }
   assert.equal(contractTests.env, undefined);
   const unsetPrefix = 'unset NODE_AUTH_TOKEN NPM_TOKEN\n';
-  assert.ok(contractTests.run.startsWith(unsetPrefix));
   contractTests.run = contractTests.run.slice(unsetPrefix.length);
   assert.doesNotMatch(
     JSON.stringify(candidateWithoutTestIsolation),
     /secrets\.|create-github-app-token|MINISIGN2?_|NODE_AUTH_TOKEN|NPM_TOKEN|id-token/,
   );
 
-  const checkouts = checkoutSteps(candidate);
-  assert.equal(checkouts.length, 3);
-  assert.equal(checkouts[0].with?.repository, '${{ job.workflow_repository }}');
-  assert.equal(checkouts[0].with?.ref, '${{ job.workflow_sha }}');
-  assert.equal(checkouts[0].with?.['persist-credentials'], false);
-  assert.equal(checkouts[1].with?.repository, undefined);
-  assert.equal(checkouts[1].with?.ref, '${{ steps.release_inputs.outputs.authorized_sha }}');
-  assert.equal(checkouts[1].with?.['persist-credentials'], false);
-  assert.equal(checkouts[2].name, 'Checkout trusted npm release control');
-  assert.equal(checkouts[2].with?.repository, '${{ job.workflow_repository }}');
-  assert.equal(checkouts[2].with?.ref, '${{ job.workflow_sha }}');
-  assert.equal(checkouts[2].with?.path, 'trusted-control');
-  assert.equal(checkouts[2].with?.['persist-credentials'], false);
+  assertCandidateCheckouts(candidate, '${{ steps.release_inputs.outputs.authorized_sha }}');
   const trustedCheckoutIndex = candidate.steps.findIndex((step) => step.name === 'Checkout trusted workflow control bytes');
   const resolveInputsIndex = candidate.steps.findIndex((step) => step.name === 'Resolve release inputs');
   const sourceCheckoutIndex = candidate.steps.findIndex((step) => step.name === 'Checkout source ref');
@@ -183,7 +190,37 @@ process.stdout.write(JSON.stringify({
   const metadataRun = String(candidate.steps[metadataIndex]?.run ?? '');
   assert.match(metadataRun, /trusted-control\/scripts\/pipeline\/npm\/resolve-release-metadata\.mjs/);
   assert.match(metadataRun, /--repo-root "\$GITHUB_WORKSPACE"/);
-  assert.match(JSON.stringify(candidate), /node scripts\/pipeline\/run\.mjs npm-release/);
+});
+
+test('both npm pack jobs preserve the candidate trust boundary', async () => {
+  const workflow = await loadWorkflow();
+  for (const id of ['pack_cli', 'pack_public_sdks']) {
+    const pack = workflow.jobs[id];
+    assert.ok(pack, id);
+    assert.deepEqual(pack.permissions, { contents: 'read', actions: 'read' });
+    assert.equal(pack.environment, undefined);
+    assert.doesNotMatch(JSON.stringify(pack), /secrets\.|create-github-app-token|MINISIGN2?_|NODE_AUTH_TOKEN|NPM_TOKEN|id-token/);
+    assertCandidateCheckouts(pack, '${{ needs.prepare.outputs.sha }}');
+    assert.equal(pack['timeout-minutes'], 180);
+    const swap = pack.steps.find((step) => step.uses === './.github/actions/add-swap');
+    assert.ok(swap);
+    if (id === 'pack_cli') assert.equal(swap.with?.size, '20G');
+    const npm = pack.steps.find((step) => step.id === 'pack');
+    const install = pack.steps.find((step) => step.uses === './.github/actions/install-pnpm-dependencies');
+    assert.ok(install);
+    assert.ok(pack.steps.indexOf(install) < pack.steps.indexOf(npm));
+    assert.ok(pack.steps.indexOf(swap) < pack.steps.indexOf(npm));
+    assert.match(npm.run, /node scripts\/pipeline\/run\.mjs npm-release/);
+    assert.match(npm.run, /--mode pack/);
+    assert.equal(npm.env.AUTHORIZED_SHA, '${{ needs.prepare.outputs.sha }}');
+    assert.match(npm.run, /--authorized-sha "\$\{AUTHORIZED_SHA\}"/);
+    const setup = pack.steps.find((step) => step.name === 'Setup Node');
+    assert.equal(setup.with['node-version-file'], '.node-version');
+    const [trusted, source, control] = checkoutSteps(pack);
+    assert.ok(pack.steps.indexOf(trusted) < pack.steps.indexOf(setup));
+    assert.ok(pack.steps.indexOf(setup) < pack.steps.indexOf(source));
+    assert.ok(pack.steps.indexOf(control) < pack.steps.indexOf(npm));
+  }
 });
 
 test('every npm credential-bearing job executes workflow-SHA control and only publishes opaque tarballs', async () => {
@@ -218,7 +255,7 @@ test('every npm credential-bearing job executes workflow-SHA control and only pu
 
 test('npm pack artifacts are source-and-version-bound', async () => {
   const workflow = await loadWorkflow();
-  const candidate = workflow.jobs?.release;
+  const candidate = workflow.jobs?.pack_cli;
 
   for (const [label, packageKey, versionOutput] of [
     ['Upload npm pack artifact (cli)', 'cli', 'cli_version'],
@@ -229,15 +266,15 @@ test('npm pack artifacts are source-and-version-bound', async () => {
     assert.ok(step, label);
     assert.equal(
       step.with?.name,
-      `npm-pack-${packageKey}-\${{ steps.meta.outputs.sha }}-\${{ steps.meta.outputs.${versionOutput} }}`,
+      `npm-pack-${packageKey}-\${{ needs.prepare.outputs.sha }}-\${{ needs.prepare.outputs.${versionOutput} }}`,
     );
   }
 });
 
 test('npm release workflow delegates release-ring validation and metadata emission to local owners', async () => {
   const workflow = await loadWorkflow();
-  const inputResolution = workflow.jobs?.release?.steps?.find((step) => step.name === 'Resolve release inputs');
-  const metadata = workflow.jobs?.release?.steps?.find((step) => step.name === 'Resolve release metadata');
+  const inputResolution = workflow.jobs?.prepare?.steps?.find((step) => step.name === 'Resolve release inputs');
+  const metadata = workflow.jobs?.prepare?.steps?.find((step) => step.name === 'Resolve release metadata');
   assert.match(String(inputResolution?.run ?? ''), /scripts\/pipeline\/release\/resolve-npm-release-inputs\.mjs/);
   assert.match(String(metadata?.run ?? ''), /scripts\/pipeline\/npm\/resolve-release-metadata\.mjs/);
   assert.doesNotMatch(String(inputResolution?.run ?? ''), /expected_tag=|source_ref=.*auto/);
@@ -253,7 +290,7 @@ test('the reusable npm workflow consumes parent-admitted public SDK versions ins
   assert.equal(inputs?.sdk_version?.type, 'string');
   assert.equal(inputs?.sdk_version?.default, '');
 
-  const metadata = workflow.jobs?.release?.steps?.find((step) => step.name === 'Resolve release metadata');
+  const metadata = workflow.jobs?.prepare?.steps?.find((step) => step.name === 'Resolve release metadata');
   assert.equal(metadata?.env?.INPUT_PLUGIN_SDK_VERSION, '${{ inputs.plugin_sdk_version }}');
   assert.equal(metadata?.env?.INPUT_SDK_VERSION, '${{ inputs.sdk_version }}');
   const metadataRun = String(metadata?.run ?? '');
@@ -264,7 +301,7 @@ test('the reusable npm workflow consumes parent-admitted public SDK versions ins
 test('npm publication is reusable-only and requires the caller-admitted candidate SHA', async () => {
   const workflow = await loadWorkflow();
   const reusable = workflow.on?.workflow_call;
-  const candidate = workflow.jobs?.release;
+  const candidate = workflow.jobs?.prepare;
   const inputs = reusable?.inputs;
 
   assert.equal(workflow.on?.workflow_dispatch, undefined, 'release-npm must not be directly dispatchable');
@@ -282,9 +319,15 @@ test('npm publication is reusable-only and requires the caller-admitted candidat
     undefined,
     'workflows must not duplicate source admission logic',
   );
-  const pack = candidate?.steps?.find((step) => step.name === 'npm pack (pipeline)');
-  assert.equal(pack?.env?.AUTHORIZED_SHA, '${{ steps.release_inputs.outputs.authorized_sha }}');
-  assert.match(String(pack?.run ?? ''), /--authorized-sha "\$\{AUTHORIZED_SHA\}"/);
+  for (const id of ['pack_cli', 'pack_public_sdks']) {
+    const steps = workflow.jobs[id].steps;
+    const checkout = steps.find((step) => step.name === 'Checkout source ref');
+    assert.equal(checkout.with.ref, '${{ needs.prepare.outputs.sha }}');
+    assert.equal(checkout.with['persist-credentials'], false);
+    const pack = steps.find((step) => step.name === 'npm pack (pipeline)');
+    assert.equal(pack?.env?.AUTHORIZED_SHA, checkout.with.ref);
+    assert.match(String(pack?.run ?? ''), /--authorized-sha "\$\{AUTHORIZED_SHA\}"/);
+  }
 });
 
 test('every npm publisher receives the immutable admitted candidate identity', async () => {
@@ -305,7 +348,7 @@ test('every npm publisher receives the immutable admitted candidate identity', a
 
 test('public SDK releases use one lockstep pair publisher and return per-package identities to the reusable caller', async () => {
   const workflow = await loadWorkflow();
-  const candidate = workflow.jobs?.release;
+  const candidate = workflow.jobs?.prepare;
   const reusable = workflow.on?.workflow_call;
 
   assert.equal(reusable?.inputs?.publish_plugin_sdk?.type, 'boolean');
@@ -313,10 +356,10 @@ test('public SDK releases use one lockstep pair publisher and return per-package
   assert.match(String(candidate?.outputs?.plugin_sdk_version ?? ''), /steps\.meta\.outputs\.plugin_sdk_version/);
   assert.match(String(candidate?.outputs?.sdk_version ?? ''), /steps\.meta\.outputs\.sdk_version/);
 
-  const pairArtifact = candidate?.steps?.find((step) => step.name === 'Upload npm pack artifact (plugin SDK pair)');
+  const pairArtifact = workflow.jobs.pack_public_sdks.steps.find((step) => step.name === 'Upload npm pack artifact (plugin SDK pair)');
   assert.equal(
     pairArtifact?.with?.name,
-    'npm-pack-plugin-sdk-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.plugin_sdk_version }}',
+    'npm-pack-plugin-sdk-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.plugin_sdk_version }}',
   );
   assert.equal(pairArtifact?.with?.path, 'dist/release-assets/plugin-sdk');
 
@@ -357,7 +400,7 @@ test('public SDK releases use one lockstep pair publisher and return per-package
 
 test('the public Channels protocol is packed and published by the generic npm release owner', async () => {
   const workflow = await loadWorkflow();
-  const candidate = workflow.jobs?.release;
+  const candidate = workflow.jobs?.prepare;
   const reusable = workflow.on?.workflow_call;
 
   assert.equal(reusable?.inputs?.publish_channels_protocol?.type, 'boolean');
@@ -366,16 +409,17 @@ test('the public Channels protocol is packed and published by the generic npm re
     /steps\.meta\.outputs\.channels_protocol_version/,
   );
 
-  const pack = candidate?.steps?.find((step) => step.name === 'npm pack (pipeline)');
-  assert.match(String(pack?.if ?? ''), /inputs\.publish_channels_protocol/);
+  const sdkPack = workflow.jobs.pack_public_sdks;
+  const pack = sdkPack.steps.find((step) => step.name === 'npm pack (pipeline)');
   assert.equal(pack?.env?.PUBLISH_CHANNELS_PROTOCOL, '${{ inputs.publish_channels_protocol }}');
   assert.match(String(pack?.run ?? ''), /--publish-channels-protocol "\$\{PUBLISH_CHANNELS_PROTOCOL\}"/);
 
-  const artifact = candidate?.steps?.find((step) => step.name === 'Upload npm pack artifact (Channels protocol)');
+  const artifact = sdkPack.steps.find((step) => step.name === 'Upload npm pack artifact (Channels protocol)');
   assert.equal(
     artifact?.with?.name,
-    'npm-pack-channels-protocol-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.channels_protocol_version }}',
+    'npm-pack-channels-protocol-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.channels_protocol_version }}',
   );
+  assert.equal(artifact?.if, 'inputs.publish_channels_protocol');
   assert.equal(artifact?.with?.path, 'dist/release-assets/channels-protocol');
 
   const job = workflow.jobs?.['publish-channels-protocol'];

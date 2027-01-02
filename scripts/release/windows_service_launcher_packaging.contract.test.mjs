@@ -45,9 +45,9 @@ test('npm packaging admits the same exact source launcher before either package 
   assert.ok(jobs.build_windows_service_launcher);
   assert.ok(buildsLauncher(jobs.build_windows_service_launcher.steps));
   assert.ok(testsLauncher(jobs.build_windows_service_launcher.steps));
-  assert.ok(jobs.release.needs.includes('build_windows_service_launcher'));
-  assert.ok(jobs.release.steps.some((step) => step.env?.LAUNCHER_SOURCE_SHA));
-  assert.ok(jobs.release.steps.some((step) => step.with?.name === 'windows-service-launcher-npm'));
+  assert.ok(jobs.pack_cli.needs.includes('build_windows_service_launcher'));
+  assert.ok(jobs.pack_cli.steps.some((step) => step.env?.LAUNCHER_SOURCE_SHA));
+  assert.ok(jobs.pack_cli.steps.some((step) => step.with?.name === 'windows-service-launcher-npm'));
 });
 
 test('existing Windows CI owners compile and exercise the native launcher', () => {

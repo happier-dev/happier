@@ -22,14 +22,14 @@ function evaluate(expression, inputs = {}, needs = {}) {
 
 test('npm launcher admission and its consumer preserve server-only releases', () => {
   const jobs = workflow('release-npm.yml').jobs;
-  const admitted = { release_actor_guard: { result: 'success' }, trusted_ref_guard: { result: 'success' } };
+  const admitted = { release_actor_guard: { result: 'success' }, trusted_ref_guard: { result: 'success' }, prepare: { result: 'success', outputs: { pack_cli: 'true' } } };
   for (const [publish_cli, publish_stack] of [[false, false], [true, false], [false, true], [true, true]]) {
     const inputs = { publish_cli, publish_stack, launcher_run_id: '' };
     assert.equal(Boolean(evaluate(jobs.build_windows_service_launcher.if, inputs, admitted)), publish_cli || publish_stack);
     assert.equal(Boolean(evaluate(jobs.build_windows_service_launcher.if, { ...inputs, launcher_run_id: '713' }, admitted)), false);
     for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
-      assert.equal(Boolean(evaluate(jobs.release.if, inputs, { ...admitted, build_cli_session_holders: { result: publish_cli ? 'success' : 'skipped' }, build_windows_service_launcher: { result } })), result === 'success' || (result === 'skipped' && !publish_cli && !publish_stack), `cli=${publish_cli} stack=${publish_stack} launcher=${result}`);
-      assert.equal(Boolean(evaluate(jobs.release.if, inputs, { ...admitted, build_cli_session_holders: { result }, build_windows_service_launcher: { result: 'success' } })), result === 'success' || !publish_cli, `cli=${publish_cli} holders=${result}`);
+      assert.equal(Boolean(evaluate(jobs.pack_cli.if, inputs, { ...admitted, build_cli_session_holders: { result: publish_cli ? 'success' : 'skipped' }, build_windows_service_launcher: { result } })), result === 'success' || (result === 'skipped' && !publish_cli && !publish_stack), `cli=${publish_cli} stack=${publish_stack} launcher=${result}`);
+      assert.equal(Boolean(evaluate(jobs.pack_cli.if, inputs, { ...admitted, build_cli_session_holders: { result }, build_windows_service_launcher: { result: 'success' } })), result === 'success' || !publish_cli, `cli=${publish_cli} holders=${result}`);
     }
   }
 });

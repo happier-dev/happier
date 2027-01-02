@@ -177,7 +177,8 @@ test('every build that comes close to the runner memory adds swap before it star
     ['build-ui-mobile-local', 'build_android', 'EAS build (local runner) (pipeline)'],
     ['build-tauri', 'prepare_web', 'Prepare desktop web export'],
     // The compiler of the whole CLI alone takes about 21 GB in these two.
-    ['release-npm', 'release', 'npm pack (pipeline)', '20G'],
+    ['release-npm', 'pack_cli', 'npm pack (pipeline)', '20G'],
+    ['release-npm', 'pack_public_sdks', 'npm pack (pipeline)'],
     ['cli-smoke-test', null, 'CLI smoke (pipeline)', '20G'],
   ]) {
     const { jobs } = read(`.github/workflows/${workflow}.yml`);

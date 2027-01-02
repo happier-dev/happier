@@ -36,7 +36,7 @@ function fixture(t) {
 }
 
 for (const [product, file, job, legacy] of [
-  ['npm', 'release-npm.yml', 'release', 'Verify authorized source remains canonical'],
+  ['npm', 'release-npm.yml', 'prepare', 'Verify authorized source remains canonical'],
   ['Docker', 'publish-docker.yml', 'prepare_candidate', 'Verify stable candidate is current main'],
 ]) {
   test(`${product} publishes an admitted preview ancestor before main moves and refuses unadmitted source`, (t) => {

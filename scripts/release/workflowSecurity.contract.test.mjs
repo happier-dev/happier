@@ -25,7 +25,7 @@ const candidateBuilders = {
   'publish-runner-binaries.yml': ['build_candidate'],
   'publish-server-runtime.yml': ['build_native'],
   'publish-ui-web.yml': ['build_candidate'],
-  'release-npm.yml': ['release', 'build_windows_service_launcher'],
+  'release-npm.yml': ['prepare', 'pack_cli', 'pack_public_sdks', 'build_windows_service_launcher'],
   'build-tauri.yml': ['build'],
 };
 

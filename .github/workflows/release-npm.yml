@@ -320,17 +320,13 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  release:
-    if: ${{ !cancelled() && (!inputs.publish_cli || needs.build_cli_session_holders.result == 'success') && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && (inputs.launcher_run_id != '' || (!inputs.publish_cli && !inputs.publish_stack)))) }}
-    needs:
-      - build_windows_service_launcher
-      - build_cli_session_holders
+  prepare:
+    name: Admit source and resolve npm release metadata
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
-    # The CLI build alone takes 71 to 88 minutes here, and packing follows.
     timeout-minutes: 180
-    runs-on: ubuntu-24.04
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
     outputs:
@@ -344,9 +340,11 @@ jobs:
       plugin_sdk_version: ${{ steps.meta.outputs.plugin_sdk_version }}
       sdk_version: ${{ steps.meta.outputs.sdk_version }}
       channels_protocol_version: ${{ steps.meta.outputs.channels_protocol_version }}
-      public_sdk_refusal: ${{ steps.pack.outputs.public_sdk_refusal }}
       publish_plugins: ${{ steps.select_plugins.outputs.publish_plugins }}
       plugin_versions: ${{ steps.select_plugins.outputs.plugin_versions }}
+      server_runner_dir: ${{ steps.server_runner.outputs.dir }}
+      pack_cli: ${{ (steps.meta.outputs.cli_version != '' || steps.meta.outputs.stack_version != '' || steps.meta.outputs.server_version != '') && 'true' || 'false' }}
+      pack_public_sdks: ${{ (steps.meta.outputs.plugin_sdk_version != '' || steps.meta.outputs.sdk_version != '' || steps.meta.outputs.channels_protocol_version != '') && 'true' || 'false' }}
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -395,43 +393,43 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Verify launcher source matches npm source
-        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id == ''
+      - name: Checkout trusted npm release control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: trusted-control
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify admitted publication source
         env:
-          LAUNCHER_SOURCE_SHA: ${{ needs.build_windows_service_launcher.outputs.source_sha }}
+          AUTHORIZED_SHA: ${{ steps.release_inputs.outputs.authorized_sha }}
+          PROMOTION_SOURCE_REF: ${{ inputs.promotion_source_ref }}
+          CANONICAL_REF: ${{ inputs.channel == 'production' && 'main' || inputs.channel == 'dev' && 'dev' || inputs.channel == 'alpha' && 'v0.3' || 'preview' }}
         run: |
           set -euo pipefail
-          test -n "$LAUNCHER_SOURCE_SHA"
-          test "$(git rev-parse HEAD)" = "$LAUNCHER_SOURCE_SHA"
-      - name: Download validated Windows service launcher
-        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id == ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: windows-service-launcher-npm
-          path: packages/cli-common/native/windows/bin/windows-x64
-      - name: Download the exact candidate's validated Windows service launcher
-        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: windows-service-launcher-${{ steps.release_inputs.outputs.authorized_sha }}
-          run-id: ${{ inputs.launcher_run_id }}
-          github-token: ${{ github.token }}
-          path: packages/cli-common/native/windows/bin/windows-x64
+          source_ref="refs/heads/$CANONICAL_REF"
+          args=()
+          if [ -n "$PROMOTION_SOURCE_REF" ]; then
+            test -n "$AUTHORIZED_SHA"
+            source_ref="refs/heads/$PROMOTION_SOURCE_REF"
+            # A hotfix is admitted by exact SHA; its branch diverges from every channel branch.
+            if [[ "$PROMOTION_SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then source_ref="$PROMOTION_SOURCE_REF"; fi
+            args+=(--allow-source-ancestor)
+          fi
+          test "$(git rev-parse HEAD)" = "$AUTHORIZED_SHA"
+          node "$GITHUB_WORKSPACE/trusted-control/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
+            --source-ref "$source_ref" \
+            --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
       - name: Setup Bun
+        if: ${{ inputs.source_contracts_result != 'success' }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: apps/stack/scripts/provision/.bun-version
-      - name: Setup pinned Go toolchain and module cache
-        if: inputs.publish_cli
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: apps/cli/native/processcustody/go.mod
-          cache: true
-          cache-dependency-path: apps/cli/native/processcustody/go.sum
       - name: Install dependencies
         env:
           npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: ${{ !inputs.publish_cli && (inputs.publish_plugin_sdk || inputs.publish_channels_protocol) && 'cli,plugin-sdk' || 'cli' }}
+          HAPPIER_INSTALL_SCOPE: ${{ inputs.source_contracts_result == 'success' && 'none' || (!inputs.publish_cli && (inputs.publish_plugin_sdk || inputs.publish_channels_protocol) && 'cli,plugin-sdk' || 'cli') }}
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
@@ -457,35 +455,6 @@ jobs:
             exit 1
           fi
           echo "dir=${dir}" >> "$GITHUB_OUTPUT"
-      - name: Checkout trusted npm release control
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: trusted-control
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Verify admitted publication source
-        env:
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          PROMOTION_SOURCE_REF: ${{ inputs.promotion_source_ref }}
-          CANONICAL_REF: ${{ inputs.channel == 'production' && 'main' || inputs.channel == 'dev' && 'dev' || inputs.channel == 'alpha' && 'v0.3' || 'preview' }}
-        run: |
-          set -euo pipefail
-          source_ref="refs/heads/$CANONICAL_REF"
-          args=()
-          if [ -n "$PROMOTION_SOURCE_REF" ]; then
-            test -n "$AUTHORIZED_SHA"
-            source_ref="refs/heads/$PROMOTION_SOURCE_REF"
-            # A hotfix is admitted by exact SHA; its branch diverges from every channel branch.
-            if [[ "$PROMOTION_SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then source_ref="$PROMOTION_SOURCE_REF"; fi
-            args+=(--allow-source-ancestor)
-          fi
-          if [ -z "$AUTHORIZED_SHA" ]; then exit 0; fi
-          test "$(git rev-parse HEAD)" = "$AUTHORIZED_SHA"
-          node "$GITHUB_WORKSPACE/trusted-control/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
-            --source-ref "$source_ref" \
-            --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
       - name: Select publishable plugins
         id: select_plugins
         env:
@@ -536,122 +505,6 @@ jobs:
             --sdk-version "${INPUT_SDK_VERSION}" \
             --server-runner-dir "$SERVER_RUNNER_DIR" \
             --github-output "$GITHUB_OUTPUT"
-      - name: Stage process custody archives (cli)
-        if: inputs.publish_cli
-        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/stageManagedRuntimeArchives.mjs
-      - name: Stage Session holders (cli)
-        if: inputs.publish_cli
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: cli-session-holders-*
-          merge-multiple: true
-          path: packages/iroh-native/native
-      - name: Restore Session holder executable modes
-        if: inputs.publish_cli
-        run: chmod 755 packages/iroh-native/native/happier-session-holder.* packages/iroh-native/native/targets/happier-session-holder.*
-      # Compiling the whole CLI takes about 21 GB (run 53128918922) on this 16 GB machine.
-      - name: Add swap headroom for the native compiler peak
-        if: inputs.publish_cli || inputs.publish_plugin_sdk || inputs.publish_sdk
-        uses: ./.github/actions/add-swap
-        with:
-          size: 20G
-      - name: npm pack (pipeline)
-        id: pack
-        if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server || inputs.publish_plugin_sdk || inputs.publish_sdk || inputs.publish_channels_protocol
-        env:
-          RELEASE_CHANNEL: ${{ inputs.channel }}
-          PUBLISH_CLI: ${{ inputs.publish_cli }}
-          PUBLISH_STACK: ${{ inputs.publish_stack }}
-          PUBLISH_SERVER: ${{ inputs.publish_server }}
-          PUBLISH_PLUGIN_SDK: ${{ inputs.publish_plugin_sdk }}
-          PUBLISH_SDK: ${{ inputs.publish_sdk }}
-          PUBLISH_CHANNELS_PROTOCOL: ${{ inputs.publish_channels_protocol }}
-          CLI_VERSION: ${{ steps.meta.outputs.cli_version }}
-          STACK_VERSION: ${{ steps.meta.outputs.stack_version }}
-          SERVER_VERSION: ${{ steps.meta.outputs.server_version }}
-          PLUGIN_SDK_VERSION: ${{ steps.meta.outputs.plugin_sdk_version }}
-          SDK_VERSION: ${{ steps.meta.outputs.sdk_version }}
-          CHANNELS_PROTOCOL_VERSION: ${{ steps.meta.outputs.channels_protocol_version }}
-          SERVER_RUNNER_DIR: ${{ steps.server_runner.outputs.dir }}
-          AUTHORIZED_SHA: ${{ steps.release_inputs.outputs.authorized_sha }}
-          APPROVE_PUBLIC_SDK_RELEASE: ${{ inputs.approve_public_sdk_release }}
-          PLUGIN_SDK_READY: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.ready || false }}
-          PLUGIN_SDK_API_CLASSIFICATION: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.apiClassification }}
-          PLUGIN_SDK_MIGRATION_NOTES: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.migrationNotes }}
-          SDK_AUTH_READINESS: ${{ fromJSON(inputs.public_sdk_approval).sdk.authReadiness }}
-          SDK_AUTH_WAIVER: ${{ fromJSON(inputs.public_sdk_approval).sdk.authWaiver }}
-          SDK_API_CLASSIFICATION: ${{ fromJSON(inputs.public_sdk_approval).sdk.apiClassification }}
-          SDK_MIGRATION_NOTES: ${{ fromJSON(inputs.public_sdk_approval).sdk.migrationNotes }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/run.mjs npm-release \
-            --channel "${RELEASE_CHANNEL}" \
-            --publish-cli "${PUBLISH_CLI}" \
-            --publish-stack "${PUBLISH_STACK}" \
-            --publish-server "${PUBLISH_SERVER}" \
-            --publish-plugin-sdk "${PUBLISH_PLUGIN_SDK}" \
-            --publish-sdk "${PUBLISH_SDK}" \
-            --publish-channels-protocol "${PUBLISH_CHANNELS_PROTOCOL}" \
-            --server-runner-dir "${SERVER_RUNNER_DIR}" \
-            --cli-version "${CLI_VERSION}" \
-            --stack-version "${STACK_VERSION}" \
-            --server-version "${SERVER_VERSION}" \
-            --plugin-sdk-version "${PLUGIN_SDK_VERSION}" \
-            --sdk-version "${SDK_VERSION}" \
-            --channels-protocol-version "${CHANNELS_PROTOCOL_VERSION}" \
-            --run-tests false \
-            --authorized-sha "${AUTHORIZED_SHA}" \
-            --approve-public-sdk-release "${APPROVE_PUBLIC_SDK_RELEASE}" \
-            --plugin-sdk-ready "${PLUGIN_SDK_READY}" \
-            --plugin-sdk-api-classification "${PLUGIN_SDK_API_CLASSIFICATION}" \
-            --plugin-sdk-migration-notes "${PLUGIN_SDK_MIGRATION_NOTES}" \
-            --sdk-auth-readiness "${SDK_AUTH_READINESS}" \
-            --sdk-auth-waiver "${SDK_AUTH_WAIVER}" \
-            --sdk-api-classification "${SDK_API_CLASSIFICATION}" \
-            --sdk-migration-notes "${SDK_MIGRATION_NOTES}" \
-            --mode pack
-      - name: Upload npm pack artifact (cli)
-        if: inputs.publish_cli
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: npm-pack-cli-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.cli_version }}
-          path: dist/release-assets/cli
-          if-no-files-found: error
-      - name: Upload npm pack artifact (stack)
-        if: inputs.publish_stack
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: npm-pack-stack-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.stack_version }}
-          path: dist/release-assets/stack
-          if-no-files-found: error
-      - name: Upload npm pack artifact (server runner)
-        if: inputs.publish_server
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: npm-pack-server-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.server_version }}
-          path: dist/release-assets/server
-          if-no-files-found: error
-      - name: Upload npm pack artifact (plugin SDK pair)
-        if: inputs.publish_plugin_sdk
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: npm-pack-plugin-sdk-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.plugin_sdk_version }}
-          path: dist/release-assets/plugin-sdk
-          if-no-files-found: error
-      - name: Upload npm pack artifact (SDK)
-        if: inputs.publish_sdk
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: npm-pack-sdk-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.sdk_version }}
-          path: dist/release-assets/sdk
-          if-no-files-found: error
-      - name: Upload npm pack artifact (Channels protocol)
-        if: inputs.publish_channels_protocol
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: npm-pack-channels-protocol-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.channels_protocol_version }}
-          path: dist/release-assets/channels-protocol
-          if-no-files-found: error
       - name: Step summary
         if: always()
         env:
@@ -711,6 +564,302 @@ jobs:
               echo "- Channels protocol: \`${channels_protocol_version}\`"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  pack_cli:
+    name: Pack npm CLI and wrappers
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.pack_cli == 'true' && (!inputs.publish_cli || needs.build_cli_session_holders.result == 'success') && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && (inputs.launcher_run_id != '' || (!inputs.publish_cli && !inputs.publish_stack)))) }}
+    needs: [prepare, build_windows_service_launcher, build_cli_session_holders]
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    env:
+      HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Checkout source ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Checkout trusted npm release control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: trusted-control
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify launcher source matches npm source
+        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id == ''
+        env:
+          LAUNCHER_SOURCE_SHA: ${{ needs.build_windows_service_launcher.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$LAUNCHER_SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$LAUNCHER_SOURCE_SHA"
+      - name: Download validated Windows service launcher
+        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-service-launcher-npm
+          path: packages/cli-common/native/windows/bin/windows-x64
+      - name: Download the exact candidate's validated Windows service launcher
+        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-service-launcher-${{ needs.prepare.outputs.sha }}
+          run-id: ${{ inputs.launcher_run_id }}
+          github-token: ${{ github.token }}
+          path: packages/cli-common/native/windows/bin/windows-x64
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+      - name: Setup pinned Go toolchain and module cache
+        if: inputs.publish_cli
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: apps/cli/native/processcustody/go.mod
+          cache: true
+          cache-dependency-path: apps/cli/native/processcustody/go.sum
+      - name: Install dependencies
+        env:
+          npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: cli
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+      - name: Build npm release tooling
+        run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication @happier-dev/release-runtime
+      - name: Stage process custody archives (cli)
+        if: inputs.publish_cli
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/stageManagedRuntimeArchives.mjs
+      - name: Stage Session holders (cli)
+        if: inputs.publish_cli
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cli-session-holders-*
+          merge-multiple: true
+          path: packages/iroh-native/native
+      - name: Restore Session holder executable modes
+        if: inputs.publish_cli
+        run: chmod 755 packages/iroh-native/native/happier-session-holder.* packages/iroh-native/native/targets/happier-session-holder.*
+      # Compiling the whole CLI takes about 21 GB (run 53128918922) on this 16 GB machine.
+      - name: Add swap headroom for the native compiler peak
+        uses: ./.github/actions/add-swap
+        with:
+          size: 20G
+      - name: npm pack (pipeline)
+        id: pack
+        env:
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          PUBLISH_CLI: ${{ inputs.publish_cli }}
+          PUBLISH_STACK: ${{ inputs.publish_stack }}
+          PUBLISH_SERVER: ${{ inputs.publish_server }}
+          CLI_VERSION: ${{ needs.prepare.outputs.cli_version }}
+          STACK_VERSION: ${{ needs.prepare.outputs.stack_version }}
+          SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
+          SERVER_RUNNER_DIR: ${{ needs.prepare.outputs.server_runner_dir }}
+          AUTHORIZED_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/run.mjs npm-release \
+            --channel "${RELEASE_CHANNEL}" \
+            --publish-cli "${PUBLISH_CLI}" \
+            --publish-stack "${PUBLISH_STACK}" \
+            --publish-server "${PUBLISH_SERVER}" \
+            --publish-plugin-sdk false \
+            --publish-sdk false \
+            --publish-channels-protocol false \
+            --server-runner-dir "${SERVER_RUNNER_DIR}" \
+            --cli-version "${CLI_VERSION}" \
+            --stack-version "${STACK_VERSION}" \
+            --server-version "${SERVER_VERSION}" \
+            --run-tests false \
+            --authorized-sha "${AUTHORIZED_SHA}" \
+            --mode pack
+      - name: Upload npm pack artifact (cli)
+        if: inputs.publish_cli
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-pack-cli-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.cli_version }}
+          path: dist/release-assets/cli
+          if-no-files-found: error
+      - name: Upload npm pack artifact (stack)
+        if: inputs.publish_stack
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-pack-stack-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.stack_version }}
+          path: dist/release-assets/stack
+          if-no-files-found: error
+      - name: Upload npm pack artifact (server runner)
+        if: inputs.publish_server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-pack-server-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.server_version }}
+          path: dist/release-assets/server
+          if-no-files-found: error
+
+  pack_public_sdks:
+    name: Pack public npm SDK packages
+    if: ${{ needs.prepare.outputs.pack_public_sdks == 'true' }}
+    needs: [prepare]
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    env:
+      HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
+    outputs:
+      public_sdk_refusal: ${{ steps.pack.outputs.public_sdk_refusal }}
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Checkout source ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Checkout trusted npm release control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: trusted-control
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+      - name: Install dependencies
+        env:
+          npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: ${{ (needs.prepare.outputs.plugin_sdk_version != '' || needs.prepare.outputs.channels_protocol_version != '') && 'cli,plugin-sdk' || 'cli' }}
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+      - name: Build npm release tooling
+        run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication @happier-dev/release-runtime
+      - name: Add swap headroom for the native compiler peak
+        uses: ./.github/actions/add-swap
+      - name: npm pack (pipeline)
+        id: pack
+        env:
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          PUBLISH_PLUGIN_SDK: ${{ inputs.publish_plugin_sdk }}
+          PUBLISH_SDK: ${{ inputs.publish_sdk }}
+          PUBLISH_CHANNELS_PROTOCOL: ${{ inputs.publish_channels_protocol }}
+          PLUGIN_SDK_VERSION: ${{ needs.prepare.outputs.plugin_sdk_version }}
+          SDK_VERSION: ${{ needs.prepare.outputs.sdk_version }}
+          CHANNELS_PROTOCOL_VERSION: ${{ needs.prepare.outputs.channels_protocol_version }}
+          AUTHORIZED_SHA: ${{ needs.prepare.outputs.sha }}
+          APPROVE_PUBLIC_SDK_RELEASE: ${{ inputs.approve_public_sdk_release }}
+          PLUGIN_SDK_READY: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.ready || false }}
+          PLUGIN_SDK_API_CLASSIFICATION: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.apiClassification }}
+          PLUGIN_SDK_MIGRATION_NOTES: ${{ fromJSON(inputs.public_sdk_approval).pluginSdk.migrationNotes }}
+          SDK_AUTH_READINESS: ${{ fromJSON(inputs.public_sdk_approval).sdk.authReadiness }}
+          SDK_AUTH_WAIVER: ${{ fromJSON(inputs.public_sdk_approval).sdk.authWaiver }}
+          SDK_API_CLASSIFICATION: ${{ fromJSON(inputs.public_sdk_approval).sdk.apiClassification }}
+          SDK_MIGRATION_NOTES: ${{ fromJSON(inputs.public_sdk_approval).sdk.migrationNotes }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/run.mjs npm-release \
+            --channel "${RELEASE_CHANNEL}" \
+            --publish-cli false \
+            --publish-stack false \
+            --publish-server false \
+            --publish-plugin-sdk "${PUBLISH_PLUGIN_SDK}" \
+            --publish-sdk "${PUBLISH_SDK}" \
+            --publish-channels-protocol "${PUBLISH_CHANNELS_PROTOCOL}" \
+            --plugin-sdk-version "${PLUGIN_SDK_VERSION}" \
+            --sdk-version "${SDK_VERSION}" \
+            --channels-protocol-version "${CHANNELS_PROTOCOL_VERSION}" \
+            --run-tests false \
+            --authorized-sha "${AUTHORIZED_SHA}" \
+            --approve-public-sdk-release "${APPROVE_PUBLIC_SDK_RELEASE}" \
+            --plugin-sdk-ready "${PLUGIN_SDK_READY}" \
+            --plugin-sdk-api-classification "${PLUGIN_SDK_API_CLASSIFICATION}" \
+            --plugin-sdk-migration-notes "${PLUGIN_SDK_MIGRATION_NOTES}" \
+            --sdk-auth-readiness "${SDK_AUTH_READINESS}" \
+            --sdk-auth-waiver "${SDK_AUTH_WAIVER}" \
+            --sdk-api-classification "${SDK_API_CLASSIFICATION}" \
+            --sdk-migration-notes "${SDK_MIGRATION_NOTES}" \
+            --mode pack
+      - name: Upload npm pack artifact (plugin SDK pair)
+        if: inputs.publish_plugin_sdk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-pack-plugin-sdk-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.plugin_sdk_version }}
+          path: dist/release-assets/plugin-sdk
+          if-no-files-found: error
+      - name: Upload npm pack artifact (SDK)
+        if: inputs.publish_sdk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-pack-sdk-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.sdk_version }}
+          path: dist/release-assets/sdk
+          if-no-files-found: error
+      - name: Upload npm pack artifact (Channels protocol)
+        if: inputs.publish_channels_protocol
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-pack-channels-protocol-${{ needs.prepare.outputs.sha }}-${{ needs.prepare.outputs.channels_protocol_version }}
+          path: dist/release-assets/channels-protocol
+          if-no-files-found: error
+
+  release:
+    name: Require all selected npm pack artifacts
+    needs: [prepare, pack_cli, pack_public_sdks]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success'
+      && needs.pack_cli.result == (needs.prepare.outputs.pack_cli == 'true' && 'success' || 'skipped')
+      && needs.pack_public_sdks.result == (needs.prepare.outputs.pack_public_sdks == 'true' && 'success' || 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions: {}
+    outputs:
+      sha: ${{ needs.prepare.outputs.sha }}
+      source_ref: ${{ needs.prepare.outputs.source_ref }}
+      channel: ${{ needs.prepare.outputs.channel }}
+      npm_tag: ${{ needs.prepare.outputs.npm_tag }}
+      cli_version: ${{ needs.prepare.outputs.cli_version }}
+      stack_version: ${{ needs.prepare.outputs.stack_version }}
+      server_version: ${{ needs.prepare.outputs.server_version }}
+      plugin_sdk_version: ${{ needs.prepare.outputs.plugin_sdk_version }}
+      sdk_version: ${{ needs.prepare.outputs.sdk_version }}
+      channels_protocol_version: ${{ needs.prepare.outputs.channels_protocol_version }}
+      public_sdk_refusal: ${{ needs.pack_public_sdks.outputs.public_sdk_refusal }}
+      publish_plugins: ${{ needs.prepare.outputs.publish_plugins }}
+      plugin_versions: ${{ needs.prepare.outputs.plugin_versions }}
+    steps:
+      - run: echo "All selected npm pack jobs succeeded."
 
   publish-cli:
     name: npm publish (cli)

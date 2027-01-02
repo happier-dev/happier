@@ -278,20 +278,21 @@ test('release-npm is compatible with npm trusted publishing (OIDC)', async () =>
 test('release-npm uses source contract evidence before packing without retesting or signing binary candidates', async () => {
   const raw = await loadWorkflow('release-npm.yml');
   const workflow = parse(raw);
-  const steps = workflow.jobs.release.steps;
-  const contractsIndex = steps.findIndex((step) => step.name === 'Run release contract tests');
-  const packIndex = steps.findIndex((step) => step.name === 'npm pack (pipeline)');
+  const contracts = workflow.jobs.prepare.steps.find((step) => step.name === 'Run release contract tests');
 
   assert.doesNotMatch(
     raw,
     /MINISIGN2?_|bootstrap-minisign|release-prepare-binary-assets/,
     'npm candidate packing must not cross the binary-signing trust boundary',
   );
-  assert.ok(contractsIndex >= 0 && contractsIndex < packIndex, 'source contract validation must precede npm packing');
-  assert.equal(steps[contractsIndex].if, "${{ inputs.source_contracts_result != 'success' }}");
-  assert.match(steps[contractsIndex].run, /pnpm run test:release:contracts/);
+  assert.equal(contracts.if, "${{ inputs.source_contracts_result != 'success' }}");
+  assert.match(contracts.run, /pnpm run test:release:contracts/);
   assert.equal(workflow.on.workflow_call.inputs.run_tests, undefined);
-  assert.match(steps[packIndex].run, /--run-tests false/);
+  for (const id of ['pack_cli', 'pack_public_sdks']) {
+    const pack = workflow.jobs[id];
+    assert.ok(pack.needs.includes('prepare'), 'source contract validation must precede npm packing');
+    assert.match(pack.steps.find((step) => step.name === 'npm pack (pipeline)').run, /--run-tests false/);
+  }
 });
 
 test('release-npm derives unique preview prerelease versions from base versions', async () => {
@@ -309,12 +310,13 @@ test('release-npm derives unique preview prerelease versions from base versions'
   // Server runner package is canonicalized under packages/relay-server.
   assert.doesNotMatch(raw, /packages\/server\//, 'release-npm must not reference removed packages/server');
   assert.match(raw, /dir="packages\/relay-server"/);
-  const steps = parse(raw).jobs.release.steps;
-  const metadata = steps.find((step) => step.name === 'Resolve release metadata');
-  const pack = steps.find((step) => step.name === 'npm pack (pipeline)');
+  const { prepare, pack_cli: cli } = parse(raw).jobs;
+  const metadata = prepare.steps.find((step) => step.name === 'Resolve release metadata');
+  const pack = cli.steps.find((step) => step.name === 'npm pack (pipeline)');
   assert.equal(metadata.env.SERVER_RUNNER_DIR, '${{ steps.server_runner.outputs.dir }}');
   assert.match(metadata.run, /--server-runner-dir "\$SERVER_RUNNER_DIR"/);
-  assert.equal(pack.env.SERVER_RUNNER_DIR, metadata.env.SERVER_RUNNER_DIR);
+  assert.equal(prepare.outputs.server_runner_dir, metadata.env.SERVER_RUNNER_DIR);
+  assert.equal(pack.env.SERVER_RUNNER_DIR, '${{ needs.prepare.outputs.server_runner_dir }}');
   assert.match(pack.run, /--server-runner-dir "\$\{SERVER_RUNNER_DIR\}"/);
 
   const script = await loadFile('scripts/pipeline/npm/resolve-release-metadata.mjs');
@@ -333,7 +335,7 @@ test('release-npm reuses caller-bound candidate versions instead of allocating r
     assert.equal(inputs[name]?.type, 'string');
   }
 
-  const metadata = workflow?.jobs?.release?.steps?.find((step) => step.name === 'Resolve release metadata');
+  const metadata = workflow?.jobs?.prepare?.steps?.find((step) => step.name === 'Resolve release metadata');
   assert.equal(metadata?.env?.INPUT_CLI_VERSION, '${{ inputs.cli_version }}');
   assert.equal(metadata?.env?.INPUT_STACK_VERSION, '${{ inputs.stack_version }}');
   assert.equal(metadata?.env?.INPUT_SERVER_VERSION, '${{ inputs.server_version }}');

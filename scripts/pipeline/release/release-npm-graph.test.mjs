@@ -120,17 +120,24 @@ test('npm node dispatch admits the exact source and refuses another actor', () =
 });
 
 test('npm packing prepares only the workspaces consumed by each step', async () => {
-  const publisher = await readFile(new URL('../../../.github/workflows/release-npm.yml', import.meta.url), 'utf8');
-  const pack = publisher.slice(publisher.indexOf('  release:'), publisher.indexOf('  publish-cli:'));
-  const plugins = publisher.slice(publisher.indexOf('  publish-plugins:'), publisher.indexOf('  collect-plugin-results:'));
-  assert.match(pack, /Install dependencies[^]*?HAPPIER_INSTALL_SCOPE: \$\{\{ !inputs\.publish_cli && \(inputs\.publish_plugin_sdk \|\| inputs\.publish_channels_protocol\) && 'cli,plugin-sdk' \|\| 'cli' \}\}[^]*?args: --frozen-lockfile/u);
-  const cli = JSON.parse(await readFile(new URL('../../../apps/cli/package.json', import.meta.url), 'utf8'));
-  assert.ok(cli.bundledDependencies.includes('@happier-dev/plugin-sdk'),
-    'the CLI publication build supplies the compiled Plugin SDK before public packs');
-  assert.match(pack, /Build npm release tooling[^]*?ensureWorkspacePackagesBuiltCli\.mjs --skip-plugin-publication @happier-dev\/release-runtime/u);
-  assert.match(pack, /Build what the release contract tests read[^]*?inputs\.source_contracts_result != 'success'[^]*?ensureWorkspacePackagesBuiltCli\.mjs --skip-plugin-publication @happier-dev\/cli-common @happier-dev\/iroh-native\n[^]*?Run release contract tests[^]*?pnpm run test:release:contracts/u);
-  assert.match(pack, /--conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime.mjs apps\/cli\/scripts\/stageManagedRuntimeArchives.mjs/u);
-  assert.match(plugins, /Install dependencies[^]*?HAPPIER_INSTALL_SCOPE: none[^]*?args: --frozen-lockfile[^]*?ensureWorkspacePackagesBuiltCli.mjs @happier-dev\/protocol/u);
+  const { parse } = await import('yaml');
+  const { evaluate } = await import('../../release/releaseConditionsTestkit.mjs');
+  const { jobs } = parse(await readFile(new URL('../../../.github/workflows/release-npm.yml', import.meta.url), 'utf8'));
+  const step = (job, name) => jobs[job].steps.find((entry) => entry.name === name);
+  const scope = (job) => step(job, 'Install dependencies').env.HAPPIER_INSTALL_SCOPE;
+  assert.equal(scope('pack_cli'), 'cli');
+  const needs = (plugin_sdk_version, channels_protocol_version) => ({ prepare: { outputs: { plugin_sdk_version, channels_protocol_version } } });
+  assert.equal(evaluate(scope('pack_public_sdks'), {}, needs('0.1.0-alpha.1', '')), 'cli,plugin-sdk');
+  assert.equal(evaluate(scope('pack_public_sdks'), {}, needs('', '0.1.0-alpha.1')), 'cli,plugin-sdk');
+  assert.equal(evaluate(scope('pack_public_sdks'), {}, needs('', '')), 'cli');
+  for (const id of ['prepare', 'pack_cli', 'pack_public_sdks']) {
+    assert.equal(step(id, 'Install dependencies').with.args, '--frozen-lockfile');
+    assert.match(step(id, 'Build npm release tooling').run, /ensureWorkspacePackagesBuiltCli[.]mjs --skip-plugin-publication @happier-dev[/]release-runtime/u);
+  }
+  assert.match(step('prepare', 'Build what the release contract tests read').run, /@happier-dev[/]cli-common @happier-dev[/]iroh-native/u);
+  assert.match(step('pack_cli', 'Stage process custody archives (cli)').run, /--conditions=happier-source --import [.][/]packages[/]cli-common[/]registerSourceRuntime[.]mjs/u);
+  assert.equal(scope('publish-plugins'), 'none');
+  assert.match(JSON.stringify(jobs['publish-plugins']), /ensureWorkspacePackagesBuiltCli[.]mjs @happier-dev[/]protocol/u);
 });
 
 const alphaTargets = () => selectNpmGraphTargets({ plan: { source_ref: 'v0.3' }, environment: 'alpha' });
@@ -270,4 +277,32 @@ test('an SDK refusal stops only the SDK publishers and reaches the npm result', 
   assert.equal(on.workflow_call.outputs.public_sdk_refusal.value, '${{ jobs.release.outputs.public_sdk_refusal }}');
   const alpha = await read('nightly-alpha.yml');
   assert.equal(alpha.on.workflow_dispatch.inputs.approve_public_sdk_release.default, false);
+});
+
+test('npm pack jobs can run independently but all selected packs must succeed before publishing', async () => {
+  const { parse } = await import('yaml');
+  const { evaluate } = await import('../../release/releaseConditionsTestkit.mjs');
+  const { jobs } = parse(await readFile(new URL('../../../.github/workflows/release-npm.yml', import.meta.url), 'utf8'));
+  const cli = jobs['pack_cli'];
+  const sdk = jobs['pack_public_sdks'];
+  assert.ok(cli && sdk, 'CLI and public SDK artifacts need independent pack jobs');
+  assert.ok(!cli.needs.includes('pack_public_sdks') && !sdk.needs.includes('pack_cli'));
+  const metadata = (pack_cli, pack_public_sdks) => ({ result: 'success', outputs: { pack_cli, pack_public_sdks } });
+  for (const [cliSelected, sdkSelected] of [[true, true], [true, false], [false, true], [false, false]]) {
+    const prepare = metadata(String(cliSelected), String(sdkSelected));
+    for (const cliResult of ['success', 'failure', 'cancelled', 'skipped']) {
+      for (const sdkResult of ['success', 'failure', 'cancelled', 'skipped']) {
+        const needs = { prepare, 'pack_cli': { result: cliResult }, 'pack_public_sdks': { result: sdkResult } };
+        assert.equal(evaluate(jobs.release.if, {}, needs),
+          cliResult === (cliSelected ? 'success' : 'skipped') && sdkResult === (sdkSelected ? 'success' : 'skipped'),
+          JSON.stringify({ cliSelected, sdkSelected, cliResult, sdkResult }));
+      }
+    }
+  }
+  for (const [id, job] of Object.entries(jobs)) {
+    if (!job.permissions?.['id-token']) continue;
+    assert.ok(job.needs.includes('release'), id);
+    assert.match(job.if, /needs[.]release[.]result == 'success'/u, id);
+  }
+  assert.equal(jobs.release.outputs.public_sdk_refusal, '${{ needs.pack_public_sdks.outputs.public_sdk_refusal }}');
 });

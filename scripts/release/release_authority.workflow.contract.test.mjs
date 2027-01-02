@@ -104,7 +104,7 @@ test('reachable release graph has one CLI GitHub Release writer for every signed
   const npmWorkflow = workflow('release-npm.yml');
   assert.ok(npmWorkflow.jobs['publish-cli'], 'npm CLI package publication must remain active');
   assert.doesNotMatch(
-    JSON.stringify(npmWorkflow.jobs.release),
+    JSON.stringify(npmWorkflow.jobs),
     /GitHub Releases \(mirror\)|cli-preview.*rolling prerelease/,
     'the npm release summary must not claim ownership of deleted CLI GitHub Release mirrors',
   );
