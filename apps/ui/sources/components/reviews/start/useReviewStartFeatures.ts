@@ -10,10 +10,15 @@ import { readReviewAppMap, type ReviewAppFeaturePage } from './readReviewAppMap'
 import { readReviewStartDetachedProject, type ReviewStartProjectSubject } from './useReviewCreationAudience';
 import { readReviewComparisonNames, type ReviewStartComparison } from './readReviewComparisonNames';
 import { suggestReviewFeatures, type ReviewStartChosenFeature } from './suggestReviewFeatures';
+import { appMapReadIssue, type AppMapReadIssue } from '../tryIt/appMap/AppMapReadWarning';
 import { readTryItFeaturePageFace, type TryItFeatureFace } from '../tryIt/ReviewTryItFeatures';
 
 export type ReviewStartFeatures = Readonly<{
     pages: readonly ReviewAppFeaturePage[];
+    issue?: AppMapReadIssue;
+    /** Reads the map again. */
+    retry?(): void;
+    retrying?: boolean;
     chosen: readonly ReviewStartChosenFeature[];
     add(name: string): void;
     remove(name: string): void;
@@ -85,7 +90,9 @@ export function useReviewStartFeatures({
     const workspaceId = checkout?.id;
     const rootPath = checkout?.rootPath;
 
-    const [map, setMap] = React.useState<Readonly<Checkout & { pages: readonly ReviewAppFeaturePage[] }>>();
+    const [map, setMap] = React.useState<Readonly<Checkout & { pages: readonly ReviewAppFeaturePage[]; issue?: AppMapReadIssue; attempt: number }>>();
+    const [attempt, setAttempt] = React.useState(0);
+    const retry = React.useCallback(() => setAttempt(count => count + 1), []);
     const [selection, setSelection] = React.useState<Readonly<{ checkout: Checkout; chosen: readonly ReviewStartChosenFeature[] }>>();
     const [suggestion, setSuggestion] = React.useState<Readonly<{
         map: Checkout; comparison: ReviewStartComparison; chosen?: readonly ReviewStartChosenFeature[];
@@ -103,13 +110,13 @@ export function useReviewStartFeatures({
         });
         void readReviewAppMap(account.scope, { workspaceId, machineId }, controller.signal).then(result => {
             if (!controller.signal.aborted) {
-                setMap({ account, workspaceId, machineId, rootPath, pages: result?.state === 'ready' ? result.pages : EMPTY_PAGES });
+                setMap({ account, workspaceId, machineId, rootPath, attempt, pages: result?.state === 'ready' ? result.pages : EMPTY_PAGES, issue: appMapReadIssue(result) });
             }
         }, () => {
-            if (!controller.signal.aborted) setMap(undefined);
+            if (!controller.signal.aborted) setMap({ account, workspaceId, machineId, rootPath, attempt, pages: EMPTY_PAGES, issue: {} });
         });
         return () => { controller.abort(); stopWatching(); retirement.dispose(); };
-    }, [account, machineId, presentation, rootPath, visible, workspaceId]);
+    }, [account, attempt, machineId, presentation, rootPath, visible, workspaceId]);
 
     const current = map?.account === account && map?.workspaceId === workspaceId
         && map?.machineId === machineId && map?.rootPath === rootPath ? map : undefined;
@@ -169,5 +176,5 @@ export function useReviewStartFeatures({
     const remove = (name: string) => changeSelection(features => features.some(feature => feature.name === name)
         ? features.filter(feature => feature.name !== name)
         : features);
-    return { pages, chosen, add, remove, finish, faceOf, suggesting: held === undefined && displayed !== undefined && displayed.chosen === undefined };
+    return { pages, issue: current?.issue, retry, retrying: current !== undefined && current.attempt !== attempt, chosen, add, remove, finish, faceOf, suggesting: held === undefined && displayed !== undefined && displayed.chosen === undefined };
 }

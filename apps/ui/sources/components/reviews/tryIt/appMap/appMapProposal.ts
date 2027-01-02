@@ -1,8 +1,8 @@
-import { APP_FEATURE_PAGE_FOLDER, writeAppFeaturePageV1, type AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import { APP_FEATURE_PAGE_FOLDER, writeAppFeaturePageV1, type AppFeaturePageV1, type ReadAppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 
 import type { AppFeaturePictureChoice, AppMapEdit } from './appMapDraft';
 
-export type ExistingAppFeaturePage = Readonly<{ page: AppFeaturePageV1; text: string }>;
+export type ExistingAppFeaturePage = ReadAppFeaturePageV1;
 type Candidate = Readonly<{ page: AppFeaturePageV1; cover?: AppFeaturePictureChoice }>;
 type Draft = Candidate & {
     /** Originals carry their own evidence and cover when the person separates them again. */
@@ -135,10 +135,13 @@ export function createAppMapProposal(input: Readonly<{
             : { ...draft, picture: { file: `${name}.png`, ...(input.pictureDate ? { date: input.pictureDate } : {}) } };
         features.push({ page, cover, ...(originals ? { joined: originals.map(({ page: { name: original } }) => original) } : {}) });
         const old = existing.get(name);
-        if (old && cover === undefined && writeAppFeaturePageV1(old.page) === writeAppFeaturePageV1(page)) {
+        // Its steps and tests are in the page by now; the rest of what it says comes along as it stands.
+        const joined = (originals ?? []).filter(original => original.page.name !== name)
+            .map(({ page: other }) => ({ page: other, text: writeAppFeaturePageV1(other, existing.get(other.name)?.text) }));
+        if (old && cover === undefined && !joined.length && writeAppFeaturePageV1(old.page) === writeAppFeaturePageV1(page)) {
             unchangedPages.push(old.page);
         } else {
-            const text = writeAppFeaturePageV1(page, old?.text);
+            const text = writeAppFeaturePageV1(page, old?.text, joined);
             if (old && cover === undefined && text === old.text) unchangedPages.push(old.page);
             else pagesToWrite.push({ page, text, previousText: old?.text, cover });
         }

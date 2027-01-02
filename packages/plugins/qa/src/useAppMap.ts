@@ -100,7 +100,7 @@ export function useAppMap(
         ? { state: 'unavailable', reason: 'no_checkout' }
         : current?.state === 'unavailable' ? current : undefined;
     return {
-        ready,
+        ready: useMemo(() => ready && { ...ready, unreadable: { count: ready.unreadable, files: ready.unreadableFiles } }, [ready]),
         unavailable,
         loading: visible && !current && !unavailable,
         pictures: pictures?.checkout === checkout ? pictures.byName : NO_PICTURES,

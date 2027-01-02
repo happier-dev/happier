@@ -3770,6 +3770,7 @@
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `parseAppFeaturePageV1` | value | any |
 | `./resources` | `projectArtifactFolderTreeV1` | value | any |
+| `./resources` | `readAppFeaturePagesV1` | value | any |
 | `./resources` | `readArtifactHistoryAuthorV1` | value | any |
 | `./resources` | `readArtifactRevisionDisplayAuthorV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |

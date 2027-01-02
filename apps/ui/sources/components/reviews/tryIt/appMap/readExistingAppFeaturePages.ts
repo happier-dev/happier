@@ -1,13 +1,17 @@
-import { APP_FEATURE_PAGE_FOLDER, parseAppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import { APP_FEATURE_PAGE_FOLDER, readAppFeaturePagesV1, type ReadAppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 
+import { decodeBase64 } from '@/encryption/base64';
 import { workspaceListDirectory, workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem';
 import type { WorkspaceFileSystemTarget } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
-import { decodeWorkspaceFileText, restoreWorkspaceFileTextBom } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
-import type { ExistingAppFeaturePage } from './appMapProposal';
 
-export type ExistingAppFeaturePagesRead =
-    | Readonly<{ state: 'ready'; pages: readonly ExistingAppFeaturePage[]; unreadable?: number }>
-    | Readonly<{ state: 'unavailable'; reason: 'no_checkout' | 'unreadable'; code?: string }>;
+type UnreadableFiles = Readonly<{ unreadable?: number; unreadableFiles?: readonly string[] }>;
+export type ExistingAppFeaturePagesRead = UnreadableFiles & (
+    | Readonly<{ state: 'ready'; pages: readonly ReadAppFeaturePageV1[] }>
+    | Readonly<{ state: 'unavailable'; reason: 'no_checkout' | 'unreadable'; code?: string }>
+);
+
+type DirectoryPage = Extract<Awaited<ReturnType<typeof workspaceListDirectory>>, { success: true }>;
+type Entry = DirectoryPage['entries'][number] & Readonly<{ kind: DirectoryPage['entries'][number]['type'] }>;
 
 export async function readExistingAppFeaturePages(
     target: WorkspaceFileSystemTarget | null,
@@ -15,51 +19,46 @@ export async function readExistingAppFeaturePages(
 ): Promise<ExistingAppFeaturePagesRead> {
     if (!target) return { state: 'unavailable', reason: 'no_checkout' };
     const folder = APP_FEATURE_PAGE_FOLDER;
-    const pages: ExistingAppFeaturePage[] = [];
-    let unreadable = 0;
-    let code: string | undefined;
     try {
         signal?.throwIfAborted();
         const stat = await workspaceStatFile(target, folder, { signal });
+        signal?.throwIfAborted();
         if (!stat.success) return { state: 'unavailable', reason: 'unreadable', code: stat.errorCode };
         if (!stat.exists) {
             const checkout = await workspaceStatFile(target, '.', { signal });
             signal?.throwIfAborted();
             if (!checkout.success) return { state: 'unavailable', reason: 'unreadable', code: checkout.errorCode };
-            return checkout.kind === 'directory' ? { state: 'ready', pages } : { state: 'unavailable', reason: 'no_checkout' };
+            return checkout.kind === 'directory' ? { state: 'ready', pages: [] } : { state: 'unavailable', reason: 'no_checkout' };
         }
         if (stat.kind !== 'directory') return { state: 'unavailable', reason: 'unreadable' };
 
-        let continuation: Extract<Awaited<ReturnType<typeof workspaceListDirectory>>, { success: true }>['nextContinuation'];
-        do {
-            signal?.throwIfAborted();
-            const listing = await workspaceListDirectory(target, folder, { signal, continuation: continuation ?? null });
-            if (!listing.success) return { state: 'unavailable', reason: 'unreadable', code: listing.errorCode };
-            continuation = listing.nextContinuation;
-            if (listing.truncated && !continuation) return { state: 'unavailable', reason: 'unreadable' };
-            const files = listing.entries.filter(entry => entry.type === 'file' && entry.name.endsWith('.md'));
-            const results = await Promise.allSettled(files.map(async entry => {
-                const read = await workspaceReadFile(target, `${folder}/${entry.name}`, { wholeFile: true, signal, knownSizeBytes: entry.size });
-                if (!read.success) return { code: read.errorCode };
-                if (read.eof === false) return {};
-                const decoded = await decodeWorkspaceFileText(read.content);
-                if (decoded.kind !== 'text') return {};
-                const text = restoreWorkspaceFileTextBom(decoded.text, decoded);
-                const page = parseAppFeaturePageV1(entry.name.slice(0, -3), text);
-                return page ? { entry: { page, text } } : {};
-            }));
-            signal?.throwIfAborted();
-            for (const result of results) {
-                if (result.status === 'fulfilled' && result.value.entry) {
-                    pages.push(result.value.entry);
-                } else {
-                    unreadable++;
-                    if (result.status === 'fulfilled') code ??= result.value.code;
+        const result = await readAppFeaturePagesV1<Entry, NonNullable<DirectoryPage['nextContinuation']>>({
+            signal,
+            list: async continuation => {
+                const listing = await workspaceListDirectory(target, folder, { signal, continuation: continuation ?? null });
+                if (!listing.success) return { success: false, code: listing.errorCode };
+                const next = listing.nextContinuation ?? undefined;
+                if (listing.truncated && !next) return { success: false };
+                return { success: true, entries: listing.entries.map(entry => ({ ...entry, kind: entry.type })), next };
+            },
+            read: async (path, entry) => {
+                try {
+                    const read = await workspaceReadFile(target, path, { wholeFile: true, signal, knownSizeBytes: entry.size });
+                    if (!read.success) return { code: read.errorCode };
+                    return read.eof === false ? {} : { bytes: decodeBase64(read.content) };
+                } catch {
+                    signal?.throwIfAborted();
+                    return {};
                 }
-            }
-        } while (continuation);
-        if (!pages.length && unreadable) return { state: 'unavailable', reason: 'unreadable', ...(code ? { code } : {}) };
-        return { state: 'ready', pages, ...(unreadable ? { unreadable } : {}) };
+            },
+        });
+        if (!result.success) return { state: 'unavailable', reason: 'unreadable', code: result.code };
+        const { pages, unreadableFiles, code } = result;
+        const unreadable = unreadableFiles.length;
+        if (!pages.length && unreadable) {
+            return { state: 'unavailable', reason: 'unreadable', unreadable, unreadableFiles, ...(code ? { code } : {}) };
+        }
+        return { state: 'ready', pages, ...(unreadable ? { unreadable, unreadableFiles } : {}) };
     } catch {
         signal?.throwIfAborted();
         return { state: 'unavailable', reason: 'unreadable' };

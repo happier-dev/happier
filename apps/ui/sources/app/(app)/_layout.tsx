@@ -415,6 +415,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['projects/[workspaceRefId]/terminal']}
                 />
                 <Stack.Screen
+                    name="projects/app-map"
+                    options={rootStackRouteOptions['projects/app-map']}
+                />
+                <Stack.Screen
                     name="projects/index"
                     options={rootStackRouteOptions['projects/index']}
                 />

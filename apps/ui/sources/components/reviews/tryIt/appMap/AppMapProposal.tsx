@@ -19,13 +19,14 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { AppMapGrid, AppMapSection } from './AppMapGrid';
-import type { AppMapEdit } from './appMapDraft';
 import type { AppMapItem } from './AppMapPicture';
+import { AppMapReadWarning, type AppMapReadIssue } from './AppMapReadWarning';
 import { AppMapPicture } from './AppMapPicture';
 import { AppMapPlace, NamedText } from './AppMapPlace';
 import { groupAppFeatures } from './appMapProposal';
 import { AppMapName, AppMapTile, type AppMapTileActions } from './AppMapTile';
 import type { AppMapWriter } from './appMapWriter';
+import type { AppMapEditing } from './useAppMapEdits';
 import { useTileGlide, type TilePlaces } from './useTileGlide';
 
 /** Lab `glide`: the small pictures of the running view grow into this page, one a little after the other. */
@@ -38,13 +39,16 @@ export type AppMapProposalProps = Readonly<{
     writer: AppMapWriter | null;
     /** Something in the project would change. */
     changes: boolean;
+    /** The pages of the project itself, opened to correct them, starting with the name of this one. A page that can't be read stops none of the others. */
+    saved?: Readonly<{ startWith: string | null; onReadAgain: () => void }>;
     /** The exploration ended before it was done, and why. */
     stopped: string | null;
     /** The project's own pages couldn't be read, so nothing can be compared with them yet. */
     unread: (() => void) | null;
+    readIssue?: AppMapReadIssue;
     /** Where the tiles stood in the running view. */
     enterFrom: TilePlaces | null;
-    onEdit: (edit: Exclude<AppMapEdit, { kind: 'undo' }>, said?: Readonly<{ text: string; emphasis: string }>) => void;
+    onEdit: AppMapEditing;
     onOpenPicture: (name: string) => void;
     onKeep: () => void;
     onLeave: () => void;
@@ -52,12 +56,12 @@ export type AppMapProposalProps = Readonly<{
 
 /** Lab `qmap/proposal`: everything that was found, to correct before anything is kept. */
 export function AppMapProposal(props: AppMapProposalProps) {
-    const { appName, enterFrom, items, onEdit, onKeep, onLeave, onOpenPicture, writer } = props;
+    const { appName, enterFrom, items, onEdit, onKeep, onLeave, onOpenPicture, saved, writer } = props;
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
     const reducedMotion = useReducedMotionPreference();
     const glide = useTileGlide();
-    const [editing, setEditing] = React.useState<string | null>(null);
+    const [editing, setEditing] = React.useState<string | null>(saved?.startWith ?? null);
     const [joining, setJoining] = React.useState<string | null>(null);
     const [over, setOver] = React.useState<string | null>(null);
     const origin = React.useRef(enterFrom);
@@ -83,7 +87,7 @@ export function AppMapProposal(props: AppMapProposalProps) {
     const separate = useEventCallback((name: string) => onEdit({ kind: 'separate', name }));
     const takeOut = useEventCallback((name: string) => { const title = titleOf(name); onEdit({ kind: 'take_out', name }, { text: t('appMap.isOut', { title }), emphasis: title }); });
     const openPicture = useEventCallback((name: string) => onOpenPicture(name));
-    const actions = React.useMemo((): AppMapTileActions => ({ startRename: setEditing, rename, startJoin: setJoining, join, separate, openPicture, takeOut }), [join, openPicture, rename, separate, takeOut]);
+    const actions = React.useMemo((): AppMapTileActions => ({ startRename: setEditing, rename, startJoin: setJoining, join, separate, openPicture, ...(saved ? {} : { takeOut }) }), [join, openPicture, rename, saved === undefined, separate, takeOut]); // eslint-disable-line react-hooks/exhaustive-deps
     const drag = React.useMemo(() => ({ at: glide.at, over: setOver }), [glide]);
     React.useEffect(() => {
         if (seeker === null || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
@@ -94,6 +98,7 @@ export function AppMapProposal(props: AppMapProposalProps) {
 
     const { groups, notReached } = groupAppFeatures(items);
     const title = t('appMap.canDo', { app: appName });
+    const readAgain = props.unread ?? (props.readIssue ? saved?.onReadAgain : undefined);
     const canKeep = writer !== null && props.changes && !props.unread;
     const keep = canKeep ? { title: t('appMap.keep'), testID: 'app-map:keep', onPress: onKeep } : undefined;
     const entering = origin.current && !reducedMotion ? FadeIn.delay(ARRIVE.delayMs).duration(ARRIVE.durationMs) : undefined;
@@ -101,22 +106,22 @@ export function AppMapProposal(props: AppMapProposalProps) {
         <RouteBarTitle title={title} />
         <ItemList pageColumn="wide" testID="app-map:proposal">
             <PageHeader title={title} testID="app-map:header" {...(phone ? {} : { primaryAction: keep,
-                actions: <RoundButton display="secondary" testID="app-map:not-now" title={t('appMap.notNow')} onPress={onLeave} /> })} />
+                actions: <RoundButton display="secondary" testID="app-map:not-now" title={t(saved ? 'common.cancel' : 'appMap.notNow')} onPress={onLeave} /> })} />
             <PageContentColumn style={phone ? styles.phoneColumn : styles.column}>
                 <Animated.View entering={entering} style={styles.lead}>
                     {props.stopped !== null ? <View style={styles.stateLine}><SurfaceStateCard testID="app-map:stopped" kind="warning" size="line" title={t('appMap.stoppedEarly')} reason={props.stopped || undefined} /></View> : null}
-                    {seeker === null ? <Text variant="lead" style={styles.say}>{t('appMap.lead')}</Text>
+                    {seeker === null ? <Text variant="lead" style={styles.say}>{t(saved ? 'appMap.leadSaved' : 'appMap.lead')}</Text>
                         : <View style={styles.ask} accessibilityLiveRegion="polite" testID="app-map:joining">
                             <NamedText variant="lead" text={t('appMap.joinAsk', { title: titleOf(seeker) })} name={titleOf(seeker)} />
                             <TextLinkButton testID="app-map:joining:leave" size="label" label={t('appMap.leaveIt')} onPress={() => setJoining(null)} />
                         </View>}
-                    {props.unread ? <View style={styles.stateLine}><SurfaceStateCard testID="app-map:unread" kind="error" size="line" title={t('appMap.unread')} action={{ label: t('common.retry'), onPress: props.unread }} /></View>
-                        : writer && !props.changes ? <Text variant="body" testID="app-map:nothing-changed" style={styles.say}>{t('appMap.nothingChanged')}</Text>
-                            : writer && items.some(item => item.picture) ? <AppMapPlace writer={writer} what="pictures" /> : null}
+                    {readAgain ? <View style={styles.stateLine}><AppMapReadWarning testID="app-map:unread" issue={props.readIssue ?? {}} onRetry={readAgain} /></View>
+                        : writer && !props.changes && !saved ? <Text variant="body" testID="app-map:nothing-changed" style={styles.say}>{t('appMap.nothingChanged')}</Text>
+                            : writer && !saved && items.some(item => item.picture) ? <AppMapPlace writer={writer} what="pictures" /> : null}
                 </Animated.View>
                 {groups.map((group, index) => <AppMapSection key={group.name ?? ''} testID={`app-map:group:${index}`} title={group.name} tight={phone}>
                     <AppMapGrid columns={phone ? 2 : 3} size={phone ? 'phoneTile' : 'tile'} firstWide={phone && group.features.length % 2 === 1}>
-                        {group.features.map((item, place) => <AppMapTile key={item.page.name} item={item} phone={phone} half={phone && (place > 0 || group.features.length % 2 === 0)} editing={editing === item.page.name} joining={seeker} target={over === item.page.name}
+                        {group.features.map((item, place) => <AppMapTile key={item.page.name} item={item} phone={phone} half={phone && (place > 0 || group.features.length % 2 === 0)} editing={editing === item.page.name} hasPictures={!saved || item.page.picture !== undefined} joining={seeker} target={over === item.page.name}
                             actions={actions} drag={drag} pictureRef={glide.register(item.page.name)} />)}
                     </AppMapGrid>
                 </AppMapSection>)}
@@ -127,7 +132,7 @@ export function AppMapProposal(props: AppMapProposalProps) {
                             <AppMapName name={item.page.name} title={item.page.title} editing={editing === item.page.name} actions={actions} />
                             <Text variant="body" style={styles.quiet}>{item.page.notReached}</Text>
                         </View>
-                        <RoundButton size="small" display="ghost" testID={`app-map:out:${item.page.name}`} title={t('appMap.takeOut')} accessibilityLabel={t('appMap.takeOutThis', { title: item.page.title })} onPress={() => takeOut(item.page.name)} />
+                        {saved ? null : <RoundButton size="small" display="ghost" testID={`app-map:out:${item.page.name}`} title={t('appMap.takeOut')} accessibilityLabel={t('appMap.takeOutThis', { title: item.page.title })} onPress={() => takeOut(item.page.name)} />}
                     </View>)}</View>
                 </AppMapSection> : null}
                 <View style={{ height: theme.space.s32 }} />

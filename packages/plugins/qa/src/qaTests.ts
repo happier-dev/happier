@@ -268,6 +268,11 @@ export function qaNewSuiteHref(workspaceId: string | undefined, serverId: string
     return `/workflows/new?purpose=suite${home}${workspaceId === undefined ? '' : `&projectSourceId=${encodeURIComponent(workspaceId)}`}`;
 }
 
+/** The editor of what an app can do, in that Project, starting with this page. */
+export function qaEditFeatureHref(workspaceId: string, feature: string, serverId: string): string {
+    return `/projects/app-map?workspaceRefId=${encodeURIComponent(workspaceId)}&serverId=${encodeURIComponent(serverId)}&feature=${encodeURIComponent(feature)}`;
+}
+
 /** The page of a Run, at its first failed step. The person's own Automation keeps its Runs on a page of its own. */
 export function qaRunHref({ runId, failedStepInvocationId, origin, ownerAccountId }: QaVerdictRun,
     viewer: Readonly<{ serverId: string; accountId?: string | null }> | undefined): string {

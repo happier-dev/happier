@@ -8,7 +8,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { BrowserStreamedTarget } from '@/components/browser/adapters/BrowserStreamedTarget';
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { useSessionWorkspaceNotShared, useSessionWorkspacePreviewTarget } from '@/components/sessions/model/useSessionMachineTarget';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import type { FilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -17,22 +16,23 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
-import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 
 import { readAppFeatureMoments, resolveAppFeatureEvidence, type AppFeatureSource } from './appFeatureEvidence';
-import { readAppMapDraft, writeAppMapDraft, type AppFeaturePictureChoice, type AppMapEdit } from './appMapDraft';
-import { AppMapKeepSheet, keepSheetChrome } from './AppMapKeepSheet';
+import { readAppMapDraft, writeAppMapDraft, type AppFeaturePictureChoice } from './appMapDraft';
 import { AppMapMaking } from './AppMapMaking';
+import { appMapReadIssue } from './AppMapReadWarning';
 import { AppMapOutcome } from './AppMapOutcome';
 import type { AppMapItem } from './AppMapPicture';
 import { AppMapPictureSheet, pictureSheetChrome, type AppMapPictureOption } from './AppMapPictureSheet';
 import { AppMapProposal } from './AppMapProposal';
-import { createAppMapProposal, effectiveAppMapEdits, type AppMapFeature, type ExistingAppFeaturePage } from './appMapProposal';
-import type { AppMapFile, AppMapWriter, AppMapWriteResult, AppMapWriteWay } from './appMapWriter';
-import { readExistingAppFeaturePages, type ExistingAppFeaturePagesRead } from './readExistingAppFeaturePages';
+import { createAppMapProposal, type AppMapFeature, type ExistingAppFeaturePage } from './appMapProposal';
+import type { AppMapWriter } from './appMapWriter';
+import { useAppMapEdits } from './useAppMapEdits';
 import { useAppMapExploration, type AppMapFound } from './useAppMapExploration';
+import { useAppMapKeep } from './useAppMapKeep';
 import { useAppMapWriter } from './useAppMapWriter';
 import { useAppMapPictures } from './useAppMapPictures';
+import { useExistingAppFeaturePages } from './useExistingAppFeaturePages';
 import { useTesterScreen } from './useTesterScreen';
 import type { TilePlaces } from './useTileGlide';
 
@@ -83,7 +83,6 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
     const router = useRouter();
     const running = round.state === 'running';
     const [phase, setPhase] = React.useState<Readonly<{ making: boolean; from: TilePlaces | null }>>(() => ({ making: running, from: null }));
-    const [written, setWritten] = React.useState<Extract<AppMapWriteResult, { kind: 'committed' | 'pull_request' }> | null>(null);
 
     const live = useTesterScreen({ sessionId: testerSessionId, serverId: scope.serverId, enabled: props.active && phase.making && running });
     React.useEffect(() => {
@@ -104,33 +103,12 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
     const writer = props.writer === undefined ? resolved.writer : props.writer;
     const appName = (projectScope && leafFolderName(projectScope.rootPath)) || props.title;
 
-    const [existing, setExisting] = React.useState<ExistingAppFeaturePagesRead | null>(null);
-    React.useEffect(() => {
-        if (phase.making || !projectScope) return undefined;
-        const controller = new AbortController();
-        setExisting(null);
-        readExistingAppFeaturePages(workspaceFileSystemTargetFromScope(projectScope), controller.signal)
-            .then(read => { if (!controller.signal.aborted) setExisting(read); }, () => undefined);
-        return () => controller.abort();
-    }, [attempt, phase.making, projectScope]);
+    const existing = useExistingAppFeaturePages({ scope: projectScope, active: !phase.making, attempt });
     const pages = existing?.state === 'ready' ? existing.pages : NO_EXISTING;
-    const existingUnread = existing?.state === 'ready' ? Boolean(existing.unreadable)
-        : existing?.reason === 'unreadable';
+    const existingUnread = appMapReadIssue(existing);
     const canKeep = existing?.state === 'ready' && !existingUnread;
 
-    const [edits, setEdits] = React.useState<readonly AppMapEdit[]>(() => readAppMapDraft(scope, reviewId));
-    const latest = React.useRef(edits);
-    const change = useEventCallback((next: readonly AppMapEdit[]) => { latest.current = next; setEdits(next); writeAppMapDraft(scope, reviewId, next); });
-    const edit = useEventCallback((next: Exclude<AppMapEdit, { kind: 'undo' }>, said?: Readonly<{ text: string; emphasis: string }>) => {
-        const before = effectiveAppMapEdits(latest.current).length;
-        change([...latest.current, next]);
-        if (!said) return;
-        publishPresentationNotice({ key: `app-map:${reviewId}`, severity: 'info', message: said.text, emphasis: said.emphasis, undo: { label: t('common.undo'), run: () => {
-            // What was changed since belongs to it: the name two joined features got.
-            const steps = Math.max(0, effectiveAppMapEdits(latest.current).length - before);
-            change([...latest.current, ...Array.from({ length: steps }, () => ({ kind: 'undo' as const }))]);
-        } } });
-    });
+    const { edits, edit } = useAppMapEdits({ noticeKey: `app-map:${reviewId}`, initial: () => readAppMapDraft(scope, reviewId), save: next => writeAppMapDraft(scope, reviewId, next) });
 
     const reports = round.reviewerOutcomes;
     const evidence = React.useMemo(() => new Map(found.map(({ tester, update }) => {
@@ -209,51 +187,25 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
             onUse: (choice: AppFeaturePictureChoice | null | undefined) => { if (choice !== undefined) edit({ kind: 'picture', name, cover: choice }); } } });
     });
 
-    const covers = proposal.pagesToWrite.filter(({ cover }) => cover !== undefined).length;
-    const write = async (way: AppMapWriteWay, signal: AbortSignal): Promise<AppMapWriteResult> => {
-        if (!writer || !canKeep || signal.aborted || !lifetime.isCurrent()) return { kind: 'not_run' };
-        const before = new Map(pages.map(({ page, text }) => [`${APP_FEATURE_PAGE_FOLDER}/${page.name}.md`, text]));
-        const files: AppMapFile[] = proposal.filesToRemove.map(path => ({ path, content: null, previousText: before.get(path) }));
-        for (const { cover, page, previousText, text } of proposal.pagesToWrite) {
-            files.push({ path: `${APP_FEATURE_PAGE_FOLDER}/${page.name}.md`, content: text, ...(previousText === undefined ? {} : { previousText }) });
-            if (!cover) continue;
-            const frame = coverOf(namesOf(proposal.features.find(feature => feature.page.name === page.name)!), cover);
-            if (!frame) return { kind: 'refused', message: t('appMap.pictureGone', { title: page.title }) };
-            const png = await pictures.bytesOf(frame, signal).catch(() => null);
-            // A picture that can't be made stops everything before the first file is written.
-            if (!png) return { kind: 'refused', message: t('appMap.pictureGone', { title: page.title }) };
-            files.push({ path: `${APP_FEATURE_PAGE_FOLDER}/${page.name}.png`, content: png });
-        }
-        return writer.write({ way, title: t('appMap.commitTitle', { app: appName }), files }, signal);
-    };
-    const keep = useEventCallback(() => {
-        if (!writer || !canKeep) return;
-        let writing = false;
-        const counts = { pages: proposal.pagesToWrite.length, pictures: covers };
-        Modal.show({ component: AppMapKeepSheet, chrome: keepSheetChrome(counts), onDismissRequest: () => !writing, props: {
-            pages: proposal.pagesToWrite.map(({ page, previousText, text }) => ({ name: page.name, title: page.title, text, previousText, words: page.worksWhen, notReached: page.notReached !== undefined,
-                picture: items.find(item => item.page.name === page.name)?.picture ?? null })),
-            pictures: covers, removed: proposal.filesToRemove, writer, write, onWritten: setWritten, onWriting: (next: boolean) => { writing = next; } } });
-    });
+    const { changes, keep, outcome } = useAppMapKeep({ lifetime, scope: projectScope, writer, canKeep, appName, pages, proposal, items,
+        pictureBytes: async (feature, cover, signal) => {
+            const frame = coverOf(namesOf(feature), cover);
+            return frame ? pictures.bytesOf(frame, signal) : null;
+        } });
     const leave = useEventCallback(() => safeRouterBack({ router, fallbackHref: '/reviews' }));
 
-    const counts = { pages: proposal.pagesToWrite.length, pictures: covers };
     let page: React.ReactNode;
     if (phase.making) {
         page = <AppMapMaking appName={appName} agentName={props.nameOf(found.at(-1)?.tester.reviewerId ?? '')} address={live.address} items={filling} partOf={partOf} ended={!running} stop={props.stop}
             onDone={from => setPhase({ making: false, from })}
             renderScreen={onPageRect => <BrowserStreamedTarget runtime={live.runtime} agentName={props.nameOf(found.at(-1)?.tester.reviewerId ?? '')} testID="app-map:live" onPageRectChange={onPageRect} />} />;
-    } else if (written) {
-        const fan = proposal.pagesToWrite.flatMap(({ page: { name } }) => items.find(item => item.page.name === name && item.page.picture)?.picture ?? []);
-        page = written.kind === 'committed'
-            ? <AppMapOutcome testID="app-map:committed" title={t('appMap.canDo', { app: appName })} headline={t('appMap.committed', { branch: written.branch, repository: writer?.repository ?? appName })} line={t('appMap.committedLine', counts)} pictures={fan} />
-            : <AppMapOutcome testID="app-map:pull-request" title={t('appMap.canDo', { app: appName })} headline={written.number === null ? t('reviewTests.howToTry.opened', { number: null }) : t('appMap.waiting', { number: written.number })} line={t('appMap.waitingLine', counts)} pictures={fan}
-                action={writer ? { title: t('appMap.openPullRequest'), onPress: () => writer.openUrl(written.url) } : undefined} />;
+    } else if (outcome) {
+        page = outcome;
     } else if (items.length === 0 && found.length === 0) {
         page = <AppMapOutcome testID="app-map:nothing" title={t('appMap.goingThrough', { app: appName })} headline={props.stopped || t('appMap.stoppedEarly')} line={t('appMap.nothingLine')} pictures={[]} />;
     } else {
-        page = <AppMapProposal appName={appName} items={items} writer={canKeep ? writer : null} changes={proposal.pagesToWrite.length + proposal.filesToRemove.length > 0} stopped={props.stopped}
-            unread={unreachable || resolved.unread || existingUnread ? () => setAttempt(count => count + 1) : null} enterFrom={phase.from} onEdit={edit} onOpenPicture={openPicture} onKeep={keep} onLeave={leave} />;
+        page = <AppMapProposal appName={appName} items={items} writer={canKeep ? writer : null} changes={changes} stopped={props.stopped}
+            readIssue={existingUnread} unread={unreachable || resolved.unread || existingUnread ? () => setAttempt(count => count + 1) : null} enterFrom={phase.from} onEdit={edit} onOpenPicture={openPicture} onKeep={keep} onLeave={leave} />;
     }
     return <>{props.stopWatch}{page}{pictures.holders}</>;
 }

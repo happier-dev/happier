@@ -44,6 +44,7 @@ import { describeTryItTarget, nudgeTryIt, ReviewTryItPlayer, ReviewTryItTurnedPl
 import { useReviewTryItAgain, type TryItAgain } from './ReviewTryItAgain';
 import { FillTryItBigView, useTryItBigView } from './ReviewTryItBigView';
 import { ReviewTryItFeatures, type TryItFeatureCard, type TryItFeaturePages } from './ReviewTryItFeatures';
+import { AppMapReadWarning, type AppMapReadIssue } from './appMap/AppMapReadWarning';
 import { ReviewTryItGrid } from './ReviewTryItGrid';
 import { readAttempt, ReviewTryItOutline, tryItExpectationTitle, useTryItOutlinePictures } from './ReviewTryItOutline';
 import {
@@ -87,6 +88,8 @@ export type ReviewTryItReportProps = Readonly<{
   features?: readonly ReviewTryItFeatureV1[];
   /** What the app's map shows of those features, for the ones the tester has no picture of. */
   featurePages?: TryItFeaturePages;
+  /** The app's map, or a part of it, couldn't be read. */
+  featureRead?: Readonly<{ issue?: AppMapReadIssue; retry(): void; retrying: boolean }>;
   findings: readonly TryItFinding[];
   /** The step a finding or a link names; it opens there. */
   focus: ReviewTryItStepRefV1 | null;
@@ -133,10 +136,11 @@ export const ReviewTryItReport = React.memo(function ReviewTryItReport(props: Re
   const again = useReviewTryItAgain(props.again ?? null, reported, expectations);
   const { features = NO_FEATURES } = props;
   const reachedNone = features.length > 0 && expectations.every(item => features.some(feature => !feature.reached && feature.scenarioId === item.scenarioId));
-  if (reachedNone && reported[0]) return <ReachedNoFeature {...props} features={features} tester={reported[0]} tryAgain={again} />;
-  if (!current) return <>{again.openFailed ? <View ref={again.anchor} collapsable={false}>{again.button}</View> : null}
+  const warning = <AppMapReadWarning testID="review-try-it:map-unread" issue={props.featureRead?.issue} onRetry={props.featureRead?.retry} retrying={props.featureRead?.retrying} othersHidden />;
+  if (reachedNone && reported[0]) return <>{warning}<ReachedNoFeature {...props} features={features} tester={reported[0]} tryAgain={again} /></>;
+  if (!current) return <>{warning}{again.openFailed ? <View ref={again.anchor} collapsable={false}>{again.button}</View> : null}
     {again.panel}<TryItNotCovered testers={reported} /></>;
-  return <OpenedTryItReport {...props} tryAgain={again} testers={testers} reported={reported} expectations={expectations} current={current} findings={findings} onSelect={setSelection} />;
+  return <>{warning}<OpenedTryItReport {...props} tryAgain={again} testers={testers} reported={reported} expectations={expectations} current={current} findings={findings} onSelect={setSelection} /></>;
 });
 
 const NO_FEATURES: readonly ReviewTryItFeatureV1[] = [];

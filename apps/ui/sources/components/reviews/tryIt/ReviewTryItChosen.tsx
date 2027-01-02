@@ -21,7 +21,7 @@ type ChosenProps = Readonly<{
 export function ReviewTryItChosen(props: ChosenProps) {
   const chosen = useChosenTryItFeatures(props);
   const pages = useTryItFeaturePages({ checkout: null, sessionId: chosen?.length ? props.sessionId : null, lifetime: props.lifetime });
-  const features = React.useMemo(() => chosen?.map(({ name, reason, title }) => ({ id: name, title, reason, face: pages?.get(name) })) ?? [], [chosen, pages]);
+  const features = React.useMemo(() => chosen?.map(({ name, reason, title }) => ({ id: name, title, reason, face: pages?.faces.get(name) })) ?? [], [chosen, pages]);
   return features.length === 0 ? null : <ReviewTryItFeatures features={features} size="big" />;
 }
 

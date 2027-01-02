@@ -49,7 +49,19 @@ function readAppLocation(subPath: string | undefined) {
 
 const mapLocation = (project: QaProject) => `app/${encodeURIComponent(project.key)}`;
 
-function QaPage({ subPath, signal }: RenderContext) {
+function QaPage(props: RenderContext) {
+    const { accountScope, target } = useSurfaceContext();
+    const checkoutId = target.kind === 'project' ? target.checkout?.id : undefined;
+    const branch = target.kind === 'project' ? target.branch : undefined;
+    const inProject = target.kind === 'project';
+    const key = JSON.stringify([accountScope?.serverId, accountScope?.accountId,
+        inProject ? target.projectKey : null, checkoutId, branch]);
+    return <ScopedQaPage key={key} render={props} inProject={inProject} checkoutId={checkoutId} branch={branch} />;
+}
+
+function ScopedQaPage({ render: { subPath, signal }, inProject, checkoutId, branch }: Readonly<{
+    render: RenderContext; inProject: boolean; checkoutId?: string; branch?: string;
+}>) {
     const hostApi = usePluginHostApi();
     const { active } = usePluginSurfaceActivity();
     const account = useSurfaceContext().accountScope;
@@ -66,12 +78,16 @@ function QaPage({ subPath, signal }: RenderContext) {
     // Coming back to the page reads again and keeps what it shows until the new answers are here.
     useEffect(() => {
         const controller = new AbortController();
-        void readQaOverview({ hostApi, serverId, active, signal: controller.signal, previous: shown.current, onChange: next => {
+        const projectScope = inProject ? {
+            ...(checkoutId === undefined ? {} : { workspaceId: checkoutId }), ...(branch === undefined ? {} : { branch }),
+        } : undefined;
+        void readQaOverview({ hostApi, serverId, active, signal: controller.signal, previous: shown.current,
+            ...(projectScope ? { projectScope } : {}), onChange: next => {
             shown.current = next;
             setOverview(next);
         } });
         return () => controller.abort();
-    }, [active, hostApi, reading, serverId]);
+    }, [active, branch, checkoutId, hostApi, inProject, reading, serverId]);
 
     const open = useCallback(async (href: string) => {
         setOpenFailed(false);

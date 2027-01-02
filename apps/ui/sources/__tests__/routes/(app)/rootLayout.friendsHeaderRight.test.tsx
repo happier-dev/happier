@@ -106,6 +106,7 @@ describe('RootLayout', () => {
             label: 'project list and project detail source-control routes',
             names: [
                 'projects/index',
+                'projects/app-map',
                 'projects/[workspaceRefId]/index',
                 'projects/[workspaceRefId]/code',
                 'projects/[workspaceRefId]/changes',

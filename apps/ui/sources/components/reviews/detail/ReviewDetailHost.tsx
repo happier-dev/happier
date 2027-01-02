@@ -2116,7 +2116,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(compareApprovalId)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       {activeTab === 'qa' ? <ReviewTryItAdded key={`added:${selectedRound}`} added={addedTryIt} /> : null}
       {activeTab === 'qa' && hasTester && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
-        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} features={tryIt.features} featurePages={featurePages} findings={tryIt.findings}
+        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} features={tryIt.features} featurePages={featurePages?.faces} featureRead={featurePages} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
           onKeepTest={binding ? keepTest : undefined} savedTests={savedTests} onOpenTest={openSavedTest} onKeepAll={binding ? keepAllTests : undefined} howToTry={howToTry} />

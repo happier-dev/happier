@@ -13,6 +13,7 @@ import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { AppMapReadWarning } from '../tryIt/appMap/AppMapReadWarning';
 import { ReviewLabel } from '../ReviewLabel';
 import type { ReviewStartFeatures } from './useReviewStartFeatures';
 
@@ -29,7 +30,7 @@ export const ReviewStartFeaturePicker = React.memo(function ReviewStartFeaturePi
   disabled?: boolean;
 }>) {
   const { disabled, features, testID } = props;
-  const { add, chosen, faceOf, pages, remove, suggesting } = features;
+  const { add, chosen, faceOf, issue, pages, remove, suggesting } = features;
   const { theme } = useUnistyles();
   const phone = useDeviceType() === 'phone';
   const [adding, setAdding] = React.useState(false);
@@ -48,7 +49,8 @@ export const ReviewStartFeaturePicker = React.memo(function ReviewStartFeaturePi
     more.current?.focus();
     return true;
   } });
-  if (pages.length === 0) return null;
+  const unread = <AppMapReadWarning testID={`${testID}:unread`} issue={issue} onRetry={disabled ? undefined : features.retry} retrying={features.retrying} othersHidden={chosen.length === 0} />;
+  if (pages.length === 0) return unread;
 
   const left = pages.filter(page => !chosen.some(feature => feature.name === page.name));
   const focusRing = (focused: boolean) => focusRingStyle({ focused, color: theme.colors.border.focus });
@@ -59,6 +61,7 @@ export const ReviewStartFeaturePicker = React.memo(function ReviewStartFeaturePi
       {suggesting ? <ActivitySpinner testID={`${testID}:suggesting`} size={ICON_SIZE.xxs} color={theme.colors.text.secondary}
         accessibilityLabel={t('reviewWalkthrough.start.tryIt.suggestingFeatures')} /> : null}
     </View>
+    {unread}
     <View style={[styles.grid, phone ? styles.gridPhone : null]}>
       {chosen.map((feature, index) => <View key={feature.name} testID={`${testID}:chosen:${feature.name}`} style={[styles.cell, cell]}>
         <View>

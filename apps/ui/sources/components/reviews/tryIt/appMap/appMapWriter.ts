@@ -9,8 +9,8 @@ export type AppMapWriteWay = 'pull_request' | 'commit';
 export type AppMapWriteResult =
     | Readonly<{ kind: 'committed'; branch: string }>
     | Readonly<{ kind: 'pull_request'; number: number | null; url: string }>
-    /** Nothing was written. `message` is the owner's reason. */
-    | Readonly<{ kind: 'refused'; message: string }>
+    /** Nothing was written. `message` is the owner's reason; `readOnly`: the computer doesn't let these files be written; `changed`: the project has something else by now. */
+    | Readonly<{ kind: 'refused'; message: string; readOnly?: true; changed?: true }>
     | Readonly<{ kind: 'not_run' }>
     | Readonly<{ kind: 'unknown'; message: string }>
     /** The owner's acknowledged effects before it stopped. */

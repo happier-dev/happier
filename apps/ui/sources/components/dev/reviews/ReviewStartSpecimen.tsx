@@ -202,7 +202,12 @@ const SPECIMEN_SUGGESTED = [
   { name: 'find', title: 'Find a payment', reason: 'Uses the same list' },
   { name: 'export', title: 'Take a month as a file', reason: 'Takes what the filter shows' },
 ];
-const FEATURE_SCENES: readonly string[] = ['qa-map-change', 'qa-map-change-suggesting', 'qa-map-change-empty'];
+const FEATURE_SCENES: readonly string[] = ['qa-map-change', 'qa-map-change-suggesting', 'qa-map-change-empty', 'qa-map-change-one-unread', 'qa-map-change-unread'];
+
+const FEATURE_ISSUES: Readonly<Record<string, React.ComponentProps<typeof ReviewStartFeaturePicker>['features']['issue']>> = {
+  'qa-map-change-one-unread': { unreadable: 1, unreadableFiles: ['month-export.md'], othersShown: true },
+  'qa-map-change-unread': {},
+};
 
 const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   'try-it': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }, SPECIMEN_TRY_IT],
@@ -384,7 +389,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
     SCENES[scene]!,
   );
   const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa' || FEATURE_SCENES.includes(scene);
-  const [chosen, setChosen] = React.useState(scene === 'qa-map-change' ? SPECIMEN_SUGGESTED : []);
+  const [chosen, setChosen] = React.useState(scene === 'qa-map-change' ? SPECIMEN_SUGGESTED : scene === 'qa-map-change-one-unread' ? SPECIMEN_SUGGESTED.slice(0, 2) : []);
   const unreachable = scene === 'unreachable' ? t('settingsPlugins.targetSelection.unreachableThisHome') : null;
   const kind = steps.every(isReviewTryItStep) ? 'qa' : steps.some(isReviewTryItStep) ? 'reviewAndTry' : 'review';
   // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
@@ -470,7 +475,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
               return { ...value, tryIt: profileId ? { ...tryIt, signIn: { profileId } } : tryIt };
             })} />
             {FEATURE_SCENES.includes(scene) ? <ReviewStartFeaturePicker testID="review-start-features" features={{
-              pages: SPECIMEN_FEATURE_PAGES, chosen, faceOf: specimenFeatureFace, suggesting: scene === 'qa-map-change-suggesting' && chosen.length === 0,
+              pages: scene === 'qa-map-change-unread' ? [] : scene === 'qa-map-change-one-unread' ? SPECIMEN_FEATURE_PAGES.filter(page => page.name !== 'export') : SPECIMEN_FEATURE_PAGES, chosen, issue: FEATURE_ISSUES[scene], retry: noop, faceOf: specimenFeatureFace, suggesting: scene === 'qa-map-change-suggesting' && chosen.length === 0,
               add: name => setChosen(before => [...before, { name, title: SPECIMEN_FEATURE_PAGES.find(page => page.name === name)!.title, reason: 'added_by_person' }]),
               remove: name => setChosen(before => before.filter(feature => feature.name !== name)) }} /> : null}</> : undefined}
           transcriptAvailable

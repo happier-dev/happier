@@ -4,7 +4,7 @@ import type { ScmActionId } from '@happier-dev/protocol';
 import { ScmFileAtRevisionRequestSchema, ScmFileAtRevisionResponseSchema } from '@happier-dev/protocol/scm/fileAtRevision';
 import { ScmWorktreeCreateResponseSchema, ScmWorktreeRemoveResponseSchema,
   SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from '@happier-dev/protocol/scm/worktrees';
-import { ScmCommitCreateRequestSchema, parseScmPatchPaths, ScmCommitCreateResponseSchema, ScmDiffCommitResponseSchema, ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
+import { ScmCommitCreateRequestSchema, parseScmPatchPaths, readScmFileRefusal, ScmCommitCreateResponseSchema, ScmDiffCommitResponseSchema, ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
 import { ScmPullRequestOpenOrReuseResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { FilesystemMutationOutputSchema, FilesystemWriteFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
@@ -145,7 +145,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
       const created = ScmWorktreeCreateResponseSchema.parse(await host.executeScm('scm.worktree.create', {
         cwd: review.cwd, displayName: review.branchName, baseRef: review.baseCommit, branchMode: 'new',
       }));
-      if (!created.success) return partial(created.errorCode ?? 'COMMAND_FAILED');
+      if (!created.success) return partial(readScmFileRefusal(created.error ?? '') ?? created.errorCode ?? 'COMMAND_FAILED');
       worktree = { path: created.worktreePath, branchName: created.branchName };
       reused = created.reused;
       if (options?.requireFreshWorktree && reused && !continuation) return partial('CONFLICTING_WORKTREE');

@@ -21,7 +21,8 @@ export type AppMapTileActions = Readonly<{
     join: (from: string, into: string) => void;
     separate: (name: string) => void;
     openPicture: (name: string) => void;
-    takeOut: (name: string) => void;
+    /** Absent where every page is already in the project: there is nothing to leave out. */
+    takeOut?: (name: string) => void;
 }>;
 /** Moving a picture onto another one, with a mouse. */
 export type AppMapDrag = Readonly<{ at: (x: number, y: number, except: string) => string | null; over: (name: string | null) => void }>;
@@ -62,6 +63,8 @@ export const AppMapTile = React.memo(function AppMapTile(props: Readonly<{
     phone: boolean;
     /** Half a phone's width: the words without a picture stay small, below the button. */
     half: boolean;
+    /** There is a picture here to choose, or to leave out. */
+    hasPictures: boolean;
     editing: boolean;
     /** The feature that looks for the one it belongs to. */
     joining: string | null;
@@ -70,7 +73,7 @@ export const AppMapTile = React.memo(function AppMapTile(props: Readonly<{
     drag: AppMapDrag;
     pictureRef: (node: View | null) => void;
 }>) {
-    const { actions, drag, item, joining, phone } = props;
+    const { actions, drag, hasPictures, item, joining, phone } = props;
     const { name, title } = item.page;
     const { theme } = useUnistyles();
     const [menuOpen, setMenuOpen] = React.useState(false);
@@ -86,20 +89,20 @@ export const AppMapTile = React.memo(function AppMapTile(props: Readonly<{
         { id: 'rename', title: t('appMap.rename'), icon: <Icon name="pencil-simple" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, testID: 'app-map:menu:rename' },
         item.joined ? { id: 'separate', title: t('appMap.separate'), icon: <Icon name="arrow-counter-clockwise" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, testID: 'app-map:menu:separate' }
             : { id: 'join', title: t('appMap.joinWithAnother'), icon: <Icon name="stack" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, testID: 'app-map:menu:join' },
-        { id: 'picture', title: t(item.picture ? 'appMap.changePicture' : 'appMap.choosePicture'), icon: <Icon name="image" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, testID: 'app-map:menu:picture' },
-        { id: 'out', title: t('appMap.takeOut'), icon: <Icon name="trash" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, testID: 'app-map:menu:out' },
-    ], [item.joined, item.picture, theme]);
+        ...(hasPictures ? [{ id: 'picture', title: t(item.picture ? 'appMap.changePicture' : 'appMap.choosePicture'), icon: <Icon name="image" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, testID: 'app-map:menu:picture' }] : []),
+        ...(actions.takeOut ? [{ id: 'out', title: t('appMap.takeOut'), icon: <Icon name="trash" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, testID: 'app-map:menu:out' }] : []),
+    ], [actions.takeOut, hasPictures, item.joined, item.picture, theme]);
     const select = (id: string) => {
         if (id === 'rename') actions.startRename(name);
         else if (id === 'join') actions.startJoin(name);
         else if (id === 'separate') actions.separate(name);
         else if (id === 'picture') actions.openPicture(name);
-        else actions.takeOut(name);
+        else actions.takeOut?.(name);
     };
     const press = () => {
         if (moved.current) { moved.current = false; return; }
         if (offered) actions.join(joining, name);
-        else if (joining === null) actions.openPicture(name);
+        else if (joining === null) (hasPictures ? actions.openPicture : actions.startRename)(name);
     };
     // With a mouse one picture is laid on another. A finger scrolls here, and it and the keyboard have the menu.
     const onPointerDown = (event: { nativeEvent: PointerEvent }) => {
@@ -145,7 +148,7 @@ export const AppMapTile = React.memo(function AppMapTile(props: Readonly<{
             {item.joined ? <View style={styles.behind} testID={`app-map:joined:${name}`} /> : null}
             <View ref={props.pictureRef}>
                 <HappierPressable testID={`app-map:picture-button:${name}`} onPress={press} disabled={chosen}
-                    accessibilityLabel={offered ? t('appMap.joinWith', { title }) : t('appMap.pictureOf', { title })}
+                    accessibilityLabel={t(offered ? 'appMap.joinWith' : hasPictures ? 'appMap.pictureOf' : 'appMap.renameThis', { title })}
                     style={({ focused, pressed }: HappierPressableStyleState) => [styles.picture, pressed ? styles.pressed : null, offered ? styles.offered : null,
                         props.target ? styles.target : null, dragged ? styles.lifted : null, focusRingStyle({ focused, color: theme.colors.border.focus })]}>
                     <AppMapPicture source={item.picture} still={item.still} words={item.page.worksWhen} size={props.half ? 'phoneTile' : 'tile'} testID={`app-map:picture:${name}`} />

@@ -21,6 +21,7 @@ await import('../tryIt/ReviewTryItReport');
 await import('@/components/reviews/finding/ReviewFindingBody');
 const { router } = await import('expo-router');
 const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
 const { readTryItStepRouteParam } = await import('../tryIt/tryItStepRoute');
 
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
@@ -29,7 +30,7 @@ afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixtu
 const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
   targetId: 'desktop', occurrence: 1, attempt: 1 });
 
-async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed' | 'features_none'; sessionCheckout?: boolean; step?: string; focusThreadId?: string; access?: 'view'; checkout?: boolean; howToTry?: string; workflow?: boolean; onlyNotCovered?: string; savedTestId?: string }>) {
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed' | 'features_none'; sessionCheckout?: boolean; mapFails?: () => boolean; step?: string; focusThreadId?: string; access?: 'view'; checkout?: boolean; howToTry?: string; workflow?: boolean; onlyNotCovered?: string; savedTestId?: string }>) {
   const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
     findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
     finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
@@ -39,6 +40,7 @@ async function open(reviewId: string, options: Readonly<{ tester?: boolean; fail
       rpc: ({ method, payload }: { method: string; payload: unknown }) => {
         if (typeof payload !== 'object' || !payload || !('path' in payload)
           || typeof payload.path !== 'string' || !payload.path.startsWith('/work/ledger/.happier/app')) return undefined;
+        if (options.mapFails?.()) return { success: false, error: 'EIO' };
         if (method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'directory' };
         if (method === RPC_METHODS.LIST_DIRECTORY) return { success: true, entries: [{ type: 'file', name: 'filter.md', size: 60 }] };
         if (method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || method === RPC_METHODS.READ_FILE) return { success: true, content: btoa('# Keep a filter\nYou know it works when the filter stays after reopening.\n') };
@@ -102,6 +104,21 @@ it('opens the saved test of an expectation instead of offering to save it again'
     await screen.pressByTestIdAsync('review-try-it:open-test');
     expect(vi.mocked(router.push)).toHaveBeenCalledOnce();
     expect(JSON.stringify(vi.mocked(router.push).mock.calls[0]![0])).toContain(savedTestId);
+  } finally { await screen.unmount(); }
+});
+
+it('says in the report that the map can’t be read, and reads it again on Try again', async () => {
+  let failing = true;
+  const screen = await open('qa-map-unread', { story: 'features_none', sessionCheckout: true, mapFails: () => failing });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('appMap.unread')));
+    expect(screen.getTextContent()).not.toContain('EIO');
+    failing = false;
+    await screen.pressByTestIdAsync('review-try-it:map-unread-action');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('the filter stays after reopening.'));
+    expect(screen.getTextContent()).not.toContain(t('appMap.unread'));
   } finally { await screen.unmount(); }
 });
 

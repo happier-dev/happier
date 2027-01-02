@@ -15,10 +15,10 @@ vi.mock('react-native', async () =>
 const PAGES = [['filter', 'Keep a filter'], ['find', 'Find a payment'], ['export', 'Take a month as a file']]
   .map(([name, title]) => ({ name: name!, title: title!, way: [], tests: [] }));
 
-function Harness(props: Readonly<{ initial: ReviewStartFeatures['chosen']; pages?: ReviewStartFeatures['pages']; suggesting?: boolean; faceOf?: ReviewStartFeatures['faceOf'] }>) {
+function Harness(props: Readonly<{ initial: ReviewStartFeatures['chosen']; pages?: ReviewStartFeatures['pages']; suggesting?: boolean; issue?: ReviewStartFeatures['issue']; faceOf?: ReviewStartFeatures['faceOf'] }>) {
   const [chosen, setChosen] = React.useState(props.initial);
   const pages = props.pages ?? PAGES;
-  return <ReviewStartFeaturePicker testID="features" features={{ pages, chosen, suggesting: props.suggesting ?? false,
+  return <ReviewStartFeaturePicker testID="features" features={{ pages, chosen, issue: props.issue, suggesting: props.suggesting ?? false,
     add: name => setChosen(before => [...before, { name, title: pages.find(page => page.name === name)!.title, reason: 'added_by_person' }]),
     remove: name => setChosen(before => before.filter(feature => feature.name !== name)),
     faceOf: props.faceOf ?? (() => null) }} />;
@@ -83,6 +83,15 @@ it('closes its open list on Escape and leaves the next Escape to the sheet', asy
   expect(screen.findByTestId('features:rest')).toBeNull();
   await act(async () => { handled = dispatchEscapeToLayerStack({ key: 'Escape' }); });
   expect(handled).toBe(false);
+});
+
+it('says that the other pages are shown only while some of them are', async () => {
+  const screen = await renderScreen(<Harness initial={[]} issue={{ unreadable: 1, unreadableFiles: ['broken.md'], othersShown: true }} />);
+  expect(screen.getTextContent()).toContain(t('appMap.unreadOne', { file: 'broken.md' }));
+  expect(screen.getTextContent()).not.toContain(t('appMap.unreadOthers'));
+  await screen.pressByTestIdAsync('features:more');
+  await screen.pressByTestIdAsync('features:add:find');
+  expect(screen.getTextContent()).toContain(t('appMap.unreadOthers'));
 });
 
 it('shows nothing for a project without a map', async () => {

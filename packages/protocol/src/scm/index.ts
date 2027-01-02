@@ -1150,6 +1150,25 @@ export function readGitScmSshFailure(diagnostic: string): ReturnType<typeof read
     ? 'native_ssh_key_authentication_failed' : undefined);
 }
 
+const SCM_FILE_REFUSAL_CODES = ['EACCES', 'EPERM', 'EROFS'] as const;
+/** The computer's own words for "this can't be written here". */
+export type ScmFileRefusalCode = (typeof SCM_FILE_REFUSAL_CODES)[number];
+
+export function isScmFileRefusalCode(code: string | undefined): code is ScmFileRefusalCode {
+  return SCM_FILE_REFUSAL_CODES.some(refusal => refusal === code);
+}
+
+/** A file the system wouldn't let anybody write, told apart from every other failure of the same operation. */
+export function readScmFileRefusal(diagnostic: string): ScmFileRefusalCode | undefined {
+  // Guarded file replacement and folder creation keep the system's own message.
+  const system = /^(eacces|eperm|erofs):/i.exec(diagnostic)?.[1]?.toUpperCase();
+  if (isScmFileRefusalCode(system)) return system;
+  // Git reports a refused file write only as text. One line must name both the file step and the refusal:
+  // SSH also says "Permission denied" for a rejected key.
+  return /\b(?:unable to|cannot|could not|failed to) (?:unlink|create|remove|delete|open|write)\b[^\n]*(?:permission denied|operation not permitted|access is denied)/i.test(diagnostic)
+    ? 'EACCES' : undefined;
+}
+
 export function mapGitScmErrorCode(stderr: string): ScmOperationErrorCode {
   const lower = String(stderr ?? '').toLowerCase();
   if (lower.includes('gpg failed to sign') || lower.includes('failed to sign the data') || lower.includes('signing failed')) {

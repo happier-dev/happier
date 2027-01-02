@@ -194,6 +194,11 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         const url = new URL(href, window.location.origin);
         return { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
     }
+    if (key === 'projects/app-map') {
+        const checkout = story.projects.rows.flatMap(row => row.key.kind === 'workspace-ref' ? [row.key] : [])[0];
+        if (!checkout) throw new Error('The Demo app map link requires a saved checkout');
+        return { pathname: '/projects/app-map', params: { workspaceRefId: checkout.id, serverId: scope.serverId } };
+    }
     if (key === 'projects/setup') {
         const [source] = story.projects.sources;
         const homeTarget = getServerProfileById(scope.serverId)?.serverIdentityId;
@@ -402,6 +407,8 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('storage:discussion');
         case 'projects/results':
             return has('results:header') && (has('results:empty') || has('results:list') || has('results:collection'));
+        case 'projects/app-map':
+            return has('app-map:header') && (has('app-map:unread') || has('app-map:proposal'));
         case 'reviews':
             // The Demo's story has no Reviews.
             return has('reviews:list') && has('reviews:add');

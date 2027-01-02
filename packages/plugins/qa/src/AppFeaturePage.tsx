@@ -31,6 +31,8 @@ export type AppFeaturePageProps = Readonly<{
     onOpenRun: (run: QaVerdictRun) => void;
     onMakeTest?: (feature: AppFeature) => void | Promise<void>;
     onTryNow?: (feature: AppFeature) => void | Promise<void>;
+    /** Opens the page where it is corrected. Missing while it is known that nothing could be kept. */
+    onEdit?: (feature: AppFeature) => void | Promise<void>;
 }>;
 
 function WorksWhen({ words, large }: Readonly<{ words: string; large?: boolean }>): ReactElement {
@@ -134,6 +136,7 @@ export function AppFeaturePage(props: AppFeaturePageProps): ReactElement {
     const makes = props.onMakeTest !== undefined && feature.tests.length === 0 && page.notReached === undefined;
     const size = phone ? { singleLine: true } as const : {};
     const buttons = [
+        props.onEdit ? <Button key="edit" title={t('plugins.qa.map.edit', 'Edit')} testID="qa.feature.edit" variant="secondary" {...size} onPress={() => props.onEdit?.(feature)} /> : null,
         props.onTryNow ? <Button key="try" title={t('plugins.qa.map.tryNow', 'Try it now')} testID="qa.feature.try" {...size}
             variant={makes || red || page.notReached !== undefined ? 'secondary' : 'primary'} onPress={() => props.onTryNow?.(feature)} /> : null,
         makes ? <Button key="make" title={t('plugins.qa.map.makeTest', 'Make a test')} testID="qa.feature.make" {...size} onPress={() => props.onMakeTest?.(feature)} /> : null,

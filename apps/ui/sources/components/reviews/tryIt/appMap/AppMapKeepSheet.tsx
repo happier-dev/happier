@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
-import { HAPPIER_CHOICE_ROW_METRICS, HappierField, HappierPressable, HappierRadioChoiceList, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_CHOICE_ROW_METRICS, HAPPIER_STATE_LINE_METRICS, HappierField, HappierPressable, HappierRadioChoiceList, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -14,6 +14,7 @@ import type { FilePreviewSource } from '@/components/ui/media/useFilePreviewSour
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -37,9 +38,13 @@ export type AppMapKeepSheetProps = Readonly<{
     /** Files that go away, because their page was joined into another or its picture was left out. */
     removed: readonly string[];
     writer: AppMapWriter;
+    /** The computer whose folder is written. */
+    machine: string | null;
     write: (way: AppMapWriteWay, signal: AbortSignal) => Promise<AppMapWriteResult>;
     onWritten: (result: Extract<AppMapWriteResult, { kind: 'committed' | 'pull_request' }>) => void;
     onWriting?: (writing: boolean) => void;
+    /** Reads the project again and keeps what was corrected. */
+    onReadAgain?: () => void;
 }>;
 
 export const keepSheetChrome = (counts: Readonly<{ pages: number; pictures: number }>, footer?: React.ReactNode): CustomModalChromeCardConfig => ({ kind: 'card', header: 'question', title: t('appMap.keepTitle'),
@@ -48,7 +53,7 @@ export const keepSheetChrome = (counts: Readonly<{ pages: number; pictures: numb
 
 /** Lab `keepDlg`: everything that goes into the project, where it goes and who can read it there, by Commit or Pull request. */
 export function AppMapKeepSheet(props: AppMapKeepSheetProps & Partial<CustomModalInjectedProps> & Readonly<{ onClose: () => void }>) {
-    const { onClose, onWriting, onWritten, pages, pictures, removed, write, writer } = props;
+    const { machine, onClose, onReadAgain, onWriting, onWritten, pages, pictures, removed, write, writer } = props;
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const phone = useDeviceType() === 'phone';
@@ -57,7 +62,9 @@ export function AppMapKeepSheet(props: AppMapKeepSheetProps & Partial<CustomModa
     const [selectedWay, setWay] = React.useState<AppMapWriteWay>('pull_request');
     const way = writer.ways.includes(selectedWay) ? selectedWay : writer.ways[0] ?? null;
     const [writing, setWriting] = React.useState(false);
-    const [problem, setProblem] = React.useState<Readonly<{ title: string; reason: string }> | null>(null);
+    const [problem, setProblem] = React.useState<Readonly<{ title: string; reason?: string; next?: 'copy' | 'read_again' }> | null>(null);
+    const [copied, setCopied] = React.useState(false);
+    const copyText = useClipboardWrite();
     const running = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => running.current?.abort(), []);
     const shown = pages.find(page => page.name === open) ?? null;
@@ -76,10 +83,16 @@ export function AppMapKeepSheet(props: AppMapKeepSheetProps & Partial<CustomModa
         if (result.kind === 'committed' || result.kind === 'pull_request') { onWritten(result); onClose(); return; }
         if (result.kind === 'not_run') return;
         if (result.kind === 'unknown') { setProblem({ title: t('appMap.unknown'), reason: t('appMap.unknownLine') }); return; }
-        if (result.kind === 'refused') { setProblem({ title: t('appMap.refused'), reason: result.message }); return; }
+        if (result.kind === 'refused' && result.readOnly) { setCopied(false); setProblem({ title: t('appMap.filesNotWritable', { machine }), next: 'copy' }); return; }
+        if (result.kind === 'refused') { setProblem({ title: t('appMap.refused'), reason: result.message, ...(result.changed ? { next: 'read_again' } : {}) }); return; }
         setProblem({ title: t('appMap.partly'), reason: [result.message,
             ...(result.paths.length > 0 ? [t('appMap.partlyPaths', { paths: result.paths.join(', ') })] : []),
             ...(result.leftover ? [t('reviewTests.howToTry.leftover', { folder: result.leftover })] : [])].join('\n') });
+    });
+    /** The pages as they would have been written, for somebody who can put them there another way. */
+    const copy = useEventCallback(async () => {
+        const text = pages.length === 1 ? pages[0]!.text : pages.map(page => `${APP_FEATURE_PAGE_FOLDER}/${page.name}.md\n\n${page.text}`).join('\n\n');
+        setCopied(await copyText(text));
     });
     const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'app-map-keep:cancel', disabled: writing }}>
         <RoundButton testID="app-map-keep:write" title={t(way === 'commit' ? 'appMap.commit' : 'appMap.openPullRequest')} loading={writing} disabled={writing || !way} onPress={() => { void save(); }} />
@@ -114,7 +127,9 @@ export function AppMapKeepSheet(props: AppMapKeepSheetProps & Partial<CustomModa
                     onChange={next => { setWay(next); setProblem(null); }} />
             </View>
         </HappierField>
-        {problem ? <SurfaceStateCard testID="app-map-keep:problem" kind="error" size="line" accessibilitySemantics="alert" title={problem.title} reason={problem.reason} /> : null}
+        {problem ? <View style={styles.stateLine}><SurfaceStateCard testID="app-map-keep:problem" kind="error" size="line" accessibilitySemantics="alert" title={problem.title} reason={problem.reason}
+            action={problem.next === 'copy' && pages.length > 0 ? { label: t(copied ? 'common.copied' : 'common.copy'), onPress: () => { void copy(); } }
+                : problem.next === 'read_again' && onReadAgain ? { label: t('reviewTests.howToTry.readAgain'), onPress: () => { onClose(); onReadAgain(); } } : undefined} /></View> : null}
         {props.setChrome ? null : footer}
     </View></CorePluginUiPresentationScope>;
 }
@@ -131,4 +146,6 @@ const styles = StyleSheet.create(theme => ({
     head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
     path: { ...Typography.mono(), flex: 1, minWidth: 0, color: theme.colors.text.primary },
     where: { gap: theme.space.s12 },
+    /** Its mark, not its own inset, stands on the edge of the rows above. */
+    stateLine: { marginHorizontal: -HAPPIER_STATE_LINE_METRICS.paddingHorizontalPx },
 }));

@@ -53,6 +53,9 @@ installSessionFilesViewBoundaries({ platformOS: 'web', reactNativeOverrides: { u
 await prepareSessionFilesViewTestkit();
 const { AppMapReview } = await import('./AppMapReview');
 const { useAppMapWriter } = await import('./useAppMapWriter');
+const { WorkspaceRouteBody: SavedAppMapRoute } = await import('@/app/(app)/projects/app-map');
+const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
 const { ReviewDetailHost } = await import('../../detail/ReviewDetailHost');
 const { Modal } = await import('@/modal');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -156,6 +159,31 @@ async function open(options: Readonly<{ reviewId?: string; state?: State; writer
         async menu(name: string, item: string) { await press(`app-map:more:${name}`); await press(`app-map:menu:${item}`); },
         async type(id: string, value: string) { const field = await there(id); await act(async () => { field.props.onChangeText(value); }); await act(async () => { (await there(id)).props.onSubmitEditing(); }); },
         async undo() { await act(async () => readPresentationNotice()!.undo!.run()); } };
+}
+/** The route Edit opens, on the files as they stand in the project. */
+async function openSaved(test: string, repo: ReturnType<typeof repository>, feature = 'sale') {
+    const { render, scope, storage } = await home(test, repo.rpc);
+    await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'ledger', serverId: scope.serverId, machineId: 'm1', rootPath: '/work/ledger', createdAtMs: 1 }] }));
+    const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => true };
+    let sheet: { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> } | null = null;
+    let redraw = () => {};
+    vi.spyOn(Modal, 'show').mockImplementation(config => { sheet = config as never; redraw(); return 'sheet'; });
+    const value = { tabId: 'app-map', ref: { kind: 'projects', params: { workspaceRefId: 'ledger', serverId: scope.serverId, feature } }, pathname: '/projects/app-map',
+        focused: true, visible: true, isFocused: () => true, navigation };
+    function Page() {
+        const [, draw] = React.useReducer((count: number) => count + 1, 0);
+        redraw = draw;
+        return <DestinationInstanceContext.Provider value={value as never}>
+            <SavedAppMapRoute />
+            {sheet ? <sheet.component {...sheet.props} onClose={() => { sheet = null; draw(); }} /> : null}
+        </DestinationInstanceContext.Provider>;
+    }
+    const screen = await render(<Page />);
+    const there = (id: string) => vi.waitFor(() => { const node = screen.findHostByTestId(id); expect(node, `${id} in ${screen.getTextContent()}`).not.toBeNull(); return node!; }, { timeout: 5000 });
+    const press = async (id: string) => { await there(id); await screen.pressByTestIdAsync(id); };
+    const name = async (id: string, title: string) => { const field = await there(`app-map:name-field:${id}`); await act(async () => { field.props.onChangeText(title); });
+        await act(async () => { (await there(`app-map:name-field:${id}`)).props.onSubmitEditing(); }); };
+    return { screen, there, press, name, navigation, sheetOpen: () => sheet !== null };
 }
 const has = (screen: { getTextContent: () => string }, ...words: string[]) => { for (const word of words) expect(screen.getTextContent()).toContain(word); };
 
@@ -463,6 +491,46 @@ it('offers Keep when the Review is opened before its tester’s Session was ever
     await map.there('app-map:keep');
 });
 
+it('names unreadable pages when every saved page is unreadable', async () => {
+    await home('unreadable-map');
+    filesystem.files.set('broken.md', 'No title.');
+    filesystem.files.set('other.md', '## Notes');
+    rows = [SALE].map(rowOf);
+    const map = await open({ reviewId: 'unreadable-map' });
+    await map.there('app-map:unread');
+    has(map.screen, '2 files', 'broken.md', 'other.md');
+    expect(map.screen.findHostByTestId('app-map:nothing')).toBeNull();
+    expect(map.screen.findHostByTestId('app-map:keep')).toBeNull();
+});
+
+it('names the one page that can’t be read and says that the others are shown', async () => {
+    await home('one-unreadable');
+    filesystem.files.set('broken.md', 'No title.');
+    filesystem.files.set('other.md', '# Take a month as a file\n');
+    rows = [SALE].map(rowOf);
+    const map = await open({ reviewId: 'one-unreadable' });
+    await map.there('app-map:unread');
+    has(map.screen, 'broken.md can’t be read right now', 'The others are shown', 'Take a month as a file');
+});
+
+it('takes the ordinary Session’s original Markdown into the proposal without a Project row', async () => {
+    await home('session-map');
+    const markdown = '\uFEFF---\nowner: operations\n---\n# Session sales\n\n## Notes\nKeep this.\n';
+    filesystem.files.set('sale.md', markdown);
+    const writer: Writer = { result: { kind: 'committed', branch: 'main' }, calls: [] };
+    rows = [FIND].map(rowOf);
+    const map = await open({ reviewId: 'session-map', writer });
+    await map.press('app-map:name:sale');
+    await map.type('app-map:name-field:sale', 'Session deals');
+    await map.press('app-map:keep');
+    await map.press('app-map-keep:write');
+    await map.there('app-map:committed');
+    expect(writer.calls[0]?.files).toContainEqual(expect.objectContaining({
+        path: '.happier/app/sale.md', previousText: markdown,
+        content: expect.stringContaining('## Notes\nKeep this.'),
+    }));
+});
+
 it('says that the project can’t be read when its computer doesn’t answer, and offers Keep after Retry', async () => {
     const options = { offline: true };
     const repo = repository(options);
@@ -546,7 +614,35 @@ it('says in words that the project changed meanwhile when the computer refuses',
     const repo = repository({ act: () => ({ kind: 'partial', stage: 'commit', errorCode: 'COMMIT_HEAD_CHANGED' }) });
     const writer = await (await writerFor('moved-map', repo)).ready();
     await expect(writer.write({ way: 'commit', title: 'Keep map', files: [newFile] }, new AbortController().signal))
-        .resolves.toEqual({ kind: 'refused', message: expect.stringContaining('changed meanwhile') });
+        .resolves.toEqual({ kind: 'refused', message: expect.stringContaining('changed meanwhile'), changed: true });
+});
+
+it.each(['EACCES', 'EROFS'])('keeps the sheet and what was typed when the project folder is read-only (%s)', async errorCode => {
+    const repo = repository({ act: () => ({ kind: 'partial', stage: 'commit', errorCode }) });
+    const copied = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: copied } });
+    await home('real-writer', repo.rpc);
+    rows = [SALE].map(rowOf);
+    const map = await open({ reviewId: 'real-writer' });
+    await map.press('app-map:name:sale');
+    await map.type('app-map:name-field:sale', 'Sell something');
+    await map.press('app-map:keep');
+    await map.press('app-map-keep:write');
+    await map.there('app-map-keep:problem');
+    has(map.screen, 'These files can’t be written', 'Copy');
+    expect(map.screen.getTextContent()).not.toContain('Nothing was written');
+    expect(map.sheetOpen()).toBe(true);
+    await map.press('app-map-keep:problem-action');
+    await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(expect.stringContaining('# Sell something')));
+    has(map.screen, 'Sell something', 'Copied');
+});
+
+it.each(['COMMAND_FAILED', 'COMMIT_HEAD_CHANGED', 'BACKEND_UNAVAILABLE'])('never calls the folder read-only for %s', async errorCode => {
+    const repo = repository({ act: () => ({ kind: 'partial', stage: 'commit', errorCode }) });
+    const writer = await (await writerFor(`other-${errorCode.toLowerCase()}`, repo)).ready();
+    const result = await writer.write({ way: 'commit', title: 'Keep map', files: [newFile] }, new AbortController().signal);
+    expect(result).toMatchObject({ kind: 'refused', message: expect.any(String) });
+    expect(result).not.toHaveProperty('readOnly');
 });
 
 it('stays unavailable in a folder with no repository', async () => {
@@ -568,4 +664,118 @@ it('does not send a write after cancellation or closure', async () => {
     await probe.screen.unmount();
     await expect(writer.write(input, new AbortController().signal)).resolves.toEqual({ kind: 'not_run' });
     expect(repo.writes).toEqual([]);
+});
+
+const SAVED = '---\nowner: operations\n---\n# Sale\n\nIt works when Sale is there.\n\n## Notes\nKeep this.\n';
+
+it('opens the editor on the saved page and keeps what was corrected, with the rest of its Markdown', async () => {
+    filesystem.files.set('sale.md', SAVED);
+    filesystem.files.set('find.md', writeAppFeaturePageV1({ ...FIND, picture: { file: 'find.png', date: '2025-12-28' } }));
+    const repo = repository();
+    const editor = await openSaved('saved-map', repo);
+    await editor.there('app-map:name-field:sale');
+    has(editor.screen, 'Find a sale', 'Cancel');
+    expect(editor.screen.getTextContent()).not.toContain('Nothing would change');
+    // Its pictures are in the project already; none goes there from here.
+    expect(editor.screen.getTextContent()).not.toContain('exactly as it stands here');
+    // Nothing is corrected yet, so there is nothing to keep.
+    expect(editor.screen.findHostByTestId('app-map:keep')).toBeNull();
+    await editor.name('sale', 'Sell something');
+    await editor.press('app-map:keep');
+    await editor.press('app-map-keep:write');
+    await editor.there('app-map:committed');
+    expect(repo.writes).toEqual([{ method: RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES, input: expect.objectContaining({
+        files: [{ path: appPath('sale.md'), content: SAVED.replace('# Sale', '# Sell something'), expectedHash: sha(SAVED) }] }) }]);
+});
+
+it('leaves a saved page as it is on Cancel', async () => {
+    filesystem.files.set('sale.md', SAVED);
+    const repo = repository();
+    const editor = await openSaved('saved-cancel', repo);
+    const ask = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const answer = async (text: string) => { await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+        await act(async () => { ask.mock.calls.at(-1)![2]!.find(button => button.text === text)!.onPress!(); }); ask.mockClear(); };
+    await editor.name('sale', 'Sell something');
+    await editor.press('app-map:not-now');
+    await answer('Keep editing');
+    expect(editor.navigation.back).not.toHaveBeenCalled();
+    has(editor.screen, 'Sell something');
+    await editor.press('app-map:not-now');
+    await answer('Discard');
+    expect(editor.navigation.back).toHaveBeenCalledOnce();
+    expect(repo.writes).toEqual([]);
+});
+
+it('leaves without a question when nothing was corrected', async () => {
+    filesystem.files.set('sale.md', SAVED);
+    const editor = await openSaved('saved-untouched', repository());
+    const ask = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    await editor.press('app-map:not-now');
+    await vi.waitFor(() => expect(editor.navigation.back).toHaveBeenCalledOnce());
+    expect(ask).not.toHaveBeenCalled();
+});
+
+it('keeps a corrected page while another one can’t be read, and names that one', async () => {
+    filesystem.files.set('sale.md', SAVED);
+    filesystem.files.set('notes.md', 'Only some notes, without a title.\n');
+    const repo = repository();
+    const editor = await openSaved('saved-beside-unread', repo);
+    await editor.there('app-map:unread');
+    has(editor.screen, 'notes.md');
+    await editor.name('sale', 'Sell something');
+    await editor.press('app-map:keep');
+    has(editor.screen, 'notes.md');
+    await editor.press('app-map-keep:write');
+    await editor.there('app-map:committed');
+    expect(repo.writes).toEqual([{ method: RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES, input: expect.objectContaining({
+        files: [{ path: appPath('sale.md'), content: SAVED.replace('# Sale', '# Sell something'), expectedHash: sha(SAVED) }] }) }]);
+});
+
+it('keeps what was typed and the editor open when the saved page’s folder is read-only', async () => {
+    filesystem.files.set('sale.md', SAVED);
+    const editor = await openSaved('saved-read-only', repository({ act: () => ({ kind: 'partial', stage: 'commit', errorCode: 'EACCES' }) }));
+    await editor.name('sale', 'Sell something');
+    await editor.press('app-map:keep');
+    await editor.press('app-map-keep:write');
+    await editor.there('app-map-keep:problem');
+    has(editor.screen, 'These files can’t be written', 'Copy', 'Sell something');
+    expect(editor.sheetOpen()).toBe(true);
+    await editor.press('app-map-keep:cancel');
+    await editor.there('app-map:proposal');
+    has(editor.screen, 'Sell something');
+    await editor.there('app-map:keep');
+});
+
+it('doesn’t overwrite a saved page somebody changed since it was opened', async () => {
+    filesystem.files.set('sale.md', SAVED);
+    const repo = repository();
+    const editor = await openSaved('saved-changed', repo);
+    await editor.name('sale', 'Sell something');
+    filesystem.files.set('sale.md', `${SAVED}More.\n`);
+    await editor.press('app-map:keep');
+    await editor.press('app-map-keep:write');
+    await editor.there('app-map-keep:problem');
+    has(editor.screen, 'changed meanwhile', 'Sell something');
+    expect(editor.screen.getTextContent()).not.toContain('These files can’t be written');
+    expect(repo.writes).toEqual([]);
+    // Read again, what was corrected stands on what is there now.
+    has(editor.screen, 'Read again');
+    await editor.press('app-map-keep:problem-action');
+    await editor.press('app-map:keep');
+    await editor.press('app-map-keep:write');
+    await editor.there('app-map:committed');
+    const now = `${SAVED}More.\n`;
+    expect(repo.writes).toEqual([{ method: RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES, input: expect.objectContaining({
+        files: [{ path: appPath('sale.md'), content: now.replace('# Sale', '# Sell something'), expectedHash: sha(now) }] }) }]);
+});
+
+it('says that the saved pages can’t be read and reads them again', async () => {
+    filesystem.files.set('sale.md', SAVED);
+    filesystem.broken = true;
+    const editor = await openSaved('saved-unread', repository());
+    await editor.there('app-map:unread');
+    expect(editor.screen.findHostByTestId('app-map:proposal')).toBeNull();
+    filesystem.broken = false;
+    await editor.press('app-map:unread-action');
+    await editor.there('app-map:name-field:sale');
 });

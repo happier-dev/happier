@@ -137,6 +137,14 @@ beforeEach(() => {
 });
 afterEach(async () => { await standardCleanup(); setReducedMotionPreferenceOverride(null); vi.unstubAllGlobals(); });
 
+it('names unreadable map pages alongside the Review report', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([])}
+    featureRead={{ issue: { unreadable: 2, unreadableFiles: ['missing.md', 'broken.md'] }, retry: () => {}, retrying: false }} />);
+  expect(screen.getTextContent()).toContain('2 files');
+  expect(screen.getTextContent()).toContain('missing.md');
+  expect(screen.getTextContent()).toContain('broken.md');
+});
+
 it('opens standing at the first failure, with its result under the recording', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
   await layout(screen);
@@ -1030,4 +1038,11 @@ it('gives the keyboard back to the line when Escape leaves its field', async () 
     expect(focused).toEqual(['review-try-it:add']);
     expect(add).not.toHaveBeenCalled();
   } finally { await screen.unmount(); }
+});
+
+it('names the page of the map that can’t be read, and doesn’t say that the others are shown: the report lists what was tried', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...chosen('features', { featureRead: {
+    issue: { unreadable: 1, unreadableFiles: ['broken.md'], othersShown: true }, retry: () => {}, retrying: false } })} />);
+  expect(screen.getTextContent()).toContain(t('appMap.unreadOne', { file: 'broken.md' }));
+  expect(screen.getTextContent()).not.toContain(t('appMap.unreadOthers'));
 });

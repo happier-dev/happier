@@ -35,7 +35,7 @@ describe('App map join', () => {
         const pages = [page('keep', [passing.path], 1), page('recall', [passing.path], 2),
             page('rename', [passing.path, failing.path], 3), page('never linked', [], 4),
             page('old test', [missing.path], 5), { ...page('owner', [], 6), notReached: 'Owner required' }];
-        const map = buildAppMap({ project, tests, pages, unreadable: 1, testsComplete });
+        const map = buildAppMap({ project, tests, pages, unreadable: { count: 1 }, testsComplete });
         const features = map.groups[0].features;
         expect(features.map(({ page, state }) => [page.name, state])).toEqual([
             ['rename', 'failed'], ['never linked', 'no_test'], ['old test', missingState], ['keep', 'passed'], ['recall', 'passed'],

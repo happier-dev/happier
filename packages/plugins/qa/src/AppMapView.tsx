@@ -168,8 +168,9 @@ function Group({ group, many, columns, context }: Readonly<{ group: AppMapGroup;
             {chunk(features, columns).map(row => <TileRow key={row[0]!.page.name} features={row} places={columns} gap={MAP.columnGap} context={context} />)}
         </View>;
     } else {
-        const loud = features.filter(feature => speaks(sayOf(feature), context.quiet));
-        const calm = features.filter(feature => !loud.includes(feature));
+        const loud: AppFeature[] = [];
+        const calm: AppFeature[] = [];
+        for (const feature of features) (speaks(sayOf(feature), context.quiet) ? loud : calm).push(feature);
         body = !phone ? <ManyRows loud={loud} calm={calm} columns={columns} context={context} /> : <View style={{ gap: MAP.phone.rowGap }}>
             {loud.length === 0 ? null : <PhoneRows features={loud} context={context} />}
             {calm.length === 0 ? null : (
@@ -323,9 +324,13 @@ export function AppMapView(props: AppMapViewProps): ReactElement {
             ) : null}
         </>;
     }
+    const lostFile = map?.unreadable === 1 ? map.unreadableFiles?.[0] : undefined;
     const lost = map === undefined || map.unreadable === 0 ? null : <SurfaceState kind="warning" size="line" testID="qa.map.lost"
-        title={map.unreadable === 1 ? t('plugins.qa.map.lostOne', '1 page of your app couldn’t be read.')
-            : t('plugins.qa.map.lost', '{count} pages of your app couldn’t be read.', { count: map.unreadable })} />;
+        description={[lostFile ? undefined : map.unreadableFiles?.join(', '),
+            map.groups.length + map.notReached.length > 0 ? t('plugins.qa.map.lostOthers', 'The others are shown') : undefined].filter(Boolean).join(' · ') || undefined} action={action}
+        title={lostFile ? t('plugins.qa.map.lostNamed', '{file} couldn’t be read', { file: lostFile })
+            : map.unreadable === 1 ? t('plugins.qa.map.lostOne', '1 page of your app couldn’t be read')
+            : t('plugins.qa.map.lost', '{count} pages of your app couldn’t be read', { count: map.unreadable })} />;
     return (
         <ContentInset>
             <View onLayout={onLayout} style={{ paddingTop: phone ? MAP.phone.sentenceGap : MAP.sentenceGap }} testID="qa.map">

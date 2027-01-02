@@ -3,7 +3,7 @@ import { useWindowDimensions, View } from 'react-native';
 import {
     Action, applyCollectionConditionEdit, Badge, Button, Card, Collection, CollectionToolbar, conditionModelFromFilter,
     ContentInset, HAPPIER_PAGE_METRICS, HappierListOverflowFooter, Icon, Item, ItemGroup, leadHappierListRows, Menu, PageHeader, Row, Select, Stack, SurfaceState, Text, TextField,
-    useCollectionConditionEditorLabels, useHappierCollection, usePluginTheme, usePluginTranslation, useSurfaceContext,
+    useCollectionConditionEditorLabels, useHappierCollection, usePluginHostApi, usePluginTheme, usePluginTranslation, useSurfaceContext,
     type CollectionAnatomy, type CollectionConditionValueCountRequest, type CollectionFilter,
     type CollectionRowActions, type MenuItem,
 } from '@happier-dev/plugin-ui';
@@ -18,7 +18,7 @@ import type { AppPictures } from './AppPicture.js';
 import { hasCompleteProjectCatalog, qaCheckoutKey, qaCheckouts, type QaOverview, type QaProject, type QaVerdictRun } from './overview.js';
 import { StatusMark } from './QaStatusMark.js';
 import {
-    compileQaTestMatch, countQaFilterValues, listQaFailures, listQaNeedsYou, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
+    compileQaTestMatch, countQaFilterValues, listQaFailures, listQaNeedsYou, listQaTests, qaEditFeatureHref, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
     type QaFilter, type QaOpen, type QaStatus, type QaTest,
 } from './qaTests.js';
 import { ageWords, consentWords, failureWords, nameOf, needsYouWords, savedLabel, resultWords, statusWord, testCount, unassignedResultWords, whereLabel, type QaTranslate } from './qaWords.js';
@@ -245,7 +245,8 @@ export function testsPartialIn(overview: QaOverview, project: QaProject): boolea
 
 export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const t = usePluginTranslation();
-    const { locale } = useSurfaceContext();
+    const { locale, accountScope } = useSurfaceContext();
+    const hostApi = usePluginHostApi();
     const { overview, onOpenTest, onOpenRun, app } = props;
     const inApp = app?.view === 'app';
     // The same width at which the list's toolbar folds.
@@ -260,6 +261,8 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const [valuePicker, setValuePicker] = useState<CollectionConditionValueCountRequest | null>(null);
 
     // What is chosen on the map stays while one of its features is open.
+    /** The feature whose editor didn't open. */
+    const [editFailed, setEditFailed] = useState<string>();
     const [appQuery, setAppQuery] = useState('');
     const [only, setOnly] = useState<AppFeatureSay | null>(null);
     const returnTo = useRef<{ projectKey: string; name: string } | undefined>(undefined);
@@ -426,12 +429,24 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     ];
     const startSuite = (id: string) => props.onNewSuite(projects?.find(project => project.key === id));
 
-    const openFailed = props.openFailed ? <ContentInset><SurfaceState kind="error" size="line" accessibilitySemantics="alert"
+    const openFailed = props.openFailed || (editFailed !== undefined && editFailed === app?.featureName) ? <ContentInset><SurfaceState kind="error" size="line" accessibilitySemantics="alert"
         title={t('plugins.qa.failed.open', 'That page didn’t open. Try it again.')} testID="qa.openFailed" /></ContentInset> : null;
     const clock = { now, locale };
+    // Its page is written on the Project's computer, so without that one there is nothing to open.
+    const editIn = app?.project.target !== undefined && !app.project.offline ? accountScope?.serverId : undefined;
+    const editFeature = async ({ page }: AppFeature) => {
+        if (!app || !editIn) return;
+        setEditFailed(undefined);
+        try {
+            await hostApi.executeAction('workspace.tabs.open', { href: qaEditFeatureHref(app.project.workspaceId, page.name, editIn) });
+        } catch {
+            setEditFailed(page.name);
+        }
+    };
     if (feature && app) return <AppFeaturePage key={feature.page.name} notice={openFailed} feature={feature} pictures={app.pictures} clock={clock} phone={phone}
         onBack={() => app.onFeatureChange(null)} onOpenTest={onOpenTest} onOpenRun={onOpenRun}
-        {...(app.onMakeTest ? { onMakeTest: app.onMakeTest } : {})} {...(app.onTryNow ? { onTryNow: app.onTryNow } : {})} />;
+        {...(app.onMakeTest ? { onMakeTest: app.onMakeTest } : {})} {...(app.onTryNow ? { onTryNow: app.onTryNow } : {})}
+        {...(editIn ? { onEdit: editFeature } : {})} />;
     const yourApp = t('plugins.qa.map.app', 'Your app');
     const searchApp = t('plugins.qa.map.search', 'Search your app');
     const showView = (view: QaView) => app?.onViewChange(view);

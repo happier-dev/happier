@@ -4,7 +4,7 @@ import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FIL
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { APP_FEATURE_PAGE_FOLDER, parseAppFeaturePageV1, writeAppFeaturePageV1, type AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
-import { SCM_OPERATION_ERROR_CODES, ScmHostingProviderRefSchema, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
+import { isScmFileRefusalCode, SCM_OPERATION_ERROR_CODES, ScmHostingProviderRefSchema, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 import {
     ScmRepositoryFilesActionFailureV1Schema,
     ScmRepositoryFilesCurrentBranchResultV1Schema,
@@ -160,15 +160,12 @@ async function openWriter(lifetime: ServerAccountScopeLifetime, scope: Workspace
                     content: content instanceof Uint8Array ? { base64: encodeBase64(content) } : content,
                 }));
                 const prior = pending[way];
-                if (prior && !sameFiles(prior.files, reviewed)) return {
-                    kind: 'refused', message: prior.partial.worktree
-                        ? t('reviewTests.howToTry.folderThere', { folder: prior.partial.worktree.path })
-                        : t('reviewTests.howToTry.changed'),
-                };
+                const changed = () => ({ kind: 'refused' as const, message: t('reviewTests.howToTry.changed'), changed: true as const });
+                if (prior && !sameFiles(prior.files, reviewed)) return prior.partial.worktree
+                    ? { kind: 'refused', message: t('reviewTests.howToTry.folderThere', { folder: prior.partial.worktree.path }) } : changed();
                 const continuation = prior?.partial.worktree ? {
                     worktree: prior.partial.worktree, headCommit: prior.partial.headCommit, writtenPaths: prior.partial.writtenPaths,
                 } : undefined;
-                const changed = () => ({ kind: 'refused' as const, message: t('reviewTests.howToTry.changed') });
                 const commitFiles: ScmRepositoryFilesCurrentBranchInputV1['files'] = [];
                 const prFiles: ReviewedFiles = prior?.prFiles ?? [];
                 const writtenPaths = new Set(prior?.partial.writtenPaths);
@@ -245,7 +242,8 @@ async function openWriter(lifetime: ServerAccountScopeLifetime, scope: Workspace
                         { kind: 'pull_request', number: result.pullRequest.number ?? null, url: result.pullRequest.url };
                 }
                 const paths = partial.writtenPaths ?? [];
-                const message = CHANGED_CODES.has(partial.errorCode) ? t('reviewTests.howToTry.changed') : failureMessage({ errorCode: partial.errorCode });
+                const moved = CHANGED_CODES.has(partial.errorCode);
+                const message = moved ? changed().message : failureMessage({ errorCode: partial.errorCode });
                 if (partial.worktree || paths.length || partial.headCommit) {
                     // A PR continuation must receive the same filtered set that reached its worktree.
                     if (way === 'pull_request' && partial.worktree && partial.stage !== 'worktree') {
@@ -255,7 +253,9 @@ async function openWriter(lifetime: ServerAccountScopeLifetime, scope: Workspace
                     }
                     return { kind: 'partly', message, paths, branch: partial.worktree?.branchName ?? destination.branch, leftover: partial.worktree?.path ?? null };
                 }
-                return isUnknown(partial.errorCode) ? { kind: 'unknown', message } : { kind: 'refused', message };
+                if (moved) return changed();
+                return isUnknown(partial.errorCode) ? { kind: 'unknown', message }
+                    : { kind: 'refused', message, ...(isScmFileRefusalCode(partial.errorCode) ? { readOnly: true } : {}) };
             } catch (error) {
                 if (!dispatched && !current()) return { kind: 'not_run' };
                 const message = error instanceof Error && error.message ? error.message : t('common.requestFailed');

@@ -257,6 +257,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
             // The Artifact publishes its own title once known. The route only provides the way back.
             artifactsId: pageWithBack('artifact-detail-back', '/artifacts'),
             reviewsId: pageWithBack('review-detail-back', '/reviews'),
+            projectAppMap: pageWithBack('app-map-back', '/projects'),
             // A Review's file on its captured changes: the file heads itself, the bar carries Back.
             capturedFile: pageWithBack('captured-file-back', '/reviews'),
             artifactsNew: {
@@ -351,6 +352,8 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'workflows/events/[eventKey]': options.workflowsEvent,
         'workflows/settings': options.workflowsRunSettings,
         'projects/[workspaceRefId]/terminal': options.hiddenHeader,
+        // The page publishes its own title; a cold link still has a way back.
+        'projects/app-map': options.projectAppMap,
         'projects/index': options.hiddenHeader,
         'projects/[workspaceRefId]/index': options.hiddenHeader,
         ...Object.fromEntries(PROJECT_PAGE_ROUTE_NAMES.map(name => [name, options.hiddenHeader])),

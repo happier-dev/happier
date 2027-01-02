@@ -113,6 +113,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "projects/deployments": "./(app)/projects/deployments.tsx",
     "projects/deployments/check": "./(app)/projects/deployments/check.tsx",
     "projects/results": "./(app)/projects/results.tsx",
+    "projects/app-map": "./(app)/projects/app-map.tsx",
     "projects/open": "./(app)/projects/open.tsx",
     "projects/new-app": "./(app)/projects/new-app.tsx",
     "session/[id]/automations/new": "./(app)/session/[id]/automations/new.tsx",

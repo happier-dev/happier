@@ -62,6 +62,40 @@ describe('keeping an app map', () => {
         }
     });
 
+    it('takes along what a joined page says beyond its steps and tests, and nothing of it on separate or undo', () => {
+        const kept = '---\nowner: operations\n---\n# Sale\n\n## Notes\nKeep this.\n';
+        const joined = ['---', 'group: Every day', 'owner: support', '---', '# Find a sale', '', 'You know it works when it is listed.', '', 'Ask Kim first.', '',
+            '![Picture](find.png)', '', '## The way in', '1. Enter an amount', '', '## Also try', 'An amount with a comma.', '', '## Known trouble', 'Slow on Mondays.', ''].join('\r\n');
+        const saved = [{ page: parseAppFeaturePageV1('sale', kept)!, text: kept }, { page: parseAppFeaturePageV1('find', joined)!, text: joined }];
+        const join = { kind: 'join', name: 'sale', from: 'find' } as const;
+        const { pagesToWrite: [written], filesToRemove } = createAppMapProposal({ existing: saved, discoveries: [], edits: [join, { kind: 'rename', name: 'sale', title: 'Sales' }] });
+        expect(written!.text).toBe(['---', 'owner: operations', '---', '# Sales', '', '## Notes', 'Keep this.', '', '## The way in', '1. Enter an amount', '',
+            '## Find a sale', '', '```yaml', 'group: Every day', 'owner: support', '```', '', 'You know it works when it is listed.', '', 'Ask Kim first.', '',
+            '## Also try', 'An amount with a comma.', '', '## Known trouble', 'Slow on Mondays.', ''].join('\n'));
+        expect(filesToRemove).toContain('.happier/app/find.md');
+        for (const back of [{ kind: 'separate', name: 'sale' }, { kind: 'undo' }] as const) {
+            expect(createAppMapProposal({ existing: saved, discoveries: [], edits: [join, back] })).toMatchObject({ pagesToWrite: [], filesToRemove: [] });
+        }
+    });
+
+    it.each([
+        ['a header that can\'t be read', ['a: [']],
+        ['a comment and a value of the person\'s own under our key', ['# mine', 'order: first']],
+    ])('takes along %s as it was written', (_what, header) => {
+        const text = ['---', ...header, '---', '# Find', '', '## The way in', '1. Enter an amount', ''].join('\n');
+        const { pagesToWrite: [written] } = createAppMapProposal({ existing: [{ page: sale, text: writeAppFeaturePageV1(sale) }, { page: parseAppFeaturePageV1('find', text)!, text }],
+            discoveries: [], edits: [{ kind: 'join', name: 'sale', from: 'find' }] });
+        expect(written!.text).toContain(['## Find', '', '```yaml', ...header, '```', ''].join('\n'));
+    });
+
+    it('joins a page that has neither steps nor tests', () => {
+        const text = '# Find\n\n## Also try\nAn amount.\n';
+        const { pagesToWrite } = createAppMapProposal({ existing: [{ page: sale, text: writeAppFeaturePageV1(sale) }, { page: parseAppFeaturePageV1('find', text)!, text }],
+            discoveries: [], edits: [{ kind: 'join', name: 'sale', from: 'find' }] });
+        expect(pagesToWrite).toHaveLength(1);
+        expect(pagesToWrite[0]!.text).toContain('## Find\n\n## Also try\nAn amount.\n');
+    });
+
     it('names a chosen picture in the page it is written into, with the day it was taken', () => {
         const { pagesToWrite } = createAppMapProposal({ existing: [], discoveries: [{ page: { name: 'sale', title: 'Sale', way: [], tests: [] }, cover }], edits: [], pictureDate: '2026-12-31' });
         expect(parseAppFeaturePageV1('sale', pagesToWrite[0]!.text)?.picture).toEqual({ file: 'sale.png', date: '2026-12-31' });
@@ -122,7 +156,7 @@ describe('reading and keeping App Map inputs', () => {
             filesystem.read.mockReset();
         }
         await expect(reading).resolves.toMatchObject({
-            state: 'ready', unreadable: 1, pages: [{ page: { name: 'sale' }, text }],
+            state: 'ready', unreadable: 1, unreadableFiles: ['gone.md'], pages: [{ page: { name: 'sale' }, text }],
         });
     });
 
@@ -143,7 +177,7 @@ describe('reading and keeping App Map inputs', () => {
             state: 'ready', pages: [{ page: { name: 'sale', title: 'Sale', way: [], tests: [] }, text }],
         });
         await expect(readExistingAppFeaturePages(target)).resolves.toEqual({
-            state: 'unavailable', reason: 'unreadable', code: 'access_denied',
+            state: 'unavailable', reason: 'unreadable', code: 'access_denied', unreadable: 1, unreadableFiles: ['sale.md'],
         });
     });
 });

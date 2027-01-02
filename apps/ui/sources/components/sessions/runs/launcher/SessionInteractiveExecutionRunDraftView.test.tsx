@@ -5957,7 +5957,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync('scm-comparison-start-review');
         expect(pane.scopeState?.details?.tabs.map(tab => tab.kind)).toEqual(['executionRunLauncher']);
     });
-    async function featureSuggestionFixture(empty = false) {
+    async function featureSuggestionFixture(empty = false, unreadableFiles: string[] = []) {
         const { ReviewStartBody } = await import('./ReviewStartBody');
         const pages = ['basket', 'receipt', 'export', 'search'].map(name => ({ name, title: name.toUpperCase(), way: [], tests: [],
             ...(name === 'basket' ? { picture: { file: 'basket.png' } } : {}) }));
@@ -6018,7 +6018,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         };
         projectWorkspaceRefs = [{ id: 'qa-checkout', serverId, projectKey: 'qa-project',
             machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1 }];
-        const readMap = vi.fn(() => ({ state: 'ready', pages: empty ? [] : pages, unreadable: 0 }));
+        const readMap = vi.fn(() => ({ state: 'ready', pages: empty ? [] : pages, unreadable: unreadableFiles.length, unreadableFiles }));
         answerAppMap = readMap;
         await loadProjectRows();
         const open = async (explicitComparison: boolean | 'pinned' = true) => {
@@ -6161,6 +6161,49 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await waitFor(() => expect(fixture.selection().pages).toEqual(fixture.pages));
             expect(fixture.inputs).toHaveLength(1);
         }
+    });
+
+    it('names unreadable pages at Review Start when none of the catalog can be read', async () => {
+        const fixture = await featureSuggestionFixture(true, ['missing.md', 'broken.md']);
+        await fixture.open();
+        await waitFor(() => expect(screen.getTextContent()).toContain('broken.md'));
+        expect(screen.getTextContent()).toContain('missing.md');
+        expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.countedFiles', { count: 2 }));
+        expect(fixture.inputs).toHaveLength(0);
+    });
+
+    it('names the one page that can’t be read at Review Start and says that the others are shown', async () => {
+        const fixture = await featureSuggestionFixture(false, ['broken.md']);
+        await fixture.open();
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('appMap.unreadOne', { file: 'broken.md' })));
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('appMap.unreadOthers')));
+        await waitFor(() => expect(fixture.selection().pages).toEqual(fixture.pages));
+    });
+
+    it.each(['refused', 'broken answer'] as const)('says at Review Start that the map can’t be read (%s), and reads it again on Try again', async mode => {
+        const fixture = await featureSuggestionFixture();
+        let failing = true;
+        answerAppMap = () => !failing ? { state: 'ready', pages: fixture.pages, unreadable: 0 }
+            : mode === 'refused' ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' } : { state: 'unexpected' };
+        await fixture.open();
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('appMap.unread')));
+        expect(screen.getTextContent()).not.toContain('permission_denied');
+        expect(fixture.inputs).toHaveLength(0);
+        failing = false;
+        await screen.pressByTestIdAsync('review-start-features:unread-action');
+        await waitFor(() => expect(fixture.selection().pages).toEqual(fixture.pages));
+        expect(screen.getTextContent()).not.toContain(t('appMap.unread'));
+    });
+
+    it.each(['plugin_disabled', 'plugin_action_unavailable', 'contributed_action_unavailable'])('says nothing about a map at Review Start where QA isn’t there (%s)', async errorCode => {
+        const fixture = await featureSuggestionFixture();
+        const refuse = vi.fn(() => ({ ok: false, errorCode, error: errorCode }));
+        answerAppMap = refuse;
+        await fixture.open();
+        await waitFor(() => expect(refuse).toHaveBeenCalled());
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        expect(screen.getTextContent()).not.toContain(t('appMap.unread'));
+        expect(fixture.selection().pages).toEqual([]);
     });
 
     it('passes features chosen by hand from the checkout map to Review Start', async () => {

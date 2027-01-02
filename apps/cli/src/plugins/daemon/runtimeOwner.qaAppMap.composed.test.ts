@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import axios from 'axios';
@@ -19,6 +19,7 @@ import {
   createDaemonExternalActionContributedDefinitionLister,
   createDaemonExternalActionContributedInvoker,
 } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import * as persistence from '@/persistence';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -35,7 +36,21 @@ import { manifest as qaManifest } from '../../../../../packages/plugins/qa/src/m
 import { createPackedTestConnectedAccountsRuntime } from './packedTestConnectedAccounts';
 import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
 
-it('reads real QA app pages through a mounted Action on an encrypted Account Project', async () => {
+const failedReads = vi.hoisted(() => new Set<string>());
+vi.mock('fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('fs/promises')>();
+  return {
+    ...filesystem,
+    open: async (...args: Parameters<typeof filesystem.open>) => {
+      if (typeof args[0] === 'string' && failedReads.has(args[0])) {
+        throw Object.assign(new Error('Disk read failed'), { code: 'EIO' });
+      }
+      return filesystem.open(...args);
+    },
+  };
+});
+
+it('reads the guest’s current Project catalog and refuses it after the row is withdrawn', async () => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
   const root = await mkdtemp(join(tmpdir(), 'happier-qa-app-map-'));
   onTestFinished(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
@@ -46,12 +61,25 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
   await writeFile(join(pages, 'import.png'), Buffer.from('iVBORw0KGgo=', 'base64'));
   await writeFile(join(pages, 'broken.md'), 'No title here.\n');
 
+  const failedPage = APP_FEATURE_PAGE_FOLDER + '/disk-error.md';
+  await writeFile(join(checkoutRoot, failedPage), '# Disk error\n');
+  const failedPath = await realpath(join(checkoutRoot, failedPage));
+  failedReads.add(failedPath);
+  onTestFinished(() => { failedReads.delete(failedPath); });
+  const checkout = await openLocalWorktreeCheckout({ rootPath: checkoutRoot, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!checkout) throw new Error('Expected the test checkout');
+  await expect(checkout.readFiles([APP_FEATURE_PAGE_FOLDER + '/import.md', failedPage])).rejects.toMatchObject({ code: 'EIO' });
+
   const serverId = configuration.activeServerId;
   const serverHttpBaseUrl = 'https://qa-map-owner.test';
   const accountId = 'account-ledger';
   const machineId = 'machine-ledger';
   const workspaceId = 'workspace-ledger';
-  const requestId = 'request-qa-map';
+  const custodianAccountId = 'account-machine-owner';
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({
+    token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.fixture`,
+    encryption: null,
+  });
   const target = { kind: 'machine', machineId, project: { machineId, directory: checkoutRoot, workspaceRefId: workspaceId } } as const;
   const action = { pluginId: qaManifest.id, localId: APP_MAP_ACTION_IDS.read };
   const catalogInput = { action, input: { workspaceId, machineId } };
@@ -64,35 +92,38 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
     id: workspaceId, serverId, machineId, rootPath: checkoutRoot, createdAtMs: 1, projectKey: 'ledger-project',
   });
   if (plain.content?.t !== 'plain') throw new Error('Expected the Project fixture payload');
-  const rows = [{ ...plain, content: cipher.seal(plain.content.v) }];
+  const row = { ...plain, content: cipher.seal(plain.content.v) };
+  let rows: readonly unknown[] = [];
   const releaseOrigin = publishServerHttpRuntimeOrigin(serverHttpBaseUrl, 'https', undefined, serverId);
   onTestFinished(releaseOrigin);
-  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
     const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
-    return availability === undefined
-      ? projectAccountRowsReadHttpResponse(rows, String(url), body)
-      : { status: 200, data: availability };
+    if (availability !== undefined) return { status: 200, data: availability };
+    expect(config?.headers?.Authorization).toBe('Bearer requester-fixture');
+    return projectAccountRowsReadHttpResponse(rows, String(url), body);
   });
-  const authorize = (input: typeof catalogInput) => ExternalActionExecutionAuthorizationV1Schema.parse({
-    v: 1, token: 'verified-fixture',
-    binding: {
-      accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
-      accountEncryptionMode: 'e2ee', serverIdentityId: serverId, machineId, installationId: 'ledger-installation',
-      actionId: 'action.invoke', requestId, admittedMachineRole: 'manage', target,
-      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
-    },
-  });
-  const authorization = (input: typeof catalogInput) => ({
-    ...authorize(input),
-    requesterAccountProjection: {
-      serverId, accountId, accountEncryptionMode: 'e2ee' as const, projectAccountRowCipher: cipher,
-      isCurrent: async () => true, readArtifact: async () => null,
-    },
-    requesterHttpProjection: {
-      serverId, serverIdentityId: serverId, serverHttpBaseUrl, accountId,
-      isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: 'Bearer requester-fixture' }),
-    },
-  });
+  const authorize = (requestId: string, input: typeof catalogInput) => {
+    const proof = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'verified-fixture',
+      binding: {
+        accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'e2ee', serverIdentityId: serverId, machineId, installationId: 'ledger-installation',
+        actionId: 'action.invoke', requestId, admittedMachineRole: 'use', target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+      },
+    });
+    return {
+      ...proof,
+      requesterAccountProjection: {
+        serverId, accountId, accountEncryptionMode: 'e2ee' as const, projectAccountRowCipher: cipher,
+        isCurrent: async () => true, readArtifact: async () => null,
+      },
+      requesterHttpProjection: {
+        serverId, serverIdentityId: serverId, serverHttpBaseUrl, accountId,
+        isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: 'Bearer requester-fixture' }),
+      },
+    };
+  };
 
   const qaSource = resolve(import.meta.dirname, '../../../../../packages/plugins/qa');
   const pluginRoot = join(root, 'qa');
@@ -135,24 +166,33 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
     readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
     invokeContributedAction: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: () => controller.acquireRuntimeRegistry() }),
   });
-  const context: ActionExecutorContext = {
-    surface: 'plugin', mountedHostedUiAction: true, authority: 'present_user',
-    actionCaller: { kind: 'plugin', pluginId: manifest.id, contributionLocalId: 'qa', originSurface: 'ui' },
-    serverId, serverIdentityId: serverId, actionRequestId: requestId,
-    externalActionTarget: target,
-    signExternalActionApprovalInput: () => { throw new Error('Read-only QA should not create an approval'); },
+  const read = (requestId: string, input: typeof catalogInput = catalogInput) => {
+    const context: ActionExecutorContext = {
+      surface: 'plugin', mountedHostedUiAction: true, authority: 'present_user',
+      actionCaller: { kind: 'plugin', pluginId: manifest.id, contributionLocalId: 'qa', originSurface: 'ui' },
+      serverId, serverIdentityId: serverId, actionRequestId: requestId,
+      externalActionTarget: target, externalActionExecutionAuthorization: authorize(requestId, input),
+      signExternalActionApprovalInput: () => { throw new Error('Read-only QA should not create an approval'); },
+    };
+    return executor.execute('action.invoke', input, context);
   };
-  const catalog = await executor.execute('action.invoke', catalogInput, {
-    ...context, externalActionExecutionAuthorization: authorization(catalogInput),
+  const noCheckout = { ok: true, result: { state: 'unavailable', reason: 'no_checkout' } };
+  await expect(read('before-project-grant')).resolves.toMatchObject(noCheckout);
+
+  rows = [row];
+  const outcome = await read('with-project-grant');
+  expect(outcome, JSON.stringify(outcome)).toMatchObject({
+    ok: true, result: { state: 'ready', unreadable: 2, unreadableFiles: expect.arrayContaining(['broken.md', 'disk-error.md']),
+      pages: [{ name: 'import', title: 'Import payments' }] },
   });
-  expect(catalog, JSON.stringify(catalog)).toMatchObject({
-    ok: true, result: { state: 'ready', unreadable: 1, pages: [{ name: 'import', title: 'Import payments' }] },
-  });
-  const pictures = await executor.execute('action.invoke', pictureInput, {
-    ...context, externalActionExecutionAuthorization: authorization(pictureInput),
-  });
+  expect(outcome).not.toHaveProperty('result.pages.0.text');
+  const pictures = await read('pictures-with-project-grant', pictureInput);
   expect(pictures, JSON.stringify(pictures)).toMatchObject({
     ok: true, result: { state: 'ready', unreadable: 0, pages: [],
       pictures: [{ name: 'import', pngBase64: 'iVBORw0KGgo=' }] },
   });
+
+  rows = [{ ...row, revision: row.revision + 1, content: null }];
+  await expect(read('after-project-withdrawal')).resolves.toMatchObject(noCheckout);
+  await expect(readFile(join(pages, 'import.md'), 'utf8')).resolves.toContain('# Import payments');
 }, 90_000);

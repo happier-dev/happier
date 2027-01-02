@@ -2,7 +2,7 @@ import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { APP_FEATURE_PAGE_FOLDER, AppFeaturePageV1Schema, parseAppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
+import { APP_FEATURE_PAGE_FOLDER, AppFeaturePageV1Schema, readAppFeaturePagesV1 } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod';
 
 import { APP_MAP_ACTION_IDS } from './appMapActionIds.js';
@@ -21,9 +21,9 @@ async function readAppMap(
     try {
         const checkout = await context.services.worktreeEnvironment?.admitCheckout?.({ workspaceId, machineId, access: 'read' });
         if (!checkout) return { state: 'unavailable', reason: 'no_checkout' };
-        const entries = await checkout.listDirectory(APP_FEATURE_PAGE_FOLDER) ?? [];
-        const files = new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.name));
         if (pictures) {
+            const entries = await checkout.listDirectory(APP_FEATURE_PAGE_FOLDER) ?? [];
+            const files = new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.name));
             // Use the same regular-file listing as the catalog. In particular, a
             // caller-supplied name must never turn a symlink into a picture read.
             const names = [...new Set(pictures)].filter(name =>
@@ -38,18 +38,24 @@ async function readAppMap(
             };
         }
 
-        const pageNames = [...files].filter(file => file.endsWith('.md') && file.length > 3).map(file => file.slice(0, -3));
-        const contents = pageNames.length ? await checkout.readFiles(pageNames.map(name => `${APP_FEATURE_PAGE_FOLDER}/${name}.md`)) : [];
-        const decoder = new TextDecoder('utf-8', { fatal: true });
-        const pages = pageNames.flatMap((name, index) => {
-            const bytes = contents[index];
-            if (!bytes) return [];
-            let text: string;
-            try { text = decoder.decode(bytes); } catch { return []; }
-            const page = parseAppFeaturePageV1(name, text);
-            return page ? [page] : [];
+        const result = await readAppFeaturePagesV1({
+            signal: context.signal,
+            list: async () => ({ success: true, entries: await checkout.listDirectory(APP_FEATURE_PAGE_FOLDER) ?? [] }),
+            read: async path => {
+                try {
+                    const [bytes] = await checkout.readFiles([path]);
+                    return bytes ? { bytes } : { code: undefined };
+                } catch (error) {
+                    context.signal.throwIfAborted();
+                    if (error instanceof PluginError) throw error;
+                    return { code: undefined };
+                }
+            },
         });
-        return { state: 'ready', pages, unreadable: pageNames.length - pages.length };
+        if (!result.success) return { state: 'unavailable', reason: 'unreadable' };
+        const { pages, unreadableFiles } = result;
+        return { state: 'ready', pages: pages.map(({ page }) => page), unreadable: unreadableFiles.length,
+            ...(unreadableFiles.length ? { unreadableFiles: [...unreadableFiles] } : {}) };
     } catch (error) {
         context.signal.throwIfAborted();
         // Preserve host authorization refusals. Filesystem failures make this checkout unreadable.

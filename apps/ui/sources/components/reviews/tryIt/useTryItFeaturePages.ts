@@ -6,15 +6,19 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 
 import { readReviewAppMap } from '../start/readReviewAppMap';
+import { appMapReadIssue, type AppMapReadIssue } from './appMap/AppMapReadWarning';
 import { readExistingAppFeaturePages } from './appMap/readExistingAppFeaturePages';
 import { readTryItFeaturePageFace, type TryItFeaturePages } from './ReviewTryItFeatures';
+
+type FeaturePages = Readonly<{ faces: TryItFeaturePages; issue?: AppMapReadIssue }>;
+const NO_FACES: TryItFeaturePages = new Map();
 
 /** Read the map from the reviewed checkout. Session reviews and older rounds can find it through the tester. */
 export function useTryItFeaturePages(input: Readonly<{
   checkout: Readonly<{ machineId: string; rootPath: string; workspaceId?: string }> | null;
   sessionId: string | null;
   lifetime: ServerAccountScopeLifetime | null;
-}>): TryItFeaturePages | undefined {
+}>): FeaturePages & Readonly<{ retry(): void; retrying: boolean }> | undefined {
   const { lifetime } = input;
   const { machineId, rootPath, workspaceId } = input.checkout ?? {};
   const sessionId = lifetime && !input.checkout ? input.sessionId : null;
@@ -30,8 +34,11 @@ export function useTryItFeaturePages(input: Readonly<{
   const [read, setRead] = React.useState<{
     lifetime: ServerAccountScopeLifetime;
     project: NonNullable<typeof project>;
-    faces: TryItFeaturePages;
+    result: FeaturePages;
+    attempt: number;
   }>();
+  const [attempt, setAttempt] = React.useState(0);
+  const retry = React.useCallback(() => setAttempt(count => count + 1), []);
   React.useEffect(() => {
     if (!project || !lifetime) return undefined;
     const controller = new AbortController();
@@ -40,20 +47,24 @@ export function useTryItFeaturePages(input: Readonly<{
       if (project.workspaceId) {
         const result = await readReviewAppMap(lifetime.scope,
           { workspaceId: project.workspaceId, machineId: project.machineId }, controller.signal);
-        return result?.state === 'ready' ? result.pages : [];
+        return { pages: result?.state === 'ready' ? result.pages : [], issue: appMapReadIssue(result) };
       }
       const result = await readExistingAppFeaturePages(workspaceFileSystemTargetFromScope(project), controller.signal);
-      return result.state === 'ready' ? result.pages.map(({ page }) => page) : [];
+      return { pages: result.state === 'ready' ? result.pages.map(({ page }) => page) : [], issue: appMapReadIssue(result) };
     };
-    void readPages().then(pages => {
+    void readPages().then(({ pages, issue }) => {
       if (controller.signal.aborted) return;
       const faces = new Map(pages.flatMap(page => {
         const face = readTryItFeaturePageFace(page, project);
         return face ? [[page.name, face] as const] : [];
       }));
-      setRead({ lifetime, project, faces });
-    }, () => undefined);
+      setRead({ lifetime, project, attempt, result: { faces, issue } });
+    }, () => {
+      if (!controller.signal.aborted) setRead({ lifetime, project, attempt, result: { faces: NO_FACES, issue: {} } });
+    });
     return () => { controller.abort(); retirement.dispose(); };
-  }, [lifetime, project]);
-  return read?.lifetime === lifetime && read.project === project ? read.faces : undefined;
+  }, [attempt, lifetime, project]);
+  const result = read?.lifetime === lifetime && read.project === project ? read.result : undefined;
+  const retrying = read !== undefined && read.attempt !== attempt;
+  return React.useMemo(() => result && { ...result, retry, retrying }, [result, retry, retrying]);
 }

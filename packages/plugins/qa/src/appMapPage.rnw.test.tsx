@@ -47,13 +47,19 @@ const LEDGER: QaHostFixture = {
 
 /** The page as the App mounts it. Only the host answers for somebody else: Home, and the computer with the checkout. */
 async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult | Promise<AppMapReadResult>, subPath = '', qa: QaHostFixture = LEDGER) {
-    const host = { fixture: qa, answer, partialProjectList: false };
+    const host = { fixture: qa, answer, partialProjectList: false, refusesToOpen: false };
+    const opened: string[] = [];
     const reads: { workspaceId: string; pictures?: string[] }[] = [];
     const openNewSession = vi.fn(() => ({ opened: true }));
     const executeAction = (async (action: unknown, input: never, options?: Parameters<UiHost['executeAction']>[2]) => {
         if (typeof action === 'object' && (action as { localId?: string }).localId === 'app-map/read') {
             reads.push(input);
             return host.answer(input);
+        }
+        if (action === 'workspace.tabs.open') {
+            opened.push((input as { href: string }).href);
+            if (host.refusesToOpen) throw new PluginError({ code: 'plugin_action_unavailable', message: 'Not now' });
+            return {};
         }
         if (action === 'projects.list' && host.partialProjectList) {
             return { items: host.fixture.projects, truncated: false, coverage: 'partial' };
@@ -96,7 +102,7 @@ async function open(answer: (input: { workspaceId: string; pictures?: string[] }
         await act(async () => show(false));
         await act(async () => show(true));
     };
-    return { host, reads, openNewSession, again, fixture, locations };
+    return { host, reads, openNewSession, opened, again, fixture, locations };
 }
 async function openMap() {
     const tab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent === 'Your app');
@@ -179,6 +185,24 @@ it('says that the files can’t be read, never that nobody has gone through the 
     await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="button"], button')].find(button => button.textContent === 'Try again')!.click(); });
     await vi.waitFor(() => expect(byId('qa.map.empty')).not.toBeNull());
     expect(byId('qa.map.unreadable')).toBeNull();
+});
+
+it('names unreadable files when none of the saved map can be read', async () => {
+    await open(() => ({ state: 'ready', pages: [], unreadable: 2, unreadableFiles: ['broken.md', 'gone.md'] }));
+    await openMap();
+    await vi.waitFor(() => {
+        expect(document.body.textContent).toContain('broken.md');
+        expect(document.body.textContent).toContain('gone.md');
+    });
+    expect(byId('qa.map.empty')).toBeNull();
+});
+
+it('names the one page that can’t be read and says that the others are shown', async () => {
+    await open(() => ({ state: 'ready', pages: [FILTER], unreadable: 1, unreadableFiles: ['broken.md'] }));
+    await openMap();
+    await vi.waitFor(() => expect(byId('qa.map.lost')).not.toBeNull());
+    expect(byId('qa.map.lost')!.textContent).toContain('broken.md couldn’t be read · The others are shown');
+    expect(byId('qa.map.filter')).not.toBeNull();
 });
 
 it.each([2, 20])('needs one read for the pages and one for the pictures in view (%i features)', async count => {
@@ -298,4 +322,39 @@ it.each([['when nobody has gone through it yet', [], 'qa.map.empty.make'], ['whe
     const [[{ request }]] = openNewSession.mock.calls as unknown as [[{ request: Record<string, unknown> }]];
     expect(request).toMatchObject({ exploreApp: { workspaceId: 'ref-ledger' }, placement: { kind: 'exactTarget', serverId: 'home', machineId: 'machine', directory: '/work/ledger' } });
     expect(String(request.prompt).trim()).not.toBe('');
+});
+
+it('opens the editor on the page of a feature from Edit, left of Try it now', async () => {
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+    window.dispatchEvent(new Event('resize'));
+    const { host, opened } = await open(answerWith([FILTER]));
+    await openMap();
+    await vi.waitFor(() => expect(byId('qa.map.filter')).not.toBeNull());
+    await press('qa.map.filter');
+    await vi.waitFor(() => expect(byId('qa.feature.edit')).not.toBeNull());
+    expect(byId('qa.feature.edit')!.textContent).toBe('Edit');
+    expect(byId('qa.feature.edit')!.compareDocumentPosition(byId('qa.feature.try')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await press('qa.feature.edit');
+    expect(opened).toEqual(['/projects/app-map?workspaceRefId=ref-ledger&serverId=home&feature=filter']);
+    expect(byId('qa.openFailed')).toBeNull();
+
+    host.refusesToOpen = true;
+    await press('qa.feature.edit');
+    await vi.waitFor(() => expect(byId('qa.openFailed')).not.toBeNull());
+    // It belongs to this page, not to the map behind it.
+    await press('qa.feature.back');
+    await vi.waitFor(() => expect(byId('qa.map.filter')).not.toBeNull());
+    expect(byId('qa.openFailed')).toBeNull();
+});
+
+it('offers no Edit while the computer with the project is offline', async () => {
+    const { host, again } = await open(answerWith([FILTER]));
+    await openMap();
+    await vi.waitFor(() => expect(byId('qa.map.filter')).not.toBeNull());
+    await press('qa.map.filter');
+    await vi.waitFor(() => expect(byId('qa.feature.edit')).not.toBeNull());
+    host.fixture = { ...LEDGER, projects: [projectRow('ledger', '/work/ledger', { reachable: false }), LEDGER.projects![1]!] };
+    await again();
+    await vi.waitFor(() => expect(byId('qa.feature.edit')).toBeNull());
+    expect(byId('qa.feature')).not.toBeNull();
 });

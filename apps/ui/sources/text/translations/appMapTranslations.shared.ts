@@ -14,12 +14,16 @@ export type AppMapCopy = Readonly<{
     notNow: string;
     keep: string;
     lead: string;
+    leadSaved: string;
     joinAsk: (params: Readonly<{ title: string }>) => string;
     leaveIt: string;
     joinedWith: (params: Readonly<{ title: string }>) => string;
     isOut: (params: Readonly<{ title: string }>) => string;
     stoppedEarly: string;
     unread: string;
+    unreadOne: (params: Readonly<{ file: string }>) => string;
+    unreadSome: (params: Readonly<{ count: number }>) => string;
+    unreadOthers: string;
     nothingChanged: string;
     takeOut: string;
     takeOutThis: (params: Readonly<{ title: string }>) => string;
@@ -45,6 +49,7 @@ export type AppMapCopy = Readonly<{
     keepSubtitle: (params: Readonly<{ pages: number; pictures: number; folder: string }>) => string;
     partly: string;
     refused: string;
+    filesNotWritable: (params: Readonly<{ machine: string | null }>) => string;
     unknown: string;
     unknownLine: string;
     partlyPaths: (params: Readonly<{ paths: string }>) => string;

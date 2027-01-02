@@ -1,5 +1,5 @@
 import type { ScmOperationErrorCode } from '@happier-dev/protocol/scm';
-import { classifyScmOperationErrorCode, mapGitScmErrorCode, readGitScmSshFailure, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
+import { classifyScmOperationErrorCode, mapGitScmErrorCode, readGitScmSshFailure, readScmFileRefusal, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
 import { buildSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import { t } from '@/text';
@@ -180,11 +180,7 @@ function looksLikeRawScmOutput(value: string | undefined): boolean {
 }
 
 function looksLikeFilePermissionRefusal(error: string, fallback: string): boolean {
-    // Guarded file replacement preserves the system error message.
-    if (/^(?:eacces|eperm|erofs):/.test(error)) return true;
-    // Git reports a refused file write only as text. One line must name both the file step and the refusal:
-    // SSH also says "Permission denied" for a rejected key.
-    return /\b(?:unable to|cannot|could not|failed to) (?:unlink|create|remove|delete|open|write)\b[^\n]*(?:permission denied|operation not permitted|access is denied)/.test(`${error}\n${fallback}`);
+    return readScmFileRefusal(`${error}\n${fallback}`) !== undefined;
 }
 
 function looksLikeLockContention(error: string, fallback: string): boolean {

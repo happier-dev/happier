@@ -49,7 +49,13 @@ const CHOSEN: Readonly<Record<string, readonly TryItTester[]>> = {
   'qa-map-changed': [tester('claude', 'Claude', { story: 'features' }, 'claude')],
   'qa-map-missed': [tester('claude', 'Claude', { story: 'features_missed' }, 'claude')],
   'qa-map-norec': [tester('claude', 'Claude', { story: 'features', recording: 'partial' }, 'claude')],
+  'qa-map-one-unread': [tester('claude', 'Claude', { story: 'features' }, 'claude')],
+  'qa-map-unread': [tester('claude', 'Claude', { story: 'features' }, 'claude')],
   'qa-map-none': [tester('claude', 'Claude', { story: 'features_none' }, 'claude')],
+};
+const MAP_ISSUES: Readonly<Record<string, NonNullable<ReviewTryItReportProps['featureRead']>['issue']>> = {
+  'qa-map-one-unread': { unreadable: 1, unreadableFiles: ['month-export.md'], othersShown: true },
+  'qa-map-unread': {},
 };
 type Compare = NonNullable<ReviewTryItReportProps['compare']>;
 /** What the app before the change shows, in the lab's story: saved filters aren't there yet. */
@@ -115,7 +121,7 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
     quality={null} rounds={chosen ? [chosenRound(during)] : NO_ROUNDS} roundChoices={several ? ROUND_CHOICES : undefined} selectedRound={ordinal} onSelectRound={setOrdinal} submit={null} qualityReviewerCount={0}
     tabs={[{ id: 'findings' }, ...(during ? [] : [{ id: 'qa' as const, count: chosen ? needsPerson : counts.failed + counts.could_not_do || null }]), { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
-    {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} features={features} featurePages={chosen ? FEATURE_PAGES : undefined} findings={findings} focus={null} isActive lifetime={LIFETIME}
+    {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} features={features} featurePages={chosen && scene !== 'qa-map-unread' ? FEATURE_PAGES : undefined} featureRead={{ issue: MAP_ISSUES[scene], retry: noop, retrying: false }} findings={findings} focus={null} isActive lifetime={LIFETIME}
       code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} savedTests={props.scene.startsWith('qa-saved') ? SAVED_TESTS : undefined} onOpenTest={noop} onKeepAll={noop} howToTry={HOW_TO_TRY} /> : null}
   </ReviewDetailView></NavigationTitleChromeProvider>
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}

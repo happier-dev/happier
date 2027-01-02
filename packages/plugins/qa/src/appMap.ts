@@ -13,6 +13,7 @@ export type AppMap = Readonly<{
     groups: readonly AppMapGroup[];
     notReached: readonly AppFeature[];
     unreadable: number;
+    unreadableFiles?: readonly string[];
     changed?: Readonly<{ by: string; at: string }>;
 }>;
 
@@ -26,7 +27,7 @@ export function buildAppMap({ project, pages, tests, testsComplete, unreadable, 
     pages: readonly AppFeaturePageV1[];
     tests: readonly QaTest[];
     testsComplete: boolean;
-    unreadable: number;
+    unreadable: Readonly<{ count: number; files?: readonly string[] }>;
     changed?: AppMap['changed'];
 }): AppMap {
     const byPath = new Map<string, QaTest>();
@@ -80,7 +81,8 @@ export function buildAppMap({ project, pages, tests, testsComplete, unreadable, 
                 features: group.features.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)) || comparePages(a, b)),
             })),
         notReached: notReached.sort(comparePages),
-        unreadable,
+        unreadable: unreadable.count,
+        unreadableFiles: unreadable.files,
         ...(changed ? { changed } : {}),
     };
 }

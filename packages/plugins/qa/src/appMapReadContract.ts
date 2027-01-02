@@ -14,6 +14,7 @@ export const AppMapReadResultSchema = z.discriminatedUnion('state', [
         // Picture batches keep the ready envelope, with an empty catalog.
         pages: z.array(AppFeaturePageV1Schema),
         unreadable: z.number().int().nonnegative(),
+        unreadableFiles: z.array(z.string()).optional(),
         pictures: z.array(z.strictObject({ name: z.string(), pngBase64: z.string() })).optional(),
     }),
     z.strictObject({

@@ -3,7 +3,7 @@ import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FIL
 import { ScmRepositoryFilesCurrentBranchResultV1Schema, ScmRepositoryFilesPullRequestActionResultV1Schema, ScmRepositoryFilesPullRequestPartialV1Schema, ScmRepositoryFilesPullRequestResultV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
-import { readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -67,6 +67,43 @@ it('opens the pull request from the App wire request through the registered SCM 
     await rm(remote.remotePath, { recursive: true, force: true });
   }
 });
+
+// The superuser may write everywhere, so nothing would be refused for it.
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(['commit', 'pull request'] as const)(
+  'says by its system code that a read-only project folder can’t be written (%s)', async way => {
+    const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'map-read-only-' });
+    const run = (...args: string[]) => runScmExecutable(git.rootPath, 'git', args);
+    const folder = join(git.rootPath, '.happier/app');
+    const before = 'What was saved\n';
+    try {
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, 'sale.md'), before);
+      run('add', '.happier/app/sale.md');
+      run('commit', '-m', 'Describe the app');
+      const baseCommit = run('rev-parse', 'HEAD');
+      await chmod(folder, 0o555);
+      await chmod(git.rootPath, 0o555);
+      const file = { path: '.happier/app/sale.md', content: 'What was typed\n' };
+      const request = { cwd: git.rootPath, baseCommit, baseBranch: git.branchName, title: 'Describe the app' };
+      const input = way === 'commit'
+        ? { ...request, files: [{ ...file, expectedHash: createHash('sha256').update(before).digest('hex') }] }
+        : { ...request, branchName: 'app-map', files: [file] };
+      const result = ScmRepositoryFilesPullRequestPartialV1Schema.parse(await executeScmActionOperation({
+        actionId: way === 'commit' ? SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1 : SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1,
+        input, registry: createDeploymentGitRegistry(), workingDirectory: git.rootPath,
+      }));
+      expect(result.errorCode).toBe('EACCES');
+      expect(result.writtenPaths ?? []).toEqual([]);
+      expect(result.headCommit).toBeUndefined();
+      expect(await readFile(join(folder, 'sale.md'), 'utf8')).toBe(before);
+      expect(run('rev-parse', 'HEAD')).toBe(baseCommit);
+    } finally {
+      await chmod(git.rootPath, 0o755);
+      await chmod(folder, 0o755);
+      await rm(git.rootPath, { recursive: true, force: true });
+    }
+  },
+);
 
 const coverPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgAB48ohvAAAAABJRU5ErkJggg==';
 
