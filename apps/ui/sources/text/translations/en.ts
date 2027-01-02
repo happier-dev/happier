@@ -25519,6 +25519,9 @@ const enProjects = {
       removedTitle: "This environment was removed",
       removedBody: "Its services, route and release folders are gone. Past deployments stay in history.",
       removedNeverDeployedBody: "It was removed before anything was deployed.",
+      removedKeptBody: ({ place }: { place: string | null }) => place
+          ? `Happier no longer manages it. It keeps running on ${place} until you remove it there. Past deployments stay in history.`
+          : "Happier no longer manages it. It keeps running where it was deployed until you remove it there. Past deployments stay in history.",
       removedOn: ({ when }: { when: string }) => `Removed ${when}`,
       adminPassword: "Admin password",
       healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} of ${count} servers healthy`,
@@ -25970,6 +25973,8 @@ const enProjects = {
       openReview: "Open review",
       deployStartedTitle: "Deploy started",
       deployStartedBody: "Its steps show in the list while it runs.",
+      rollbackStartedTitle: "Rollback started",
+      rollbackStartedBody: "Its steps show in the list while it runs.",
       deployFailedTitle: "Couldn’t deploy",
       deployNeedsBuild: ({ machine }: { machine: string }) => `This environment builds its images, and Happier can’t build them yet. Deploys use images already on ${machine}.`,
       nothingChanged: "Nothing changed.",

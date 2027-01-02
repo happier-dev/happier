@@ -2,9 +2,12 @@ import * as React from 'react';
 import type { DeploymentTargetVariablesReadResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDeploymentActions } from './deploymentActions';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 
-type State = Readonly<{ value: DeploymentTargetVariablesReadResultV1 | null; loading: boolean; failure: string | null }>;
+type State = Readonly<{ value: DeploymentTargetVariablesReadResultV1 | null; loading: boolean; failure: string | null;
+    /** The whole refusal behind `failure`: its cause says why the computer refused. */
+    refusal?: ActionExecuteFailure }>;
 const IDLE: State = Object.freeze({ value: null, loading: false, failure: null });
 
 /** One finite metadata demand for the visible platform Variables panel; no timer or ordinary-read effect. */
@@ -38,7 +41,8 @@ export function useDeploymentProviderVariables(input: Readonly<{
             if (controller.signal.aborted || !scope.lifetime.isCurrent()) return;
             const outcome = readDeploymentActionError(error);
             setRead(previous => ({ scope, state: { value: previous?.scope === scope ? previous.state.value : null,
-                loading: false, failure: outcome.kind === 'refused' ? outcome.code : 'deployment_unavailable' } }));
+                loading: false, failure: outcome.kind === 'refused' ? outcome.code : 'deployment_unavailable',
+                ...(outcome.kind === 'refused' && outcome.failure ? { refusal: outcome.failure } : {}) } }));
         } finally { if (flight.current === controller) flight.current = null; }
     }, [scope, input.active]);
     const accept = React.useCallback((next: DeploymentTargetVariablesReadResultV1) => {

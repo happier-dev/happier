@@ -23079,6 +23079,9 @@ settingsSession: {
         removedTitle: "Это окружение удалено",
         removedBody: "Его сервисы, маршрут и папки релизов удалены. Прошлые развёртывания остаются в истории.",
         removedNeverDeployedBody: "Оно было удалено до первого развёртывания.",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `Happier больше не управляет им. Оно продолжает работать в ${place}, пока вы не удалите его там. Прошлые развёртывания остаются в истории.`
+            : "Happier больше не управляет им. Оно продолжает работать там, где было развёрнуто, пока вы не удалите его там. Прошлые развёртывания остаются в истории.",
         removedOn: ({ when }: { when: string }) => `Удалено ${when}`,
         adminPassword: "Пароль администратора",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} из ${count} серверов в норме`,
@@ -23532,6 +23535,8 @@ settingsSession: {
         openReview: "Открыть проверку",
         deployStartedTitle: "Развёртывание запущено",
         deployStartedBody: "Его шаги видны в списке, пока оно идёт.",
+        rollbackStartedTitle: "Откат запущен",
+        rollbackStartedBody: "Его шаги видны в списке, пока он идёт.",
         deployFailedTitle: "Не удалось развернуть",
         deployNeedsBuild: ({ machine }: { machine: string }) => `Это окружение собирает свои образы, а Happier пока не умеет их собирать. Развёртывания используют образы, которые уже есть на ${machine}.`,
         nothingChanged: "Ничего не изменилось.",

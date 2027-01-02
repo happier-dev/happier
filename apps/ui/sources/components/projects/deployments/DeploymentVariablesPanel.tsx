@@ -22,7 +22,7 @@ import {
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { readDeploymentReadRefusalRecovery, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { readStoredComposeUnsetVariables } from './storedComposeUnsetVariables';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, INLINE_ADD_SUGGESTED_NAME, useInlineAddDraftField } from './inlineAddDraft';
@@ -659,6 +659,8 @@ export const DeploymentVariablesPanel = React.memo(
         {props.providerTargetLinkId && provider.failure ? <SurfaceStateCard size="line" kind="error"
           testID="project-deployments.environment.variables.provider.unavailable"
           title={t('projects.deployments.providerVariablesUnavailable')} diagnosticCode={provider.failure}
+          reason={readDeploymentReadRefusalRecovery(provider.failure, provider.refusal?.details, undefined, undefined,
+            { failureCause: provider.refusal?.failureCause })?.remedy}
           action={{ label: t('common.retry'), onPress: () => { void provider.refresh(); } }} /> : null}
         {saveFailures.length > 0 ? <AttentionBanner tone="warning"
           testID="project-deployments.environment.variables.provider.partial"

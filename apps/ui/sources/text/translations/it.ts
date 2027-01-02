@@ -23134,6 +23134,9 @@ settingsSession: {
         removedTitle: "Questo ambiente è stato rimosso",
         removedBody: "I suoi servizi, la route e le cartelle di release non ci sono più. I deploy precedenti restano nella cronologia.",
         removedNeverDeployedBody: "È stato rimosso prima che venisse effettuato alcun deploy.",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `Happier non lo gestisce più. Continua a funzionare su ${place} finché non lo rimuovi lì. I deploy precedenti restano nella cronologia.`
+            : "Happier non lo gestisce più. Continua a funzionare dove è stato distribuito finché non lo rimuovi lì. I deploy precedenti restano nella cronologia.",
         removedOn: ({ when }: { when: string }) => `Rimosso ${when}`,
         adminPassword: "Password amministratore",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} di ${count} server in salute`,
@@ -23587,6 +23590,8 @@ settingsSession: {
         openReview: "Apri revisione",
         deployStartedTitle: "Deploy avviato",
         deployStartedBody: "I suoi passaggi compaiono nell’elenco mentre è in corso.",
+        rollbackStartedTitle: "Ripristino avviato",
+        rollbackStartedBody: "I suoi passaggi compaiono nell’elenco mentre è in corso.",
         deployFailedTitle: "Deploy non riuscito",
         deployNeedsBuild: ({ machine }: { machine: string }) => `Questo ambiente costruisce le sue immagini e Happier non può ancora farlo. I deploy usano immagini già presenti su ${machine}.`,
         nothingChanged: "Non è cambiato nulla.",

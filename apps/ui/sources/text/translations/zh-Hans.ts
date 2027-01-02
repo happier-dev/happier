@@ -22762,6 +22762,9 @@ settingsSession: {
         removedTitle: "此环境已移除",
         removedBody: "其服务、路由和发布文件夹已不存在。过去的部署保留在历史记录中。",
         removedNeverDeployedBody: "在部署任何内容之前已被移除。",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `Happier 不再管理它。它会继续在 ${place} 上运行，直到你在那里将其移除。过去的部署保留在历史记录中。`
+            : "Happier 不再管理它。它会继续在原部署位置运行，直到你在那里将其移除。过去的部署保留在历史记录中。",
         removedOn: ({ when }: { when: string }) => `已于 ${when} 移除`,
         adminPassword: "管理员密码",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy}/${count} 台服务器正常`,
@@ -23214,6 +23217,8 @@ settingsSession: {
         openReview: "打开审核",
         deployStartedTitle: "部署已开始",
         deployStartedBody: "运行期间，其步骤会显示在列表中。",
+        rollbackStartedTitle: "回滚已开始",
+        rollbackStartedBody: "运行期间，其步骤会显示在列表中。",
         deployFailedTitle: "无法部署",
         deployNeedsBuild: ({ machine }: { machine: string }) => `此环境需要构建镜像，而 Happier 还无法构建。部署会使用 ${machine} 上已有的镜像。`,
         nothingChanged: "没有任何更改。",

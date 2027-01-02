@@ -17533,6 +17533,11 @@ settingsSession: {
             chooseRecoveryBody: '還原移轉前的備份和上一版本，取代目前資料；或僅回復程式碼並保留目前資料。',
             restoreBackupAndCode: '還原備份和上一版本',
             rollbackCodeOnly: '僅回復程式碼',
+            rollbackStartedTitle: "回復已開始",
+            rollbackStartedBody: "執行期間，其步驟會顯示在清單中。",
+            removedKeptBody: ({ place }: { place: string | null }) => place
+                ? `Happier 不再管理它。它會繼續在 ${place} 上執行，直到你在那裡將其移除。過去的部署保留在歷史記錄中。`
+                : "Happier 不再管理它。它會繼續在原部署位置執行，直到你在那裡將其移除。過去的部署保留在歷史記錄中。",
             backupBeforeMigrationStep: '備份資料',
             creationDefaults: '新建部署的預設設定',
             pushSetupDescription: '選擇要監看的儲存庫。每次推送或合併到該儲存庫都會部署此環境。',

@@ -273,6 +273,21 @@ describe('Promote', () => {
     } finally { await mounted.dispose(); }
   });
 
+  it('says that a folder app\'s kept files are gone instead of asking for a repository address', async () => {
+    const mounted = await renderPromotion();
+    const { screen, open } = mounted;
+    try {
+      await answerPromotion(mounted, () => null, () => ({
+        errorCode: 'deployment_source_unavailable', error: 'deployment_source_unavailable',
+      }));
+      await open({ sourceIsFolder: true });
+      await waitForRow(screen, destinationRow);
+      await screen.pressByTestIdAsync(destinationRow);
+      await screen.pressByTestIdAsync(confirm);
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('The files of this version are no longer kept.'));
+    } finally { await mounted.dispose(); }
+  });
+
   it('says which source variables the chosen destination lacks, links to its Variables and keeps the choice on return (#3)', async () => {
     const mounted = await renderPromotion({ sourceHasToken: true });
     const { screen, open } = mounted;

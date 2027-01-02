@@ -22949,6 +22949,9 @@ settingsSession: {
         removedTitle: "To środowisko zostało usunięte",
         removedBody: "Jego usługi, trasa i foldery wydań zniknęły. Wcześniejsze wdrożenia pozostają w historii.",
         removedNeverDeployedBody: "Zostało usunięte zanim cokolwiek wdrożono.",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `Happier już nim nie zarządza. Nadal działa na ${place}, dopóki go tam nie usuniesz. Wcześniejsze wdrożenia pozostają w historii.`
+            : "Happier już nim nie zarządza. Nadal działa tam, gdzie je wdrożono, dopóki go tam nie usuniesz. Wcześniejsze wdrożenia pozostają w historii.",
         removedOn: ({ when }: { when: string }) => `Usunięto ${when}`,
         adminPassword: "Hasło administratora",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} z ${count} serwerów sprawnych`,
@@ -23402,6 +23405,8 @@ settingsSession: {
         openReview: "Otwórz przegląd",
         deployStartedTitle: "Wdrożenie rozpoczęte",
         deployStartedBody: "Jego kroki pojawiają się na liście w trakcie działania.",
+        rollbackStartedTitle: "Przywracanie rozpoczęte",
+        rollbackStartedBody: "Jego kroki pojawiają się na liście w trakcie działania.",
         deployFailedTitle: "Nie udało się wdrożyć",
         deployNeedsBuild: ({ machine }: { machine: string }) => `To środowisko buduje swoje obrazy, a Happier jeszcze tego nie potrafi. Wdrożenia używają obrazów, które już są na ${machine}.`,
         nothingChanged: "Nic się nie zmieniło.",

@@ -418,11 +418,13 @@ export const DeploymentReceiptDetail = React.memo(
     const sourceLabel = facts.source ? deploymentRevisionLabel(facts.source) : null;
     // Where it ran is the facts owner's answer (placement), never re-read from the content here.
     const platform = facts.placement === 'platform';
+    const folderSource = content.sourceIntent?.kind === 'folder';
     // The canonical remedy and next action for the recorded cause (RECOVERY-COPY); no page-local copy.
     const railpackRecovery = deployment.state === 'failed'
       ? readDeploymentRailpackRecovery(facts.failure?.code) : null;
     const recordedRecovery = deployment.state === 'failed' && facts.failure && !railpackRecovery
-      ? readDeploymentRefusalRecovery(facts.failure.code, facts.failure, undefined, undefined,
+      ? readDeploymentRefusalRecovery(facts.failure.code, facts.failure,
+        folderSource && (deployment.operation === 'rollback' || deployment.operation === 'promote') ? { retainedFolder: true } : undefined, undefined,
         { machine: machineNames[content.buildMachineId ?? content.machines[0] ?? ''] ?? undefined }) : null;
     const recovery = platform && facts.logs.length === 0 && recordedRecovery?.nextAction.destination === 'logs'
       ? null : recordedRecovery;
@@ -490,7 +492,7 @@ export const DeploymentReceiptDetail = React.memo(
         priorDeployment: deploymentId === retainedTarget?.deploymentId ? retainedTarget.hostedPrior : undefined,
       });
       void rollbackPress.press(() => rollback({ environmentId, deploymentId,
-        ...(reviewed ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation), { controlKey });
+        ...(reviewed ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation), { controlKey, ...(folderSource ? { request: { retainedFolder: true } } : {}) });
     };
     const failedNativePromotion = deployment.operation === 'promote' && deployment.state === 'failed' && !platform;
     const removedPromotionSource = failedNativePromotion && promotionSource?.environment.deletedAtMs != null;
@@ -764,7 +766,7 @@ export const DeploymentReceiptDetail = React.memo(
         onChooseDestination: (chosen) => { promotionDestination.current = chosen; },
         sourceEnvironmentId: environmentId, sourceDeploymentId: deployment.id,
         name: props.environmentName ?? environmentValue.content?.name ?? environmentValue.environment.id, version: sourceLabel ?? deployment.id,
-        promote, review: props.review,
+        sourceIsFolder: folderSource, promote, review: props.review,
         onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
       });
     };

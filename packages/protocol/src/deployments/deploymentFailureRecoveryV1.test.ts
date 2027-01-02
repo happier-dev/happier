@@ -731,3 +731,37 @@ it('explains Team resource access removal for resource_forbidden instead of fall
         'Access to a required Team resource was removed or denied for this deployment. Confirm access or have someone with access run the deployment again.',
     })?.remedy).toBe(projected.remedy);
 });
+
+it('lets the step a person took choose the sentence when the refusal only says something general', () => {
+    const read = (code: string, request?: Parameters<typeof readDeploymentRefusalRecoveryV1>[2], details: Record<string, unknown> = {}) => {
+        const recovery = readDeploymentRefusalRecoveryV1(code, details, request);
+        return [readDeploymentFailureRecoverySentencesV1(code, details, request).remedy?.id, recovery?.nextAction.destination];
+    };
+    expect(read('credential_scope_denied', { deploy: true })).toEqual(['deployment_access_denied', 'permissions']);
+    expect(read('target_unavailable', { buildLogRead: true })).toEqual(['build_log_computer_away', 'machines']);
+    expect(read('source_access_denied', { buildLogRead: true })).toEqual(['deployment_access_denied', 'permissions']);
+    expect(read('deployment_source_unavailable', { retainedFolder: true })).toEqual(['retained_folder_gone', 'history']);
+    // A receipt that stored the general sentence reads the same.
+    const stored = projectDeploymentFailureRecoveryV1({}, 'deployment_source_unavailable');
+    expect(read('deployment_source_unavailable', { retainedFolder: true }, stored)).toEqual(['retained_folder_gone', 'history']);
+    // Everywhere else these codes keep their own meaning.
+    expect(read('credential_scope_denied')).toEqual(['credential_scope_denied', 'connectedAccounts']);
+    expect(read('target_unavailable')).toEqual(['target_unavailable', 'settings']);
+    expect(read('source_access_denied')).toEqual(['source_access_denied', 'source']);
+    expect(read('deployment_source_unavailable')[0]).toBe('deployment_source_unavailable');
+});
+
+it('still names the connected account when a deploy carries what the platform refused', () => {
+    const failureCause = { errorCode: 'credential_scope_denied', phase: 'deployment.platform.deploy' };
+    expect(readDeploymentRefusalRecoveryV1('credential_scope_denied', { failureCause }, { deploy: true })?.nextAction.destination)
+        .toBe('connectedAccounts');
+    expect(readDeploymentRefusalRecoveryV1('provider_request_failed', { reason: 'credential_scope_denied' }, { deploy: true })?.nextAction.destination)
+        .toBe('connectedAccounts');
+});
+
+it('says that a computer manager is needed when the computer refused for that reason', () => {
+    const failureCause = { errorCode: 'machine_manage_required', phase: 'rpc.admission.machine' };
+    expect(readDeploymentFailureRecoverySentencesV1('credential_scope_denied', { failureCause }).remedy).toEqual({ id: 'machine_manage_needed' });
+    expect(readDeploymentRefusalRecoveryV1('credential_scope_denied', {}, undefined,
+        { ...failureCause, errorClass: 'Error' } as never)?.nextAction.destination).toBe('machines');
+});

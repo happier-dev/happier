@@ -3,6 +3,7 @@ import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from './resolvePubli
 import { installationKeyRefusedMessage } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { z } from '../zodRuntimePolicy.js';
 import { isRecord } from '../common/records.js';
+import { MACHINE_MANAGE_REQUIRED } from '../machines/machineAccessV1.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actions/actionRefusalDiagnostic.js';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '../crypto/pairingProvisioning.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -418,7 +419,15 @@ function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
 }
 
 /** What the press asked for, supplied by the caller that made the request; never inferred from the refusal. */
-export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean; restoreInCopy?: boolean; backupVaultRead?: boolean }>;
+export type DeploymentRefusalRequestV1 = Readonly<{
+    pullRequestHead?: boolean; restoreInCopy?: boolean; backupVaultRead?: boolean;
+    /** Deploy, go back or promote: a bare scope refusal is about the person, not about a connected account. */
+    deploy?: boolean;
+    /** A build log read through the computer that deployed it. */
+    buildLogRead?: boolean;
+    /** Going back to or promoting a version whose folder files the computer kept. */
+    retainedFolder?: boolean;
+}>;
 export const DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1 = 'deployment.source.acquire.pull_request_head';
 // An exact pull-request head the Source can't supply is that head's problem, not the Source's setup.
 const pullRequestHeadRecovery = recovery('This pull request head could not be fetched for deploy. The pull request may be merged, closed or from a fork. Read its latest head again, or deploy its branch.', 'source', 'Open Source details');
@@ -541,6 +550,9 @@ export const deploymentDomainIdInUseV1 = {
 
 /** The sentences a refusal's details select, beside the ones its code selects. */
 const cases = {
+    build_log_computer_away: recovery('The computer that keeps this log is offline or no longer shared with you. Ask its owner to turn it on or share it again.', 'machines', 'Check machines'),
+    machine_manage_needed: recovery('Only someone who can manage the computer that deploys this Environment can do this. Ask that computer’s owner.', 'machines', 'Check machines'),
+    retained_folder_gone: recovery('The files of this version are no longer kept. Choose another version, or deploy the folder again.', 'history', 'Choose another version'),
     restore_in_copy: recovery("The database isn't running, so Happier can't save its current data first. Restoring in a copy leaves this database untouched.", 'restoreInCopy', 'Restore in a copy'),
     transaction_rolled_back: transactionRollbackRecovery,
     native_service_ambiguous: nativeConflictRecovery,
@@ -641,6 +653,11 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     }
     if (code === 'vault_entitlement_required' && request?.backupVaultRead) return recoveries.vault_read_entitlement_required;
     if (code === 'restore_destination_not_running' && request?.restoreInCopy) return cases.restore_in_copy;
+    if (code === 'credential_scope_denied' && failureCause?.errorCode === MACHINE_MANAGE_REQUIRED) return cases.machine_manage_needed;
+    if (errorCode === 'credential_scope_denied' && request?.deploy && code === errorCode
+        && !failureCause && !failure && details.reason === undefined) return recoveries.deployment_access_denied;
+    if (code === 'target_unavailable' && request?.buildLogRead) return cases.build_log_computer_away;
+    if (code === 'source_access_denied' && request?.buildLogRead) return recoveries.deployment_access_denied;
     if (code === 'stateful_service_multi_machine') {
         const selected = recoveries.stateful_service_multi_machine;
         const statefulService = DeploymentFailureRecoveryV1Schema.shape.statefulService.safeParse(
@@ -693,6 +710,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (code === deploymentPrivateRepositoryNeedsOwnerV1.errorCode && fact === deploymentPrivateRepositoryNeedsOwnerV1.requiredFact)
         return cases.repository_private_needs_owner;
     if (code === 'deployment_source_unavailable' && request?.pullRequestHead) return pullRequestHeadRecovery;
+    if (code === 'deployment_source_unavailable' && request?.retainedFolder) return cases.retained_folder_gone;
     if (code === 'private_scope_unenforceable' && fact === 'reachabilityPosture')
         return cases.private_network_interface_missing;
     if (code === 'private_scope_unenforceable' && (fact === 'collectorPrivatePlacementBinding' || fact === 'privateCaddyListener'
@@ -820,6 +838,7 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
                 : supersededRemedies.has(authored) || authored === fallback.remedy
                     || selected === recoveries.vault_read_entitlement_required
                     || selected === pullRequestHeadRecovery || selected === previewParentRecovery || selected === cases.restore_in_copy
+                    || request && authored === recoveryFor(record, errorCode, undefined, cause).remedy
                     ? selected.remedy : authored,
         nextAction: selected.nextAction, ...(selected.remedyIsCause ? { remedyIsCause: true } : {}) };
 }

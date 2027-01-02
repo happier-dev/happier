@@ -17,6 +17,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { HappyError } from '@/utils/errors/errors';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -575,6 +576,28 @@ it('explains why a platform build log is refused after the shared key is withdra
     machineId={undefined} steps={[]} facts={facts} running={false} serverId={serverId} readLogs={readLogs} fileStem="deploy" />);
   try {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('deploymentRecovery.remedy.broker_credential_withdrawn'));
+  } finally {
+    await screen.unmount();
+    await homes.reset();
+  }
+});
+
+it.each([
+  { code: 'target_unavailable', why: 'the computer is away or no longer shared', sentence: 'build_log_computer_away' },
+  { code: 'source_access_denied', why: 'the person may not deploy here', sentence: 'deployment_access_denied' },
+])('says why a platform build log is refused when $why', async ({ code, sentence }) => {
+  const serverId = await homes.addHome({ name: 'Refused log', serverUrl: `https://deploy-log-${code.replaceAll('_', '-')}.test`,
+    accountId: 'alice', serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
+  const receipt = createDeploymentReceiptDetailV1();
+  const reference = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+    targetLinkId: receipt.deployment.targetLinkId };
+  const facts = { ...projectDeploymentReceiptFactsV1(receipt), placement: 'platform' as const, steps: [],
+    logs: [{ scope: 'operation' as const, reference, excerpt: null }] };
+  const readLogs: NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']> = async () => { throw new HappyError(code, false, { code }); };
+  const screen = await renderScreen(<DeploymentStepLogs testID="refused-log" title="Deploy" machineName="—" machineNames={{}}
+    machineId={undefined} steps={[]} facts={facts} running={false} serverId={serverId} readLogs={readLogs} fileStem="deploy" />);
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(`deploymentRecovery.remedy.${sentence}`));
   } finally {
     await screen.unmount();
     await homes.reset();

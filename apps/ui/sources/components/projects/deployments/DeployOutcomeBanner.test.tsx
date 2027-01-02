@@ -100,6 +100,33 @@ describe('DeployOutcomeBanner', () => {
     expect(Object.entries(sentences).filter(([, sentence]) => text.includes(sentence)).map(([key]) => key)).toEqual([says]);
   });
 
+  it.each(['deploy', 'rollback', 'promote'] as const)('says that the person may no longer deploy here when a %s is refused for that', async copy => {
+    const outcome = readDeploymentActionResult({ ok: false, error: 'credential_scope_denied', effectAttempted: false });
+    const screen = await renderScreen(<DeployOutcomeBanner machine={null} copy={copy}
+      controller={{ outcome, pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() }} />);
+    const text = screen.getTextContent();
+    expect(text).toContain('Ask its owner for deployment access.');
+    expect(text).toContain('View permissions');
+    expect(text).not.toContain('connected account');
+  });
+
+  it('keeps naming the connected account when a domain change is refused with the same code', async () => {
+    const outcome = readDeploymentActionResult({ ok: false, error: 'credential_scope_denied', effectAttempted: false });
+    const screen = await renderScreen(<DeployOutcomeBanner machine={null} copy="domain"
+      controller={{ outcome, pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() }} />);
+    expect(screen.getTextContent()).toContain('Choose an account with the required access.');
+  });
+
+  it('says that a rollback started, not a deploy', async () => {
+    const started = { outcome: { kind: 'started' as const }, pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() };
+    const rollback = await renderScreen(<DeployOutcomeBanner machine={null} copy="rollback" controller={started as never} />);
+    expect(rollback.getTextContent()).toContain('Rollback started');
+    expect(rollback.getTextContent()).not.toContain('Deploy started');
+    await rollback.unmount();
+    const deploy = await renderScreen(<DeployOutcomeBanner machine={null} controller={started as never} />);
+    expect(deploy.getTextContent()).toContain(t('projects.deployments.deployStartedTitle'));
+  });
+
   it('limits deploy build-image unavailable copy to deploy refusals and preserves rollback and promote copy', async () => {
     const bareUnsupported = {
       outcome: { kind: 'refused' as const, reason: 'unsupported' as const, code: 'image_build_unsupported' },

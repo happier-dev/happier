@@ -43,6 +43,8 @@ export type DeploymentPromotionSheetInput = Readonly<{
     create?: (onCreated: (environmentId: string) => void) => void }>;
   name: string;
   version: string;
+  /** The version came from a folder: only the files its computer kept can be promoted. */
+  sourceIsFolder?: boolean;
   promote: ReturnType<typeof createDeploymentActions>['promote'];
   review: DeploymentReviewHandle;
   onOpenReceipt: (environmentId: string, deploymentId: string) => void;
@@ -123,7 +125,8 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
     activeReview.current = operation;
     setArtifact(choice);
     void press.press(() => props.promote({ environmentId: destination, sourceEnvironmentId: props.sourceEnvironmentId,
-      sourceDeploymentId: props.sourceDeploymentId, artifact: choice }, { signal: operation.signal }), { signal: operation.signal, controlKey: destination });
+      sourceDeploymentId: props.sourceDeploymentId, artifact: choice }, { signal: operation.signal }), { signal: operation.signal, controlKey: destination,
+        ...(props.sourceIsFolder ? { request: { retainedFolder: true } } : {}) });
   };
   const target = props.target;
   const ownServer = target.kind === 'ownServer';

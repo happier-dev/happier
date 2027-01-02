@@ -23257,6 +23257,9 @@ settingsSession: {
             removedTitle: "Diese Umgebung wurde entfernt",
             removedBody: "Ihre Dienste, die Route und die Release-Ordner sind weg. Frühere Deployments bleiben im Verlauf.",
             removedNeverDeployedBody: "Sie wurde entfernt, bevor etwas bereitgestellt wurde.",
+            removedKeptBody: ({ place }: { place: string | null }) => place
+                ? `Happier verwaltet sie nicht mehr. Sie läuft auf ${place} weiter, bis du sie dort entfernst. Frühere Deployments bleiben im Verlauf.`
+                : "Happier verwaltet sie nicht mehr. Sie läuft dort weiter, wo sie bereitgestellt wurde, bis du sie dort entfernst. Frühere Deployments bleiben im Verlauf.",
             removedOn: ({ when }: { when: string }) => `Entfernt ${when}`,
             adminPassword: "Admin-Passwort",
             healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} von ${count} Servern gesund`,
@@ -23710,6 +23713,8 @@ settingsSession: {
             openReview: "Prüfung öffnen",
             deployStartedTitle: "Bereitstellung gestartet",
             deployStartedBody: "Ihre Schritte erscheinen in der Liste, solange sie läuft.",
+            rollbackStartedTitle: "Zurücksetzen gestartet",
+            rollbackStartedBody: "Die Schritte erscheinen in der Liste, solange es läuft.",
             deployFailedTitle: "Bereitstellen fehlgeschlagen",
             deployNeedsBuild: ({ machine }: { machine: string }) => `Diese Umgebung baut ihre Images, und Happier kann sie noch nicht bauen. Bereitstellungen nutzen Images, die schon auf ${machine} liegen.`,
             nothingChanged: "Nichts wurde geändert.",

@@ -23050,6 +23050,9 @@ settingsSession: {
         removedTitle: "この環境は削除されました",
         removedBody: "サービス、ルート、リリースフォルダーはなくなりました。過去のデプロイは履歴に残ります。",
         removedNeverDeployedBody: "何もデプロイされる前に削除されました。",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `Happier はこの環境を管理していません。${place} で削除するまで、そこで稼働し続けます。過去のデプロイは履歴に残ります。`
+            : "Happier はこの環境を管理していません。デプロイ先で削除するまで、そこで稼働し続けます。過去のデプロイは履歴に残ります。",
         removedOn: ({ when }: { when: string }) => `${when} に削除`,
         adminPassword: "管理者パスワード",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy}/${count} 台のサーバーが正常`,
@@ -23502,6 +23505,8 @@ settingsSession: {
         openReview: "確認を開く",
         deployStartedTitle: "デプロイを開始しました",
         deployStartedBody: "実行中はステップが一覧に表示されます。",
+        rollbackStartedTitle: "ロールバックを開始しました",
+        rollbackStartedBody: "実行中はステップが一覧に表示されます。",
         deployFailedTitle: "デプロイできませんでした",
         deployNeedsBuild: ({ machine }: { machine: string }) => `この環境はイメージをビルドしますが、Happier はまだビルドできません。デプロイには ${machine} にすでにあるイメージを使います。`,
         nothingChanged: "何も変更されていません。",

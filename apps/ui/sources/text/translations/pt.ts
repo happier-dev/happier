@@ -23230,6 +23230,9 @@ settingsSession: {
         removedTitle: "Este ambiente foi removido",
         removedBody: "Os seus serviços, a rota e as pastas de versão já não existem. As implementações anteriores permanecem no histórico.",
         removedNeverDeployedBody: "Foi removido antes de qualquer implementação.",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `O Happier já não o gere. Continua em execução em ${place} até o remover lá. As implementações anteriores permanecem no histórico.`
+            : "O Happier já não o gere. Continua em execução onde foi implementado até o remover lá. As implementações anteriores permanecem no histórico.",
         removedOn: ({ when }: { when: string }) => `Removido ${when}`,
         adminPassword: "Palavra-passe de administrador",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} de ${count} servidores saudáveis`,
@@ -23683,6 +23686,8 @@ settingsSession: {
         openReview: "Abrir revisão",
         deployStartedTitle: "Implantação iniciada",
         deployStartedBody: "As etapas aparecem na lista enquanto ela roda.",
+        rollbackStartedTitle: "Reversão iniciada",
+        rollbackStartedBody: "As etapas aparecem na lista enquanto ela roda.",
         deployFailedTitle: "Não foi possível implantar",
         deployNeedsBuild: ({ machine }: { machine: string }) => `Este ambiente constrói suas imagens, e o Happier ainda não consegue construí-las. As implantações usam imagens que já estão em ${machine}.`,
         nothingChanged: "Nada mudou.",

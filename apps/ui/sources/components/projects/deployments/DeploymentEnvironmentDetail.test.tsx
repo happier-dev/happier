@@ -4447,6 +4447,52 @@ describe('Project deployments page', () => {
     expect(screen.findByTestId('project-deployments.receipt.rollback')).not.toBeNull();
     controller.retire();
   });
+  it('advises another version or a fresh deploy, not a repository address, when a folder app\'s kept files are gone', async () => {
+    const base = environmentDetailForHome();
+    const current = base.targetLinks[0]!;
+    const fixture = createDeploymentReceiptDetailV1();
+    const old = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'old-folder-deployment' }),
+      content: { ...fixture.content, sourceIntent: { kind: 'folder', workspaceId: 'workspace-a',
+        manifestFingerprint: `sha256:${'d'.repeat(64)}`, fileCount: 1, totalBytes: 128, excludedPaths: [],
+        compose: { path: 'compose.yaml', profiles: [], services: ['web'] } } } as never });
+    const { controller, detail } = controllerFor({ receipt: old, detail: {
+      ...base, targetLinks: [{ ...current, targetLink: { ...current.targetLink,
+        id: 'retained-predecessor', activeDeploymentId: old.deployment.id } }, current],
+    } });
+    const screen = await renderScreen(
+      <DeploymentReceiptDetail cancel={null} deploy={null} phone={false} linkPath={null} serverId={scope.serverId} readLogs={null} controller={controller} environmentId={detail.environment.id}
+        deploymentId={old.deployment.id} environmentName="Staging" demand={shown} accountId="account-owner"
+        onBack={() => {}} rollback={async () => { throw new HappyError('deployment_source_unavailable', false, { code: 'deployment_source_unavailable' }); }}
+        review={noReview} onOpenReceipt={() => {}} />,
+    );
+    try {
+      await screen.pressByTestIdAsync('project-deployments.receipt.rollback');
+      await waitForTestEvent(screen.subscribe, () => screen.getTextContent(),
+        text => text.includes('The files of this version are no longer kept.'));
+      expect(screen.getTextContent()).not.toMatch(/repository/iu);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('reads a recorded failed rollback of a folder app the same way', async () => {
+    const fixture = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ operation: 'rollback', state: 'failed', settledAtMs: 2000 }),
+      content: { ...fixture.content, sourceIntent: { kind: 'folder', workspaceId: 'workspace-a',
+        manifestFingerprint: `sha256:${'d'.repeat(64)}`, fileCount: 1, totalBytes: 128, excludedPaths: [],
+        compose: { path: 'compose.yaml', profiles: [], services: ['web'] } },
+        failure: { code: 'deployment_source_unavailable', phase: 'admission' } } as never });
+    const { controller, detail } = controllerFor({ receipt });
+    const screen = await renderScreen(
+      <DeploymentReceiptDetail cancel={null} deploy={null} phone={false} linkPath={null} serverId={scope.serverId} readLogs={null} controller={controller} environmentId={detail.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Staging" demand={shown} accountId="account-owner"
+        onBack={() => {}} rollback={null} review={noReview} onOpenReceipt={() => {}} />,
+    );
+    try {
+      await waitForTestEvent(screen.subscribe, () => screen.getTextContent(),
+        text => text.includes('The files of this version are no longer kept.'));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('deploys the runtime link by ids and hands a held review to the page\'s approval continuation', async () => {
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -6076,6 +6122,46 @@ describe('Project deployments page', () => {
     expect(written.set).toContainEqual(expect.objectContaining({ ...runtime, phase: 'build' }));
     expect(written.remove).toEqual([]);
     controller.retire();
+  });
+});
+
+describe('A removed Environment that was kept running', () => {
+  it.each([
+    { where: 'a platform', choice: 'kept', says: 'Happier no longer manages it. It keeps running on Beta runtime until you remove it there.' },
+    { where: 'a platform', choice: 'removed', says: 'Its services, route and release folders are gone.' },
+    { where: 'an own server without a name here', choice: 'kept', says: 'It keeps running where it was deployed until you remove it there.' },
+  ] as const)('tells the choice made on $where ($choice)', async ({ where, choice, says }) => {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('./deploymentPlatformTargetPlugin.testFixture');
+    const authored = createDeploymentTargetsTestPlugin('com.example.kept-running');
+    const home = `${where === 'a platform' ? 'platform' : 'own-server'}-${choice}`;
+    const serverUrl = `https://environment-${home}.test`;
+    const serverIdentityId = `srv_environment_${home.replaceAll('-', '_')}`;
+    await homes.addHome({ name: 'Removed app', serverUrl, serverIdentityId, accountId: scope.accountId, currentAccount: true });
+    scope.serverId = await restoreDeploymentPlatformFixtureHome(serverUrl, serverIdentityId);
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+      activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
+      accountLifetime: context.accountLifetime, publishProjection: true });
+    const base = environmentDetailForHome();
+    const removedAtMs = 1_700_000_000_000;
+    const detail = { ...base, runtimeTargetLink: null,
+      environment: { ...base.environment, runtimeTargetLinkId: undefined, deletedAtMs: removedAtMs },
+      targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink, deletedAtMs: removedAtMs,
+        ...(choice === 'kept' ? { state: 'detached' as const, detachedAtMs: removedAtMs } : {}),
+        ...(where === 'a platform' ? { source: { kind: 'plugin' as const,
+          contribution: { pluginId: authored.manifest.id, localId: 'beta' } }, targetKind: 'beta', machines: [], members: [] } : {}) } })) };
+    const { controller } = controllerFor({ detail: detail as never });
+    const screen = await renderScreen(
+      <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} lifetime={context.accountLifetime}
+        demand={{ mounted: true, visible: true, focused: true }} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }} onOpenReceipt={() => {}} />,
+    );
+    try {
+      await waitForTestEvent(screen.subscribe, () => screen.getTextContent(), text => text.includes(says));
+      expect(screen.getTextContent().includes('are gone')).toBe(choice === 'removed');
+    } finally { await screen.unmount(); controller.retire(); installed.dispose(); context.dispose(); }
   });
 });
 

@@ -204,7 +204,7 @@ import { deploymentDatabaseMoveReview } from './DeploymentDatabaseMoveSheet';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { useRegistryAppUpdate } from '@/registries/useRegistryUpdateCheck';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
-import { showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets, type DeploymentPlatformLinkActions } from './DeploymentPlatformTargetSheet';
+import { showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets, useDeploymentPlatformTargetTitles, type DeploymentPlatformLinkActions } from './DeploymentPlatformTargetSheet';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
@@ -552,6 +552,12 @@ export const DeploymentEnvironmentDetail = React.memo(
     const selectedPluginPage = pluginPageSelection.destination
       ? resolvePluginPageForRoute({ pages: pluginPageCatalog.pages, ...pluginPageSelection.destination }) : null;
     const buildMachineId = detail?.environment.buildMachineId ?? null;
+    // The choice made when the app was deleted: its last target was detached and keeps running there, or was removed.
+    const lastTarget = detail?.environment.deletedAtMs === undefined ? undefined : detail.targetLinks
+      .map(row => row.targetLink).filter(link => link.role === 'runtime').sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+    const keptTarget = lastTarget?.activeDeploymentId && lastTarget.detachedAtMs !== undefined ? lastTarget : null;
+    const keptPlatformTitle = useDeploymentPlatformTargetTitles(props.lifetime ?? null,
+      keptTarget?.source.kind === 'plugin' && props.demand.mounted && props.demand.visible);
     // A platform Environment's header names its platform (lab d4), as the rail row does; Delete also names its databases' providers.
     const platforms = useDeploymentPlatformTargets((runtime?.source.kind === 'plugin' || targetPluginIdsKey !== '') && props.demand.mounted && props.demand.visible
       ? props.lifetime ?? null : null);
@@ -732,8 +738,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       ?.observer?.machineId;
     const namedMachineIds = React.useMemo(
       () => [...new Set([...machineIds, ...(controllerMachineId ? [controllerMachineId] : []),
-        ...(buildMachineId ? [buildMachineId] : []), ...(savedObserver ? [savedObserver] : [])])],
-      [buildMachineId, controllerMachineId, machineIds, savedObserver],
+        ...(buildMachineId ? [buildMachineId] : []), ...(savedObserver ? [savedObserver] : []),
+        ...(keptTarget?.machines ?? [])])],
+      [buildMachineId, controllerMachineId, keptTarget?.machines, machineIds, savedObserver],
     );
     const machineNames = useMachineDisplayNamesById(namedMachineIds, { serverId: props.serverId });
     const referenceFacts = useDeploymentReferenceFacts({ active: referencesOpen,
@@ -913,6 +920,9 @@ export const DeploymentEnvironmentDetail = React.memo(
         && !removedHistoryPage.hasNextPage
         && removedHistoryPage.coverage !== 'partial'
         && removedHistoryPage.items.length === 0;
+      const keptMachineNames = keptTarget?.machines.flatMap(id => machineNames[id] ?? []) ?? [];
+      const keptPlace = keptTarget?.source.kind === 'plugin' ? keptPlatformTitle(keptTarget.source)
+        : keptMachineNames.length > 0 && keptMachineNames.length === keptTarget?.machines.length ? keptMachineNames.join(', ') : null;
       return (
         <ItemList testID="project-deployments.environment.removed">
           <PageHeader
@@ -926,7 +936,8 @@ export const DeploymentEnvironmentDetail = React.memo(
             <Item
               testID="project-deployments.environment.removed.notice"
               title={t('projects.deployments.removedTitle')}
-              subtitle={t(neverDeployed ? 'projects.deployments.removedNeverDeployedBody' : 'projects.deployments.removedBody')}
+              subtitle={keptTarget ? t('projects.deployments.removedKeptBody', { place: keptPlace })
+                : t(neverDeployed ? 'projects.deployments.removedNeverDeployedBody' : 'projects.deployments.removedBody')}
               subtitleLines={0}
               mode="info"
               showChevron={false}
@@ -1558,6 +1569,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
             production: { source: detail.environment, create: props.onCreateProduction },
             name: environmentContent.name, version: servingVersion ?? activeReceipt.deployment.id,
+            sourceIsFolder: activeReceipt.content?.sourceIntent?.kind === 'folder',
             promote: props.promote, review,
             onOpenReceipt: (environmentId, deploymentId) => props.onOpenPromotionReceipt?.(environmentId, deploymentId),
           });
@@ -2734,8 +2746,8 @@ export function DeployOutcomeBanner(
       <AttentionBanner
         testID="project-deployments.outcome.started"
         tone="neutral"
-        title={t('projects.deployments.deployStartedTitle')}
-        description={t('projects.deployments.deployStartedBody')}
+        title={t(rollback ? 'projects.deployments.rollbackStartedTitle' : 'projects.deployments.deployStartedTitle')}
+        description={t(rollback ? 'projects.deployments.rollbackStartedBody' : 'projects.deployments.deployStartedBody')}
       />
     );
   }
@@ -2747,9 +2759,11 @@ export function DeployOutcomeBanner(
   const failure = outcome.failure ? presentActionFailureOutcome(outcome.failure, 'deployment') : null;
   // The recovery owner's remedy and route for this refusal (E4): a stored generic remedy never hides a typed cause.
   const recoveryContext = { failureCause: outcome.failure?.failureCause, machine: props.machine };
-  const typedRecovery = readDeploymentRefusalRecovery(outcome.code, outcome.failure?.details, outcome.request, undefined, recoveryContext);
+  const deployPress = props.copy === undefined || props.copy === 'deploy' || rollback || props.copy === 'promote';
+  const request = deployPress ? { ...outcome.request, deploy: true } : outcome.request;
+  const typedRecovery = readDeploymentRefusalRecovery(outcome.code, outcome.failure?.details, request, undefined, recoveryContext);
   // The press's own request (an exact pull-request head) chose a more specific remedy than the refusal's stored one.
-  const requestSpecific = outcome.request !== undefined
+  const requestSpecific = request !== undefined
     && typedRecovery?.remedy !== readDeploymentRefusalRecovery(outcome.code, outcome.failure?.details, undefined, undefined, recoveryContext)?.remedy;
   // Action settlement carries the same log fact that the exact Receipt reads. Older responses may only carry its ID.
   const failedReceipt = DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details).data;

@@ -23130,6 +23130,9 @@ settingsSession: {
         removedTitle: "Este entorno se eliminó",
         removedBody: "Sus servicios, la ruta y las carpetas de versiones ya no están. Los despliegues anteriores siguen en el historial.",
         removedNeverDeployedBody: "Se eliminó antes de desplegar nada.",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `Happier ya no lo gestiona. Sigue ejecutándose en ${place} hasta que lo elimines allí. Los despliegues anteriores siguen en el historial.`
+            : "Happier ya no lo gestiona. Sigue ejecutándose donde se desplegó hasta que lo elimines allí. Los despliegues anteriores siguen en el historial.",
         removedOn: ({ when }: { when: string }) => `Eliminado ${when}`,
         adminPassword: "Contraseña de administrador",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} de ${count} servidores sanos`,
@@ -23583,6 +23586,8 @@ settingsSession: {
         openReview: "Abrir revisión",
         deployStartedTitle: "Despliegue iniciado",
         deployStartedBody: "Sus pasos aparecen en la lista mientras se ejecuta.",
+        rollbackStartedTitle: "Reversión iniciada",
+        rollbackStartedBody: "Sus pasos aparecen en la lista mientras se ejecuta.",
         deployFailedTitle: "No se pudo desplegar",
         deployNeedsBuild: ({ machine }: { machine: string }) => `Este entorno construye sus imágenes y Happier aún no puede hacerlo. Los despliegues usan imágenes que ya están en ${machine}.`,
         nothingChanged: "No cambió nada.",

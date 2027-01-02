@@ -303,6 +303,35 @@ it('refreshes provider variables only when save reports partial provider sync fa
 });
 
 
+it('says who can read the platform variables when the computer refuses a member', async () => {
+  const serverId = await homes.addHome({ name: 'Member Variables', serverUrl: 'https://variables-provider-member.test',
+    serverIdentityId: `srv_${'f'.repeat(32)}`, accountId: 'member', currentAccount: true });
+  const base = createDeploymentEnvironmentDetailV1();
+  const detail = { ...base, environment: { ...base.environment, serverId } };
+  const targetLink = detail.targetLinks[0]!.targetLink;
+  const lifetime = { scope: { serverId, accountId: 'member' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
+    body: { ok: true, environment: detail.environment, targetLinks: [targetLink] } });
+  await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.observation.get',
+    machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: () => null,
+    failure: () => ({ errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: 403 } }) });
+  const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
+  function Page() {
+    const draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
+      snapshot: { status: 'ready', value: detail, failure: null }, setBindings: actions.setBindings });
+    return <DeploymentVariablesPanel draft={draft} phone environmentName={() => null} sealedOn={null}
+      review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id}
+      projectSourceId={detail.environment.projectSourceId} providerTargetLinkId={targetLink.id} providerVariablesActive
+      scope={lifetime.scope} lifetime={lifetime} />;
+  }
+  const screen = await renderScreen(<ListPresentationProvider value="page"><Page /></ListPresentationProvider>);
+  const unavailable = 'project-deployments.environment.variables.provider.unavailable';
+  await vi.waitFor(() => expect(screen.findByTestId(unavailable)).not.toBeNull());
+  expect(screen.getTextContent()).toContain('Only someone who can manage the computer that deploys this Environment can do this.');
+});
+
+
 it.each(['hydrated', 'header-only'] as const)('adds a scoped Railway database reference from %s links to the reviewed Variables draft', async linkRead => {
   const serverId = await homes.addHome({ name: 'Railway Variables', serverUrl: `https://railway-variables-${linkRead}.test`,
     serverIdentityId: `srv_${(linkRead === 'hydrated' ? 'a' : 'c').repeat(32)}`, accountId: 'owner', currentAccount: true });

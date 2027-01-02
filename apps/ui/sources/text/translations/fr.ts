@@ -23012,6 +23012,9 @@ settingsSession: {
         removedTitle: "Cet environnement a été supprimé",
         removedBody: "Ses services, sa route et ses dossiers de version ne sont plus là. Les déploiements passés restent dans l'historique.",
         removedNeverDeployedBody: "Il a été supprimé avant tout déploiement.",
+        removedKeptBody: ({ place }: { place: string | null }) => place
+            ? `Happier ne le gère plus. Il continue de tourner sur ${place} jusqu’à ce que tu l’y supprimes. Les déploiements passés restent dans l’historique.`
+            : "Happier ne le gère plus. Il continue de tourner là où il a été déployé jusqu’à ce que tu l’y supprimes. Les déploiements passés restent dans l’historique.",
         removedOn: ({ when }: { when: string }) => `Supprimé ${when}`,
         adminPassword: "Mot de passe administrateur",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} sur ${count} serveurs en bonne santé`,
@@ -23465,6 +23468,8 @@ settingsSession: {
         openReview: "Ouvrir la vérification",
         deployStartedTitle: "Déploiement lancé",
         deployStartedBody: "Ses étapes s’affichent dans la liste pendant qu’il s’exécute.",
+        rollbackStartedTitle: "Retour arrière lancé",
+        rollbackStartedBody: "Ses étapes s’affichent dans la liste pendant qu’il s’exécute.",
         deployFailedTitle: "Déploiement impossible",
         deployNeedsBuild: ({ machine }: { machine: string }) => `Cet environnement construit ses images, ce que Happier ne sait pas encore faire. Les déploiements utilisent des images déjà présentes sur ${machine}.`,
         nothingChanged: "Rien n’a changé.",
