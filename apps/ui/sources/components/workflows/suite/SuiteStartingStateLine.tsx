@@ -28,12 +28,14 @@ export function SuiteStartingStateLine(props: Readonly<{ label: string; first: b
 
 /**
  * The value a line's press changes, and a small caret: a name of its own stands out, the quieter words after it are
- * left to its menu on a phone. Read only, it is words alone. `inline`: it goes on with the section's own sentence.
+ * left to its menu on a phone. `inline`: it goes on with the section's own sentence.
  */
 export function SuiteStartingStateValue(props: Readonly<{
     value: SuiteValue;
     label: string;
     editable: boolean;
+    /** The press opens a details sheet that also has a read-only view. */
+    inspectable?: boolean;
     expanded?: boolean;
     inline?: boolean;
     /** Work on the value is under way: what it is, in place of the way to change it. */
@@ -55,7 +57,7 @@ export function SuiteStartingStateValue(props: Readonly<{
     );
     const box = [styles.press, phone ? styles.pressPhone : null, inline ? styles.pressInline : null];
     if (props.busy) return <View testID={props.testID} style={box}>{words}<ActivitySpinner size="small" /><Text testID={`${props.testID}-busy`} variant="body" style={[styles.text, styles.quiet]}>{props.busy}</Text></View>;
-    if (!props.editable) return <View testID={props.testID} style={box}>{words}</View>;
+    if (!props.editable && !props.inspectable) return <View testID={props.testID} style={box}>{words}</View>;
     return (
         <HappierPressable testID={props.testID} accessibilityRole="button" {...(props.expanded === undefined ? {} : { expanded: props.expanded })} onPress={props.onPress}
             accessibilityLabel={[props.label, [value.named, value.text, value.detail].filter(Boolean).join(' ')].join('. ')}

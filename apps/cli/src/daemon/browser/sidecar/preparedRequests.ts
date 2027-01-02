@@ -1,15 +1,15 @@
 import {
+    BROWSER_CORS_PREFLIGHT_METHOD_HEADER,
     BrowserPreparedAnswerV1Schema,
     compileBrowserRequestOriginDecisionV1,
     hasBrowserRequestRulesV1,
+    isBrowserCorsPreflight,
     type BrowserPreparedAnswerV1,
     type BrowserRequestRulesV1,
     type BrowserUnansweredRequestV1,
 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { BROWSER_HAR_CREDENTIAL_MASK } from '@happier-dev/protocol/browser/diagnostics/egress/har';
 import { z } from 'zod';
-
-import { isBrowserCorsPreflight } from './corsPreflight';
 
 const HarHeaderSchema = z.object({ name: z.string(), value: z.string() });
 const HarEntrySchema = z.object({
@@ -186,7 +186,7 @@ export function createPreparedBrowserRequests(rules: BrowserRequestRulesV1) {
             }
             const headers = new Map(Object.entries(request.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
             const origin = headers.get('origin');
-            const preflightMethod = headers.get('access-control-request-method');
+            const preflightMethod = headers.get(BROWSER_CORS_PREFLIGHT_METHOD_HEADER);
             const preflightHeaders = headers.get('access-control-request-headers');
             if (request.method === 'OPTIONS' && typeof origin === 'string' && !/[\r\n]/.test(origin)
                 && typeof preflightMethod === 'string' && token.test(preflightMethod) && select(preflightMethod)

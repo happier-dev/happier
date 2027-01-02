@@ -100,7 +100,7 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; /** 
             leading={<Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} onPress={() => records(service.id)} />
     ) : service.mode !== 'answers' || withoutAnswers ? null : (
         <View><TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta" tone="strong"
-            onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable)} /></View>
+            onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable, saved.retry)} /></View>
     );
     return (
         <View testID={testID} style={[styles.row, phone ? styles.rowPhone : null, props.first ? null : styles.ruled]}>

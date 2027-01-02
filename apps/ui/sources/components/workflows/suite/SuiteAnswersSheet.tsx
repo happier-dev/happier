@@ -1,12 +1,14 @@
 import type { BrowserRequestServiceV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
-import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -18,6 +20,7 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { readSuiteStartingState, setSuiteOutsideServices, type SuiteOutsideService, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -70,17 +73,17 @@ export function RecordingFileField(props: SuiteSheetTarget & Readonly<{ service:
 }
 
 /** What the service's file holds, read while it is on screen. */
-export function useSuiteRecording(sources: SuiteStartingStateSources | null, service: BrowserRequestServiceV1 | null, savedBy: string | null) {
+export function useSuiteRecording(sources: SuiteStartingStateSources | null, service: BrowserRequestServiceV1 | null, savedBy: string | null, editable = false) {
     const file = service?.mode === 'answers' ? service.recordingFile : undefined;
     const readFile = sources?.readFile;
     // A Run that recorded again leaves a new file under the same name.
     const text = useSuiteRead(React.useMemo(() => file && readFile ? (signal: AbortSignal) => readFile(file, signal) : null, [file, readFile, savedBy]));
-    const recording = React.useMemo(() => text.value === null || service === null ? null : readRecordedAnswerDetails(text.value, service), [service, text.value]);
+    const recording = React.useMemo(() => text.value === null || service === null ? null : readRecordedAnswerDetails(text.value.text, service, editable), [editable, service, text.value]);
     return { ...text, file, recording, reading: file !== undefined && sources !== null && text.value === null && text.error === null };
 }
 
 const readWhole = (recording: SuiteAnswerRecording) => recording;
-type AnswersSheetProps = SuiteSheetProps & Readonly<{ serviceId: string; editable: boolean }>;
+type AnswersSheetProps = SuiteSheetProps & Readonly<{ serviceId: string; editable: boolean; onRecordingWritten: () => void }>;
 
 /** A plain fact under the answers: what was done with them, or where they are kept. */
 function AnswersFact(props: Readonly<{ icon: IconName; title?: string; path?: boolean; text: string; children?: React.ReactNode; testID: string }>): React.ReactElement {
@@ -110,28 +113,94 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
     const recorder = useWorkflowEditorSelector(props.recording, readWhole);
     const blocker = useWorkflowEditorSelector(draftStore, draft => describeRecordingBlocker(draft, serviceId));
     const phone = useDeviceType() === 'phone';
-    const text = useSuiteRecording(sources, service, recorder.savedBy);
+    const text = useSuiteRecording(sources, service, recorder.savedBy, editable);
     const { file, reading: loading, recording } = text;
     const readCommit = sources?.readRecordingCommit;
     // A folder without source control, or a computer that can't say, leaves the line without the words.
     const committed = useSuiteRead(React.useMemo(() => file && readCommit ? (signal: AbortSignal) => readCommit(file, signal) : null, [file, readCommit])).value;
-    const answers = service === null ? [] : [...readInlineAnswers(service), ...(recording?.answers ?? [])];
+    const inline = React.useMemo(() => service === null ? [] : readInlineAnswers(service), [service]);
+    const answers = [...inline, ...(recording?.answers ?? [])];
+    const hash = text.value?.hash;
+    const inlineSource = service?.answers;
+    // Positions identify answers only within the recording the person reviewed.
+    const source = React.useMemo(() => file && hash === undefined ? null : JSON.stringify([file, hash, inlineSource]), [file, hash, inlineSource]);
+    const [selection, setSelection] = React.useState<Readonly<{ source: string; unchecked: ReadonlySet<string> }> | null>(null);
+    const [writeError, setWriteError] = React.useState<string | null>(null);
+    const [writing, setWriting] = React.useState(false);
+    const writeInProgress = React.useRef(false);
+    const unchecked = selection?.unchecked;
+    if (selection !== null && source !== null && (selection.source !== source
+        || answers.filter(answer => selection.unchecked.has(answer.key)).length !== selection.unchecked.size)) {
+        setSelection(null);
+        setWriteError(t('workflowSuites.start.answersChanged'));
+    }
+    const awaitingRecording = selection !== null && source === null;
+    const toggle = (key: string) => {
+        if (source === null) return;
+        setWriteError(null);
+        setSelection(previous => {
+            const next = new Set(previous?.unchecked);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next.size === 0 ? null : { source, unchecked: next };
+        });
+    };
+    const close = async () => {
+        if (writeInProgress.current || awaitingRecording) return;
+        if (!editable || service === null) {
+            onClose();
+            return;
+        }
+        const updated = unchecked ? recording?.removeUnchecked?.(unchecked) ?? null : null;
+        if (updated !== null && file && sources && text.value) {
+            writeInProgress.current = true;
+            setWriting(true);
+            setWriteError(null);
+            try {
+                const result = await sources.writeRecordingFile(file, updated, text.value.hash);
+                if (!result.success) {
+                    // The newer file's answers replace the ones chosen from; the person chooses again from those.
+                    if (result.kind === 'conflict') text.retry();
+                    setWriteError(result.kind === 'conflict' ? t('workflowSuites.start.answersChanged')
+                        : resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
+                    return;
+                }
+                props.onRecordingWritten();
+            } catch (error) {
+                setWriteError(resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
+                return;
+            } finally {
+                writeInProgress.current = false;
+                setWriting(false);
+            }
+        }
+        if (unchecked && inline.some(answer => unchecked.has(answer.key))) {
+            writeSuiteService(props, serviceId, { ...service, answers: inline.filter(answer => !unchecked.has(answer.key)).map(answer => answer.source) });
+        }
+        onClose();
+    };
     const commit = async () => {
         if (!file || !sources) return;
         Modal.hideAll();
         if (!await sources.openRecordingCommit(file)) void Modal.alertAsync(t('common.error'), t('common.requestFailed'));
     };
     const title = t('workflowSuites.start.answersTitle', { name: service?.name ?? '' });
-    const subtitle = recording?.firstRequestAt ? t('workflowSuites.start.answersFrom', { when: recordedAt(recording.firstRequestAt) }) : t('workflowSuites.start.answersLead');
+    const lead = recording?.firstRequestAt ? t('workflowSuites.start.answersFrom', { when: recordedAt(recording.firstRequestAt) }) : t('workflowSuites.start.answersLead');
+    const subtitle = editable && answers.length > 0 ? `${lead} · ${t('workflowSuites.start.chooseReplayAnswers')}` : lead;
     // The services stand behind this sheet and show how the recording goes.
     const again = !editable || service === null || recorder.record === null ? null : {
-        testID: `${testID}-record`, title: t('workflowSuites.start.recordAgain'), display: 'secondary' as const, disabled: recorder.active !== null || blocker !== null,
+        testID: `${testID}-record`, title: t('workflowSuites.start.recordAgain'), display: 'secondary' as const, disabled: writing || recorder.active !== null || blocker !== null,
         leading: <Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />,
         onPress: () => { recorder.record?.(serviceId); onClose(); },
     };
+    const changesFile = editable && (recording?.answers.some(answer => unchecked?.has(answer.key)) ?? false);
+    // What Done changes, or why it was refused, is said beside it, in view however long the list is; on a computer it takes the place at the start.
+    const status = writeError !== null ? { status: writeError, statusTone: 'danger' as const, statusTestID: `${testID}-write-failed` }
+        : changesFile ? { status: t('workflowSuites.start.doneChangesFile'), statusTestID: `${testID}-changes-file` } : null;
     const footer = (
-        <ModalCardFooterActions {...(again === null ? {} : phone ? { cancel: again, phoneCancel: true } : { lead: <RoundButton {...again} /> })}>
-            <RoundButton testID={`${testID}-done`} title={t('common.done')} onPress={onClose} />
+        <ModalCardFooterActions {...status}
+            {...(again === null ? {} : phone || status !== null ? { cancel: again, phoneCancel: true } : { lead: <RoundButton {...again} /> })}>
+            <RoundButton testID={`${testID}-done`} title={t('common.done')} disabled={writing || awaitingRecording} onPress={() => void close()} />
         </ModalCardFooterActions>
     );
     // The field to name another file stands only where there is nothing to show, or the person asked for it.
@@ -148,14 +217,25 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
                             <>
                                 <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
                                     <View testID={`${testID}-list`}>
-                                        {answers.map((answer, index) => (
-                                            <View key={index} style={[styles.answer, index === 0 ? null : styles.ruled]}>
+                                        {answers.map((answer, index) => {
+                                            const row = <>
                                                 <Text variant="micro" style={styles.method}>{answer.method}</Text>
                                                 <Text variant="meta" style={[styles.path, styles.what]} numberOfLines={1}>{answer.path}{answer.hasQuery ? <Text variant="meta" style={styles.masked}>?…</Text> : null}</Text>
                                                 {answer.status >= 400 ? <Text variant="meta" style={styles.refused}>{answer.status}</Text> : null}
                                                 <Text variant="meta" style={styles.size}>{answer.bytes === null ? '' : formatAppDataBytes(answer.bytes, { kind: 'storage' })}</Text>
-                                            </View>
-                                        ))}
+                                            </>;
+                                            const ruled = index === 0 ? null : styles.ruled;
+                                            const checked = !unchecked?.has(answer.key);
+                                            return editable ? (
+                                                <HappierPressable key={index} testID={`${testID}-answer-${index}`} accessibilityRole="checkbox"
+                                                    accessibilityLabel={`${answer.method} ${answer.path}`} checked={checked} disabled={writing}
+                                                    onPress={() => toggle(answer.key)}
+                                                    style={({ focused }) => [styles.answer, ruled, focusRingStyle({ focused, color: theme.colors.border.focus, shapeless: true })]}>
+                                                    <SelectionCheckGlyph state={checked ? 'checked' : 'unchecked'} />
+                                                    {row}
+                                                </HappierPressable>
+                                            ) : <View key={index} style={[styles.answer, ruled]}>{row}</View>;
+                                        })}
                                     </View>
                                 </ItemGroup>
                                 <View style={styles.factRows}>
@@ -172,9 +252,9 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
     );
 }
 
-export const showSuiteAnswersSheet = (target: SuiteSheetTarget, service: BrowserRequestServiceV1, editable: boolean): void =>
+export const showSuiteAnswersSheet = (target: SuiteSheetTarget, service: BrowserRequestServiceV1, editable: boolean, onRecordingWritten: () => void): void =>
     showSuiteSheet<AnswersSheetProps>(AnswersSheet, { title: t('workflowSuites.start.answersTitle', { name: service.name }), subtitle: t('workflowSuites.start.answersLead'), width: 'rows' },
-        { ...target, serviceId: service.id, editable });
+        { ...target, serviceId: service.id, editable, onRecordingWritten });
 
 const styles = StyleSheet.create(theme => ({
     answer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s8 },

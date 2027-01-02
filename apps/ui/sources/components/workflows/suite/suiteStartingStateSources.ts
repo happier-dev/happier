@@ -3,6 +3,7 @@ import type { SavedSecretReferenceV1 } from '@happier-dev/protocol/profiles/secr
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SuiteSignInImportResult } from '@/components/browser/profile/importSuiteSignIns';
+import type { WorkspaceWriteFileResponse } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import type { SuitePage, SuiteStartingStateContext } from '@/sync/domains/workflows/workflowSuiteStartingState';
 
 /** Where the suite runs: the Machine and the project folder its pickers read. */
@@ -54,8 +55,9 @@ export type SuiteStartingStateSources = Readonly<{
     readDatabases: SuiteRead<readonly SuiteDatabaseChoice[]>;
     readDatabaseParents: (input: Pick<SuiteDatabaseChoice, 'environmentId' | 'targetLinkId'> & Readonly<{ cursor?: string }>,
         signal: AbortSignal) => Promise<SuiteDatabaseParentPage>;
-    /** The text of a file of the project. */
-    readFile: (path: string, signal: AbortSignal) => Promise<string>;
+    /** The recording text and the hash of the exact file bytes read. */
+    readFile: (path: string, signal: AbortSignal) => Promise<Readonly<{ text: string; hash: string }>>;
+    writeRecordingFile: (path: string, text: string, expectedHash: string) => Promise<WorkspaceWriteFileResponse>;
     /** Lets the person choose a file of the project; null when they choose none. */
     chooseFile: () => Promise<string | null>;
     /** The root of the selected checkout, or null for a plain folder. */

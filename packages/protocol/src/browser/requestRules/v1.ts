@@ -2,6 +2,12 @@ import { isPortableRelativePath } from '../../filesystem/portablePathSegment.js'
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+export const BROWSER_CORS_PREFLIGHT_METHOD_HEADER = 'access-control-request-method';
+
+export function isBrowserCorsPreflight(method: string, headerNames: readonly string[]): boolean {
+    return method === 'OPTIONS' && headerNames.some(name => name.toLowerCase() === BROWSER_CORS_PREFLIGHT_METHOD_HEADER);
+}
+
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const MethodSchema = lazyZodSchema(() => z.string().check(z.regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/)));
 const HeaderValueSchema = lazyZodSchema(() => z.string().check(z.regex(/^[^\0\r\n]*$/)));

@@ -143,7 +143,10 @@ it('reads a recording of the folder as text', async () => {
     await answerExternalActionAccountForHome(homes, homeId, { machineId: PLACE.machineId, actionId: 'daemon.filesystem.readFile', tokenEpoch: 0,
         execute: async input => { paths.push(input); return { success: true, content: Buffer.from('{"log":{}}').toString('base64') }; } });
 
-    expect(await (await openSources()).readFile('.happier/recordings/checkout.har', signal())).toBe('{"log":{}}');
+    const { createHash } = await import('node:crypto');
+    expect(await (await openSources()).readFile('.happier/recordings/checkout.har', signal())).toMatchObject({
+        text: '{"log":{}}', hash: createHash('sha256').update('{"log":{}}').digest('hex'),
+    });
     expect(paths).toEqual([expect.objectContaining({ path: '/repo/.happier/recordings/checkout.har' })]);
 });
 

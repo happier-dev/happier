@@ -2764,7 +2764,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it.each(['creates a repository Workflow on first Save', 'reveals its typed source location', 'keeps unchanged invalid Steps local', 'enables Run after direct Save', 'refuses a real disk change before Save', 'preserves metadata through Steps and YAML', 'removes title and description through Steps Save'] as const)('edits repository source: %s', async scenario => {
+    it.each(['runs selected recording answers from a cold repository reopen', 'creates a repository Workflow on first Save', 'reveals its typed source location', 'keeps unchanged invalid Steps local', 'enables Run after direct Save', 'refuses a real disk change before Save', 'preserves metadata through Steps and YAML', 'removes title and description through Steps Save'] as const)('edits repository source: %s', async scenario => {
         const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { join } = await import('node:path');
@@ -2869,7 +2869,7 @@ describe('editor workflow composer', () => {
         const render = (reference = workflow) => {
             const seedId = storeRepositoryWorkflowTargetSeed({ workflow: reference, project }, lifetime);
             const editor = <WorkflowRepositoryEditorRoute seedId={seedId} lifetime={lifetime} />;
-            if (scenario !== 'enables Run after direct Save') return <AppPaneProvider>{editor}</AppPaneProvider>;
+            if (scenario !== 'enables Run after direct Save' && scenario !== 'runs selected recording answers from a cold repository reopen') return <AppPaneProvider>{editor}</AppPaneProvider>;
             routeBoundary.params = { repositoryEditorSeedId: seedId, serverId: lifetime.scope.serverId };
             return <AppPaneProvider><WorkspaceProvider enabled catalog={catalog}>{navigation => {
                 workspace = navigation;
@@ -2887,6 +2887,98 @@ describe('editor workflow composer', () => {
             const editor = () => screen.root.findByType(CodeEditor);
             const body = () => screen.root.findByType(WorkflowEditorBody);
             await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe('Known good control'));
+            if (scenario === 'runs selected recording answers from a cold repository reopen') {
+                const { setSuiteOutsideServices, readSuiteStartingState } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
+                const { BrowserRequestRulesV1Schema } = await import('@happier-dev/protocol/browser/requestRules/v1');
+                const { createPreparedBrowserRequests, materializeBrowserRequestRules } =
+                    await import('../../../../../cli/src/daemon/browser/sidecar/preparedRequests');
+                const recordingFile = '.happier/recordings/maps.har';
+                const paths = ['/tile-a', '/tile-b', '/tile-c'];
+                const har = JSON.stringify({ log: { version: '1.2', entries: paths.map(requestPath => ({
+                    request: { method: 'GET', url: 'https://maps.example' + requestPath },
+                    response: { status: 200, headers: [], content: { text: requestPath } },
+                })) } }, null, 2).replaceAll('\n', '\r\n');
+                await mkdir(join(rootPath, '.happier/recordings'));
+                await writeFile(join(rootPath, recordingFile), har);
+                const { readRecordedAnswerDetails } = await import('../suite/suiteRecordedAnswers');
+                const service = { id: 'maps', name: 'Maps', origins: ['https://maps.example'], mode: 'answers', recordingFile } as const;
+                const current = await readFile(join(rootPath, recordingFile), 'utf8');
+                const recording = readRecordedAnswerDetails(current, { ...service, origins: [...service.origins] }, true);
+                const middle = recording?.answers.find(answer => answer.path === '/tile-b');
+                const picked = middle ? recording?.removeUnchecked?.(new Set([middle.key])) : null;
+                if (!picked) throw new Error('Expected to remove the unchecked answer');
+                const absoluteRecording = join(rootPath, recordingFile);
+                const writePicked = (expectedText: string) => executeConfiguredFilesystemEffect({ workingDirectory: rootPath,
+                    accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId: 'daemon.filesystem.writeFile', input: {
+                    path: absoluteRecording, rootPath, content: Buffer.from(picked).toString('base64'),
+                    expectedHash: createHash('sha256').update(expectedText).digest('hex'),
+                } });
+                const newer = current + '\r\n';
+                await writeFile(absoluteRecording, newer);
+                await expect(writePicked(current)).resolves.toMatchObject({ success: false, errorCode: 'hash_mismatch' });
+                expect(await readFile(absoluteRecording, 'utf8')).toBe(newer);
+                await expect(writePicked(newer)).resolves.toMatchObject({ success: true });
+                const draft = body().props.draftStore.get();
+                await act(async () => body().props.onChange(setSuiteOutsideServices({
+                    ...draft,
+                    purpose: 'suite',
+                    blocks: [{
+                        kind: 'group', purpose: 'setup', id: 'setup', body: [{
+                            kind: 'action', id: 'open', actionId: 'browser.view.open',
+                            input: {
+                                kind: { kind: 'literal', value: 'openView' }, platform: { kind: 'literal', value: 'web' },
+                                viewId: { kind: 'literal', value: 'shop' }, browserSessionId: { kind: 'literal', value: 'shop-run' },
+                                commandId: { kind: 'literal', value: 'open' }, engineOverride: { kind: 'literal', value: 'managed' },
+                                target: { kind: 'literal', value: { kind: 'externalUrl', targetId: 'shop', url: 'http://localhost:5173/' } },
+                            },
+                        }],
+                    }, ...draft.blocks],
+                }, [{ ...service, origins: [...service.origins] }])));
+                const save = body().props.onSave;
+                if (!save) throw new Error('Expected the repository Workflow save control');
+                await act(async () => { await save(); });
+                await waitForHomeGovernance(() => expect(writes).toHaveLength(1));
+                await waitForHomeGovernance(() => expect(body().props.saveStatus?.kind).toBe('saved'));
+                expect(await readFile(join(rootPath, controlPath), 'utf8')).not.toMatch(/Authorization|Cookie|fixture-token/iu);
+                await screen.update(<></>);
+                await screen.update(render(controlWorkflow));
+                await waitForHomeGovernance(() => expect(readSuiteStartingState(body().props.draftStore.get()).services[0]).toEqual(service));
+                const run = body().props.onRunNow;
+                if (!run) throw new Error('Expected the repository Workflow Run control');
+                await act(async () => { run(); });
+                const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+                const button = () => screen.findByTestId('workflow-run-inputs-run');
+                const problem = () => screen.root.findAllByType(WorkflowRunComposer)[0]?.props.startProblem;
+                await waitForHomeGovernance(() => {
+                    expect(problem()).toBeFalsy();
+                    expect(startRequests().length > 0 || button()?.props.disabled === false).toBe(true);
+                });
+                if (startRequests().length === 0) await screen.pressByTestIdAsync('workflow-run-inputs-run');
+                await waitForHomeGovernance(() => {
+                    expect(problem()).toBeFalsy();
+                    expect(startRequests()).toHaveLength(1);
+                });
+                const start = startRequests()[0]!.source;
+                if (start.kind !== 'repo') throw new Error('Expected the repository source in the Run');
+                expect(start.workflow).toBe(controlWorkflow);
+                const saved = await repository.get(start.workflow);
+                const setup = saved.document.definition.blocks.find(block => block.kind === 'group' && block.purpose === 'setup');
+                const set = setup?.kind === 'group' ? setup.body.find(block => block.kind === 'action' && block.actionId === 'browser.requestRules.set') : undefined;
+                const rules = set?.kind === 'action' ? set.input.rules : undefined;
+                if (rules?.kind !== 'literal') throw new Error('Expected the saved rules in the Run source');
+                const policy = createPreparedBrowserRequests(await materializeBrowserRequestRules(BrowserRequestRulesV1Schema.parse(rules.value),
+                    async path => {
+                        expect(path).toBe(recordingFile);
+                        const persisted = JSON.parse(await readFile(join(rootPath, path), 'utf8'));
+                        expect(persisted.log.entries).toHaveLength(2);
+                        return Buffer.from(JSON.stringify(persisted, null, 2).replaceAll('\n', '\r\n'));
+                    }));
+                const request = (requestPath: string) => policy.answerRequest({ method: 'GET', address: 'https://maps.example' + requestPath });
+                expect(request('/tile-a')).toMatchObject({ kind: 'answer', answer: { body: { data: '/tile-a' } } });
+                expect(request('/tile-b')).toMatchObject({ kind: 'block' });
+                expect(request('/tile-c')).toMatchObject({ kind: 'answer', answer: { body: { data: '/tile-c' } } });
+                return;
+            }
             if (scenario === 'creates a repository Workflow on first Save') {
                 const { saveRepositoryWorkflowEditorDefinition } = await import('../editor/saveWorkflowEditorDefinition');
                 const destination = '.happier/workflows/first save.yaml';

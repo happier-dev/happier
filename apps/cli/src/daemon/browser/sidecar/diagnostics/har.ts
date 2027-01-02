@@ -1,13 +1,12 @@
 import { createMaskedBrowserHar, type BrowserHarExchange } from '@happier-dev/protocol/browser/diagnostics/egress/har';
 import { configuration } from '@/configuration';
-import type { BrowserPreparedAnswerV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { isBrowserCorsPreflight, type BrowserPreparedAnswerV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import type { WorkflowAnswerRecordingV1, WorkflowSuiteAnswerRecordingResultV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SaveReviewedHar } from '../../diagnostics/saveHar';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
 import type {
     BrowserSidecarCdpCommandScope, BrowserSidecarCdpEventNotification, BrowserSidecarCdpPageHandle, BrowserSidecarContextCaptureSurface,
 } from '../controlAdapter';
-import { isBrowserCorsPreflight } from '../corsPreflight';
 import { headersField } from './cdpEventSource';
 import { readSidecarNetworkBody } from './requestDetails';
 

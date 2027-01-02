@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { BrowserRequestServiceV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import type { WorkflowActionLeafV1, WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
@@ -7,6 +8,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installModalComponentCommonModuleMocks } from '@/modal/components/modalComponentTestHelpers';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,6 +54,7 @@ const outside = (services: readonly BrowserRequestServiceV1[]): WorkflowBlock =>
 const suite = (...blocks: WorkflowBlock[]): Draft => ({ ...createWorkflowEditorDraft({ draftId: 'nightly', name: 'Nightly', blocks }), purpose: 'suite' });
 const setup = (...body: WorkflowBlock[]): WorkflowBlock => ({ kind: 'group', purpose: 'setup', id: 'setup', body });
 
+const readText = (text: string) => ({ text, hash: computeSha256HexDigest(new TextEncoder().encode(text)) });
 const sources = (over: Partial<Sources> = {}): Sources => ({
     context: { workspace }, directory: '~/work/shop', machineId: 'mac', machineName: 'MacBook Pro', accountLifetime: undefined,
     readScripts: async () => [{ name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'uploads:clear', command: null, source: null }],
@@ -65,10 +68,11 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
     importSignIns: async ({ profile }) => ({ kind: 'selected', profileId: profile.profileId }),
     readDatabases: async () => [],
     readDatabaseParents: async () => ({ linkedParentId: 'main', branches: [], nextCursor: null }),
-    readFile: async () => JSON.stringify({ log: { entries: [
+    readFile: async () => readText(JSON.stringify({ log: { entries: [
         { request: { method: 'GET', url: 'https://maps.example/tile?key=REDACTED' }, response: { status: 200, content: { size: 2048 } } },
         { request: { method: 'GET', url: 'https://other.example/not-this' }, response: { status: 200, content: { size: 1 } } },
-    ] } }),
+    ] } })),
+    writeRecordingFile: async () => { throw new Error('Unexpected recording write'); },
     chooseFile: async () => null,
     readCheckoutRoot: async () => '/checkout',
     readRecordingHash: async () => 'absent',
@@ -110,6 +114,7 @@ const shown = (id: string) => vi.waitFor(async () => {
     expect(element, id).not.toBeNull();
     return element!;
 });
+const ticked = (id: string, checked: boolean) => vi.waitFor(async () => { await act(async () => {}); expect(find(id)?.getAttribute('aria-checked'), id).toBe(String(checked)); });
 const gone = (id: string) => vi.waitFor(async () => { await act(async () => {}); expect(find(id), id).toBeNull(); });
 const press = async (id: string) => { const element = await shown(id); await act(async () => { element.focus(); element.click(); }); };
 const key = (name: string) => act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })); });
@@ -690,7 +695,7 @@ it('says from when saved answers are and whether they are committed, and takes t
     const committed: string[] = [];
     const file = JSON.stringify({ log: { entries: [{ startedDateTime: '2026-12-12T09:14:00', request: { method: 'GET', url: 'https://maps.example/tile' }, response: { status: 200, content: { size: 12 } } }] } });
     const draft = suite(setup(outside([MAPS]), browser), test);
-    const at = { sources: sources({ readFile: async () => file, readRecordingCommit: async () => false, openRecordingCommit: async path => { committed.push(path); return true; } }) };
+    const at = { sources: sources({ readFile: async () => readText(file), readRecordingCommit: async () => false, openRecordingCommit: async path => { committed.push(path); return true; } }) };
     await open(draft, at);
     await press('start-services');
     await said('start-services-sheet-service:maps', '1 saved answer, from');
@@ -705,7 +710,7 @@ it('says from when saved answers are and whether they are committed, and takes t
 
     // Committed already, and a folder without source control: nothing to commit, so nothing is said of it.
     for (const kept of [true, null]) {
-        await open(draft, { sources: sources({ readFile: async () => file, readRecordingCommit: async () => kept }) });
+        await open(draft, { sources: sources({ readFile: async () => readText(file), readRecordingCommit: async () => kept }) });
         await press('start-services');
         await press('start-services-sheet-service:maps-answers');
         expect((await shown('start-services-sheet-service:maps-saved-kept')).textContent).not.toContain('Not committed');
@@ -867,6 +872,259 @@ it('records into a plain-folder suite, then shows the imported list after reopen
     expect(find(`${ROW}-unsaved`)?.textContent).toBe('Answers left out: 2');
     expect(readSuiteStartingState(await reopen(store.get())).services).toEqual(services());
     expect(services()[0]?.answers).toHaveLength(1);
+});
+
+it.each(['account', 'repository'] as const)('picks two recorded answers in the Suite editor and reopens the %s definition', async destination => {
+    const file = '.happier/recordings/maps.har';
+    const paths = ['/tile-a', '/tile-b', '/tile-c'];
+    const answers = paths.map(path => ({ method: 'GET', path, headers: {}, status: 200, body: { encoding: 'utf8' as const, data: path } }));
+    const preflight = (path: string) => ({
+        request: { method: 'OPTIONS', url: 'https://maps.example' + path, headers: [{ name: 'Access-Control-Request-Method', value: 'GET' }] },
+        response: { status: 204, headers: [], content: {} },
+    });
+    const other = { request: { method: 'GET', url: 'https://other.example/keep' }, response: { status: 200, headers: [], content: { text: 'keep' } } };
+    const [first, skipped, last] = paths.map(path => ({
+        request: { method: 'GET', url: 'https://maps.example' + path },
+        response: { status: 200, headers: [], content: { text: path, size: path.length } },
+    }));
+    const log = { version: '1.2', entries: [preflight('/tile-a'), first, other, preflight('/tile-b'), skipped, last] };
+    let har = JSON.stringify({ log }, null, 2).replaceAll('\n', '\r\n');
+    const originalHash = computeSha256HexDigest(new TextEncoder().encode(har));
+    const writeRecordingFile = vi.fn(async (_path: string, text: string, expectedHash: string) => {
+        expect(expectedHash).toBe(originalHash);
+        har = text;
+        return { success: true as const, hash: computeSha256HexDigest(new TextEncoder().encode(har)) };
+    });
+    const { says, store } = await recording(WAITING, {
+        readCheckoutRoot: async () => destination === 'repository' ? '/checkout' : null,
+        readFile: async () => ({ text: har, hash: originalHash }),
+        writeRecordingFile,
+    });
+    await press('start-services');
+    await press(`${ROW}-record`);
+    await says(destination === 'repository'
+        ? { state: 'succeeded', recording: { status: 'saved', file, serviceId: 'maps', count: 3 } }
+        : { state: 'succeeded', inline: { service: WAITING, result: { kind: 'suite-answer-recording.v1', serviceId: 'maps', answers } } });
+    await gone(`${ROW}-recording`);
+    await press(`${ROW}-answers`);
+    const sheet = `${ROW}-saved`;
+    const middle = await shown(`${sheet}-answer-1`);
+    expect(middle.getAttribute('aria-checked')).toBe('true');
+    await press(`${sheet}-answer-1`);
+    expect((await shown(`${sheet}-answer-1`)).getAttribute('aria-checked')).toBe('false');
+    await press(`${sheet}-done`);
+    await gone(sheet);
+    expect(writeRecordingFile).toHaveBeenCalledTimes(destination === 'repository' ? 1 : 0);
+    if (destination === 'repository') {
+        expect(writeRecordingFile.mock.calls[0]?.[0]).toBe(file);
+        expect(JSON.parse(har)).toEqual({ log: { ...log, entries: [preflight('/tile-a'), first, other, last] } });
+        await said(ROW, '2 saved answers');
+    }
+
+    await act(async () => root.render(null));
+    const again = await reopen(store.get());
+    const saved = readSuiteStartingState(again).services[0]!;
+    expect(saved.answers?.map(answer => answer.path) ?? []).toEqual(destination === 'account' ? ['/tile-a', '/tile-c'] : []);
+    expect(saved.recordingFile).toBe(destination === 'repository' ? file : undefined);
+    expect(JSON.stringify(again)).not.toMatch(/Authorization|Cookie|Set-Cookie|fixture-token/i);
+
+    const { BrowserRequestRulesV1Schema } = await import('@happier-dev/protocol/browser/requestRules/v1');
+    const { createPreparedBrowserRequests, materializeBrowserRequestRules } =
+        await import('../../../../../cli/src/daemon/browser/sidecar/preparedRequests');
+    const setup = again.blocks.find(block => block.kind === 'group' && block.purpose === 'setup');
+    const requestRules = setup?.kind === 'group' ? setup.body.find(block => block.kind === 'action' && block.actionId === 'browser.requestRules.set') : undefined;
+    const literalRules = requestRules?.kind === 'action' ? requestRules.input.rules : undefined;
+    if (literalRules?.kind !== 'literal') throw new Error('The saved definition must supply the request rules');
+    const rules = BrowserRequestRulesV1Schema.parse(literalRules.value);
+    const materialized = await materializeBrowserRequestRules(rules, async path => {
+        expect(path).toBe(file);
+        return new TextEncoder().encode(JSON.stringify(JSON.parse(har), null, 2).replaceAll('\n', '\r\n'));
+    });
+    const replay = createPreparedBrowserRequests(materialized);
+    const request = (path: string) => replay.answerRequest({ method: 'GET', address: 'https://maps.example' + path });
+    expect(request('/tile-a')).toMatchObject({ kind: 'answer', answer: { body: { data: '/tile-a' } } });
+    expect(request('/tile-b')).toEqual({ kind: 'block' });
+    expect(request('/tile-c')).toMatchObject({ kind: 'answer', answer: { body: { data: '/tile-c' } } });
+});
+
+it.each(['changed', 'unchanged', 'empty', 'read-only'] as const)('finishes reviewing a %s repository recording', async scenario => {
+    const file = MAPS.recordingFile!;
+    const original = JSON.stringify({ log: { entries: [{ request: { method: 'GET', url: 'https://maps.example/tile' },
+        response: { status: 200, headers: [], content: { text: 'tile' } } }] } });
+    const fingerprint = (text: string) => computeSha256HexDigest(new TextEncoder().encode(text));
+    let disk = original;
+    const writeRecordingFile = vi.fn(async (path: string, text: string, expectedHash: string) => {
+        expect(path).toBe(file);
+        if (expectedHash !== fingerprint(disk)) {
+            return { success: false as const, kind: 'conflict' as const, error: 'hash_mismatch', errorCode: 'hash_mismatch' };
+        }
+        disk = text;
+        return { success: true as const, hash: fingerprint(disk) };
+    });
+    const at = sources({ readFile: async () => ({ text: disk, hash: fingerprint(disk) }), writeRecordingFile });
+    const draft = suite(setup(outside([MAPS]), browser), test);
+    const store = await open(draft, { sources: at, editable: scenario !== 'read-only' });
+    await press('start-services');
+    await press(`${ROW}-answers`);
+    const sheet = `${ROW}-saved`;
+    await shown(`${sheet}-list`);
+    if (scenario === 'read-only') {
+        await said(`${sheet}-list`, '/tile');
+        expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    }
+    if (scenario === 'changed' || scenario === 'empty') {
+        await press(`${sheet}-answer-0`);
+        expect((await shown(`${sheet}-answer-0`)).getAttribute('aria-checked')).toBe('false');
+    }
+    const external = original + '\n';
+    if (scenario === 'changed') disk = external;
+    await press(`${sheet}-done`);
+    expect(store.get()).toBe(draft);
+    if (scenario === 'changed') {
+        await said(`${sheet}-write-failed`, 'The answers changed meanwhile. Choose again which to leave out.');
+        await ticked(`${sheet}-answer-0`, true);
+        expect(writeRecordingFile.mock.calls[0]?.[2]).toBe(fingerprint(original));
+        expect(disk).toBe(external);
+        return;
+    }
+    await gone(sheet);
+    if (scenario === 'empty') {
+        expect(JSON.parse(disk)).toEqual({ log: { entries: [] } });
+        await press(`${ROW}-answers`);
+        await shown(`${sheet}-empty`);
+    } else {
+        expect(writeRecordingFile).not.toHaveBeenCalled();
+        expect(disk).toBe(original);
+    }
+});
+
+it('shows the newer recording after a refused save, and removes an answer from that one', async () => {
+    const entry = (path: string) => ({ request: { method: 'GET', url: `https://maps.example${path}` }, response: { status: 200, headers: [], content: { text: path } } });
+    const har = (...paths: string[]) => JSON.stringify({ log: { entries: paths.map(entry) } });
+    let disk = har('/first', '/second');
+    const writeRecordingFile = vi.fn(async (_path: string, text: string, expectedHash: string) => {
+        if (expectedHash !== readText(disk).hash) return { success: false as const, kind: 'conflict' as const, error: 'hash_mismatch', errorCode: 'hash_mismatch' };
+        disk = text;
+        return { success: true as const, hash: readText(disk).hash };
+    });
+    await open(suite(setup(outside([MAPS]), browser), test), { sources: sources({ readFile: async () => readText(disk), writeRecordingFile }) });
+    await press('start-services');
+    await press(`${ROW}-answers`);
+    const sheet = `${ROW}-saved`;
+    await press(`${sheet}-answer-1`);
+    disk = har('/added', '/first', '/second');
+    await press(`${sheet}-done`);
+
+    await said(`${sheet}-list`, '/added');
+    await said(`${sheet}-write-failed`, 'The answers changed meanwhile. Choose again which to leave out.');
+    for (const row of [0, 1, 2]) await ticked(`${sheet}-answer-${row}`, true);
+    expect(disk).toBe(har('/added', '/first', '/second'));
+
+    await press(`${sheet}-answer-2`);
+    await gone(`${sheet}-write-failed`);
+    await shown(`${sheet}-changes-file`);
+    await press(`${sheet}-done`);
+    await gone(sheet);
+    expect(JSON.parse(disk)).toEqual(JSON.parse(har('/added', '/first')));
+});
+
+it.each(['file', 'account', 'viewer'] as const)('says before Done that it changes the project only when it does: %s answers', async kept => {
+    const service = kept === 'account' ? { ...WAITING, answers: [{ method: 'GET', path: '/tile', headers: {}, status: 200 }] } : MAPS;
+    await open(suite(setup(outside([service]), browser), test), { editable: kept !== 'viewer' });
+    await press('start-services');
+    await press(`${ROW}-answers`);
+    const sheet = `${ROW}-saved`;
+    const line = `${sheet}-changes-file`;
+    await shown(`${sheet}-list`);
+    expect(find(line)).toBeNull();
+    if (kept === 'viewer') {
+        await act(async () => document.querySelector<HTMLElement>(`[data-testid="${sheet}-list"]`)?.click());
+        expect(find(`${sheet}-answer-0`)).toBeNull();
+        expect(find(line)).toBeNull();
+        return;
+    }
+    await press(`${sheet}-answer-0`);
+    await ticked(`${sheet}-answer-0`, false);
+    if (kept === 'account') {
+        expect(find(line)).toBeNull();
+        return;
+    }
+    await shown(line);
+    await press(`${sheet}-answer-0`);
+    await gone(line);
+});
+
+it.each(['same bytes', 'different bytes', 'pending'] as const)('handles a recording reread with %s and an unticked answer', async scenario => {
+    const file = MAPS.recordingFile!;
+    const entry = (path: string, body: string) => ({
+        request: { method: 'GET', url: `https://maps.example${path}` },
+        response: { status: 200, headers: [], content: { text: body } },
+    });
+    const first = entry('/tile', 'first');
+    const second = entry('/tile', 'second');
+    const contents = (...entries: ReturnType<typeof entry>[]) => {
+        const text = JSON.stringify({ log: { entries } });
+        return { text, hash: computeSha256HexDigest(new TextEncoder().encode(text)) };
+    };
+    const original = contents(first, second);
+    const reread = createDeferred<typeof original>();
+    let rereading = false;
+    const writeRecordingFile = vi.fn(async () => ({ success: true as const, hash: contents(first).hash }));
+    const { says } = await recording(MAPS, {
+        readFile: async () => rereading ? reread.promise : original,
+        writeRecordingFile,
+    }, { id: 'recorded', state: 'succeeded', serviceId: MAPS.id, startedHere: false, recording: { status: 'saved', file, serviceId: MAPS.id, count: 2 } });
+
+    await press('start-services');
+    await press(`${ROW}-answers`);
+    const sheet = `${ROW}-saved`;
+    await press(`${sheet}-answer-1`);
+    expect((await shown(`${sheet}-answer-0`)).getAttribute('aria-checked')).toBe('true');
+    expect((await shown(`${sheet}-answer-1`)).getAttribute('aria-checked')).toBe('false');
+    rereading = true;
+    await says({ id: 'ordinary', state: 'running', recording: undefined });
+    await shown(`${sheet}-loading`);
+    if (scenario === 'pending') {
+        expect((await shown(`${sheet}-done`)).getAttribute('aria-disabled')).toBe('true');
+        await press(`${sheet}-done`);
+        await shown(sheet);
+        expect(writeRecordingFile).not.toHaveBeenCalled();
+        await act(async () => reread.resolve(original));
+        expect((await shown(`${sheet}-done`)).getAttribute('aria-disabled')).not.toBe('true');
+        return;
+    }
+
+    const replacement = contents(entry('/new-tile', 'new'));
+    await act(async () => reread.resolve(scenario === 'same bytes' ? original : replacement));
+    if (scenario === 'different bytes') {
+        await said(`${sheet}-write-failed`, 'The answers changed meanwhile. Choose again which to leave out.');
+        await said(`${sheet}-list`, '/new-tile');
+        expect((await shown(`${sheet}-answer-0`)).getAttribute('aria-checked')).toBe('true');
+        await press(`${sheet}-done`);
+        await gone(sheet);
+        expect(writeRecordingFile).not.toHaveBeenCalled();
+        return;
+    }
+    expect((await shown(`${sheet}-answer-0`)).getAttribute('aria-checked')).toBe('true');
+    expect((await shown(`${sheet}-answer-1`)).getAttribute('aria-checked')).toBe('false');
+    await press(`${sheet}-done`);
+    await gone(sheet);
+    expect(writeRecordingFile).toHaveBeenCalledExactlyOnceWith(file, contents(first).text, original.hash);
+});
+
+it('keeps an unticked inline answer when the service name changes', async () => {
+    const answers = ['/first', '/second'].map(path => ({ method: 'GET', path, headers: {}, status: 200 }));
+    const service = { ...WAITING, answers };
+    const { store, services } = await recording(service);
+    await press('start-services');
+    await press(`${ROW}-answers`);
+    const sheet = `${ROW}-saved`;
+    await press(`${sheet}-answer-1`);
+    await act(async () => store.set(setSuiteOutsideServices(store.get(), [{ ...service, name: 'New name' }])));
+    expect((await shown(`${sheet}-answer-1`)).getAttribute('aria-checked')).toBe('false');
+    await press(`${sheet}-done`);
+    await gone(sheet);
+    expect(services()[0]).toMatchObject({ name: 'New name', answers: [answers[0]] });
 });
 
 it('holds Record for every service until the first inline recording has been imported', async () => {
@@ -1092,7 +1350,7 @@ it('records again only over the file it saw, and reads the new answers from it',
     let size = 1;
     const readCheckoutRoot = vi.fn(async () => null);
     const { start, says, services } = await recording(MAPS, { readCheckoutRoot, readRecordingHash: async () => hash,
-        readFile: async () => JSON.stringify({ log: { entries: Array.from({ length: size }, () => ({ request: { method: 'GET', url: 'https://maps.example/tile' }, response: { status: 200, content: { size: 1 } } })) } }) });
+        readFile: async () => readText(JSON.stringify({ log: { entries: Array.from({ length: size }, () => ({ request: { method: 'GET', url: 'https://maps.example/tile' }, response: { status: 200, content: { size: 1 } } })) } })) });
     await press('start-services');
     await press(`${ROW}-answers`);
     await press(`${ROW}-saved-record`);

@@ -35,7 +35,7 @@ import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/w
 import { SUITE_BRANCH_PLUGIN_ID } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
-import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
+import { workspaceReadFile, workspaceStatFile, workspaceWriteFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { decodeWorkspaceFileText } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
@@ -261,7 +261,9 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                     ? [] : [[target.id, target.runDatabaseVariables] as const]));
             },
             readDatabases: signal => readAccountDatabases(binding, readWorkspaceRef()?.source?.sourceId, signal),
-            readFile: async (path, signal) => (await readProjectText(path, signal)).text,
+            readFile: readProjectText,
+            writeRecordingFile: (path, text, expectedHash) =>
+                workspaceWriteFile(filesystemScope, path, text, expectedHash, { accountId: binding.scope.accountId }),
             chooseFile: async () => {
                 const root = resolveAbsolutePath(directory, storage.getState().machines[machineId]?.metadata?.homeDir ?? undefined);
                 const path = await openMachinePathBrowserModal({ machineId, serverId, rootDirectoryPath: root, selectionMode: 'file', title: t('workflowSuites.start.answersFile') });

@@ -161,8 +161,9 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
         : { linkedParentId: 'main', branches: [{ branchId: 'main', name: 'main' }, { branchId: 'staging', name: 'staging' }], nextCursor: 'next' },
     readFile: async path => {
         if (path === LOST_FILE) throw new HappyError(t('common.requestFailed'), true, { code: 'server_unreachable' });
-        return RECORDING;
+        return { text: RECORDING, hash: 'a'.repeat(64) };
     },
+    writeRecordingFile: async () => ({ success: false, kind: 'failed', error: 'request_failed' }),
     chooseFile: async () => '.happier/recordings/checkout.har',
     readCheckoutRoot: async () => '/checkout',
     readRecordingHash: async path => path === SAVED_FILE ? 'absent' : 'a'.repeat(64),

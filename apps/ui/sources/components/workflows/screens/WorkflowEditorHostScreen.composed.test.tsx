@@ -10895,6 +10895,86 @@ it.each([
     await screen.unmount();
 });
 
+it.each(['plain', 'e2ee'] as const)('saves and cold opens recorded Suite answers in a %s Account', async mode => {
+    const { readSuiteStartingState, setSuiteOutsideServices } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
+    const { BrowserRequestRulesV1Schema } = await import('@happier-dev/protocol/browser/requestRules/v1');
+    const { createPreparedBrowserRequests } = await import('../../../../../cli/src/daemon/browser/sidecar/preparedRequests');
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const base = createWorkflowDefinitionFixture({ defaults: { agentTarget } });
+    const definition = createWorkflowDefinitionFixture({ ...base, purpose: 'suite', blocks: [{
+        kind: 'group', purpose: 'setup', id: 'setup', body: [{
+            kind: 'action', id: 'open', actionId: 'browser.view.open',
+            input: {
+                kind: { kind: 'literal', value: 'openView' }, platform: { kind: 'literal', value: 'web' },
+                viewId: { kind: 'literal', value: 'shop' }, browserSessionId: { kind: 'literal', value: 'shop-run' },
+                commandId: { kind: 'literal', value: 'open' }, engineOverride: { kind: 'literal', value: 'managed' },
+                target: { kind: 'literal', value: { kind: 'externalUrl', targetId: 'shop', url: 'http://localhost:5173/' } },
+            },
+        }],
+    }, ...base.blocks] });
+    const serverIdentityId = 'srv_workflow-editor-recorded-answers';
+    const boundary = await serveMountedDraftActionHome(definition, true, serverIdentityId, undefined, mode);
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(boundary.scope.serverId);
+    const machine = await (async () => {
+        try {
+            const { encryption } = await account.resolveAccountEncryption();
+            return await createExternalActionAccountHttpBoundary({
+                serverUrl: account.endpointUrl, serverIdentityId, accountId: account.accountId,
+                ...(encryption ? { encryption } : {}),
+                machineId: 'machine-a', actionId: 'workflow.run.start', tokenEpoch: 0,
+                execute: async (raw, context) => runStartSpy(WorkflowRunStartRequestV1Schema.parse(raw), { externalActionTarget: context.target }),
+            });
+        } finally {
+            account.dispose();
+        }
+    })();
+    runActionBoundary = machine;
+    await publishMachineInventoryForTest(boundary.scope, [{
+        ...machine.machineProjection, storageMode: mode, access: machine.machine.access,
+    }]);
+    const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+    const open = () => renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+    const selected = ['/tile-a', '/tile-c'];
+    let screen = await open();
+    await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+    const editor = readBodyProps()!;
+    const draft = setSuiteOutsideServices(editor.draftStore.get(), [{
+        id: 'maps', name: 'Maps', origins: ['https://maps.example'], mode: 'answers',
+        answers: selected.map(path => ({ method: 'GET', path, headers: {}, status: 200, body: { encoding: 'utf8', data: path } })),
+    }]);
+    expect(readSuiteStartingState(draft).services[0]?.answers?.map(answer => answer.path)).toEqual(selected);
+    await act(async () => editor.onChange(draft));
+    await saveDirectlyFromUi();
+    await waitForHomeGovernance(() => expect(boundary.updates).toHaveLength(1));
+    expect(JSON.stringify(boundary.updates[0])).not.toMatch(/Authorization|Cookie|fixture-token/iu);
+    if (mode === 'e2ee') expect(boundary.updates[0]?.body).not.toContain('/tile-a');
+    await screen.unmount();
+
+    screen = await open();
+    await waitForHomeGovernance(() => expect(readSuiteStartingState(readBodyProps()!.draftStore.get()).services[0]?.answers?.map(answer => answer.path)).toEqual(selected));
+    await act(async () => readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/repo' }));
+    await act(async () => readBodyProps()!.onRunNow!());
+    const composer = screen.findAllByType(WorkflowRunComposer)[0];
+    if (composer && runStartSpy.mock.calls.length === 0 && !composer.props.startProblem) await pressRunStart(screen);
+    const startProblem = () => screen.findAllByType(WorkflowRunComposer)[0]?.props.startProblem;
+    await waitForHomeGovernance(() => expect(runStartSpy.mock.calls.length > 0 || startProblem() != null).toBe(true));
+    expect(runStartSpy, JSON.stringify(startProblem())).toHaveBeenCalledOnce();
+    const starting = runStartSpy.mock.calls[0]![0].source;
+    if (starting.kind !== 'inline') throw new Error('Expected the Account definition to supply the Run');
+    expect(starting.sourceArtifactId).toBe(source.definitionId);
+    const setup = WorkflowDefinitionV1Schema.parse(starting.definition).blocks.find(block => block.kind === 'group' && block.purpose === 'setup');
+    const set = setup?.kind === 'group' ? setup.body.find(block => block.kind === 'action' && block.actionId === 'browser.requestRules.set') : undefined;
+    const rules = set?.kind === 'action' ? set.input.rules : undefined;
+    if (rules?.kind !== 'literal') throw new Error('Expected the saved rules in the Run');
+    const policy = createPreparedBrowserRequests(BrowserRequestRulesV1Schema.parse(rules.value));
+    const request = (path: string) => policy.answerRequest({ method: 'GET', address: 'https://maps.example' + path });
+    expect(request('/tile-a')).toMatchObject({ kind: 'answer', answer: { body: { data: '/tile-a' } } });
+    expect(request('/tile-b')).toMatchObject({ kind: 'block' });
+    expect(request('/tile-c')).toMatchObject({ kind: 'answer', answer: { body: { data: '/tile-c' } } });
+    await screen.unmount();
+});
+
 it('passes recovered JSON defaults and literals to Run without storing private launch values', async () => {
     const serverIdentityId = 'srv_workflow-editor-recovered-json';
     const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;

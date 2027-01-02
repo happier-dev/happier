@@ -112,7 +112,7 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
         ...(bare || signInMenu === null ? [] : [{ key: 'sign-in', label: t('workflowSuites.start.signedInAs'), content: signInMenu }]),
         ...(state.services.length === 0 ? [] : [{ key: 'services', label: t('workflowSuites.start.services'), content: (
             <SuiteStartingStateValue testID={`${testIDPrefix}-services`} label={t('workflowSuites.start.services')} value={{ text: describeServices(state.services, recordingNow), detail: null }}
-                editable={editable} onPress={() => showSuiteServicesSheet({ ...target, testID: `${testIDPrefix}-services-sheet` }, editable)} />
+                editable={editable} inspectable onPress={() => showSuiteServicesSheet({ ...target, testID: `${testIDPrefix}-services-sheet` }, editable)} />
         ) }]),
         ...state.availableMoments.flatMap(moment => [
             // What only one test has stands between what runs before and after all of them, test by test.
