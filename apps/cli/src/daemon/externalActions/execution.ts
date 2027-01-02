@@ -5,7 +5,7 @@ import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -1011,6 +1011,8 @@ resolveServerFeaturesSnapshot?: () =>
       const invocationContributedApprovalReplay = requesterAccountContext || externalActionContributedApprovalReplay
         ? createDaemonExternalActionContributedApprovalReplay({ credentials,
             ...(decisionApprovalStore ? { targetActionApprovals: decisionApprovalStore } : {}),
+            ...(actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && !confidential && !replay && openRequesterSessionHere
+              ? { openRequesterSessionHere } : {}),
             isApprovalExecutionOriginCurrent: invocationApprovalCurrentness,
             prepareApprovalExecutionAuthorization: prepareInvocationApprovalExecutionAuthorization,
             resolvePreparedApprovalExecutionOriginCurrentness: authorization => {

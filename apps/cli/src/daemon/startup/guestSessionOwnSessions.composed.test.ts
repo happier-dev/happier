@@ -754,7 +754,8 @@ const keepsNobodyApart = () => readAgentIsolationSnapshot({ metadata: { status: 
 
 /** The encrypted guest's own device. It holds their keys, which the owner's computer never does. */
 async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>, createExecutor: Awaited<ReturnType<typeof openSessionActions>>['createExecutor'] | undefined,
-  bootstrap?: Awaited<ReturnType<typeof openSessionActions>>['bootstrap'],
+  bootstrap?: Awaited<ReturnType<typeof openSessionActions>>['bootstrap']
+    | ((sessionId: string) => Awaited<ReturnType<typeof openSessionActions>>['bootstrap']),
   configureRpc?: Parameters<typeof createS0DeploymentDaemonIngress>[0]['configureRpc']) {
   const { home, serverId, features } = fixture;
   const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true, operationProtocolCapabilities: computerRuns,
@@ -763,7 +764,10 @@ async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof a
         attribution: { serverId, accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId } },
       home: { token: fixture.ownerCredentials.token, serverId, serverHttpBaseUrl: home.baseUrl } }),
     ...(configureRpc ? { configureRpc, readAgentIsolation: keepsNobodyApart } : {}),
-    resolveRequesterSessionBootstrap: async id => bootstrap && id === bootstrap.getBoundSessionId() ? { ...bootstrap, release: async () => {} } : null,
+    resolveRequesterSessionBootstrap: async id => {
+      const target = typeof bootstrap === 'function' ? bootstrap(id) : bootstrap;
+      return target && id === target.getBoundSessionId() ? { ...target, release: async () => {} } : null;
+    },
     ...(createExecutor ? { createExternalActionExecutor: ({ credentials, requester }) =>
       createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) } : {}) });
   fixture.cleanups.push(() => daemon.close());
@@ -3699,7 +3703,7 @@ it('keeps a refused signature refused, and keeps asking for one in the owner\'s 
 
 it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypted guest’s Agent with %s access to an encrypted owner’s computer', async accessClass => {
   const fixture = await openHome(undefined, false, true);
-  const { home, serverId, ownerCredentials } = fixture;
+  const { home, serverId, ownerCredentials, features } = fixture;
   const guest = await addGuest(fixture, 'e2ee', 'admin', accessClass, true);
   const key = randomBytes(32);
   const workspace = { id: 'guest-checkout', serverId: home.serverId, machineId: home.machineId, rootPath: join(home.baseDir, 'repo'),
@@ -3707,12 +3711,13 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   const directory = join(workspace.rootPath, 'sub');
   await mkdir(directory, { recursive: true });
   const editId = formatQualifiedPluginActionId({ pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.edit });
+  const mustAsk = { [editId]: { approvalRequiredSurfaces: ['agent'] as const } };
+  const actionChoices = projectRequesterActionChoicesV1(normalizeActionsSettingsV1({
+    v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: mustAsk,
+  }), 2);
   const actions = await openSessionActions(fixture, guest, {
     directory,
-    actionChoices: projectRequesterActionChoicesV1(normalizeActionsSettingsV1({
-      v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {},
-      approvalWaivedSurfaces: { [editId]: ['agent'] },
-    }), 2),
+    actionChoices,
     key,
     serve: calls => calls.registerHandler('abort', async () => null),
     beforeBootstrap: sessionId => startSessionHere(fixture, guest, true, undefined,
@@ -3755,7 +3760,11 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }),
       openWorktreeCheckout: openFilesystem } });
   fixture.cleanups.push(() => runtime.dispose());
-  const device = await openGuestDevice(fixture, guest, actions.createExecutor);
+  // The receiving computer can reopen only the scoped runner's sign-in. The guest device below holds the Account key.
+  expect(actions.bootstrap?.credentials.encryption).toBeNull();
+  const requesters = new Map([[actions.sessionId, actions.bootstrap]]);
+  const device = await openGuestDevice(fixture, guest, actions.createExecutor, id => requesters.get(id));
+  await device.saveActions(mustAsk);
   await device.sendAnyRequest();
   const file = 'contract.pptx';
   const original = await readFile(resolve(import.meta.dirname,
@@ -3781,12 +3790,126 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   if (!result.ok) throw new Error('Office did not inspect the checkout file');
   const inspected = OfficeInspectResultSchema.parse(result.result);
   if (!('pptxText' in inspected)) throw new Error('Office did not return the inspected slide text');
-  const edited = await actions.run(ACTION_INVOKE_ACTION_ID_V1, {
-    action: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.edit },
-    input: { address: inspected.address, operations: [{ kind: 'replaceText', place: inspected.operationPlace, text: 'Edited contract' }] },
+  const { installVitestRnShim } = await import('../../../../ui/sources/dev/vitestRnShim');
+  installVitestRnShim();
+  const { createHomeGovernanceHarness } = await import('../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
+  const { loadSyncSingletonForTests } = await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+  const { setRuntimeFetch, resetRuntimeFetch } = await import('../../../../ui/sources/utils/system/runtimeFetch');
+  const { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } =
+    await import('../../../../ui/sources/sync/domains/server/serverProfiles');
+  const { TokenStorage, deriveRecoveryContentKey } = await import('../../../../ui/sources/auth/storage/tokenStorage');
+  const homes = createHomeGovernanceHarness();
+  if (!guest.secret) throw new Error('The deciding device needs its Account key');
+  const credentials = { token: device.credentials.token, encryption: {
+    ...deriveRecoveryContentKey(guest.secret), contentRoot: encodeBase64(deriveAccountContentRootV2(guest.secret)),
+  } };
+  const appServerId = await homes.addHome({ name: 'Guest App', serverUrl: home.baseUrl, serverIdentityId: home.serverId,
+    accountId: guest.accountId, accountEncryptionMode: 'e2ee', currentAccount: true, credentials, persistCredentials: false });
+  const nativeFetch = globalThis.fetch;
+  const decisionResponses: string[] = [];
+  setRuntimeFetch(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== home.baseUrl) return homes.request(input, init);
+    const response = await nativeFetch(input, init);
+    if (url.pathname.startsWith('/v1/actions/approval.request.decide') && response.ok) decisionResponses.push(url.pathname);
+    return response;
   });
-  expect.soft(edited, JSON.stringify(edited)).toMatchObject({ ok: true });
-  if (edited.ok) expect.soft(await inspect()).toMatchObject({ ok: true, result: { pptxText: { text: 'Edited contract' } } });
+  const tokenStorage = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
+  fixture.cleanups.push(async () => { tokenStorage.mockRestore(); resetRuntimeFetch(); await homes.reset(); });
+  expect(publishActiveServerRuntimeOrigin({ target: captureActiveServerRuntimeTarget(), leaseId: 'guest-app', runtimeOrigin: home.baseUrl, carrier: 'https' })).toBe(true);
+  await loadSyncSingletonForTests();
+  const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+  const app = createDefaultActionExecutor();
+  const decide = (artifactId: string, decision: 'approve' | 'reject' | 'cancel' = 'approve') =>
+    app.execute('approval.request.decide', { artifactId, decision }, { surface: 'ui', authority: 'present_user', serverId: appServerId });
+  const decideInCli = (artifactId: string, person = { accountId: guest.accountId, credentials: device.credentials }) =>
+    runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({
+      credentials: person.credentials, externalActionClient: true, serverId, serverApiUrl: home.baseUrl,
+      serverIdentityId: home.serverId, readCredentials: async () => person.credentials, resolveServerFeaturesSnapshot: () => features,
+    }).execute('approval.request.decide', { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', serverId,
+      runtimeAccountId: person.accountId, actionCaller: { kind: 'host' } }));
+  const readAsk = (artifactId: string) => runWithServerHttpBaseUrl(home.baseUrl, () => createCliApprovalsArtifactStore({
+    credentials: device.credentials, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl,
+  }).targetActionApprovalsGet({ artifactId }));
+  const askEdit = async (target: typeof inspected, text: string, run = actions.run) => {
+    const knownAsks = new Set((await db.artifact.findMany({ where: { accountId: guest.accountId } })).map(({ id }) => id));
+    const edit = run(ACTION_INVOKE_ACTION_ID_V1, {
+      action: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_ACTION_IDS.edit },
+      input: { address: target.address, operations: [{ kind: 'replaceText', place: target.operationPlace, text }] },
+    });
+    const { artifactId } = await Promise.race([
+      vi.waitFor(async () => {
+        const added = (await db.artifact.findMany({ where: { accountId: guest.accountId } })).filter(({ id }) => !knownAsks.has(id));
+        if (added.length !== 1) throw new Error('No Office approval request yet');
+        return { artifactId: added[0]!.id };
+      }, { timeout: 20_000 }),
+      edit.then(early => ActionApprovalRequestCreatedResultSchema.parse(early.ok ? early.result : early)),
+    ]);
+    return { artifactId, edit };
+  };
+  const inspectSlide = async (override = {}) => {
+    const answer = await inspect(override);
+    if (!answer.ok) throw new Error(answer.error);
+    const slide = OfficeInspectResultSchema.parse(answer.result);
+    if (!('pptxText' in slide)) throw new Error('Office did not return the inspected slide text');
+    return slide;
+  };
+  const approved = { ok: true, result: { status: 'executed', execution: { ok: true } } };
+  const wrongProject = { ok: false, errorCode: 'project_not_part_of_session',
+    error: 'This Project isn’t part of this Session. Choose it under “Change project”, or start a new Session in it, to work on its files.' };
+  const expectNoFileOrAccountRows = async <T>(act: () => Promise<T>) => {
+    const accountPosts = vi.spyOn(axios, 'post');
+    openFilesystem.mockClear();
+    try {
+      const result = await act();
+      expect.soft(openFilesystem).not.toHaveBeenCalled();
+      expect.soft(accountPosts.mock.calls.filter(([url]) => url.startsWith(`${home.baseUrl}${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`))).toHaveLength(0);
+      return result;
+    } finally {
+      accountPosts.mockRestore();
+    }
+  };
+
+  const first = await askEdit(inspected, 'Edited contract');
+  expect(await readAsk(first.artifactId)).toMatchObject({ status: 'open', executionOriginV1: {
+    externalActionExecutionAuthorization: { binding: { sessionActionOrigin: { caller: { kind: 'session', sessionId: actions.sessionId } } } },
+  } });
+  expect(await readFile(join(workspace.rootPath, file))).toEqual(original);
+  if (accessClass === 'full') {
+    const otherPerson = await expectNoFileOrAccountRows(() => decideInCli(first.artifactId, { accountId: home.accountId, credentials: ownerCredentials }));
+    expect(otherPerson).toMatchObject({ ok: false });
+    expect(await readAsk(first.artifactId)).toMatchObject({ status: 'open' });
+    const decision = await decide(first.artifactId);
+    expect(decision, JSON.stringify(decision)).toMatchObject(approved);
+    await first.edit;
+    expect((await inspectSlide()).pptxText.text).toBe('Edited contract');
+    expect(await expectNoFileOrAccountRows(() => decide(first.artifactId))).toMatchObject(approved);
+
+    const sessionReader = vi.spyOn(await import('../spawn/resolveRestrictedDaemonSessionAttach'), 'openOwnSessionHere');
+    try {
+      for (const decision of ['reject', 'cancel'] as const) {
+        const pending = await askEdit(await inspectSlide(), 'Must never be written');
+        sessionReader.mockClear();
+        const decided = await expectNoFileOrAccountRows(() => decide(pending.artifactId, decision));
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: decision === 'reject' ? 'rejected' : 'canceled' } });
+        expect(sessionReader).not.toHaveBeenCalled();
+        await pending.edit;
+      }
+    } finally {
+      sessionReader.mockRestore();
+    }
+  } else {
+    // The Restricted decision's carrier is refused before it sends the decision. There is no replay to attach a reader to.
+    const unavailable = { ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+      failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } };
+    expect(await expectNoFileOrAccountRows(() => decide(first.artifactId))).toMatchObject(unavailable);
+    expect(decisionResponses).toEqual(['/v1/actions/approval.request.decide/execution-authorization']);
+    const decision = await decideInCli(first.artifactId);
+    expect(decision, JSON.stringify(decision)).toMatchObject(unavailable);
+    expect(await readAsk(first.artifactId)).toMatchObject({ status: 'open' });
+    expect(await readFile(join(workspace.rootPath, file))).toEqual(original);
+    await first.edit;
+  }
 
   openFilesystem.mockClear();
   expect.soft(await inspect({ workspaceId: 'another-project' })).toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
@@ -3830,6 +3953,7 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   await mkdir(changedWorkspace.rootPath);
   await writeFile(join(changedWorkspace.rootPath, file), original);
   const selectedRef = { kind: 'workspace-ref', serverId: home.serverId, id: changedWorkspace.id } as const;
+  const formerRef = { kind: 'workspace-ref', serverId: home.serverId, id: workspace.id } as const;
   const graphKey = { kind: 'relationship-graph' } as const;
   const guestStorage = await runWithServerHttpBaseUrl(home.baseUrl, () => resolveCliAccountContentStorageContext({
     credentials: device.credentials, serverBaseUrl: home.baseUrl,
@@ -3839,6 +3963,7 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   expect(await mutateProjectAccountRows({ accountId: guest.accountId, request: {
     topologyChange: true, expectedRefs: [], mutations: [
       { key: graphKey, expectedRevision: 'absent', content: rows.seal({ key: graphKey, value: { relationships: [] } }) },
+      { key: formerRef, expectedRevision: 'absent', content: rows.seal({ key: formerRef, value: workspace }) },
       { key: selectedRef, expectedRevision: 'absent', content: rows.seal({ key: selectedRef, value: changedWorkspace }) },
     ],
   } })).toMatchObject({ status: 'updated' });
@@ -3858,13 +3983,31 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
     }, { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
     expect(selected.data, JSON.stringify(selected.data)).toMatchObject({ ok: true });
   };
+  const beforeChange = accessClass === 'full' ? await askEdit(await inspectSlide(), 'Refuse after changing the Project') : undefined;
+  const nextProjectAsk = accessClass === 'full' ? await askEdit({
+    ...inspected, address: { ...inspected.address, source: { ...source, kind: 'workspaceFile', workspaceId: changedWorkspace.id } },
+  }, 'Edited current Project') : undefined;
+  const beforeChangeBytes = await readFile(join(workspace.rootPath, file));
   await selectProject(key);
+  if (beforeChange) {
+    expect(await expectNoFileOrAccountRows(() => decide(beforeChange.artifactId))).toMatchObject(wrongProject);
+    await beforeChange.edit;
+    expect(await readFile(join(workspace.rootPath, file))).toEqual(beforeChangeBytes);
+    expect(await readFile(join(changedWorkspace.rootPath, file))).toEqual(original);
+  }
   expect.soft(await opened?.readProjectWorkspace()).toMatchObject({ resolution: { kind: 'resolved', ref: changedWorkspace } });
   expect.soft(await inspect({ workspaceId: changedWorkspace.id }), 'the currently selected Project').toMatchObject({
     ok: true, result: { kind: 'inspected', pptxText: { text: 'Slide one' } },
   });
   expect.soft(await inspect(), 'the former Project').toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
 
+  if (nextProjectAsk) {
+    const decision = await decideInCli(nextProjectAsk.artifactId);
+    expect(decision, JSON.stringify(decision)).toMatchObject(approved);
+    await nextProjectAsk.edit;
+    expect((await inspectSlide({ workspaceId: changedWorkspace.id })).pptxText.text).toBe('Edited current Project');
+    expect(await readFile(join(workspace.rootPath, file))).toEqual(beforeChangeBytes);
+  }
   // Home accepts the exact Project and recipient, but the computer cannot open this stale grant.
   await selectProject(randomBytes(32));
   const unopened = {
@@ -3880,11 +4023,21 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
       workspace: { serverId: home.serverId, machineId: home.machineId, workspaceId: changedWorkspace.id, rootPath: changedWorkspace.rootPath } } },
   }), 'Project grant refusal from dotenv').toMatchObject(unopened);
 
+  const beforeClear = accessClass === 'full' ? await (async () => {
+    await selectProject(key);
+    return await askEdit(await inspectSlide({ workspaceId: changedWorkspace.id }), 'Refuse after clearing the Project');
+  })() : undefined;
+  const beforeClearBytes = await readFile(join(changedWorkspace.rootPath, file));
   const cleared = await axios.post(`${home.baseUrl}/v1/sessions/${actions.sessionId}/machine-secret-grants`, {
     operation: 'set', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
     project: null, grants: [],
   }, { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
   expect(cleared.data, JSON.stringify(cleared.data)).toMatchObject({ ok: true });
+  if (beforeClear) {
+    expect(await expectNoFileOrAccountRows(() => decide(beforeClear.artifactId))).toMatchObject(wrongProject);
+    await beforeClear.edit;
+    expect(await readFile(join(changedWorkspace.rootPath, file))).toEqual(beforeClearBytes);
+  }
   const projectRowsHttp = vi.spyOn(axios, 'post');
   openFilesystem.mockClear();
   try {
@@ -3903,7 +4056,7 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   const otherWorkspace = { ...workspace, id: 'other-session-project', projectKey: 'other-session-project' };
   const other = await openSessionActions(fixture, guest, {
     key: otherKey,
-    actionChoices: projectRequesterActionChoicesV1(normalizeActionsSettingsV1({ v: 1, actions: {} }), 2),
+    actionChoices,
     beforeBootstrap: sessionId => startSessionHere(fixture, guest, true, 12_373, { sessionId, key: otherKey,
       directory: otherWorkspace.rootPath, project: { rows: { workspaceRefs: [otherWorkspace] } } }),
   });
@@ -3911,6 +4064,43 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
   openFilesystem.mockClear();
   expect.soft(await inspect({}, (id, input) => actions.run(id, input, undefined, other.sessionId))).toMatchObject({ ok: false });
   expect.soft(openFilesystem).not.toHaveBeenCalled();
+
+  if (accessClass === 'full') {
+    // The first Session has a valid grant for this Project. The second Session does not.
+    await selectProject(key);
+    const target = await inspectSlide({ workspaceId: changedWorkspace.id });
+    requesters.set(other.sessionId, other.bootstrap);
+    const otherAsk = await askEdit(target, 'Another Session must not write here', other.run);
+    expect(await readAsk(otherAsk.artifactId)).toMatchObject({ status: 'open', executionOriginV1: {
+      externalActionExecutionAuthorization: { binding: { sessionActionOrigin: { caller: { kind: 'session', sessionId: other.sessionId } } } },
+    } });
+    expect(await expectNoFileOrAccountRows(() => decide(otherAsk.artifactId))).toMatchObject(wrongProject);
+    await otherAsk.edit;
+
+    const tampered = await askEdit(target, 'Display fields must not redirect this edit', other.run);
+    const ask = await readAsk(tampered.artifactId);
+    if (!ask?.executionOriginV1) throw new Error('Missing signed Office approval origin');
+    const changed = { ...ask, createdBy: { ...ask.createdBy, sessionId: actions.sessionId },
+      executionOriginV1: { ...ask.executionOriginV1, sessionId: actions.sessionId } };
+    const { buildTargetActionApprovalArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+    await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+      // Use the owning device's real Artifact writer to vary only the unsigned fields.
+      const current = await createCredentialedAccountArtifactStore(device.credentials, { serverIdentityId: home.serverId })
+        .readForUpdate(tampered.artifactId);
+      if (!current) throw new Error('Missing Office approval Artifact');
+      expect(await current.update({ header: buildTargetActionApprovalArtifactHeaderV1(changed), body: JSON.stringify(changed) }))
+        .toMatchObject({ ok: true });
+    });
+    const sessionReader = vi.spyOn(await import('../spawn/resolveRestrictedDaemonSessionAttach'), 'openOwnSessionHere');
+    try {
+      expect(await expectNoFileOrAccountRows(() => decide(tampered.artifactId))).toMatchObject({ ok: false });
+      expect(sessionReader.mock.calls.map(([request]) => request.sessionId)).not.toContain(actions.sessionId);
+    } finally {
+      sessionReader.mockRestore();
+    }
+    await tampered.edit;
+    expect(await readFile(join(changedWorkspace.rootPath, file))).toEqual(beforeClearBytes);
+  }
 
   const secondGuest = await addGuest(fixture, 'e2ee', 'admin', accessClass, true);
   const secondKey = randomBytes(32);

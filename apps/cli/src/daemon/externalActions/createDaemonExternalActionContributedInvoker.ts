@@ -60,6 +60,7 @@ import type {
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { settleTargetActionExecution } from '@/session/actions/approvals/targetActionSettlement';
 
 type TargetActionApprovalStore = Pick<
@@ -145,6 +146,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
   createFileDownloadPublisher?: (context: ActionExecutorContext) => NonNullable<ActionExecutorContext['prepareFileDownload']>;
   credentials: StoredCredentials;
   isApprovalExecutionOriginCurrent?: DaemonApprovalExecutionOriginCurrentness;
+  openRequesterSessionHere?: RpcActionExecutorContext['openRequesterSessionHere'];
   acquireRuntimeRegistryLease?: typeof acquireAuthoritativePluginRuntimeRegistryLease;
   targetActionApprovals?: TargetActionApprovalStore;
   readInstallationIdentity?: typeof readInstallationIdentityIfExistsSync;
@@ -317,6 +319,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
           ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) });
         return failure.effectAttempted === false ? await settleRefusal(failure) : failure;
       }
+      // Only the checked, signed asking Session may use the deciding person's Session custody.
+      const askingSessionId = approved.decision?.kind === 'approve' && origin.caller.kind === 'session'
+        && sourceSession?.caller.kind === 'session' ? sourceSession.caller.sessionId : undefined;
+      const openSessionHere = input.openRequesterSessionHere;
       // The durable receipt carries the signed Session source, while its
       // private Account ports must be reopened at their original installation.
       if (sourceSession && originalAuthorization && input.prepareApprovalExecutionAuthorization
@@ -515,7 +521,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
           });
           try {
             invocationSignal.throwIfAborted();
-            const replayContext: Omit<ActionExecutorContext, 'hostReviewedChild'> & {
+            const replayContext: Omit<RpcActionExecutorContext, 'hostReviewedChild'> & {
               hostReviewedChild?: ActionExecutorContext['hostReviewedChild'];
             } = { authority: origin.authority, runtimeAccountId: origin.accountId,
               ...(origin.caller.kind === 'workflowRun'
@@ -542,6 +548,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               ...(sourceSession && preparedSource ? { sessionActionOrigin: sourceSession } : {}),
               ...(context?.executeHostReviewedChildAction ? { executeHostReviewedChildAction: context.executeHostReviewedChildAction } : {}),
               ...(externalActionContext ?? {}),
+              ...(askingSessionId && openSessionHere ? {
+                openRequesterSessionHere: async (sessionId: string, signal?: AbortSignal) =>
+                  sessionId === askingSessionId ? await openSessionHere(sessionId, signal) : undefined,
+              } : {}),
             };
             // Replay consumes the admitted review: a check-only pass never admits host effects.
             const personReviewed = isApprovalPersonReviewedV1(approved);
