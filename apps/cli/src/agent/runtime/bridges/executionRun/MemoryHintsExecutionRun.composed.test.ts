@@ -34,6 +34,7 @@ vi.mock('node:fs', async (importOriginal) => {
 it('saves a backed-off Memory synopsis through detached Machine Start while the source Session stays asleep', async () => {
   const savedRecords = new Map<string, unknown>();
   await withAdmittedSessionRun({
+    advertiseStoredContentCompatibility: true,
     machineRunAgentIsolation: requester => ({
       requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
       read: () => undefined,
