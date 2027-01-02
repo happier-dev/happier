@@ -196,7 +196,11 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
             current.pausing = pausing;
             try {
                 await pausing;
-                if (detector === current && current.sessionId) await current.vad.start();
+                if (detector === current && current.sessionId) {
+                    // A pause while idle also clears the detector's pre-speech frames.
+                    current.clearSpeechSegment();
+                    await current.vad.start();
+                }
             } finally {
                 if (current.pausing === pausing) current.pausing = null;
             }
@@ -257,7 +261,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                     let segmentSamples = 0;
                     let rejectedThrough = 0;
                     let wordsRecognized = false;
-                    let onsetFrame: Float32Array | undefined;
+                    let preSpeechFrames: Float32Array[] = [];
                     const pauseMs = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis.silenceMs;
 
                     const endpoint = (sessionId: string, durationMs: number | null): TurnEndpointSignal => ({
@@ -269,15 +273,15 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                         endpoint: { reason: 'acoustic_endpoint', confidence: null },
                     });
 
-                    const beginAcousticSpeech = (sessionId: string, firstSample: number, firstFrame?: Float32Array) => {
+                    const beginAcousticSpeech = (sessionId: string, firstSample: number, firstFrames: Float32Array[] = []) => {
                         const startedAt = now();
                         const preview = segment?.beginPreview();
                         const admitted = preview || deps.onSpeechCandidateStart?.({ sessionId, source: 'web_vad' });
                         holdsEndpoint ||= admitted === true && !!deps.onAcousticPause;
                         acoustic = {
                             pause: preview ?? deps.onAcousticPause,
-                            frames: preview && firstFrame ? [firstFrame] : [],
-                            samples: preview ? firstFrame?.length ?? 0 : 0,
+                            frames: preview ? firstFrames : [],
+                            samples: preview ? firstFrames.reduce((count, frame) => count + frame.length, 0) : 0,
                             quietMs: 0,
                             firstSample,
                             startedAt,
@@ -293,7 +297,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                         holdsEndpoint = false;
                         segmentSamples = 0;
                         rejectedThrough = 0;
-                        onsetFrame = undefined;
+                        preSpeechFrames = [];
                     };
 
                     const vad: Awaited<ReturnType<typeof MicVAD.new>> = await MicVAD.new({
@@ -313,10 +317,10 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                             if (!sessionId) return;
                             turnPolicyEndpointGate.noteSpeechDetected();
                             segment = deps.beginSpeechSegment?.(sessionId);
-                            // vad-web reports FrameProcessed before SpeechStart for the onset frame.
-                            segmentSamples = onsetFrame?.length ?? 0;
-                            beginAcousticSpeech(sessionId, 0, onsetFrame);
-                            onsetFrame = undefined;
+                            // The last frame is the onset. Prefix trimming stays relative to that frame.
+                            segmentSamples = preSpeechFrames.at(-1)?.length ?? 0;
+                            beginAcousticSpeech(sessionId, 0, preSpeechFrames);
+                            preSpeechFrames = [];
                         },
                         ...(deps.onSpeechActivity || deps.beginSpeechSegment ? {
                             onFrameProcessed: ({ isSpeech }, frame) => {
@@ -324,7 +328,13 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                                 if (!sessionId) return;
                                 const speech = isSpeech >= vad.options.positiveSpeechThreshold;
                                 if (!acoustic) {
-                                    onsetFrame = speech ? frame : undefined;
+                                    if (deps.beginSpeechSegment || speech) {
+                                        preSpeechFrames.push(frame);
+                                        // vad-web emits FrameProcessed before SpeechStart and pads with whole prior frames.
+                                        const frameMs = frame.length * 1000 / VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz;
+                                        const priorFrames = deps.beginSpeechSegment ? Math.floor(vad.options.preSpeechPadMs / frameMs) : 0;
+                                        if (preSpeechFrames.length > priorFrames + 1) preSpeechFrames.shift();
+                                    }
                                     return;
                                 }
                                 segmentSamples += frame.length;

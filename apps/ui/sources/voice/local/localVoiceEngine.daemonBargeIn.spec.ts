@@ -71,10 +71,16 @@ vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
                 // The package's own segmentation decides which utterance is long enough.
                 const { FrameProcessor, Message, getDefaultRealTimeVADOptions } = await import('@ricky0123/vad-web');
                 let isSpeech = 0;
+                const vadOptions = {
+                    ...getDefaultRealTimeVADOptions('v5'),
+                    positiveSpeechThreshold: 0.5,
+                    negativeSpeechThreshold: 0.25,
+                    ...options,
+                };
                 const segmentation = new FrameProcessor(async () => ({ isSpeech, notSpeech: 1 - isSpeech }), () => {},
-                    { ...getDefaultRealTimeVADOptions('v5'), positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options }, 32);
+                    vadOptions, 32);
                 return {
-                    options: { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options },
+                    options: vadOptions,
                     setOptions: segmentation.setOptions,
                     start: async () => {
                         vad.stream = await options?.getStream?.();
@@ -351,7 +357,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         }
     });
 
-    it.each(['speech', 'echo', 'cough', 'backchannel', 'end', '8 seconds', 'backchannel then request', 'late backchannel then request', 'two phrases', 'manual', 'muted', 'disabled', 'send', 'short request', 'empty final after confirmed speech', 'negation then request', 'negation in first 200 ms', 'negation with cough', 'negation with echo', '480 ms reply', '480 ms protected head', '480 ms reply ends before preview', '480 ms pause', '480 ms stop sharing', 'recorded Hold'] as const)(
+    it.each(['speech', 'echo', 'cough', 'backchannel', 'end', '8 seconds', 'backchannel then request', 'late backchannel then request', 'two phrases', 'manual', 'muted', 'disabled', 'send', 'short request', 'recorded preview padding', 'empty final after confirmed speech', 'negation then request', 'negation in first 200 ms', 'negation with cough', 'negation with echo', '480 ms reply', '480 ms protected head', '480 ms reply ends before preview', '480 ms pause', '480 ms stop sharing', 'recorded Hold'] as const)(
         'handles recorded microphone input over a Local reply (%s)', async (scenario) => {
             const bargeInEnabled = scenario !== 'disabled';
             const { context } = await prepareBrowserLocalVoice(scenario !== 'manual', false, true, bargeInEnabled);
@@ -365,6 +371,7 @@ describe('browser playback interrupted by daemon recognition', () => {
             let turn: Promise<void> | undefined;
             try {
                 const transcriptions: string[] = [];
+                let uploadedPreview: Buffer | undefined;
                 const emptyFinal = scenario === 'empty final after confirmed speech';
                 const shortInput = scenario === '480 ms pause' ? 'Pause' : scenario === '480 ms stop sharing' ? 'Stop sharing' : 'No';
                 const prefixScenario = scenario.startsWith('negation ');
@@ -398,6 +405,10 @@ describe('browser playback interrupted by daemon recognition', () => {
                                     text: 'What is the forecast?' };
                             }
                             const wav = Buffer.concat(chunks);
+                            if (scenario === 'recorded preview padding') {
+                                uploadedPreview = wav;
+                                return { ok: true, requestId: input.requestId, language: 'en', modelPackId: input.packId, text: '' };
+                            }
                             const pcm = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
                             const received = pcm.getInt16(44, true) === 8192 && pcm.getInt16(46, true) === 16384
                                 ? 'The first words reach the next turn.' : 'The first words are missing.';
@@ -538,6 +549,27 @@ describe('browser playback interrupted by daemon recognition', () => {
                             }) } }),
                         }));
                     }
+                    return;
+                }
+                if (scenario === 'recorded preview padding') {
+                    const frameMs = 32;
+                    const frameSamples = 512;
+                    const { getDefaultRealTimeVADOptions } = await import('@ricky0123/vad-web');
+                    const paddingFrames = Math.floor(getDefaultRealTimeVADOptions('v5').preSpeechPadMs / frameMs);
+                    const quietFrames = paddingFrames + 3;
+                    for (let frame = 0; frame < quietFrames + 15 + 22; frame++) {
+                        const elapsed = (frame + 1) * frameMs;
+                        clock.mockReturnValue(now + 1000 + elapsed);
+                        context.currentTime = (1000 + elapsed) / 1000;
+                        await vi.advanceTimersByTimeAsync(frameMs);
+                        const speech = frame >= quietFrames && frame < quietFrames + 15;
+                        const sample = speech ? 0.75 : frame === 3 ? 0.5 : frame < quietFrames ? 0.125 : 0;
+                        await vad.hear!(speech ? 1 : 0, new Float32Array(frameSamples).fill(sample));
+                    }
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    expect(uploadedPreview).toBeDefined();
+                    const sampleAtFrame = (frame: number) => uploadedPreview!.readInt16LE(44 + frame * frameSamples * 2);
+                    expect([sampleAtFrame(0), sampleAtFrame(1), sampleAtFrame(paddingFrames)]).toEqual([16384, 4096, 24575]);
                     return;
                 }
                 if (scenario === 'short request' || emptyFinal) {
