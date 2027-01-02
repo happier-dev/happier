@@ -3827,6 +3827,43 @@ it.each(["Edit comment", "Reply"])("keeps an active %s draft selectable when com
   }
 });
 
+it("shows a refused Send alongside a failed refresh and keeps the draft for Retry", async () => {
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  onTestFinished(() => { controller.abort(); panel.remove(); });
+  const existing = plainComment("existing", "Earlier comment", 1);
+  const page = (commentMode: "open" | "view_only") =>
+    Response.json({ ...openReview, commentMode, comments: [existing], nextBeforeSeq: null });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page("open"))
+    .mockResolvedValueOnce(Response.json({ error: "public_share_comments_disabled" }, { status: 403 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(page("view_only"))
+    .mockResolvedValueOnce(page("open"));
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
+  typeIn(panel, 'input[autocomplete="name"]', "Guest");
+  typeIn(panel, 'textarea[aria-label="Comment"]', "My unsent comment");
+  clickButton(panel, "Post");
+
+  const refusal = "The owner turned off new comments on this link.";
+  const refreshFailure = "Happier could not be reached.";
+  await vi.waitFor(() => expect(panel.textContent).toContain("Try again"));
+  expect(panel.textContent).toContain(refusal);
+  expect(panel.textContent).toContain(refreshFailure);
+  expect(panel.querySelector("form")).toBeNull();
+  clickButton(panel, "Try again");
+  await vi.waitFor(() => expect(panel.textContent).not.toContain(refreshFailure));
+  expect(panel.textContent).toContain(refusal);
+  expect(panel.querySelector("form")).toBeNull();
+
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(panel.querySelector<HTMLTextAreaElement>("form textarea")?.value).toBe("My unsent comment"));
+  expect(panel.textContent).not.toContain(refusal);
+  expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "POST", "GET", "GET", "GET"]);
+});
+
 it("keeps the view-only tab read when an overlapping post fails", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();

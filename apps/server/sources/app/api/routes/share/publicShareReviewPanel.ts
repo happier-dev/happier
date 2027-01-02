@@ -360,6 +360,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     ...lastReview,
                     commentMode: failure === 'comments_disabled' ? 'view_only' : lastReview.commentMode,
                 };
+                if (failure === 'comments_disabled') notice = FAILURE_COPY[failure];
                 fail(result.failure, 'newest');
             }
         }
@@ -900,8 +901,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         review = newest.review;
         if (previous === null && resume) setPicked(resume.picked);
         resume = undefined;
-        if (typeof notice === 'object' || notice === FAILURE_COPY.comment_missing
-            || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
+        if (typeof notice === 'object' || notice === FAILURE_COPY.comment_missing || notice === FAILURE_COPY.unavailable
+            || (notice === FAILURE_COPY.comments_disabled && newest.review.commentMode === 'open')) notice = null;
         newestReadFailure = null;
     }
 
