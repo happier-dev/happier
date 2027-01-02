@@ -6,6 +6,7 @@ import { areTestSharesValid, estimateTestEnrollment } from './testEstimate';
 import { TEST_DAY_MS, testPlanDates, testPlanScope, type TestDates, type TestLimitPlan, type TestPlan, type TestTraffic } from './testPlan';
 import type { DeploymentChangeView, DeploymentVersionView } from './deploymentVersionViews';
 import type { DeploymentTestReading } from './testReading';
+import { sentenceStart } from './versionWords';
 
 type Measure = VersionComparisonInputV1['goal'];
 type Limit = VersionComparisonInputV1['limits'][number];
@@ -67,7 +68,7 @@ export function prepareDeploymentTestStart(
     const goal: Measure = plan.goal.count === 'amount'
         ? { ...fields, kind: 'amount', unit: plan.goal.unit, direction: plan.goal.direction, valueProperty: plan.goal.valueProperty }
         : { ...fields, kind: frequency ? 'frequency' : 'rate', unit: frequency ? measureUnit.frequency : measureUnit.rate, direction: 'higher' };
-    const measures: Record<string, DeploymentTestReading['measures'][string]> = { [goal.id]: { kind: goal.kind, title: plan.goal.title } };
+    const measures: Record<string, DeploymentTestReading['measures'][string]> = { [goal.id]: { kind: goal.kind, title: plan.goal.count === 'amount' ? `${sentenceStart(plan.goal.valueProperty)} (${plan.goal.title})` : plan.goal.title } };
     const furtherGoals = plan.also.map(({ event, title }, index): Measure => {
         const id = measureId.exploratory(index);
         measures[id] = { kind: 'rate', title };

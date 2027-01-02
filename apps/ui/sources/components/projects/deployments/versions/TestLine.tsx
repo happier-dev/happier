@@ -132,7 +132,7 @@ export const TestLine = React.memo(function TestLine({ series, cohorts, choices,
                         {read ? <Line x1={x(at!)} x2={x(at!)} y1={TOP} y2={height - BOTTOM} stroke={theme.colors.text.tertiary} strokeWidth={1} /> : null}
                     </Svg>
                     {Array.from({ length: Math.round(top / step) + 1 }, (_, line) => line * step).map((value) => (
-                        <Text key={value} style={[styles.scale, font, { top: y(value / percent) - font.lineHeight / 2 }]} disableUiFontScaling>{kind === 'rate' ? String(Number(value.toFixed(2))) : figure(value)}</Text>
+                        <Text key={value} style={[styles.scale, font, { top: y(value / percent) - font.lineHeight / 2 }]} disableUiFontScaling>{kind === 'rate' || kind === 'amount' ? String(Number(value.toFixed(2))) : figure(value)}</Text>
                     ))}
                     {marks.map((mark, place) => (
                         <Text key={mark} numberOfLines={1} disableUiFontScaling style={[styles.day, font, place === 0 ? { left: LEFT } : place === marks.length - 1 ? { right, textAlign: 'right' } : { left: x(mark) - 50, width: 100, textAlign: 'center' }]}>

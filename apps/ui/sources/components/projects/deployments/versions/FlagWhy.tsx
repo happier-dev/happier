@@ -1,3 +1,4 @@
+import { deploymentVersionVisitorSelectionEntryV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -9,12 +10,13 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { joinList } from '@/utils/text/joinList';
 
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
 import { VersionPicture } from './VersionPicture';
 import { hasPicturePlace } from './versionPictureBinding';
-import { versionName } from './versionWords';
+import { versionName, visitorsWords } from './versionWords';
 
 export type VersionReason = 'off' | 'team' | 'person' | 'group' | 'visitors' | 'share' | 'everyone' | 'test' | 'noRule';
 export type VersionExplanation = Readonly<{ versionId: string; reason: VersionReason; groupName: string | null; ranAtMs: number }>;
@@ -27,7 +29,10 @@ function reasonWords({ reason, groupName }: VersionExplanation, version: Deploym
         case 'off': return version.off || version.offFor ? t('visitorVersions.whyOff') : t('visitorVersions.whyNoRule');
         case 'team': return t('visitorVersions.whyTeam');
         case 'person': return t('visitorVersions.whyPerson');
-        case 'visitors': return groupName ?? t('visitorVersions.whyNoRule');
+        case 'visitors': {
+            const who = version.serving.rules.flatMap((rule) => rule.kind === 'visitors' && deploymentVersionVisitorSelectionEntryV1(rule.visitors)[1] === groupName ? [visitorsWords(rule.visitors)] : []);
+            return who.length > 0 ? t('visitorVersions.whyVisitors', { who: joinList(who) }) : t('visitorVersions.whyNoRule');
+        }
         case 'group': return t('visitorVersions.whyGroup', { group: groupName ?? '' });
         case 'share': return t('visitorVersions.whyShare', { count: version.audience.share });
         case 'everyone': return t('visitorVersions.whyEverybody');

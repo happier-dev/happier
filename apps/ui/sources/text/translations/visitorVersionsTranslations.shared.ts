@@ -587,7 +587,32 @@ export type VisitorVersionsCopy = Readonly<{
     takePartGroupOfHundred: string;
     allOfThem: string;
     spreadEven: string;
-    spreadUneven: string;
+    withEverybody: string;
+    peopleOnPhones: string;
+    peopleOnComputers: string;
+    peopleFrom: string;
+    peopleFromCampaign: string;
+    comesFrom: string;
+    comesFromCampaign: string;
+    moreSources: string;
+    moreCampaigns: string;
+    appGroup: string;
+    halfOfThem: string;
+    halfOfThemBody: string;
+    goalSentenceAmount: string;
+    theMost: string;
+    theLeast: string;
+    countAmount: string;
+    countedIn: string;
+    plainNumbers: string;
+    lengthCantTell: string;
+    chooseLength: string;
+    wholeWeeks: string;
+    wholeWeeksBody: string;
+    otherDates: string;
+    untilAndResult: string;
+    lengthDatesFrom: string;
+    whyVisitors: string;
     fewNew: string;
     lineAlso: string;
     nothingElse: string;
@@ -841,6 +866,15 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             takePartOfHundred: fillTranslation<{ count: number }>(copy.takePartOfHundred),
             takePartGroup: fillTranslation<{ group: string }>(copy.takePartGroup),
             takePartGroupOfHundred: fillTranslation<{ group: string; count: number }>(copy.takePartGroupOfHundred),
+            peopleFrom: fillTranslation<{ source: string }>(copy.peopleFrom),
+            peopleFromCampaign: fillTranslation<{ campaign: string }>(copy.peopleFromCampaign),
+            comesFrom: fillTranslation<{ source: string }>(copy.comesFrom),
+            comesFromCampaign: fillTranslation<{ campaign: string }>(copy.comesFromCampaign),
+            goalSentenceAmount: fillTranslation<{ thing: string; most: string; number: string; goal: string; time: string }>(copy.goalSentenceAmount),
+            countedIn: fillTranslation<{ unit: string }>(copy.countedIn),
+            untilAndResult: fillTranslation<{ last: string; result: string }>(copy.untilAndResult),
+            lengthDatesFrom: fillTranslation<{ start: string; last: string; result: string }>(copy.lengthDatesFrom),
+            whyVisitors: fillTranslation<{ who: string }>(copy.whyVisitors),
             atMostFewer: fillTranslation<{ value: string }>(copy.atMostFewer),
             atMostMore: fillTranslation<{ value: string }>(copy.atMostMore),
             atMostSlower: fillTranslation<{ value: string }>(copy.atMostSlower),

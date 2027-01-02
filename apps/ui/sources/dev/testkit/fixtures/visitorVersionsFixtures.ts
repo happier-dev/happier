@@ -4,7 +4,8 @@ import type { DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deploy
 import { AnalyticsVersionComparisonResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView, DeploymentVersionTestView, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
-import { LONG_TEST_WEEKS, type TestStartNumbers } from '@/components/projects/deployments/versions/testPlan';
+import { testSizingUnavailable } from '@/components/projects/deployments/versions/testEstimate';
+import { LONG_TEST_WEEKS, type TestStartNumbers, type TestVisitorChoice } from '@/components/projects/deployments/versions/testPlan';
 import type { DeploymentTestReading, TestComparison, TestSeries } from '@/components/projects/deployments/versions/testReading';
 import type { TestPart, TestPartKind } from '@/components/projects/deployments/versions/TestParts';
 import type { TestWayStep } from '@/components/projects/deployments/versions/TestWay';
@@ -27,6 +28,7 @@ function rulesOf({ audience, choices, off }: Pick<DeploymentVersionView, 'audien
         ...(audience.us ? [{ id: 'team', kind: 'team' as const, versionId, off }] : []),
         ...(audience.people.length > 0 ? [{ id: 'person', kind: 'person' as const, versionId, off, personIds: audience.people.map((person) => person.id) }] : []),
         ...(audience.groups.length > 0 ? [{ id: 'group', kind: 'group' as const, versionId, off, groupIds: audience.groups.map((group) => group.id) }] : []),
+        ...(audience.visitors ?? []).map((visitors, index) => ({ id: `visitors-${index}`, kind: 'visitors' as const, versionId, off, visitors })),
         ...(audience.share > 0 ? [{ id: 'share', kind: 'share' as const, versionId, off, percent: audience.share }] : []),
         { id: original, kind: 'everyone' as const, versionId: original, off: false },
     ];
@@ -269,16 +271,24 @@ export function createVisitorTestDates(over: boolean): Pick<DeploymentVersionTes
     return { startedAtMs: started, newVisitorsUntilMs: started + 28 * DAY, resultOnMs: started + 35 * DAY };
 }
 
+const SHOP_VISITORS: readonly TestVisitorChoice[] = [
+    { visitors: { device: 'phones' }, share: 60.2 }, { visitors: { device: 'computers' }, share: 39.8 },
+    { visitors: { source: 'instagram.com' }, share: 22.4 }, { visitors: { source: 'google.com' }, share: 18 }, { visitors: { source: 'pinterest.com' }, share: 6.1 },
+    { visitors: { source: 'kilnmagazine.example' }, share: 0.4 }, { visitors: { source: 'potters.example' }, share: null }, { visitors: { source: 'news.example' }, share: 0.01 },
+    { visitors: { campaign: 'spring-letter' }, share: 13 }, { visitors: { campaign: 'fair-2026' }, share: 2 },
+];
+
 /** What the shop counts, for a start window with a goal. `slow` is a shop with few visitors. */
 export function createVisitorStartNumbers(slow = false): TestStartNumbers {
     const visitorsPerWeek = slow ? 900 : 7400;
     return {
-        sizingUnavailable: () => [],
+        sizingUnavailable: testSizingUnavailable,
+        loadVisitorChoices: async (dimension) => ({ choices: SHOP_VISITORS.filter(({ visitors }) => dimension in visitors), nextOffset: null }),
         events: [
             { name: 'newsletter_signed_up', title: 'Sign-ups', meaning: 'Somebody signs up for the newsletter', perWeek: 222, conditions: [] },
             { name: 'newsletter_confirmed', title: 'Email addresses that work', meaning: 'Somebody presses the button in the first letter', perWeek: 189, conditions: [] },
-            { name: 'order_placed', title: 'Orders', meaning: 'Somebody orders', perWeek: 178, conditions: [] },
-            { name: 'basket_added', title: 'Pieces in the basket', meaning: 'Somebody puts a piece in the basket', perWeek: 518, conditions: [] },
+            { name: 'order_placed', title: 'Orders', meaning: 'Somebody orders', perWeek: 178, conditions: [], loadNumericProperties: async () => ['value'] },
+            { name: 'basket_added', title: 'Pieces in the basket', meaning: 'Somebody puts a piece in the basket', perWeek: 518, conditions: [], loadNumericProperties: async () => ['price', 'pieces'] },
             { name: 'piece_opened', title: 'Pieces opened', meaning: 'Somebody looks at a piece', perWeek: 3034, conditions: [] },
         ],
         limitChoices: [
@@ -288,8 +298,9 @@ export function createVisitorStartNumbers(slow = false): TestStartNumbers {
         ],
         groups: [{ id: 'trade', name: 'Trade customers' }],
         overlapping: slow ? 'What should the button say?' : null,
-        loadTraffic: ({ event }) => new Promise((resolve) => { setTimeout(() => resolve({ visitorsPerWeek, goalRate: event === 'piece_opened' ? 41 : 3, keepsDays: 180 }), 300); }),
+        loadTraffic: ({ event, visitors }) => new Promise((resolve) => { setTimeout(() => resolve({ visitorsPerWeek: visitors && 'device' in visitors ? visitorsPerWeek * (visitors.device === 'phones' ? 0.6 : 0.4) : visitorsPerWeek, goalRate: event === 'piece_opened' ? 41 : 3, keepsDays: 180 }), 300); }),
         estimate: (plan, shares) => {
+            if (plan.goal.count !== 'once' || plan.groupIds?.length) return null;
             const p = event(plan.goal.event) / 100, q = plan.smallest / 100, taking = shares.filter((share) => share > 0);
             const needed = Math.ceil((2.49 / (q - p)) ** 2 * (p * (1 - p) + q * (1 - q)) * (taking.length > 2 ? 1.4 : 1));
             return { needed, weeks: needed / (visitorsPerWeek * plan.participation / 100 * Math.min(...taking) / 100), surest: { errors: needed < LONG_TEST_WEEKS * 100 ? 2 : 0.5 } };

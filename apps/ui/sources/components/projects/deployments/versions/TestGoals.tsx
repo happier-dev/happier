@@ -108,7 +108,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
                 <View style={[styles.head, phone ? styles.headPhone : null]}>
                     <View style={phone ? null : styles.headWords}>
                         <Text variant="label" emphasis="semiBold" style={styles.strong}>{measureTitle({ title, kind })}</Text>
-                        <Text variant="body" style={styles.quiet}>{t(kind === 'latency' ? 'visitorVersions.lessIsBetter' : chosen === main ? 'visitorVersions.byDayGiven' : 'visitorVersions.notWhatDecides')}</Text>
+                        <Text variant="body" style={styles.quiet}>{t(kind === 'latency' || chosen.direction === 'lower' ? 'visitorVersions.lessIsBetter' : chosen === main ? 'visitorVersions.byDayGiven' : 'visitorVersions.notWhatDecides')}</Text>
                     </View>
                     {onGroup ? <SegmentedTabBar<TestGroup> compact={!phone} segmentSizing={phone ? undefined : 'content'} testIDPrefix="visitor-test.group" accessibilityLabel={t('visitorVersions.whoLabel')} activeTabId={group} onSelectTab={onGroup}
                         tabs={[{ id: 'all', label: t('visitorVersions.everybody') }, { id: 'phones', label: t('visitorVersions.phones') }, { id: 'computers', label: t('visitorVersions.computers') }]} /> : null}

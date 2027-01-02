@@ -59,6 +59,8 @@ export type TestPlan = Readonly<{
     startsAtMs: number | null;
     /** Whole weeks; null is as long as the numbers need. */
     weeks: number | null;
+    /** Days somebody set instead of whole weeks. */
+    otherDates?: Pick<TestDates, 'newVisitorsUntilMs' | 'resultOnMs'>;
     decides: 'person' | 'numbers';
 }>;
 
@@ -114,13 +116,18 @@ export type TestStartRead =
 export const TEST_DAY_MS = 86_400_000;
 export const LONG_TEST_WEEKS = 8;
 
-/** Whole weeks, because weekdays differ. */
-export function testPlanDates(plan: Pick<TestPlan, 'goal' | 'startsAtMs' | 'weeks'>, estimate: Pick<TestEstimate, 'weeks'> | null, nowMs: number): TestDates | null {
+/** Whole weeks, because weekdays differ, unless somebody set other dates. Every visitor has the goal's whole time before the result. */
+export function testPlanDates(plan: Pick<TestPlan, 'goal' | 'startsAtMs' | 'weeks' | 'otherDates'>, estimate: Pick<TestEstimate, 'weeks'> | null, nowMs: number): TestDates | null {
+    const startsAtMs = plan.startsAtMs ?? nowMs;
+    const windowMs = plan.goal.withinDays * TEST_DAY_MS;
+    if (plan.otherDates) {
+        const newVisitorsUntilMs = Math.max(plan.otherDates.newVisitorsUntilMs, startsAtMs + TEST_DAY_MS);
+        return { startsAtMs, newVisitorsUntilMs, resultOnMs: Math.max(plan.otherDates.resultOnMs, newVisitorsUntilMs + windowMs) };
+    }
     const weeks = plan.weeks ?? (estimate ? Math.max(1, Math.ceil(estimate.weeks)) : null);
     if (weeks === null || !Number.isFinite(weeks)) return null;
-    const startsAtMs = plan.startsAtMs ?? nowMs;
     const newVisitorsUntilMs = startsAtMs + weeks * 7 * TEST_DAY_MS;
-    return { startsAtMs, newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + plan.goal.withinDays * TEST_DAY_MS };
+    return { startsAtMs, newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + windowMs };
 }
 
 /** What a start window begins with. Null while nothing arrived that could be a goal. */

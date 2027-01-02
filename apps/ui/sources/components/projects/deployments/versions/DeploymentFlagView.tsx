@@ -43,7 +43,7 @@ import { useVersionEffect, versionEffectNote } from './useVersionEffect';
 import { shareLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { audienceWords, backWords, changeTitle, chosenAudienceWords, offForWords, offInTest, ruleWords, testLeavesSomeOut, versionLetter, versionName, versionTestHolds } from './versionWords';
+import { audienceWords, backWords, changeTitle, chosenAudienceWords, chosenWords, offForWords, offInTest, ruleWords, sentenceStart, testLeavesSomeOut, versionLetter, versionName, versionTestHolds } from './versionWords';
 
 /** When a step comes. On a phone the clock stands under the day, so two dates beside each other don't meet. */
 function stepMoment(atMs: number, phone: boolean): string {
@@ -262,7 +262,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     };
     const shown = draft ? audienceAt(draft, audience) : audience;
     const names = [...(shown.us ? [t(named ? 'visitorVersions.us' : 'visitorVersions.onlyUs')] : []), ...shown.people.map((person) => person.name ?? person.id), ...shown.groups.map((group) => group.name)];
-    const people = names.length > 0 && (draft || !version.off) ? names.join(', ') : null;
+    const people = (draft || !version.off) ? chosenWords(names, shown.visitors) || null : null;
     // Before its first day a test changes nothing for anybody. Past its result date a test gives everybody the original until somebody chooses.
     const tests = !testRuns || version.test?.state === 'planned' ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
     const ofThoseInTest = tests !== null && version.test?.state !== 'decide' && testLeavesSomeOut(version);
@@ -308,7 +308,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     for (const rule of version.serving.rules) {
         if (rule.off || rule.versionId === changed.id || rule.versionId === original.id) continue;
         const at = choices.findIndex((choice) => choice.id === rule.versionId);
-        notes.unshift({ id: `other:${rule.id}`, icon: 'users', text: `${ruleWords(rule, version)}: ${(choices[at] && versionName(choices[at])) || versionLetter(at)}` });
+        notes.unshift({ id: `other:${rule.id}`, icon: 'users', text: `${sentenceStart(ruleWords(rule, version))}: ${(choices[at] && versionName(choices[at])) || versionLetter(at)}` });
     }
     const offFor = offForWords(version);
     if (uncounted) notes.unshift({ id: 'insights', icon: 'chart-line', text: t('visitorVersions.guardInsightsOff'), ...(onTurnOnInsights ? { action: { label: t('visitorVersions.turnOnInsights'), onPress: onTurnOnInsights } } : {}) });

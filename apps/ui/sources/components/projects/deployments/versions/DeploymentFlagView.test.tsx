@@ -175,6 +175,14 @@ it('answers why only for somebody who is named, by ID or by group', async () => 
     expect(screen.findByTestId('visitor-why.answer')).not.toBeNull();
 });
 
+it('names the visitors whose rule decided, and only those', async () => {
+    const version = createVisitorVersion({ audience: { us: false, people: [], groups: [], share: 0, visitors: [{ device: 'phones' }, { campaign: 'launch' }] } });
+    const screen = await renderScreen(<FlagWhy version={version} groups={[]} visitor={{ personId: null, groupIds: [], path: '/' }} onVisitorChange={() => {}} status="ready" nowMs={VISITOR_VERSIONS_NOW} onRetry={() => {}}
+        answer={{ versionId: version.choices[1]!.id, reason: 'visitors', groupName: 'launch', ranAtMs: VISITOR_VERSIONS_NOW }} />);
+    expect(screen.getTextContent()).toContain(t('visitorVersions.peopleFromCampaign', { campaign: 'launch' }));
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.peopleOnPhones'));
+});
+
 it('offers what is left to do: everybody, the same in Production, the old code, and the test that decides', async () => {
     const DAY = 86_400_000, everybody = { us: true, people: [], groups: [], share: 100 }, some = { ...everybody, share: 10 };
     const remove = vi.fn();

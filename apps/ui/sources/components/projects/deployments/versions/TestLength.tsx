@@ -14,7 +14,7 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
 
 import { SentenceLine, SentenceMenu } from './SentenceMenu';
 import { countWord, sentenceStart } from './versionWords';
-import { LONG_TEST_WEEKS, smallestSteps, type TestDates, type TestEstimate, type TestPlan, type TestTraffic } from './testPlan';
+import { LONG_TEST_WEEKS, smallestSteps, testPlanDates, type TestDates, type TestEstimate, type TestPlan, type TestTraffic } from './testPlan';
 
 const DAY_MS = 86_400_000;
 const DOT_PX = 13;
@@ -24,17 +24,21 @@ export const weeksWords = (weeks: number) => formatWithCachedNumberFormatter(wee
 /** As prose writes it: four weeks. */
 export const weeksInWords = (weeks: number) => weeks === 2 ? t('visitorVersions.twoWeeks') : weeksWords(weeks).replace(String(weeks), countWord(weeks));
 export const daysWords = (days: number) => formatWithCachedNumberFormatter(days, undefined, { style: 'unit', unit: 'day', unitDisplay: 'long' });
+/** How many days new visitors come. */
+export const runDays = (dates: TestDates) => Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / DAY_MS);
+/** Weeks where they are whole, otherwise days. */
+export const runWords = (days: number) => days % 7 === 0 ? weeksWords(days / 7) : daysWords(days);
 const dayWords = (atMs: number, nowMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long',
     ...(new Date(atMs).getFullYear() === new Date(nowMs).getFullYear() ? {} : { year: 'numeric' }) });
 const oneDigit = (value: number) => formatWithCachedNumberFormatter(value, undefined, { maximumFractionDigits: 1 });
 
 /** Every day new visitors come, seven beside each other. */
-const Weeks = React.memo(function Weeks({ weeks }: Readonly<{ weeks: number }>) {
+const Weeks = React.memo(function Weeks({ days }: Readonly<{ days: number }>) {
     const { theme } = useUnistyles();
-    if (weeks > LONG_TEST_WEEKS) return <Text style={styles.count} disableUiFontScaling>{weeks}</Text>;
+    if (days > LONG_TEST_WEEKS * 7) return <Text style={styles.count} disableUiFontScaling>{days % 7 === 0 ? days / 7 : days}</Text>;
     return (
-        <Svg width={7 * DOT_PX} height={weeks * DOT_PX} aria-hidden>
-            {Array.from({ length: weeks * 7 }, (_, index) => <Circle key={index} cx={(index % 7 + 0.5) * DOT_PX} cy={(Math.floor(index / 7) + 0.5) * DOT_PX} r={4} fill={theme.colors.text.primary} />)}
+        <Svg width={7 * DOT_PX} height={Math.ceil(days / 7) * DOT_PX} aria-hidden>
+            {Array.from({ length: days }, (_, index) => <Circle key={index} cx={(index % 7 + 0.5) * DOT_PX} cy={(Math.floor(index / 7) + 0.5) * DOT_PX} r={4} fill={theme.colors.text.primary} />)}
         </Svg>
     );
 });
@@ -49,6 +53,13 @@ const Difference = React.memo(function Difference({ today, wanted }: Readonly<{ 
                 fill={index < before ? theme.colors.text.primary : index < after ? theme.colors.state.success.foreground : theme.colors.border.default} />)}
         </Svg>
     );
+});
+
+/** The same hour on the days from `first` days later on. */
+const dayItems = (fromMs: number, first: number, count: number) => Array.from({ length: count }, (_, index) => {
+    const day = new Date(fromMs);
+    day.setDate(day.getDate() + first + index);
+    return { id: String(day.getTime()), title: formatWithCachedDateTimeFormatter(day.getTime(), undefined, { weekday: 'long', day: 'numeric', month: 'long' }) };
 });
 
 /** The people one version needs, as a crowd that grows with them. */
@@ -66,8 +77,10 @@ const People = React.memo(function People({ needed }: Readonly<{ needed: number 
 });
 
 /** How long the test takes, and what makes it shorter: opened, how small a difference it should find. */
-export const TestLength = React.memo(function TestLength({ plan, traffic, estimate, dates, nowMs, open, onOpenChange, onChange, shorter, disabled }: Readonly<{
+export const TestLength = React.memo(function TestLength({ plan, untold, traffic, estimate, dates, nowMs, open, onOpenChange, onChange, shorter, disabled }: Readonly<{
     plan: TestPlan;
+    /** Nothing can say how long a goal counted like this takes, so somebody chooses. */
+    untold: boolean;
     traffic: TestTraffic | null | 'loading';
     estimate: TestEstimate | null;
     dates: TestDates | null;
@@ -80,31 +93,28 @@ export const TestLength = React.memo(function TestLength({ plan, traffic, estima
     disabled: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const weeks = dates ? Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / (7 * DAY_MS)) : null;
-    const long = weeks !== null && weeks > LONG_TEST_WEEKS;
-    const known = traffic !== 'loading' && traffic?.goalRate != null && traffic.goalRate > 0 ? traffic : null;
+    const days = dates ? runDays(dates) : null;
+    const long = days !== null && days > LONG_TEST_WEEKS * 7;
+    const known = !untold && traffic !== 'loading' && traffic?.goalRate != null && traffic.goalRate > 0 ? traffic : null;
     const steps = known ? smallestSteps(known.goalRate!) : [];
     const step = steps.reduce((best, value, index) => Math.abs(value - plan.smallest) < Math.abs(steps[best]! - plan.smallest) ? index : best, 0);
-    const title = weeks === null ? traffic === 'loading' ? t('visitorVersions.lengthReading') : t('visitorVersions.lengthUnknown')
-        : long ? t('visitorVersions.lengthLong', { time: weeksWords(weeks) }) : sentenceStart(weeksInWords(weeks));
-    const startItems = [{ id: 'now', title: t('visitorVersions.startsNow') }, ...Array.from({ length: 14 }, (_, index) => {
-        const day = new Date(nowMs);
-        day.setHours(0, 0, 0, 0);
-        day.setDate(day.getDate() + index + 1);
-        return { id: String(day.getTime()), title: formatWithCachedDateTimeFormatter(day.getTime(), undefined, { weekday: 'long', day: 'numeric', month: 'long' }) };
-    })];
-    const weekItems = [{ id: 'needed', title: t('visitorVersions.asLongAsNeeded') }, ...WEEK_CHOICES.map((count) => ({ id: String(count), title: weeksWords(count) }))];
+    const title = days === null ? traffic === 'loading' ? t('visitorVersions.lengthReading') : t('visitorVersions.lengthUnknown')
+        : long ? t('visitorVersions.lengthLong', { time: runWords(days) }) : sentenceStart(days % 7 === 0 ? weeksInWords(days / 7) : daysWords(days).replace(String(days), countWord(days)));
+    const startItems = [{ id: 'now', title: t('visitorVersions.startsNow') }, ...dayItems(new Date(nowMs).setHours(0, 0, 0, 0), 1, 14)];
+    const weekItems = [...(untold ? [] : [{ id: 'needed', title: t('visitorVersions.asLongAsNeeded'), subtitle: t('visitorVersions.wholeWeeksBody') }]),
+        ...WEEK_CHOICES.map((count) => ({ id: String(count), title: weeksWords(count) })), { id: 'dates', title: t('visitorVersions.otherDates') }];
+    const otherDates = plan.otherDates ? dates : null;
     const startId = plan.startsAtMs === null ? 'now' : String(plan.startsAtMs);
     const weekId = plan.weeks === null ? 'needed' : String(plan.weeks);
     return (
         <View style={styles.card}>
             <ExpandableItem testID="visitor-start.length" expanded={open} onExpandedChange={onOpenChange} showDivider={false} header={({ headerProps }) => (
                 <Pressable {...headerProps} testID="visitor-start.length.open" style={styles.head}>
-                    {weeks === null ? null : <View style={styles.weeks}><Weeks weeks={weeks} /></View>}
+                    {days === null ? null : <View style={styles.weeks}><Weeks days={days} /></View>}
                     <View style={styles.words}>
                         <Text variant="title" emphasis="semiBold" style={long ? styles.long : styles.title}>{title}</Text>
-                        <Text variant="body" style={styles.quiet}>{dates ? t('visitorVersions.lengthDates', { last: dayWords(dates.newVisitorsUntilMs, nowMs), result: dayWords(dates.resultOnMs, nowMs) })
-                            : traffic === 'loading' ? '' : t('visitorVersions.lengthPick')}</Text>
+                        <Text variant="body" style={styles.quiet}>{dates ? t(dates.startsAtMs > nowMs ? 'visitorVersions.lengthDatesFrom' : 'visitorVersions.lengthDates', { start: dayWords(dates.startsAtMs, nowMs), last: dayWords(dates.newVisitorsUntilMs, nowMs), result: dayWords(dates.resultOnMs, nowMs) })
+                            : traffic === 'loading' ? '' : t(untold ? 'visitorVersions.lengthCantTell' : 'visitorVersions.lengthPick')}</Text>
                     </View>
                     <Icon name={open ? 'caret-up' : 'caret-down'} size={12} color={theme.colors.text.secondary} />
                 </Pressable>
@@ -135,12 +145,18 @@ export const TestLength = React.memo(function TestLength({ plan, traffic, estima
                         </View>
                         <Text variant="body" style={styles.quiet}>{t('visitorVersions.smallerTakesMore', { people: formatWithCachedNumberFormatter(known.visitorsPerWeek) })}</Text>
                     </> : null}
-                    <SentenceLine size="body" text={(marks) => t('visitorVersions.startAndRun', { start: marks.start!, time: marks.time! })} slots={{
+                    {otherDates ? <SentenceLine size="body" text={(marks) => t('visitorVersions.untilAndResult', { last: marks.last!, result: marks.result! })} slots={{
+                        last: <SentenceMenu raised size="body" testID="visitor-start.until" label={t('visitorVersions.howLong')} value={dayWords(otherDates.newVisitorsUntilMs, nowMs)} selectedId={String(otherDates.newVisitorsUntilMs)}
+                            items={[{ id: 'weeks', title: t('visitorVersions.wholeWeeks') }, ...dayItems(otherDates.startsAtMs, 1, WEEK_CHOICES.at(-1)! * 7)]}
+                            onSelect={(id) => onChange({ ...plan, otherDates: id === 'weeks' ? undefined : { ...otherDates, newVisitorsUntilMs: Number(id) } })} />,
+                        result: <SentenceMenu raised size="body" testID="visitor-start.result" label={t('visitorVersions.howLong')} value={dayWords(otherDates.resultOnMs, nowMs)} selectedId={String(otherDates.resultOnMs)}
+                            items={dayItems(otherDates.newVisitorsUntilMs, plan.goal.withinDays, 28)} onSelect={(id) => onChange({ ...plan, otherDates: { ...otherDates, resultOnMs: Number(id) } })} />,
+                    }} /> : <SentenceLine size="body" text={(marks) => t('visitorVersions.startAndRun', { start: marks.start!, time: marks.time! })} slots={{
                         start: <SentenceMenu raised size="body" testID="visitor-start.when" label={t('visitorVersions.start')} value={startItems.find((item) => item.id === startId)?.title ?? t('visitorVersions.startsNow')} items={startItems} selectedId={startId}
                             onSelect={(id) => onChange({ ...plan, startsAtMs: id === 'now' ? null : Number(id) })} />,
-                        time: <SentenceMenu raised size="body" testID="visitor-start.weeks" label={t('visitorVersions.howLong')} value={weekItems.find((item) => item.id === weekId)?.title ?? weeksWords(plan.weeks ?? 1)} items={weekItems} selectedId={weekId}
-                            onSelect={(id) => onChange({ ...plan, weeks: id === 'needed' ? null : Number(id) })} />,
-                    }} />
+                        time: <SentenceMenu raised size="body" testID="visitor-start.weeks" label={t('visitorVersions.howLong')} value={weekItems.find((item) => item.id === weekId)?.title ?? (plan.weeks === null ? t('visitorVersions.chooseLength') : weeksWords(plan.weeks))} items={weekItems} selectedId={weekId}
+                            onSelect={(id) => onChange(id === 'dates' ? { ...plan, otherDates: dates ?? testPlanDates({ ...plan, weeks: 2 }, null, nowMs) ?? undefined } : { ...plan, weeks: id === 'needed' ? null : Number(id) })} />,
+                    }} />}
                 </View>
             </ExpandableItem>
             {long ? (

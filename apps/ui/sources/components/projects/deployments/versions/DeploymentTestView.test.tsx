@@ -90,6 +90,10 @@ async function offers(screen: Awaited<ReturnType<typeof renderScreen>>, trigger:
 
 async function choose(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
     await offers(screen, trigger, row);
+    await pick(screen, row);
+}
+
+async function pick(screen: Awaited<ReturnType<typeof renderScreen>>, row: string) {
     await screen.pressByTestIdAsync(row);
     // The menu closes first and applies the choice in the next frame.
     for (let frame = 0; frame < 2; frame += 1) await act(async () => { await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }); });
@@ -621,6 +625,75 @@ describe('a test with visitors', () => {
         await sheet.pressByTestIdAsync('visitor-start.start');
         const [input] = start.mock.calls[0]!;
         expect(Math.round((input.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000))).toBe(2);
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    /** The start window of the four pages, and what its Start sent. */
+    const startWindow = async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, numbers: createVisitorStartNumbers() }); });
+        /** Start waits for a length, says so and leads to it. */
+        const needsLength = async () => {
+            await vi.waitFor(async () => { await act(async () => {}); expect(sheet.getTextContent()).toContain(t('visitorVersions.lengthFirst')); });
+            expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+            await sheet.pressByTestIdAsync('visitor-start.toLength');
+        };
+        const ready = () => vi.waitFor(async () => { await act(async () => {}); expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false); });
+        return { sheet, needsLength, ready, startIt: async () => { await ready(); await sheet.pressByTestIdAsync('visitor-start.start'); return start.mock.calls[0]![0]; } };
+    };
+    const countIt = async (sheet: Awaited<ReturnType<typeof renderScreen>>, label: string) => {
+        await offers(sheet, 'visitor-start.goal', 'visitor-start.count:segments');
+        const segment = () => sheet.findByTestId('visitor-start.count:segments')!.findAll((node) => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')[0];
+        await vi.waitFor(async () => { await act(async () => {}); expect(segment()).toBeDefined(); });
+        await act(async () => { segment()!.props.onPress(); });
+    };
+
+    it('starts for the people on phones, and says so', async () => {
+        const { sheet, startIt } = await startWindow();
+        await sheet.pressByTestIdAsync('visitor-start.who.open');
+        await choose(sheet, 'visitor-start.group', 'dropdown-option-_device_phones');
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.peopleOnPhones'));
+        expect((await startIt()).counted?.plan).toMatchObject({ visitors: { device: 'phones' } });
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('counts an amount of the event that carries one, for as long as somebody chooses', async () => {
+        const { sheet, needsLength, startIt } = await startWindow();
+        await choose(sheet, 'visitor-start.goal', 'dropdown-option-order_placed');
+        await countIt(sheet, t('visitorVersions.countAmount'));
+        await needsLength();
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.lengthCantTell'));
+        await choose(sheet, 'visitor-start.weeks', WEEKS_ROW);
+        expect((await startIt()).counted?.plan.comparison.goal).toMatchObject({ kind: 'amount', direction: 'higher', step: { event: 'order_placed' }, valueProperty: 'value' });
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('says what is missing when every time counts, and starts once a length is chosen', async () => {
+        const { sheet, needsLength, startIt } = await startWindow();
+        await countIt(sheet, t('visitorVersions.countOften'));
+        await needsLength();
+        await choose(sheet, 'visitor-start.weeks', WEEKS_ROW);
+        expect((await startIt()).counted?.plan.comparison.goal).toMatchObject({ kind: 'frequency' });
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('starts with other dates, whose result never comes before the last visitors had their time', async () => {
+        const { sheet, ready, startIt } = await startWindow();
+        await ready();
+        await sheet.pressByTestIdAsync('visitor-start.length.open');
+        await choose(sheet, 'visitor-start.weeks', 'dropdown-option-dates');
+        const days = () => sheet.findAll((node) => typeof node.type === 'string' && /^dropdown-option-\d{13}$/.test(String(node.props.testID))).map((node) => Number(node.props.testID.slice('dropdown-option-'.length)));
+        const openDays = async (trigger: string) => { await sheet.pressByTestIdAsync(trigger); await vi.waitFor(async () => { await act(async () => {}); expect(days().length).toBeGreaterThan(0); }); };
+        await openDays('visitor-start.until');
+        const until = days()[4]!;
+        await pick(sheet, `dropdown-option-${until}`);
+        await openDays('visitor-start.result');
+        const firstResult = Math.min(...days().filter((day) => day > until));
+        expect(Math.round((firstResult - until) / 86_400_000)).toBe(7);
+        const input = await startIt();
+        expect(input.newVisitorsUntilMs).toBe(until);
+        expect(input.resultOnMs).toBeGreaterThanOrEqual(until + 7 * 86_400_000 - 3_600_000);
         await act(async () => { modal.spies.hideAll(); });
     });
 

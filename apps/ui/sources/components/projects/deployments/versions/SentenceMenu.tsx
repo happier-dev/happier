@@ -14,7 +14,7 @@ const HEADING_PHONE = { ...TYPE.heading, fontSize: 18 };
 const useSentenceType = (size: SentenceSize) => { const phone = useDeviceType() === 'phone'; return phone && size === 'heading' ? HEADING_PHONE : TYPE[size]; };
 
 /** A word of a sentence that opens its other choices. */
-export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading', raised = false }: Readonly<{
+export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading', raised = false, onOpen }: Readonly<{
     testID: string;
     /** What this word decides, for its accessible name. */
     label: string;
@@ -27,12 +27,14 @@ export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, va
     size?: SentenceSize;
     /** It stands on a filled panel. */
     raised?: boolean;
+    /** Reads what its rows still need. */
+    onOpen?: () => void;
 }>) {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const type = useSentenceType(size);
     return (
-        <DropdownMenu testID={testID} open={open} onOpenChange={setOpen} matchTriggerWidth={false} items={items} selectedId={selectedId} search={search} searchPlaceholder={searchPlaceholder}
+        <DropdownMenu testID={testID} open={open} onOpenChange={(next) => { if (next) onOpen?.(); setOpen(next); }} matchTriggerWidth={false} items={items} selectedId={selectedId} search={search} searchPlaceholder={searchPlaceholder}
             onSelect={onSelect}
             trigger={({ toggle }) => (
                 <Pressable testID={testID} accessibilityRole="button" aria-expanded={open} accessibilityLabel={`${label}: ${value}`} onPress={toggle}

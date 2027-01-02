@@ -55,7 +55,7 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
             {newShare === null ? row('then', t('visitorVersions.audienceThen'), 'chosen', audienceWords(version), t('visitorVersions.sameAsNow'))
                 : groupWords ? row('then', t('visitorVersions.audienceThen'), 'chosen', `${sentenceStart(groupWords)}: ${t('visitorVersions.ofHundred', { count: then ?? newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)
                 : then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), compared ? difference : off ? participation < 100 ? t('visitorVersions.startOffRest') : undefined : chosenKeep ? t('visitorVersions.chosenKeep') : undefined)
-                : row('then', t('visitorVersions.audienceThen'), 'chosen', `${ruleWords(tested, version)}: ${t('visitorVersions.ofHundred', { count: newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)}
+                : row('then', t('visitorVersions.audienceThen'), 'chosen', `${sentenceStart(ruleWords(tested, version))}: ${t('visitorVersions.ofHundred', { count: newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)}
             {others.map((other) => row(other.environmentId, other.environmentName, null, t('visitorVersions.staysAsIs')))}
         </View>
     );
