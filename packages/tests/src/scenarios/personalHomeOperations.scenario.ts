@@ -64,7 +64,7 @@ async function fixture(
   withPendingMigration = false,
 ) {
   const root = await mkdtemp(join(tmpdir(), `happier-personal-home-${label}-`));
-  const layout = resolvePersonalHomeRuntimeLayout({ homeDir: root, platform: 'linux', mode: 'user' });
+  const layout = resolvePersonalHomeRuntimeLayout({ homeDir: root, platform: 'linux', mode: 'user', env: {} });
   const migrationPaths = resolveInstalledPersonalHomeSqliteMigrationPaths({ installRoot: layout.installRoot, platform: layout.platform });
   for (const migration of withPendingMigration ? [baseline, next] : [baseline]) {
     const directory = join(migrationPaths.migrationsDir, migration.name);

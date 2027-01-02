@@ -49,7 +49,7 @@ export async function assertPersonalHomeRuntimeSpecContract(): Promise<void> {
   require(env.AUTH_ANONYMOUS_SIGNUP_ENABLED === '0', 'Signup closure was not rendered');
   require(env.HAPPIER_CANONICAL_SERVER_URL === 'http://127.0.0.1:43123', 'Canonical origin was changed');
   require(!('HAPPIER_PUBLIC_SERVER_URL' in env), 'Loopback-only Personal Home advertised public ingress');
-  const layout = resolvePersonalHomeRuntimeLayout({ homeDir: '/tmp/personal-home-scenario', platform: 'linux', mode: 'user' });
+  const layout = resolvePersonalHomeRuntimeLayout({ homeDir: '/tmp/personal-home-scenario', platform: 'linux', mode: 'user', env: {} });
   // Canonical layout-containment assertion owner; it throws when a Home path escapes the data root.
   assertLayoutPath(layout, layout.databasePath);
   assertLayoutPath(layout, layout.masterSecretPath);
