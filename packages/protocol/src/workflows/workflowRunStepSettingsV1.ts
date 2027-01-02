@@ -22,7 +22,7 @@ export const WorkflowRunRevisionHistoryEntryV1Schema = lazyZodSchema(() => z.str
   blockIds: z.array(WorkflowBlockIdSchema),
   /** Which of `blockIds` this change left out of the Run. */
   omittedBlockIds: z.optional(z.array(WorkflowBlockIdSchema)),
-  /** Which of `blockIds` this change put in another place of their list. */
+  /** Which of `blockIds` this change put in another place of their list; both, where two neighbours only changed places. */
   movedBlockIds: z.optional(z.array(WorkflowBlockIdSchema)),
   attribution: z.optional(WorkflowRunRevisionAttributionV1Schema),
 }));

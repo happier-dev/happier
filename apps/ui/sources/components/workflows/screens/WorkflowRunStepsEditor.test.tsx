@@ -813,7 +813,7 @@ describe('WorkflowRunStepsEditor', () => {
         const authored = definition();
         const state = { run: { revision: 4, definition: authored } as Opened, answer: (input: Record<string, unknown>): Answer => {
             state.run = { revision: 5, definition: input.definition as Opened['definition'], authored,
-                history: [{ revision: 5, blockIds: ['write'], movedBlockIds: ['write'], attribution: { editorAccountId: 'account-1', editedAtMs: 1_790_000_000_000 } }] };
+                history: [{ revision: 5, blockIds: ['write', 'check'], movedBlockIds: width === 1440 ? ['check'] : ['check', 'write'], attribution: { editorAccountId: 'account-1', editedAtMs: 1_790_000_000_000 } }] };
             return { kind: 'accepted', revision: 5 };
         } };
         serve(state);
@@ -838,7 +838,9 @@ describe('WorkflowRunStepsEditor', () => {
         expect(idsOf(sent()[0]!)).toEqual(['collect', 'check', 'write', 'approve', 'tell']);
         expect(triesOf(sent()[0]!)).toBe(width === 1440 ? 3 : 2);
         await vi.waitFor(() => expect(screen.findByTestId(`${P}-write-edited`)?.props.children)
-            .toBe(t('workflows.run.stepsEdit.movedByYou', { time: formatAsOfTime(1_790_000_000_000) })));
+            .toBe(t(width === 1440 ? 'workflows.run.stepsEdit.changedByYou' : 'workflows.run.stepsEdit.movedByYou', { time: formatAsOfTime(1_790_000_000_000) })));
+        expect(screen.findByTestId(`${P}-check-edited`)?.props.children)
+            .toBe(t('workflows.run.stepsEdit.movedByYou', { time: formatAsOfTime(1_790_000_000_000) }));
         expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 3 }));
         expect(screen.findByTestId(`${P}-save`)).toBeNull();
     });

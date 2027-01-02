@@ -129,6 +129,16 @@ function retainedSequenceOrder(previous: readonly string[], target: readonly str
   return { before: previous.filter(id => next.has(id)), after: target.filter(id => prior.has(id)) };
 }
 
+/** Steps next to each other that changed places: nothing recorded says which of the two was taken past the other. */
+function swappedNeighbours(previous: readonly string[], target: readonly string[]): ReadonlySet<string> {
+  const { before, after } = retainedSequenceOrder(previous, target);
+  const places = new Map(after.map((id, index) => [id, index]));
+  return new Set(before.flatMap((id, index) => {
+    const next = before[index + 1];
+    return next !== undefined && places.get(id) === places.get(next)! + 1 ? [id, next] : [];
+  }));
+}
+
 function reordersSequence(previous: readonly string[], target: readonly string[]): boolean {
   const { before, after } = retainedSequenceOrder(previous, target);
   return before.some((id, index) => id !== after[index]);
@@ -492,17 +502,20 @@ export function createWorkflowRunRevisionHistoryV1(
         if (!record) throw new Error('workflow_storage_response_invalid');
         const omittedBlockIds = record.structure?.flatMap(sequence => sequence.omitted.map(member => member.blockId)) ?? [];
         const movedBlockIds: string[] = [];
+        const settingsChanged = new Set(record.settings.map(settings => settings.blockId));
         const changed = record.structure?.flatMap(sequence => {
           const order = sequence.members.map(member => member.blockId);
           const before = sequences.get(sequence.key) ?? [];
           const unchanged = unchangedSequenceMembers(before, order);
           const retained = new Set(before);
-          const moved = order.filter(id => retained.has(id) && !unchanged.has(id));
+          const swapped = swappedNeighbours(before, order);
+          const moved = order.filter(id => swapped.has(id) || retained.has(id) && !unchanged.has(id));
           sequences.set(sequence.key, order);
-          movedBlockIds.push(...moved);
+          // Of two that changed places, the one that also has other settings says that.
+          movedBlockIds.push(...moved.filter(id => !swapped.has(id) || !settingsChanged.has(id)));
           return [...sequence.omitted.map(member => member.blockId), ...sequence.inserted?.map(block => block.id) ?? [], ...moved];
         });
-        history.push({ revision, blockIds: [...new Set([...record.settings.map(settings => settings.blockId), ...changed ?? []])],
+        history.push({ revision, blockIds: [...new Set([...settingsChanged, ...changed ?? []])],
           ...(omittedBlockIds.length === 0 ? {} : { omittedBlockIds }),
           ...(movedBlockIds.length === 0 ? {} : { movedBlockIds }),
           ...(record.attribution === undefined ? {} : { attribution: record.attribution }) });

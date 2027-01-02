@@ -221,6 +221,16 @@ it('says which steps a change put in another place, apart from the ones it took 
   ]);
 });
 
+it.each([
+  ['one step down by one', ['B', 'A', 'C', 'D'], ['B', 'A']],
+  ['one step over two places', ['B', 'C', 'A', 'D'], ['A']],
+  ['two pairs', ['B', 'A', 'D', 'C'], ['B', 'A', 'D', 'C']],
+  ['a pair around an added step', ['B', 'E', 'A', 'C', 'D'], ['B', 'A']],
+])('names both steps only where two neighbours changed places: %s', (_name, order, moved) => {
+  const { definition, history } = modelHistory(['A', 'B', 'C', 'D'], [order]);
+  expect(history.projectHistory(1, definition)[0]?.movedBlockIds).toEqual(moved);
+});
+
 it('leaves a skipped omitted member out of the first cursor', () => {
   const model = modelHistory(['b', 'a', 'h', 'd', 'e'], [['b', 'h', 'd', 'e'], ['b', 'h', 'e', 'd']]);
   const rows = modelRows(model.slots, ['b', 'a'], 'h', undefined, 'a');

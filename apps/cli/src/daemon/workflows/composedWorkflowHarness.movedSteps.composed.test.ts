@@ -122,7 +122,7 @@ it.each(['two moves', 'restart', 'restart after advancing', 'addition in the pas
         await expect(run.edit(1, definition([source, moved, gate, b, a])))
           .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
         await expect(run.read()).resolves.toMatchObject({ ok: true, result: { definitionRevisionHistory:
-          expect.arrayContaining([expect.objectContaining({ revision: 2, blockIds: [b.id] })]) } });
+          expect.arrayContaining([expect.objectContaining({ revision: 2, blockIds: [b.id, a.id], movedBlockIds: [b.id, a.id] })]) } });
       }
       if (mode === 'restart after advancing' || mode === 'a later addition uses the actual passed boundary') {
         const label = 'a:past-destination';
@@ -964,4 +964,30 @@ it('T5 refuses a Session wait when an inserted step at the cursor head needs tha
     resume.resolve();
     await running;
   }
+});
+
+it('records for the Run page which steps were moved, also by one place and with other settings', async () => {
+  const [source, a, b, c, tail] = ['source', 'a', 'b', 'c', 'tail'].map(id => step(id)) as [WorkflowDefinitionV1['blocks'][number],
+    ...WorkflowDefinitionV1['blocks']];
+  const held = holdOmissionTurn('source', { source: { kind: 'final_text', text: 'Prepared' } });
+  const definition = omissionDefinition([source, a!, b!, c!, tail!]);
+  const run = await startRunForOmissionRepair(definition, { sessionInput: held.input });
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+  const save = async (revision: number, blocks: WorkflowDefinitionV1['blocks']) => {
+    await expect(run.edit(revision, omissionDefinition(blocks))).resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: revision + 1 } });
+    const { definitionRevisionHistory } = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(
+      await run.owner.execute({ actionId: 'workflow.run.get', input: { runId: run.runId, includeEditableSteps: true }, context: run.context }));
+    const last = definitionRevisionHistory?.at(-1);
+    return Object.fromEntries((last?.blockIds ?? []).map(id => [id, last?.movedBlockIds?.includes(id) ? 'moved' : 'changed']));
+  };
+  try {
+    await held.started.promise;
+    // Down by one: which of the two was taken is not recorded, so both say it.
+    expect(await save(0, [source, b!, a!, c!, tail!])).toEqual({ a: 'moved', b: 'moved' });
+    // Over two places it is one step.
+    expect(await save(1, [source, c!, b!, a!, tail!])).toEqual({ c: 'moved' });
+    const changed = step('a', { document: { text: 'a in green', references: [], attachments: [] } });
+    expect(await save(2, [source, c!, b!, tail!, changed])).toEqual({ a: 'changed', tail: 'moved' });
+  } finally { held.release.resolve(); await running; }
 });
