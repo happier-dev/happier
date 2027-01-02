@@ -17,6 +17,8 @@ export function resolvePermissionDisabledMessage(reason: TranscriptPermissionDis
                 : t('session.sharing.permissionApprovalsDisabledReadOnly');
         case 'openSession':
             return t('session.embedded.respondInSession');
+        case 'waitingForOwner':
+            return t('status.waitingForOwner');
         case 'machineAway':
             return t('session.permissionUnreachable.detail');
         case 'inactive':

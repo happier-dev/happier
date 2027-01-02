@@ -561,7 +561,7 @@ function permissionInvocationResponse(params: Readonly<{
  * Two are needed because the contract is per-request: a decision in flight for
  * one request may not disable — or settle — the other.
  */
-async function renderSelectedPermissionRequests(contentRevision = '0') {
+async function renderSelectedPermissionRequests(contentRevision = '0', viewer = false) {
     const invocations = [
         createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', parentRecordId: null, memberOrdinal: '0', sequence: '0' }),
         createWorkflowInvocationIndexFixture({
@@ -574,9 +574,10 @@ async function renderSelectedPermissionRequests(contentRevision = '0') {
     }));
     const screen = await renderRunScreen({
         run: createWorkflowRunSummaryFixture({
-            id: '11111111-1111-4111-8111-111111111111', state: 'running', machineId: 'machine-1', origin: { kind: 'direct' },
+            id: '11111111-1111-4111-8111-111111111111', ...(viewer ? { ownerAccountId: 'other-account' } : {}), state: 'running', machineId: 'machine-1', origin: { kind: 'direct' },
         }),
         invocations,
+        canEdit: !viewer,
     });
     await act(async () => readContentProps()?.onSelectInvocation('44444444-4444-4444-8444-444444444444'));
     await act(async () => {});
@@ -8159,6 +8160,16 @@ describe('WorkflowRunScreen', () => {
         expect(storeState.state.workflowRunsById[workflowRunStoreKey('11111111-1111-4111-8111-111111111111')]).toMatchObject({ revision: 1 });
     });
 
+    it('keeps a view-only Workflow requester out of its owner’s detached execution answers', async () => {
+        await renderSelectedPermissionRequests('0', true);
+
+        expect(readContentProps()?.isRunOwner).toBe(false);
+        expect(readContentProps()?.selectedInvocationProgress).not.toBeNull();
+        expect(readContentProps()?.selectedContentUnavailable).toBe(false);
+        expect(readContentProps()?.onRespondToRequest).toBeUndefined();
+        expect(machineRpcSpy).not.toHaveBeenCalled();
+    });
+
     it('keeps both permission controls withdrawn until the exact canonical reread removes the request', async () => {
         const decision = createDeferred<Readonly<{ ok: boolean }>>();
         const reconciliation = createDeferred<ReturnType<typeof permissionInvocationResponse>>();
@@ -9057,6 +9068,7 @@ describe('WorkflowRunScreen', () => {
             });
             await act(async () => readContentProps()?.onSelectInvocation(invocations[1]!.id));
             expect(readContentProps()?.selectedInvocationProgress).toEqual(response.invocation.progress);
+            expect(readContentProps()?.isRunOwner).toBe(true);
             expect(screen.findByTestId('workflow-run-read-pending')).toBeNull();
             // A read in flight is not stale evidence: no warning beside a hold that just opened (DESIGN-15 R7).
             expect(screen.findByTestId('workflow-run-read-freshness')).toBeNull();
@@ -9071,7 +9083,7 @@ describe('WorkflowRunScreen', () => {
             const invocations = selectedRows();
             invocations[1] = { ...invocations[1]!, contentRevision: '2' };
             detailActions.getInvocation.mockResolvedValue(openRequestResponse({ ...invocations[1]!, contentRevision: '1' }, 1));
-            await renderRunScreen({
+            const screen = await renderRunScreen({
                 run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'running', revision: 1 }),
                 invocations,
             });
@@ -9081,7 +9093,9 @@ describe('WorkflowRunScreen', () => {
             await act(async () => {});
             expect(readContentProps()?.selectedContentUnavailable).toBe(true);
             expect(readContentProps()?.selectedInvocationProgress).toEqual(pageProgress);
+            expect(readContentProps()?.isRunOwner).toBe(true);
             expect(readContentProps()?.onRespondToRequest).toBeUndefined();
+            expect(screen.findByTestId('workflow-run-read-retry')).not.toBeNull();
         });
 
         it('refreshes selected evidence on a row token change without a timestamp or parent change', async () => {

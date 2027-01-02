@@ -139,8 +139,11 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
 
     const sourceInteraction = source.useInteraction();
     const permissionRequestId = resolvePermissionRequestId(tool);
-    const approval = useScopedNativePlanApproval(permissionRequestId);
-    const activeRequest = executionRun === undefined ? approval?.activeRequest ?? null : null;
+    const sessionRequestId = executionRun === undefined ? permissionRequestId : null;
+    const approval = useScopedNativePlanApproval(sessionRequestId);
+    const activeRequest = approval?.activeRequest ?? null;
+    const runRespond = executionRun?.respond;
+    const runAnswerPending = permissionRequestId !== null && executionRun?.pendingRequestIds.has(permissionRequestId) === true;
     const actions = source.actions;
     const [isApproving, setIsApproving] = React.useState(false);
     const [isRejecting, setIsRejecting] = React.useState(false);
@@ -151,9 +154,12 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const isRunning = tool.state === 'running';
     // Approving a plan also sets how the agent goes on and writes its Tasks (`requestWaitsForMachine`).
     const waitsForMachine = sourceInteraction.machineOffline === true;
-    const canApprovePermissions = actions !== null && !isEmbedWindowContext() && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false && !waitsForMachine;
-    // A plan asked as a permission is answered in the one place that asks for it; other rows only show it.
-    const answersHere = useNativePlanAnsweredByCard(permissionRequestId) || !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
+    const canApprovePermissions = !isEmbedWindowContext() && interaction?.canApprovePermissions !== false
+        && (executionRun === undefined
+            ? actions !== null && sourceInteraction.canApprovePermissions && !waitsForMachine
+            : runRespond !== undefined);
+    const answersSessionPlanHere = useNativePlanAnsweredByCard(sessionRequestId);
+    const answersHere = executionRun !== undefined || answersSessionPlanHere || !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
         requestKind: tool.permission?.kind ?? activeRequest?.kind });
     const completion = approval?.completion;
     const permissionStatus = completion?.status ?? tool.permission?.status;
@@ -165,7 +171,12 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const { waitingAnswer, unsentAnswer } = useTranscriptKeptAnswer(source, permissionRequestId && executionRun === undefined
         ? { id: permissionRequestId, turnId: tool.permission?.turnId ?? turnId,
             createdAt: tool.permission?.requestCreatedAt ?? requestCreatedAt } : null, isRunning);
-    const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && !approval.taskStartApproved && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId === source.sessionId && canApprovePermissions && activeRequest !== null && (!permissionStatus || permissionStatus === 'pending');
+    const canInteract = answersHere && isRunning && !isResponded && canApprovePermissions
+        && (!permissionStatus || permissionStatus === 'pending')
+        && (executionRun === undefined
+            ? approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started'
+                && !approval.taskStartApproved && !waitingAnswer && sessionId === source.sessionId && activeRequest !== null
+            : permissionRequestId !== null && !runAnswerPending);
     const taskSave = approval?.taskSave ?? null;
     const outsideEntry = useSharedSessionTaskItems(taskSave?.account?.scope, source.sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
@@ -190,28 +201,50 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             decline: selectOfferedPlanDecline(refusals) ?? refusals[0],
         };
     }, [nativeChoices, tool.input, tool.name, nativeChoiceAvailability]);
-    const takesFeedback = offered === null || offered.decline?.allowsFeedback === true;
+    const takesFeedback = offered === null ? executionRun === undefined : offered.decline?.allowsFeedback === true;
     const { incomplete, changes: changesFrom } = readRecord(tool.input);
     const ownsSession = useSessionSelector(source.sessionId, source.serverId, session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
     // Where a change goes to the Agent as a message, only the Session's owner can ask for one.
-    const takesChanges = takesFeedback && (changesFrom !== 'session_owner' || ownsSession);
+    const takesChanges = takesFeedback && (changesFrom !== 'session_owner' || ownsSession || runRespond !== undefined);
     const sleepingComputer = source.useSleepingComputer?.(Boolean(canInteract) && executionRun === undefined) ?? null;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
         canInteract && !answersHeld && permissionRequestId && turnId ? { requestId: permissionRequestId, turnId } : null,
     );
     const declineOnly = hasRedirectDraft && !redirectsDraft;
-    const hasLivePlanRequest = React.useCallback(() => activeRequest !== null && currentRequest.current === activeRequest, [activeRequest]);
-    const disabledMessage =
-        resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason ?? (waitsForMachine ? 'machineAway' : undefined));
+    const hasLivePlanRequest = React.useCallback(() => executionRun !== undefined
+        ? permissionRequestId !== null && !executionRun.pendingRequestIds.has(permissionRequestId)
+        : activeRequest !== null && currentRequest.current === activeRequest, [activeRequest, executionRun, permissionRequestId]);
+    const respondToRunPlan = React.useCallback(async (approved: boolean, choice?: SessionPermissionChoice, feedback?: string): Promise<boolean> => {
+        if (!runRespond || permissionRequestId === null) return false;
+        const { nativeChoice } = choice ? buildSessionPermissionChoiceActionAnswer(choice, feedback) : {};
+        if (choice && !nativeChoice) return false;
+        try {
+            await runRespond(nativeChoice ? { requestId: permissionRequestId, nativeChoice } : { requestId: permissionRequestId, approved });
+            setIsResponded(true);
+            return true;
+        } catch (error) {
+            Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
+            return false;
+        }
+    }, [permissionRequestId, runRespond]);
+    const disabledReason = interaction?.permissionDisabledReason
+        ?? (executionRun === undefined ? sourceInteraction.permissionDisabledReason ?? (waitsForMachine ? 'machineAway' : undefined) : undefined);
+    const disabledMessage = executionRun !== undefined && disabledReason === undefined
+        ? undefined
+        : resolvePermissionDisabledMessage(disabledReason);
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permissionRequestId,
         Boolean(canInteract) && !answersHeld && !isApproving && !isRejecting && !isRequestingChanges, messageId, occurrenceFacts);
     const handleApprove = React.useCallback(async (mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', opts?: { updatedPermissions?: unknown }) => {
-        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || (offered && !offered.start)) return;
-        const permissionId = approval.occurrence.id;
+        if (isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || (offered && !offered.start)) return;
         setIsApproving(true);
         try {
-            if (!actions) return;
+            if (runRespond) {
+                await respondToRunPlan(true, offered?.start);
+                return;
+            }
+            if (!approval || !sessionId || !actions) return;
+            const permissionId = approval.occurrence.id;
             const start = async () => {
                 const outcome = await actions.respondToPermission({
                     id: permissionId, ...(offered?.start ? answerOffered(offered.start) : { approved: true }),
@@ -230,7 +263,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         } finally {
             setIsApproving(false);
         }
-    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts, offered, draftTasks, assignments]);
+    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts, offered, draftTasks, assignments, runRespond, respondToRunPlan]);
 
     const handleApproveOptions = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -299,16 +332,19 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     }, [canInteract, hasLivePlanRequest, isApproving, isRejecting, handleApprove, tool.permission?.suggestions]);
 
     const handleReject = React.useCallback(async () => {
-        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || (offered && !offered.decline)) return;
+        if (isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || (offered && !offered.decline)) return;
         if (redirectTarget && redirectsDraft) {
             mountedComposer?.redirect([redirectTarget]);
             return;
         }
-        const permissionId = approval.occurrence.id;
-
         setIsRejecting(true);
         try {
-            if (!actions) return;
+            if (runRespond) {
+                await respondToRunPlan(false, offered?.decline, takesFeedback ? declinedPlanAnswer() : undefined);
+                return;
+            }
+            if (!approval || !sessionId || !actions) return;
+            const permissionId = approval.occurrence.id;
             await approval.decline(async () => {
                 const outcome = await actions.respondToPermission({
                     id: permissionId, ...(offered?.decline ? answerOffered(offered.decline, takesFeedback ? declinedPlanAnswer() : undefined)
@@ -325,7 +361,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             setIsRejecting(false);
         }
     }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting,
-        redirectTarget, redirectsDraft, mountedComposer, turnId, requestCreatedAt, occurrenceFacts, approval, offered, takesFeedback]);
+        redirectTarget, redirectsDraft, mountedComposer, turnId, requestCreatedAt, occurrenceFacts, approval, offered, takesFeedback, runRespond, respondToRunPlan]);
 
     const handleRequestChanges = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -339,8 +375,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     }, [isApproving, isRejecting]);
 
     const sendRevision = React.useCallback(async (reason: string): Promise<boolean> => {
-        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || !takesChanges) return false;
-        const permissionId = approval.occurrence.id;
+        if (isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || !takesChanges) return false;
 
         const trimmed = reason.trim();
         if (!trimmed) {
@@ -350,7 +385,9 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
 
         setIsRejecting(true);
         try {
-            if (!actions) return false;
+            if (runRespond) return await respondToRunPlan(false, offered?.decline, trimmed);
+            if (!approval || !sessionId || !actions) return false;
+            const permissionId = approval.occurrence.id;
             return await approval.decline(async () => {
                 const outcome = await actions.respondToPermission({
                     id: permissionId, ...buildOfferedPlanRevisionAnswer(offered?.decline, trimmed), ...(turnId ? { turnId } : {}),
@@ -373,7 +410,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         } finally {
             setIsRejecting(false);
         }
-    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, occurrenceFacts, approval, offered, takesChanges]);
+    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, occurrenceFacts, approval, offered, takesChanges, runRespond, respondToRunPlan]);
 
     const content: PlanCardContent = {
         text: plan,
@@ -427,7 +464,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         : permissionStatus === 'approved' ? { kind: 'started' }
         : showAnswer ? { kind: 'delivered' }
         : attempt?.status === 'started' ? { kind: 'started' }
-        : isApproving || isRejecting || attempt?.status === 'sending' ? { kind: 'sending', starts: !isRejecting }
+        : isApproving || isRejecting || runAnswerPending || attempt?.status === 'sending' ? { kind: 'sending', starts: !isRejecting }
         : attempt?.status === 'unconfirmed' ? { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') }
         : attempt?.status === 'not_sent' ? { kind: 'notSent', reason: readPlanChangeOwnerOnly(attempt.error) ? t('tools.exitPlanMode.planChangeOwnerOnly')
             // Without a sentence of its own, the refusal is only a code.
@@ -491,7 +528,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 <View>
                     {!mountedComposer && takesChanges ? <RoundButton testID="exit-plan-request-changes" size="small" display="ghost"
                         title={t('tools.exitPlanMode.requestChanges')} onPress={handleRequestChanges} disabled={busy} /> : null}
-                    {offered || taskSave?.hasWorkToStart === false ? null : <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
+                    {executionRun !== undefined || offered || taskSave?.hasWorkToStart === false ? null : <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
                         title={t('tools.exitPlanMode.approve')} trailing={<Text>⌄</Text>}
                         onPress={handleApproveOptions} disabled={busy} />}
                     {declineOnly ? <Text>{t('agentInput.permissionRedirect.declineOnly')}</Text> : null}

@@ -790,8 +790,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const rememberedInCard = hasBotMemory ? botMemoryState.kind === 'saved' : remembered;
 
     // A Run's card answers through its own responder, so the transcript around it (read-only) can't say why it waits.
-    const disabledMessage = resolvePermissionDisabledMessage(canApprovePermissions && waitsForMachine ? 'machineAway'
-        : interaction?.permissionDisabledReason ?? (executionRun === undefined ? sourceInteraction.permissionDisabledReason : undefined), 'question');
+    const disabledReason = canApprovePermissions && waitsForMachine ? 'machineAway'
+        : interaction?.permissionDisabledReason ?? (executionRun === undefined ? sourceInteraction.permissionDisabledReason : undefined);
+    const disabledMessage = executionRun !== undefined && disabledReason === undefined
+        ? undefined
+        : resolvePermissionDisabledMessage(disabledReason, 'question');
     const attachedTerminalNotice = Boolean(
         declaredDialog?.terminalNotice
         && isRecord(normalizedInput?.happierDialog)
@@ -1172,7 +1175,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                 </View>
                             </TouchableOpacity>
                         ) : !canApprovePermissions ? (
-                            <Text style={styles.optionDescription}>{disabledMessage}</Text>
+                            disabledMessage === undefined ? null : <Text style={styles.optionDescription}>{disabledMessage}</Text>
                         ) : attachedTerminalSecondaryAction && isRunning && attachedTerminalUnavailableMessage ? (
                             <Text
                                 testID="ask-user-question.attached-terminal-unavailable"
@@ -1546,7 +1549,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         <ToolFindText messageId={messageId} blockId="tool-question-title" text={input.title} style={styles.headerText} />
                     </View>
                 ) : null}
-                {(!canApprovePermissions || waitsForMachine) && isRunning ? (
+                {(!canApprovePermissions || waitsForMachine) && isRunning && disabledMessage !== undefined ? (
                     <Text style={{ color: theme.colors.text.secondary }}>
                         {disabledMessage}
                     </Text>

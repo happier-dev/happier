@@ -19,6 +19,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
+import { buildClaudePermissionChoices } from '../../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
+
 import type { WorkflowInvocationDetailProps } from './WorkflowInvocationDetail';
 import type { WorkflowInvocationRecoveryPresentation } from './workflowRunDetailPresentation';
 
@@ -586,6 +588,70 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
             storage.setState(originalState, true);
             publishAppliedActiveServerSnapshot(originalAppliedSnapshot, originalRuntimeAvailable);
         }
+    });
+
+    const planProgress = progressWith({
+        'plan-1': {
+            tool: 'ExitPlanMode',
+            kind: 'user_action',
+            arguments: { plan: 'Verify the sale page on a phone.' },
+            createdAt: 1,
+        },
+    });
+
+    it('starts the offered plan from its detached step', async () => {
+        const onRespondToRequest = vi.fn(async () => {});
+        const screen = await renderDetail({ progress: planProgress, onRespondToRequest });
+        expect(screen.getTextContent()).toContain('Verify the sale page on a phone.');
+        expect(screen.getTextContent()).not.toContain('session.sharing.permissionApprovalsDisabledPublic');
+        await screen.pressByTestIdAsync('plan-card-start');
+        expect(onRespondToRequest).toHaveBeenCalledExactlyOnceWith({ requestId: 'plan-1', approved: true });
+        expectNoSessionTransport();
+    });
+
+    it('sends Claude’s offered plan answer through the detached step responder', async () => {
+        const toolName = 'ExitPlanMode';
+        const toolInput = { plan: 'Verify the sale page on a phone.' };
+        const progress = progressWith({
+            'claude-plan': {
+                tool: toolName,
+                kind: 'permission',
+                arguments: toolInput,
+                createdAt: 1,
+                nativeChoices: buildClaudePermissionChoices({ toolName, toolInput, requestId: 'claude-plan' }),
+            },
+        });
+        const onRespondToRequest = vi.fn(async () => {});
+        const screen = await renderDetail({ progress, onRespondToRequest });
+
+        await screen.pressByTestIdAsync('plan-card-start');
+        expect(onRespondToRequest).toHaveBeenCalledExactlyOnceWith({
+            requestId: 'claude-plan', nativeChoice: { requirementId: 'claude-plan', choiceId: 'allow' },
+        });
+        expectNoSessionTransport();
+    });
+
+    it.each([planProgress, permissionProgress, questionProgress])('names the owner on a view-only step', async (progress) => {
+        const screen = await renderDetail({ progress, isRunOwner: false });
+        expect(screen.getTextContent()).toContain('status.waitingForOwner');
+        expect(screen.getTextContent()).not.toContain('session.sharing.permissionApprovalsDisabledPublic');
+        for (const control of ['plan-card-start', 'permission-footer.allow', 'ask-user-question.submit']) {
+            expect(screen.findByTestId(control)).toBeNull();
+        }
+        expectNoSessionTransport();
+    });
+
+    it.each([
+        { card: 'plan', progress: planProgress, control: 'plan-card-start' },
+        { card: 'permission', progress: permissionProgress, control: 'permission-footer.allow' },
+        { card: 'question', progress: questionProgress, control: 'ask-user-question.submit' },
+    ])('keeps the Run owner’s $card read-only while its content is unconfirmed', async ({ progress, control }) => {
+        const screen = await renderDetail({ isRunOwner: true, progress, contentUnavailable: true });
+        expect(screen.getTextContent()).not.toContain('status.waitingForOwner');
+        expect(screen.getTextContent()).not.toContain('session.sharing.permissionApprovalsDisabledPublic');
+        expect(screen.getTextContent()).not.toContain('session.sharing.permissionApprovalsDisabledNotGranted');
+        expect(screen.getTextContent()).toContain('workflows.run.evidenceStale');
+        expect(screen.findByTestId(control)).toBeNull();
     });
 
     it('answers a tool permission through the canonical card, addressed to the exact Execution Run', async () => {

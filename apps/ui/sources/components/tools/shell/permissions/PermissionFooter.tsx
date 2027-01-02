@@ -522,8 +522,7 @@ const PermissionFooterBody = React.memo(({
         return null;
     }
 
-    // Without a current responder the Execution Run's request is shown, not decided.
-    if (executionRun !== undefined && executionRun.respond === undefined) {
+    if (executionRun !== undefined && executionRun.respond === undefined && disabledReason === undefined) {
         return null;
     }
 

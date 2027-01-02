@@ -82,7 +82,7 @@ export function isPendingRequestAnswerableHere(
  */
 export type TranscriptPermissionDisabledReason = 'public' | 'readOnly' | 'historicalReadOnly' | 'notGranted' | 'inactive' | 'openSession'
     /** This one request can't be answered before the Session's computer is back (`requestWaitsForMachine`). */
-    | 'machineAway';
+    | 'machineAway' | 'waitingForOwner';
 
 /** A Session's tray retains read-only prompts, but hides runtime prompts while its Session is inactive. */
 export function shouldShowSessionRuntimePrompts(reason: TranscriptPermissionDisabledReason | undefined): boolean {

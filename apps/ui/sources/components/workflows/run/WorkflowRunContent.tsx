@@ -446,6 +446,7 @@ export type WorkflowRunContentProps = Readonly<{
     invocationStructureProjector?: ReturnType<typeof createWorkflowInvocationStructureProjector>;
     onOpenSession?: (sessionId: string) => void;
     onOpenExecutionRun?: (runId: string) => void;
+    isRunOwner?: boolean;
     onRespondToRequest?: WorkflowInvocationDetailProps['onRespondToRequest'];
     /**
      * Requests whose answer the host has sent and not seen settle. Their
@@ -2593,6 +2594,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 ? {}
                 : { contentUnavailable: props.selectedContentUnavailable }),
             contentReadState: props.renderReviewCard === undefined ? props.selectedReadState : null,
+            isRunOwner: props.isRunOwner,
             ...(props.onRespondToRequest === undefined
                 ? {}
                 : { onRespondToRequest: props.onRespondToRequest }),
@@ -2653,6 +2655,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         props.onCopyWorkspace,
         props.onOpenWorkspace,
         props.onReattach,
+        props.isRunOwner,
         props.onRespondToRequest,
         props.onRestoreWorkspace,
         props.onRetry,

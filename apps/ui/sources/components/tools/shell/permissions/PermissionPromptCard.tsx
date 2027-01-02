@@ -312,7 +312,8 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     return (
         <NativePlanApprovalScope toolName={props.request.tool} input={props.request.arguments} answersWithCard
             request={props.executionRun === undefined ? { ...props.request, status: 'pending' } : null}>
-            <PlanOrRequest requestId={props.request.id} request={request} plan={() => (
+            <PlanOrRequest requestId={props.request.id}
+                runPlan={props.executionRun !== undefined && headerText.normalizedToolName === 'ExitPlanMode'} request={request} plan={() => (
                 <ExitPlanPrompt
                     tool={{ ...model.tool, permission: footerPermission }}
                     metadata={props.metadata}
@@ -320,6 +321,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     sessionId={props.sessionId}
                     serverId={props.serverId}
                     interaction={interaction}
+                    executionRun={props.executionRun}
                     renderFrame={(body, footer, headerAction) => (
                         <ApprovalPromptChrome
                             testID="permission-prompt-card"
@@ -341,8 +343,9 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
 });
 
 /** A plan is asked with its own card; every other request with its facts and permission row. */
-function PlanOrRequest(props: Readonly<{ requestId: string; request: React.ReactElement; plan: () => React.ReactElement }>) {
-    return useNativePlanAnsweredByCard(props.requestId) ? props.plan() : props.request;
+function PlanOrRequest(props: Readonly<{ requestId: string; runPlan: boolean; request: React.ReactElement; plan: () => React.ReactElement }>) {
+    const sessionPlan = useNativePlanAnsweredByCard(props.requestId);
+    return props.runPlan || sessionPlan ? props.plan() : props.request;
 }
 
 const styles = StyleSheet.create((theme) => ({

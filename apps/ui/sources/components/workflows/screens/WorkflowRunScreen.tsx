@@ -3066,6 +3066,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
      * without a guard bolted onto each button.
      */
     const selectedEvidenceConfirmed = !selectedContentUnavailable;
+    const isRunOwner = activeAccountScope !== null && summary?.ownerAccountId === activeAccountScope.accountId;
     const reviewCurrent = React.useCallback(() => activelyViewed && isContentIdentityCurrent(contentIdentity),
         [activelyViewed, contentIdentity, isContentIdentityCurrent]);
     const whenEvidenceConfirmed = React.useCallback(
@@ -3595,9 +3596,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     buildScopedSessionRouteHref({ sessionId, serverId: activeAccountScope.serverId }) as never,
                 )}
                 onOpenExecutionRun={openExecutionRun}
-                // Native permission answers have their own Session/execution
-                // authority; Run edit access only controls mutations of this Run.
-                onRespondToRequest={!historyOnly && props.workflowsEnabled && selectedEvidenceConfirmed && selectedExecutionRunId !== null
+                isRunOwner={isRunOwner}
+                onRespondToRequest={!historyOnly && props.workflowsEnabled && selectedEvidenceConfirmed
+                    && selectedExecutionRunId !== null && isRunOwner
                     ? respondToSelectedRequest
                     : undefined}
                 pendingRequestIds={pendingRequestIds}

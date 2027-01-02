@@ -123,6 +123,7 @@ export type WorkflowInvocationDetailProps = Readonly<{
      * The host supplies it only while the exact evidence is confirmed; a
      * rejection is shown by the canonical card that sent it.
      */
+    isRunOwner?: boolean;
     onRespondToRequest?: (response: ExecutionRunPromptResponse) => Promise<void>;
     /**
      * Requests whose answer is already in flight. Their controls stay
@@ -604,7 +605,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                 key={request.requestId}
                                 request={pendingRequest}
                                 executionRun={executionRunTarget}
-                                canApprovePermissions={true}
+                                canApprovePermissions={executionRunTarget.respond !== undefined}
+                                disabledReason={props.isRunOwner === false ? 'waitingForOwner' : undefined}
                             />
                         );
                     })}
