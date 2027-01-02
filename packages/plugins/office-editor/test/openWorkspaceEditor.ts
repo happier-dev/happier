@@ -9,7 +9,11 @@ import { admitWorkspaceOfficeDocument, readConnectedRecovery } from '../src/work
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
-export async function openWorkspaceEditor(original: Uint8Array, onTestFinished: (cleanup: () => Promise<void>) => void) {
+export async function openWorkspaceEditor(
+    original: Uint8Array,
+    onTestFinished: (cleanup: () => Promise<void>) => void,
+    afterCommit?: () => void,
+) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-editor-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const source = { kind: 'workspaceFile' as const, workspaceId: 'ws', machineId: 'machine', path: 'Draft.docx' };
@@ -27,7 +31,10 @@ export async function openWorkspaceEditor(original: Uint8Array, onTestFinished: 
                     destPath: join(directory, params.path), expectation: params.expectedHash,
                     source: { kind: 'bytes', bytes: params.bytes },
                 });
-                if (result.success) replacements++;
+                if (result.success) {
+                    replacements++;
+                    afterCommit?.();
+                }
                 return result;
             },
         }; } },

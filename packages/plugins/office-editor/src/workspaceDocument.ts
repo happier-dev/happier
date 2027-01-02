@@ -1,10 +1,13 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PluginInvocationContext, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, revisionFromWorkspaceStat } from '@happier-dev/plugin-sdk/protocol';
 
+import type { DocumentHead, SaveResult } from './admittedDocument.js';
+import { assertArtifactRecoveryHead, requireRequesterOwnedMachine } from './artifactDocument.js';
+import { bindConnectedDraftWriter, discardStage, requesterDirectory, sameOfficeFile } from './connectedDrafts.js';
 import type { OfficeEditorSource as OfficeSource, OfficeEditorWorkspaceSource as WorkspaceSource } from './documentSource.js';
 import {
     ConnectedOfficeRecoveryStageSchema,
@@ -15,11 +18,6 @@ import {
 type Checkout = NonNullable<Awaited<ReturnType<NonNullable<WorktreeEnvironmentServiceV1['admitCheckout']>>>>;
 type FileVersion = { bytes: Uint8Array; sha256: string };
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-
-function workspace(source: OfficeSource): WorkspaceSource {
-    if (source.kind !== 'workspaceFile') throw new PluginError({ code: 'office_source_unsupported' });
-    return source;
-}
 
 async function admit(context: PluginInvocationContext, source: WorkspaceSource, access: 'read' | 'write'): Promise<Checkout> {
     const checkout = await context.services.worktreeEnvironment?.admitCheckout?.({
@@ -48,64 +46,7 @@ function requireFileWriter(checkout: Checkout): NonNullable<Checkout['replaceFil
     return checkout.replaceFile.bind(checkout);
 }
 
-async function requesterDirectory(context: PluginInvocationContext): Promise<string> {
-    const requester = context.requesterAccount;
-    if (!requester) throw new PluginError({ code: 'office_requester_required' });
-    const base = await context.services.fs.getPluginDataDirectory({ relativePath: 'office', signal: context.signal });
-    return join(base, sha256(new TextEncoder().encode(requester.accountId)));
-}
-
-async function stage(base: string): Promise<string> {
-    await mkdir(base, { recursive: true, mode: 0o700 });
-    return mkdtemp(join(base, 'staged-'));
-}
-
-async function discardStage(context: PluginInvocationContext, path: string): Promise<boolean> {
-    try {
-        await rm(path, { force: true, recursive: true });
-        return true;
-    } catch {
-        context.services.logger.warn('Office could not clean up private staged files');
-        return false;
-    }
-}
-
-function sameOfficeFile(saved: OfficeSource, opened: OfficeSource): boolean {
-    if (opened.kind === 'artifact') return saved.kind === 'artifact' && saved.artifactId === opened.artifactId;
-    return opened.kind === 'workspaceFile' && saved.kind === 'workspaceFile' && saved.workspaceId === opened.workspaceId
-        && saved.machineId === opened.machineId && saved.path === opened.path;
-}
-
-type ConnectedHead = ConnectedOfficeRecovery['opened'];
-type ConnectedWriteResult = { ok: true; head: ConnectedHead } | { ok: false; reason: string; recovery?: { id: string } };
-
-async function stageConnectedWrite(
-    context: PluginInvocationContext, base: string, source: OfficeSource, opened: ConnectedHead, bytes: Uint8Array,
-    replaceFile: () => Promise<ConnectedWriteResult>, review?: ConnectedOfficeRecovery['review'],
-): Promise<ConnectedWriteResult> {
-    const directory = await stage(base);
-    let retained = false;
-    try {
-        await writeFile(join(directory, 'recovery.bin'), bytes, { mode: 0o600 });
-        const result = await replaceFile();
-        if (result.ok) return result;
-        try {
-            const id = randomUUID();
-            await writeFile(join(directory, 'recovery.json'), JSON.stringify({ source, opened, review }), { mode: 0o600 });
-            // Publish the prepared bytes and their binding together.
-            await rename(directory, join(base, `staged-${id}`));
-            retained = true;
-            return { ...result, recovery: { id } };
-        } catch {
-            context.services.logger.warn('Office could not retain the refused edit');
-            return result;
-        }
-    } finally {
-        if (!retained) await discardStage(context, directory);
-    }
-}
-
-function workspaceHead(sizeBytes: number, hash: string): ConnectedHead {
+function workspaceHead(sizeBytes: number, hash: string): DocumentHead {
     return { revision: revisionFromWorkspaceStat(sizeBytes, hash), sha256: hash };
 }
 
@@ -116,19 +57,18 @@ export async function admitWorkspaceOfficeDocument(
     const replaceFile = requireFileWriter(checkout);
     const { path } = source;
     const version = await readOpened(checkout, path, expectedHash);
-    const base = await requesterDirectory(context);
     const opened = { bytes: version.bytes, head: workspaceHead(version.bytes.byteLength, version.sha256) };
-    let retainedDraft: string | undefined;
+    const saveDraft = await bindConnectedDraftWriter(context, source, opened.head, review);
     return {
         opened,
-        async write(bytes: Uint8Array, expected: ConnectedHead): Promise<ConnectedWriteResult> {
+        async write(bytes: Uint8Array, expected: DocumentHead): Promise<SaveResult> {
             if (sha256(bytes) === expected.sha256) {
                 const current = await readFileVersion(checkout, path).catch(() => undefined);
                 if (current?.sha256 === expected.sha256 && !context.signal.aborted) {
                     return { ok: true, head: expected };
                 }
             }
-            const outcome = await stageConnectedWrite(context, base, source, opened.head, bytes, async () => {
+            return saveDraft(bytes, async () => {
                 try {
                     context.signal.throwIfAborted();
                     const result = await replaceFile({ path, bytes, expectedHash: expected.sha256, finishOnCancel: true });
@@ -136,21 +76,16 @@ export async function admitWorkspaceOfficeDocument(
                 } catch (error) {
                     return { ok: false, reason: isPluginError(error) ? error.code : 'office_editor_write_unconfirmed' };
                 }
-            }, review);
-            if (outcome.ok || outcome.recovery) {
-                const previous = retainedDraft;
-                retainedDraft = outcome.ok ? undefined : outcome.recovery?.id;
-                if (previous) await discardStage(context, join(base, `staged-${previous}`));
-            }
-            return outcome;
+            });
         },
     };
 }
 
 async function connectedRecovery(
-    context: PluginInvocationContext, source: OfficeSource, observed: ConnectedHead, id?: string,
+    context: PluginInvocationContext, source: OfficeSource, observed: DocumentHead, id?: string,
 ) {
     if (context.surface !== 'ui' || context.agentCaller) throw new PluginError({ code: 'access_denied' });
+    if (source.kind === 'artifact') requireRequesterOwnedMachine(context);
     const base = await requesterDirectory(context);
     const ids = id ? [id] : (await readdir(base).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return [];
@@ -159,7 +94,7 @@ async function connectedRecovery(
         const match = /^staged-([0-9a-f-]{36})$/u.exec(entry);
         return match ? [match[1]!] : [];
     });
-    let newest: { id: string; directory: string; time: number; opened: ConnectedHead; review?: ConnectedOfficeRecovery['review'] } | undefined;
+    let newest: { id: string; directory: string; time: number; opened: DocumentHead; review?: ConnectedOfficeRecovery['review'] } | undefined;
     for (const candidate of ids) {
         context.signal.throwIfAborted();
         const directory = join(base, `staged-${candidate}`);
@@ -174,10 +109,13 @@ async function connectedRecovery(
         }
     }
     if (!newest) return undefined;
-    const file = workspace(source);
-    const version = await readOpened(await admit(context, file, 'read'), file.path, observed.sha256);
-    if (workspaceHead(version.bytes.byteLength, version.sha256).revision !== observed.revision) {
-        throw new PluginError({ code: 'hash_mismatch' });
+    if (source.kind === 'artifact') {
+        await assertArtifactRecoveryHead(context, source, observed);
+    } else {
+        const version = await readOpened(await admit(context, source, 'read'), source.path, observed.sha256);
+        if (workspaceHead(version.bytes.byteLength, version.sha256).revision !== observed.revision) {
+            throw new PluginError({ code: 'hash_mismatch' });
+        }
     }
     context.signal.throwIfAborted();
     return newest;

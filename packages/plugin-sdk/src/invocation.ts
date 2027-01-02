@@ -165,7 +165,13 @@ export interface PluginInvocationContext {
     /** Wording from the calling Session when its Allow admitted this conversation answer. */
     readonly sessionAnswerConsentSentence?: string;
     /** Exact executing Machine and installation captured by the host. */
-    readonly chosenMachine?: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>;
+    readonly chosenMachine?: Readonly<{
+        machineId: string;
+        installationId: string;
+        serverIdentityId?: string;
+        /** The signed Account admission names this installation and its requester as custodian. */
+        requesterOwned?: true;
+    }>;
     /** Canonical executor caller facts; these do not classify Automation policy. */
     readonly agentCaller?: boolean;
     readonly authority?: ActionRequiredAuthority;

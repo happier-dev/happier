@@ -2,6 +2,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import { admitArtifactOfficeDocument, artifactSourceUnavailable } from './artifactDocument.js';
 import { startCollaboraHolder } from './collaboraHolder.js';
 import { OFFICE_EDITOR_FORMATS, OFFICE_EDITOR_PURPOSE, OFFICE_EDITOR_WORKSPACE_SERVICE, readOfficeEditorDestination, readOfficeService, readServerBase } from './connection.js';
 import {
@@ -44,6 +45,7 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
     const review = { title: input.title, destination: reviewedServer.href };
     const refused = (code: string): OfficeEditorOutcome => ({ kind: 'refused', code, edition: input.edition, review });
     const reportPhase = (phase: string) => operation.update({ phase, label: 'Office editor', review });
+    if (input.source.kind === 'artifact' && !context.chosenMachine?.requesterOwned) return refused(artifactSourceUnavailable);
     reportPhase(OFFICE_EDITOR_REVIEW_PHASE);
     let accounts;
     try {
@@ -66,13 +68,26 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
     const state = matches[0]?.state;
     if (state === 'reconnectRequired' || state === 'expired') return refused('office_editor_account_reconnect_required');
     if (state !== 'connected') return refused('office_editor_account_not_connected');
-    if (input.source.kind !== 'workspaceFile') return refused('office_editor_artifact_source_unavailable');
-    const fileName = input.source.path.split(/[\\/]/u).at(-1) ?? '';
-    if (!OFFICE_EDITOR_FORMATS.some(format => fileName.toLowerCase().endsWith(`.${format}`))) {
-        return refused('office_editor_format_unsupported');
+    const source = input.source;
+    let fileName: string;
+    let document;
+    if (source.kind === 'workspaceFile') {
+        fileName = source.path.split(/[\\/]/u).at(-1) ?? '';
+        if (!OFFICE_EDITOR_FORMATS.some(format => fileName.toLowerCase().endsWith(`.${format}`))) {
+            return refused('office_editor_format_unsupported');
+        }
+        if (context.chosenMachine?.machineId !== source.machineId) return refused('workspace_target_unavailable');
+        document = await admitWorkspaceOfficeDocument(context, source, input.edition.sha256, review);
+    } else {
+        try {
+            document = await admitArtifactOfficeDocument(context, source, input.edition, review);
+            fileName = document.fileName;
+        } catch (error) {
+            context.signal.throwIfAborted();
+            if (isPluginError(error)) return refused(error.code);
+            throw error;
+        }
     }
-    if (context.chosenMachine?.machineId !== input.source.machineId) return refused('workspace_target_unavailable');
-    const document = await admitWorkspaceOfficeDocument(context, input.source, input.edition.sha256, review);
     if (document.opened.head.revision !== input.edition.revision) return refused('version_mismatch');
     const format = readOfficeEditorFormat(fileName, document.opened.bytes);
     if (format === 'office_editor_format_unsupported' || format === 'office_editor_macro_content') return refused(format);

@@ -54,3 +54,22 @@ it('keeps a refused draft through a save without changes and clears it after an 
     expect(await disk.observe()).toMatchObject({ bytes: draft, replacements: 1 });
     expect(await disk.recover(draft, refused.recovery.id)).toEqual({ kind: 'no_connected_recovery' });
 });
+
+it('retains the connected Project draft when the replacement commits but its answer is lost', async ({ onTestFinished }) => {
+    const original = Buffer.from('opened edition');
+    const edited = Buffer.from('committed edit');
+    const disk = await openWorkspaceEditor(original, onTestFinished, () => { throw new Error('answer lost'); });
+
+    expect(await disk.document.save(edited)).toMatchObject({
+        ok: false, reason: 'office_editor_write_unconfirmed', recovery: { id: expect.any(String) },
+    });
+    const committed = await disk.observe();
+    expect(committed).toMatchObject({ bytes: edited, replacements: 1 });
+    const retry = await disk.document.save(edited);
+    expect(retry).toMatchObject({ ok: false, reason: 'hash_mismatch', recovery: { id: expect.any(String) } });
+    if (retry.ok || !retry.recovery) throw new Error('Expected the refused Project draft');
+    expect(await disk.observe()).toEqual(committed);
+    expect(await disk.recover(edited, retry.recovery.id)).toMatchObject({
+        kind: 'connected_recovery', recovery: { bytesBase64: edited.toString('base64') },
+    });
+});

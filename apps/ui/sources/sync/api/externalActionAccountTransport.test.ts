@@ -1923,6 +1923,82 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor('/v1/account/sign-ins/other-computer')).toEqual([]);
     });
 
+    it.each([
+        ['refuses before relay on the owner’s Restricted computer', 'restricted'],
+        ['relays exactly once to the owner’s Full computer', 'full'],
+    ] as const)('confirmed plain kept-file Open %s', async (_contract, accessClass) => {
+        if (!account?.serverIdentityId) throw new Error('Expected captured Account and Home identity');
+        const { ExternalActionExecutionAuthorizationAnswerV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+        const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+        const { OFFICE_EDITOR_OPEN } = await import('@happier-dev/plugins-office-editor');
+        const machineId = 'machine-1';
+        const target = { kind: 'machine', machineId } as const;
+        const installationId = 'installation-1';
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
+        const custodian = { accountId: account.accountId, displayName: 'Owner' };
+        const actionId = 'action.invoke';
+        const requestId = `plain-kept-open-${accessClass}`;
+        const actionPath = '/v1/actions/action.invoke';
+        const admissionPath = `${actionPath}/execution-authorization`;
+        const input = {
+            action: OFFICE_EDITOR_OPEN,
+            input: {
+                source: { kind: 'artifact', artifactId: 'kept-deck', revision: '1' },
+                edition: { revision: '1', sha256: '0'.repeat(64) },
+                parentOrigin: 'https://plugin-transport.test',
+                selection: { service: { pluginId: OFFICE_EDITOR_OPEN.pluginId, localId: 'collabora' }, accountId: 'https://collabora.test/' },
+            },
+        };
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: custodian.accountId }),
+            installationId, accessClass, ...machineRowKeysFixture(installation, installationId),
+            access: { custodian, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
+        }) });
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        homes.answer(serverId, admissionPath, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope.target).toEqual(target);
+            const authorization = ExternalActionExecutionAuthorizationAnswerV1Schema.parse({
+                v: 1,
+                token: 'home-office-open-proof',
+                installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass },
+                binding: {
+                    ...binding, actionId, requestId, target, machineId, installationId, admittedMachineRole: 'manage',
+                    contributedActionId: formatQualifiedPluginActionId(OFFICE_EDITOR_OPEN),
+                    custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain',
+                    ...(accessClass === 'restricted' ? { restrictedTarget: true } : {}),
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                },
+            });
+            expect(isExternalActionAuthorizationBoundToEnvelope(authorization.binding, { actionId, machineId, envelope })).toBe(true);
+            return { body: authorization };
+        } });
+        homes.answer(serverId, actionPath, { body: { v: 1, actionId, requestId, execution: { ok: true, result: { received: true } } } });
+
+        const result = await executeOriginalAccountMachineAction({ account, actionId, requestId, machineId,
+            authority: 'present_user',
+            invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+                presentUserConfirmation: { actionId, requestId, target, accountId: custodian.accountId, serverId: account.serverIdentityId,
+                    inputDigest: computeActionInputApprovalDigestV1(actionId, input) },
+            },
+            input,
+        });
+        expect(homes.requestsFor(admissionPath)).toHaveLength(1);
+        if (accessClass === 'restricted') {
+            expect(result).toMatchObject({
+                ok: false,
+                errorCode: 'requester_account_material_unavailable',
+                effectAttempted: false,
+                failureCause: { nativeErrorReason: 'restricted_machine' },
+            });
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        } else {
+            expect(result).toMatchObject({ ok: true, result: { received: true } });
+            expect(homes.requestsFor(actionPath)).toHaveLength(1);
+        }
+    });
+
     it.each(['Office Inspect', 'Connected Editor Open', 'Connected Editor Inspect', 'Connected Editor Discard'] as const)(
         'reports why a Restricted guest cannot run %s before sending the Action',
         async label => {

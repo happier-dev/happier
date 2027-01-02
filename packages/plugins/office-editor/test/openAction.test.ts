@@ -48,7 +48,7 @@ function admitted(bytes = docx, provider = 'collabora', server = destination) {
         signal: new AbortController().signal,
         surface: 'ui',
         requesterAccount: { accountId: 'guest' },
-        chosenMachine: { machineId: 'machine', installationId: 'owner-installation' },
+        chosenMachine: { machineId: 'machine', installationId: 'owner-installation', serverIdentityId: 'home' },
         operation: { accept, documentListener: { isRequesterCurrent: async () => true, publish }, update },
         services: {
             logger: { warn },
@@ -205,4 +205,34 @@ it('refuses HTTP for the editor server before it discovers or publishes a route'
     expect(publish).not.toHaveBeenCalled();
     expect(accept).not.toHaveBeenCalled();
     expect(replaceFile).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('refuses Artifact access before content or discovery (requester-owned machine %s)', async requesterOwned => {
+    const { input, context, accept, publish } = admitted();
+    const execute = vi.fn(async () => ({ artifact: { access: 'view' } }));
+    const providerFetch = vi.fn();
+    vi.stubGlobal('fetch', providerFetch);
+    const artifactInput = {
+        ...input,
+        source: { kind: 'artifact' as const, artifactId: 'kept-result', revision: '1' },
+        edition: { revision: '1', sha256: input.edition.sha256 },
+    };
+    const artifactContext = {
+        ...context,
+        chosenMachine: { ...context.chosenMachine!, ...(requesterOwned ? { requesterOwned: true as const } : {}) },
+        services: { ...context.services, actions: { execute } as unknown as PluginInvocationContext['services']['actions'] },
+    };
+    await expect(openOfficeDocument(artifactInput, artifactContext)).resolves.toMatchObject({
+        kind: 'refused', code: requesterOwned ? 'access_denied' : 'office_editor_artifact_source_unavailable',
+    });
+    if (requesterOwned) {
+        expect(execute).toHaveBeenCalledExactlyOnceWith('artifact.get',
+            { artifactId: 'kept-result', revision: { bodyVersion: 1 } },
+            { signal: context.signal, refuseOnApprovalRequired: true, artifactBinaryTransfer: { expectedHomeServerId: 'home', opened: undefined } });
+    } else {
+        expect(execute).not.toHaveBeenCalled();
+    }
+    expect(providerFetch).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
 });

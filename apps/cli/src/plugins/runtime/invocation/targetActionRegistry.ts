@@ -1155,11 +1155,17 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         : undefined;
                     const chosenMachine = savedHealthCheck?.observer ?? admittedContext?.machineAdmission
                         ?? localCustody ?? invocation.approvalReplayMachine ?? scopedSessionMachine;
+                    const boundMachine = admittedContext?.externalActionExecutionAuthorization?.binding;
                     const serverIdentityId = invocation.externalActionContext?.serverIdentityId ?? localCustody?.serverIdentityId
-                        ?? admittedContext?.serverIdentityId ?? invocation.approvalReplayMachine?.serverIdentityId;
+                        ?? admittedContext?.serverIdentityId ?? invocation.approvalReplayMachine?.serverIdentityId ?? boundMachine?.serverIdentityId;
                     const publishDocumentListener = params.publishDocumentListener;
                     const requesterAccount = seed.requesterAccount;
                     const requesterAccountId = seed.admittedRequesterAccountId;
+                    const requesterOwned = chosenMachine && boundMachine && 'authentication' in boundMachine
+                        && boundMachine.actionId === ACTION_INVOKE_ACTION_ID_V1 && boundMachine.authentication.kind === 'account'
+                        && !boundMachine.sessionActionOrigin && !boundMachine.sessionActionSource && !boundMachine.workflowActionOrigin
+                        && requesterAccountId === boundMachine.accountId && requesterAccountId === boundMachine.custodianAccountId
+                        && chosenMachine.machineId === boundMachine.machineId && chosenMachine.installationId === boundMachine.installationId;
                     const documentListener = privateAcceptance && publishDocumentListener && requesterAccount && requesterAccountId
                         ? Object.freeze({
                             isRequesterCurrent: (signal: AbortSignal) => requesterAccount.isCurrent(signal),
@@ -1185,7 +1191,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             accountId: requesterAccountId, ...(displayName === undefined ? {} : { displayName }),
                         }) } : {}),
                         ...(chosenMachine ? { chosenMachine: Object.freeze({ machineId: chosenMachine.machineId,
-                            installationId: chosenMachine.installationId, ...(serverIdentityId ? { serverIdentityId } : {}) }) } : {}),
+                            installationId: chosenMachine.installationId, ...(serverIdentityId ? { serverIdentityId } : {}),
+                            ...(requesterOwned ? { requesterOwned: true as const } : {}) }) } : {}),
                         ...(admittedContext ? { agentCaller: isAgentCaller(admittedContext),
                             ...(admittedContext.authority ? { authority: admittedContext.authority } : {}),
                         } : {}),
