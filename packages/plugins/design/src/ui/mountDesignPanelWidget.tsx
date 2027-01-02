@@ -309,7 +309,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     listEngines: NonNullable<Parameters<typeof useDesignPanelEngines>[0]>;
     rows?: readonly PanelRow[];
     improvement?: ImprovementCard;
-    readFocusedReview(index: number, expectedState?: 'unread' | 'failed' | 'ready'): void;
+    readFocusedReview(index: number, expectedState?: 'unread' | 'failed'): void;
     refreshFocusedReview(index: number | undefined): void;
     reviewTargetFor(row: Pick<PanelRow, 'index' | 'selection'>): VariantReviewTarget | undefined;
     /** Why the design review did not run, in the host's words. */
@@ -1623,14 +1623,14 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 ? target : undefined;
         }
         function refreshFocusedReview(index: number | undefined) {
-            for (const [otherIndex, target] of reviewTargets) {
-                if (otherIndex !== index && (target.state === 'ready' || target.state === 'reading')) {
-                    reviewTargets.set(otherIndex, { ...target, state: 'unread' });
+            for (const [reviewIndex, target] of reviewTargets) {
+                if (target.state === 'ready' || target.state === 'reading') {
+                    reviewTargets.set(reviewIndex, { ...target, state: 'unread' });
                 }
             }
-            if (index !== undefined) readFocusedReview(index, 'ready');
+            if (index !== undefined) readFocusedReview(index);
         }
-        function readFocusedReview(index: number, expectedState: 'unread' | 'failed' | 'ready' = 'unread') {
+        function readFocusedReview(index: number, expectedState: 'unread' | 'failed' = 'unread') {
             const row = rows.get(index);
             const target = row && reviewTargetFor(row);
             if (!target || target.state !== expectedState || lifetime.signal.aborted) return;

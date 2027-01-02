@@ -1026,9 +1026,11 @@ describe('mounted Design panel result', () => {
         expect(reads).toBe(2);
     });
 
-    it('reuses reviews while switching tabs and refreshes each after activity', async () => {
+    it.each(['after', 'during'] as const)('refreshes reviews when activity arrives %s the active read', async timing => {
         let activate!: () => void;
         const reads: string[] = [];
+        const held = Promise.withResolvers<unknown>();
+        let snapshot: unknown;
         const discussions = publishedDiscussions(session.serverId, 'reviewer');
         const panel = await fixture(async (id, value) => {
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: {
@@ -1039,13 +1041,20 @@ describe('mounted Design panel result', () => {
             } });
             expect(id).toBe('discussion.list');
             const { anchorCanvasArtifactId, producerRunId } = value as { anchorCanvasArtifactId: string; producerRunId?: string };
-            if (producerRunId === runId) reads.push(anchorCanvasArtifactId);
+            if (producerRunId === runId) {
+                reads.push(anchorCanvasArtifactId);
+                if (timing === 'during' && anchorCanvasArtifactId === split.artifactId && snapshot === undefined) {
+                    snapshot = discussions.list(anchorCanvasArtifactId);
+                    return held.promise;
+                }
+            }
             return discussions.list(anchorCanvasArtifactId);
         }, launchInput, undefined, undefined, { onActivity(onActive) { activate = onActive; return () => {}; } });
         const select = (tab: number) => act(async () => panel.tab(tab).click());
         for (const tab of [2, 1, 2, 1]) await select(tab);
         expect.soft(reads).toEqual([centered.artifactId, split.artifactId]);
 
+        if (timing === 'during') await select(2);
         const { revision, ...ref } = split;
         const frame = createPricingHeroResult().frames.f1!;
         const input = prepareCanvasDiscussionMutationV1({
@@ -1060,9 +1069,11 @@ describe('mounted Design panel result', () => {
 
         const sinceActivity = reads.length;
         await act(async () => activate());
-        expect.soft(reads.slice(sinceActivity)).toEqual([centered.artifactId]);
+        if (timing === 'during') await act(async () => held.resolve(snapshot));
+        else expect.soft(reads.slice(sinceActivity)).toEqual([centered.artifactId]);
         for (const tab of [2, 1, 2]) await select(tab);
-        expect(reads.slice(sinceActivity)).toEqual([centered.artifactId, split.artifactId]);
+        expect(reads.slice(sinceActivity)).toEqual(timing === 'during'
+            ? [split.artifactId, centered.artifactId] : [centered.artifactId, split.artifactId]);
         expect(panel.element.querySelector('[aria-label="Design review"]')?.textContent).toContain('Updated layout review');
     });
 
