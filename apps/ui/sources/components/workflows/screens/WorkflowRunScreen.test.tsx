@@ -7549,7 +7549,8 @@ describe('WorkflowRunScreen', () => {
     it.each([
         { viewer: 'the owner', ownerAccountId: 'account-a', headline: 'session.startFailure.poolWithoutAccount' },
         { viewer: 'another reader', ownerAccountId: 'account-b', headline: 'connectedServices.diagnostics.body.no_eligible_group_member' },
-    ])('says to $viewer why a background step whose pool has no usable account was refused', async ({ ownerAccountId, headline }) => {
+    ].flatMap(viewer => (['background', 'session'] as const).map(target => ({ ...viewer, target }))))(
+        'says to $viewer why a $target step whose pool has no usable account was refused', async ({ ownerAccountId, headline, target }) => {
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'failed' });
         const step = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
             parentRecordId: root.id, sequence: '1', lifecycle: 'failed' });
@@ -7557,10 +7558,13 @@ describe('WorkflowRunScreen', () => {
         const progress = WorkflowProgressEnvelopeV1Schema.parse({
             kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: step.attempt, logicalInvocationRecordId: step.id,
             invocationPath: { blockId: DEFINITION.blocks[0]!.id, scope: [] },
-            reason: { code: 'no_eligible_member', message: 'This pool has no account that can be used. Add or reconnect an account in it, then try again.' },
-            execution: { kind: 'detached_run', runId: 'refused', localInputId: 'refused-input', runtimeSelection: {
-                connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
-                    source: 'connected', selection: 'group', groupId: 'own-pool' } } } } },
+            reason: { code: 'no_eligible_member',
+                ...(target === 'session' ? { details: { code: 'no_eligible_member', poolRef: { service, groupId: 'own-pool' } } } : {}) },
+            ...(target === 'background' ? {
+                execution: { kind: 'detached_run', runId: 'refused', localInputId: 'refused-input', runtimeSelection: {
+                    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                        source: 'connected', selection: 'group', groupId: 'own-pool' } } } } },
+            } : {}),
         });
         detailActions.getInvocation.mockResolvedValue({ invocation: { index: step, parentRevision: 1, progress } });
         keyInvocationReads([root, step], new Map([[step.id, progress]]));
@@ -9318,6 +9322,67 @@ describe('WorkflowRunScreen', () => {
         }
         expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
         await screen.unmount();
+    });
+
+    it.each(['step', 'nested step'] as const)('shows recovery before opening the interrupted %s on a phone', async (kind) => {
+        Object.assign(platformViewport, { width: 390, height: 900 });
+        const run = createWorkflowRunSummaryFixture({
+            state: 'interrupted', origin: { kind: 'direct' }, errorCode: 'opencode_session_retry',
+            invocationAttentionRequired: true, workflowCustodyState: 'settled', availability: { cancel: true, pause: false },
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
+        const frame = kind === 'nested step' ? createWorkflowInvocationIndexFixture({
+            id: '55555555-5555-4555-8555-555555555555', parentRecordId: root.id, sequence: '1', lifecycle: 'needs_attention',
+        }) : null;
+        const step = createWorkflowInvocationIndexFixture({
+            id: '44444444-4444-4444-8444-444444444444', parentRecordId: frame?.id ?? root.id, sequence: '2', lifecycle: 'needs_attention',
+        });
+        const detail = {
+            index: step, parentRevision: run.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: step.attempt,
+                logicalInvocationRecordId: step.id, invocationPath: { blockId: 'analyze', scope: [] },
+                reason: { code: 'opencode_session_retry', message: 'Usage limit reached', runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 100,
+                    sanitizedPreview: 'Usage limit reached',
+                    usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+                } },
+                execution: { kind: 'session', sessionId: 'held-session', localInputId: 'input-1' },
+            }),
+        };
+        const frameDetail = frame === null ? null : {
+            index: frame, parentRevision: run.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'group', attempt: frame.attempt,
+                logicalInvocationRecordId: frame.id, invocationPath: { blockId: 'variants', scope: [] },
+            }),
+        };
+        const definition = frame === null ? DEFINITION : {
+            ...DEFINITION, blocks: [{ kind: 'group', id: 'variants', name: 'Explore variants', body: DEFINITION.blocks }],
+        };
+        const invocations = frame === null ? [root, step] : [root, frame, step];
+        const invocationDetails = frameDetail === null ? [detail] : [frameDetail, detail];
+        nativeRecoveryEvidence.set(step.id, { activity: 'not_active', canReattach: false, canContinueConversation: false });
+        const read = createDeferred<WorkflowInvocationGetResultV1>();
+        detailActions.getInvocation.mockReturnValue(read.promise);
+        keyInvocationReads(invocations, new Map(invocationDetails.map(({ index, progress }) => [index.id, progress])));
+        const screen = await renderRunScreen({ run, definition, invocations, invocationDetails });
+        try {
+            await vi.waitFor(() => expect(readContentProps()?.failurePresentation?.invocationId).toBe(frame?.id ?? step.id));
+            expect(readContentProps()?.selectedInvocationId).toBeNull();
+            expect.soft(screen.findByTestId('workflow-run-failure-next')).toBeNull();
+            await act(async () => read.resolve({ invocation: detail }));
+            await vi.waitFor(() => {
+                const offer = kind === 'nested step' ? readContentProps()?.attentionRecovery : readContentProps()?.failurePresentation;
+                expect(offer?.recovery.canRetryFreshAgent).toBe(true);
+                expect(screen.findByTestId('workflow-run-failure-choices')).not.toBeNull();
+            });
+            expect(screen.findByTestId('workflow-run-failure-next')).toBeNull();
+            expect(nativeRecoveryReads).toEqual([step.id]);
+        } finally {
+            read.resolve({ invocation: detail });
+            await screen.unmount();
+        }
     });
 
     it('leads to the interrupted step that offers the recovery choices', async () => {

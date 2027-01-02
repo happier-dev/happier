@@ -495,6 +495,7 @@ export async function createQualifiedConnectedAccountGroup(params: Readonly<{
   activeConnectedAccountId: string;
   memberConnectedAccountIds: readonly string[];
   preTurnProbeMode?: 'never';
+  displayName?: string;
 }>): Promise<QualifiedConnectedAccountGroupV4> {
   const service = resolveQualifiedConnectedAccountServiceForLegacyServiceId(params.legacyServiceId);
   const groupRef = { service, groupId: params.groupId };
@@ -508,6 +509,7 @@ export async function createQualifiedConnectedAccountGroup(params: Readonly<{
       service,
       group: {
         groupId: params.groupId,
+        displayName: params.displayName,
         policy: {
           autoSwitch: true,
           ...(params.preTurnProbeMode ? { preTurnProbeMode: params.preTurnProbeMode } : {}),

@@ -1,3 +1,4 @@
+import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -125,8 +126,11 @@ function workflowSessionStartupRefusalError(
   const runtimeIssue = diagnostic && runtimeIssueV1.failureCause
     ? { ...runtimeIssueV1, failureCause: { ...runtimeIssueV1.failureCause, providerErrorMessage: message } }
     : runtimeIssueV1;
-  const details = provider?.missingPresetSecret
-    ? { code: 'provider_secret_missing' as const, missingPresetSecret: provider.missingPresetSecret } : undefined;
+  // A Session row can exist before its runtime is refused at pool admission.
+  const emptyPoolRef = code === POOL_WITHOUT_ACCOUNT ? launch?.connectedAccountPool?.emptyPoolRef : undefined;
+  const details = emptyPoolRef ? { code: POOL_WITHOUT_ACCOUNT, poolRef: emptyPoolRef } as const
+    : provider?.missingPresetSecret
+      ? { code: 'provider_secret_missing' as const, missingPresetSecret: provider.missingPresetSecret } : undefined;
   return new WorkflowSessionCompositionError(code, message, details, undefined, runtimeIssue, actionFailureCause);
 }
 
@@ -181,12 +185,19 @@ export function rethrowWorkflowSessionStartupFailure(error: unknown, spawnNonce?
   throw error;
 }
 
-export function readFailedWorkflowSessionStartup(execution: WorkflowProgressEnvelopeV1['execution']): ActionOperationSnapshotV1 | undefined {
+export function isWorkflowEmptyPoolStartupFailure(error: ReturnType<typeof readWorkflowSessionStartupError>): boolean {
+  const details = error instanceof WorkflowSessionCompositionError ? error.details : undefined;
+  return details !== undefined && 'code' in details && details.code === POOL_WITHOUT_ACCOUNT;
+}
+
+export function readFailedWorkflowSessionStartup(
+  execution: WorkflowProgressEnvelopeV1['execution'], accountId?: string,
+): ActionOperationSnapshotV1 | undefined {
   if (execution?.kind !== 'action' || execution.actionId !== 'session.spawn_new' || execution.awaitedOperations?.length !== 1) return undefined;
   const output = execution.output;
   return readRetainedWorkflowSessionStartupFailure(
     output && typeof output === 'object' && 'operation' in output ? output.operation : undefined,
-    execution.awaitedOperations[0]!, execution.actionRequestId,
+    execution.awaitedOperations[0]!, execution.actionRequestId, accountId,
   );
 }
 

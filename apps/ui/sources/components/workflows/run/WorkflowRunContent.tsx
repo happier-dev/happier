@@ -9,7 +9,8 @@ import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigati
 import { useWorkflowPageNavigationShown, WorkflowPageNavigation } from '../navigation/WorkflowNavigationViews';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionSelector } from '@/sync/domains/state/storage';
+import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
@@ -405,6 +406,7 @@ export type WorkflowRunContentProps = Readonly<{
     firstFailedInvocationResolution: 'loading' | 'resolved' | 'error';
     /** Same exact cause, step identity and recovery facts consumed by See failures. */
     failurePresentation?: WorkflowRunFailurePresentation | null;
+    attentionRecovery?: WorkflowRunFailurePresentation | null;
     failureCause?: WorkflowRunGetResultV1['failureCause'];
     /** The open step stopped because its control wasn't found, in a test that can be repaired. */
     locatorRepair?: React.ReactNode;
@@ -1446,6 +1448,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         ? activityInvocations.find(invocation => invocation.lifecycle === 'running'
             && derivedStructure.get(invocation.id)?.coverageKind === 'executable')
         : undefined;
+    const runningExecution = runningInvocation === undefined ? undefined
+        : structureProgressById?.get(runningInvocation.id)?.execution;
+    const runningSession = runningExecution?.kind === 'session' ? runningExecution : undefined;
+    const waitingForPool = useSessionSelector(runningSession?.sessionId ?? '', props.serverId, session => {
+        const cause = session?.lastRuntimeIssue?.failureCause;
+        return runningSession !== undefined && session?.latestTurnStatus === 'failed'
+            && cause?.code === POOL_WITHOUT_ACCOUNT
+            && cause.poolWaitingInputLocalIds?.includes(runningSession.localInputId) === true;
+    });
     const runningStep = runningInvocation === undefined ? null : invocationLabel(runningInvocation);
     const runningOccurrence = runningInvocation === undefined ? null : invocationOccurrenceLabel(runningInvocation);
     const runningStepLabel = runningStep === null ? null : runningOccurrence === null ? runningStep : `${runningStep} · ${runningOccurrence}`;
@@ -1675,17 +1686,21 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             : { ...projected, preparedRecovery: props.preparedRecovery };
     }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability,
         props.selectedInvocationRecoveryReadPending, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection, readConfiguredAgentTitle, selectedPoolName]);
-    // A group can explain why the Run stopped while its selected held step owns the way forward.
-    const selectedChoices = props.run.state === 'interrupted' && (failureChoices?.noChoices === true || failureChoices?.awaitingChoices === true)
-        && failureChoices.waitLine === null && selectedInvocation !== null
+    // When a frame describes the failure, use the same recovery offer as its interrupted step.
+    const attentionRecovery = props.attentionRecovery ?? (selectedInvocation !== null
         && selectedInvocation.id !== failurePresentation?.invocationId
-        && attentionRows.some((row) => row.id === selectedInvocation.id)
-        ? resolveWorkflowRecoveryChoices(recovery, props) : null;
-    const selectedRecoveryLeads = selectedChoices?.awaitingChoices === true || selectedChoices?.choiceOffered === true;
-    const failureRecovery = selectedRecoveryLeads ? recovery : failurePresentation?.recovery;
-    const recoveryChoices = selectedRecoveryLeads ? selectedChoices : failureChoices;
-    // The step explains its choices and offers them, so the page leads to it; with that step open there is nothing to lead to.
-    const recoveryStepId = selectedRecoveryLeads ? selectedInvocation?.id : failurePresentation?.invocationId;
+        && attentionRows.some(row => row.id === selectedInvocation.id)
+        ? { invocationId: selectedInvocation.id, recovery } : null);
+    const attentionChoices = props.run.state === 'interrupted' && (failureChoices?.noChoices === true || failureChoices?.awaitingChoices === true)
+        && failureChoices.waitLine === null && attentionRecovery !== null
+        ? resolveWorkflowRecoveryChoices(attentionRecovery.recovery, props) : null;
+    const attentionLeads = attentionChoices?.awaitingChoices === true || attentionChoices?.choiceOffered === true
+        || (attentionChoices !== null && (attentionRecovery?.recovery.canRetrySameConversation === true
+            || attentionRecovery?.recovery.canRetryFreshAgent === true));
+    const failureRecovery = attentionLeads ? attentionRecovery?.recovery : failurePresentation?.recovery;
+    const recoveryChoices = attentionLeads ? attentionChoices : failureChoices;
+    // Lead to the step when its choices are not already open.
+    const recoveryStepId = attentionLeads ? attentionRecovery?.invocationId : failurePresentation?.invocationId;
     const conversationChoice = !retryContinues && props.run.state === 'interrupted' && !failureCardSaysRecovery && recoveryChoices?.awaitingChoices !== true
         && (failureRecovery?.canRetrySameConversation === true || failureRecovery?.canRetryFreshAgent === true);
     // A Wait has nothing to recover: it ends with an answer or at its date, whether its computer is there or not.
@@ -2100,6 +2115,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 </Text>}
                 {/* What ended the Run stands directly under its state, before what else can be done with it. */}
                 {props.errorIsFailureReason ? problemLine : null}
+                {waitingForPool && <Text testID={`${testIDPrefix}-pool-wait-reason`} style={[styles.provenance, styles.outcomeDetail]}>
+                    {t('connectedServices.diagnostics.body.no_eligible_group_member')}
+                </Text>}
                 {failureReason ? <Text testID={`${testIDPrefix}-failure-reason`} style={[styles.provenance, styles.outcomeDetail]}>
                     {failureReason}
                 </Text> : failureReasonPending ? (

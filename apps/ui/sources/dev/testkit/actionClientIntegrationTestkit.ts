@@ -685,6 +685,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                 return {
                     close: () => { stopFollowing(); looking?.abort(); markSessionSurfaceHidden(sessionId, serverId); },
                     issue: () => storage.getState().getSessionTranscriptLoadIssue(sessionId),
+                    runtimeIssue: () => storage.getState().sessions[sessionId]?.lastRuntimeIssue ?? null,
                     text: () => JSON.stringify(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {}),
                     /** What the page says about the Agent's work, and whether it offers Stop. */
                     status: async () => {

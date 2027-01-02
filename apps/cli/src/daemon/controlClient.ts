@@ -59,6 +59,7 @@ import type {
   ConnectedServiceRunMaterializeRequest,
   ConnectedServiceRunReleaseRequest,
   ConnectedServiceRunGenerationCurrentRequest,
+  ConnectedServiceRunGenerationCurrentResult,
   ConnectedServiceRunMaterializeSuccessResponse,
   ConnectedServiceRunTeamPoolResponse,
 } from './connectedServices/runs/materializeContract';
@@ -1311,7 +1312,7 @@ export async function requestExecutionRunConnectedServiceRuntimeAuthRefresh(
 export async function checkExecutionRunConnectedServicesGenerationCurrent(
   request: ConnectedServiceRunGenerationCurrentRequest,
   options: Readonly<Pick<DaemonControlRequestOptions, 'signal' | 'timeoutMs'>> = {},
-): Promise<{ ok?: boolean; current?: boolean; error?: string; failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 }> {
+): Promise<(ConnectedServiceRunGenerationCurrentResult | { ok?: undefined; error: string }) & { current?: boolean }> {
   const {
     CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH,
     ConnectedServiceRunGenerationCurrentResultSchema,

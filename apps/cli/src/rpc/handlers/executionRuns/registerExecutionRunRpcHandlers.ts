@@ -295,7 +295,7 @@ export function registerExecutionRunRpcHandlers(
         registration,
       }, { signal });
       // Only a change that was read stops a message; without an answer the Agent decides itself.
-      return { current: result.ok !== true || result.current !== false };
+      return result.ok === true ? result : { current: true };
     },
     ...(ctx.readModelWithdrawal ? { readModelWithdrawal: ctx.readModelWithdrawal } : {}),
     ...profileCatalogOptions,

@@ -1173,10 +1173,12 @@ export async function runPermissionModePromptLoop(opts: {
     };
     const waitForConnectedPool = async (
       heldMessage: QueuedPermissionModeMessage,
-      error: ProviderInputGroupUnavailableError,
+      reason: ProviderInputGroupUnavailableError['reason'],
     ) => {
-      await inputConsumer.waitForPreparationRetry(normalizePermissionModeQueuedPromptLocalIds(heldMessage.message), async () => {
-        await opts.onPromptFailure?.(error, { preparingPrompt: false, startupPhase: 'turn_start' });
+      const localIds = normalizePermissionModeQueuedPromptLocalIds(heldMessage.message);
+      await inputConsumer.waitForPreparationRetry(localIds, async () => {
+        await opts.onPromptFailure?.(new ProviderInputGroupUnavailableError(reason, localIds),
+          { preparingPrompt: false, startupPhase: 'turn_start' });
         await opts.sendReady();
         await inputConsumer.waitUntilProviderInputAdmitted({ abortSignal: inputAbortSignal, hasModelChange });
       });
@@ -1189,7 +1191,7 @@ export async function runPermissionModePromptLoop(opts: {
     const admission = inputConsumer.readProviderInputAdmission();
     if (admission.kind === 'action_required' && admission.reason !== 'generation_pending'
       && !message.message.hostContextOnly && !hasModelChange()) {
-      await waitForConnectedPool(message, new ProviderInputGroupUnavailableError(admission.reason));
+      await waitForConnectedPool(message, admission.reason);
       continue;
     }
     turnInFlight = true;
@@ -2330,7 +2332,7 @@ export async function runPermissionModePromptLoop(opts: {
         handledPreTurnFailure = true;
         shouldSendReady = false;
         turnInFlight = false;
-        await waitForConnectedPool(message, error);
+        await waitForConnectedPool(message, error.reason);
         continue;
       }
       const awaitingPool = isConnectedServicePoolAdmissionPending(error);

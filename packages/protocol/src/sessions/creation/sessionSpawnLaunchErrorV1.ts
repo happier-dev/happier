@@ -3,6 +3,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/e
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, SCOPED_RPC_SOCKET_CONNECTION_PHASES } from '../../rpc/errors.js';
 import { utf8ByteLength } from '../../bugs/reports/utf8.js';
+import { QualifiedConnectedAccountGroupRefSchema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ConnectedServicePoolSelectionV1Schema } from '../../connect/connectedServicePoolSelection.js';
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { SESSION_WORKSPACE_FAILURE_PREVIEWS, SessionRuntimeFailureCauseV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, type SessionWorkspaceFailureCodeV1 } from '../control/runtimeIssueV1.js';
@@ -83,6 +84,7 @@ export const SessionSpawnLaunchErrorV1Schema = lazyZodSchema(() => z.strictObjec
   connectedAccountPool: z.optional(z.strictObject({
     serviceId: z.string().check(z.minLength(1)),
     excluded: ConnectedServicePoolSelectionV1Schema.shape.excluded,
+    emptyPoolRef: z.optional(QualifiedConnectedAccountGroupRefSchema),
   })),
 }));
 export type SessionSpawnLaunchErrorV1 = z.infer<typeof SessionSpawnLaunchErrorV1Schema>;

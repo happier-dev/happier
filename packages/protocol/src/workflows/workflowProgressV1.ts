@@ -1,3 +1,5 @@
+import { POOL_WITHOUT_ACCOUNT } from '../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js';
+import { QualifiedConnectedAccountGroupRefSchema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { BrowserPreparedAnswerV1Schema } from '../browser/requestRules/v1.js';
 import { isVersionedArtifact, WorkerDeliverablesV1Schema } from '../sessions/relations/workerUpdateV1.js';
 import { GITLAB_WEBHOOK_SIGNING_UNAVAILABLE } from '../plugins/contributions/webhooks.js';
@@ -909,6 +911,10 @@ export const WorkflowReasonDetailsV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     code: z.literal('provider_secret_missing'),
     missingPresetSecret: MissingPresetSecretV1Schema,
+  }),
+  z.strictObject({
+    code: z.literal(POOL_WITHOUT_ACCOUNT),
+    poolRef: QualifiedConnectedAccountGroupRefSchema,
   }),
 ]));
 export type WorkflowReasonDetailsV1 = z.infer<typeof WorkflowReasonDetailsV1Schema>;

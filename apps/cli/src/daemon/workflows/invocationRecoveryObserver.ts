@@ -18,6 +18,7 @@ import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionP
 import type { WorkflowSessionConversation } from './sessionStepExecutor';
 import { isAxiosError } from 'axios';
 import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
+import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, readDeferredWorkflowSessionStartupApprovalV1, readWorkflowInvocationActionApprovalV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseAnswerSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -80,7 +81,7 @@ import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/c
 import { readWorkflowSessionMachine } from './sessionInputRecoveryTransport';
 import { resolveWorkflowAuthorizedSession, type WorkflowAuthorizedSession, type WorkflowSessionAuthorizationHeaders } from './authorizedSession';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
-import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
+import { isWorkflowEmptyPoolStartupFailure, readFailedWorkflowSessionStartup, readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
 import { resolveRetainedConversation, WorkflowSessionCompositionError } from './workflowConversation';
 import { hasLostWorkflowActionOperation, LOST_ACTION_OPERATION_CODE, readWorkflowActionOperationSnapshot } from './actionOperationObservation';
 
@@ -353,9 +354,23 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   };
   if (execution?.kind === 'session_ready') return { activity: 'not_active', canReattach: true, canContinueConversation: false };
   try {
-    if (!execution) return await observeCommittedStartup();
+    if (!execution) {
+      // Pool admission refused this step before it could deliver input or start a Session.
+      if (params.progress.blockKind === 'step' && params.progress.reason?.code === POOL_WITHOUT_ACCOUNT
+        && params.progress.workspace?.sessionCreationKey === undefined) {
+        return { ...unavailable, activity: 'not_active' };
+      }
+      return await observeCommittedStartup();
+    }
     if (execution.kind === 'action') {
       const reason = params.progress.reason;
+      if (params.progress.blockKind === 'step' && reason?.code === POOL_WITHOUT_ACCOUNT) {
+        const accountId = readWorkflowRunRequesterAccountId(params.credentials);
+        const failed = accountId ? readFailedWorkflowSessionStartup(execution, accountId) : undefined;
+        if (failed && isWorkflowEmptyPoolStartupFailure(readWorkflowSessionStartupError(failed))) {
+          return { ...unavailable, activity: 'not_active' };
+        }
+      }
       const failedInlineAction = params.progress.blockKind === 'action' && reason !== undefined
         && !execution.awaitedRuns?.length && !execution.awaitedOperations?.length && !execution.awaitedWorkflows?.length;
       const startAndWait = failedInlineAction && isWorkflowExecutionRunStartAndWaitV1(execution.actionId, execution.input);

@@ -1,3 +1,4 @@
+import type { QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '../../runs/materializeContract';
 import type { ConnectedServiceAuthGroupSwitchResult } from '../switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -18,6 +19,7 @@ export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
     readonly serviceId: ConnectedAccountServiceKey,
     readonly retryAtMs: number | null = null,
     readonly poolName?: string | null,
+    readonly emptyPoolRef?: QualifiedConnectedAccountGroupRef,
   ) {
     super(`Connected-service account group has no eligible member${excluded.length > 0
       ? ` (${excluded.map(member => `${member.profileId}:${member.reason}`).join(', ')})`

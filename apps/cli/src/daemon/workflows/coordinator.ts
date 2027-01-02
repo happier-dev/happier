@@ -143,7 +143,7 @@ import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutoma
 import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
-import { readFailedWorkflowSessionStartup, readWorkflowSessionStartupError, WorkflowSessionTargetUnavailable } from './workflowSessionStartupFailure';
+import { isWorkflowEmptyPoolStartupFailure, readFailedWorkflowSessionStartup, readWorkflowSessionStartupError, WorkflowSessionTargetUnavailable } from './workflowSessionStartupFailure';
 import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome, WORKFLOW_INPUT_NOT_SENT, WORKFLOW_STEP_STOPPED_WITH_DAEMON } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -1419,11 +1419,12 @@ function withAbortSignal(context: ExecutionContext, signal: AbortSignal): Execut
   return { ...context, signal: AbortSignal.any([context.signal, signal]) };
 }
 
-function hasDefinitiveFailedSessionStartup(execution: WorkflowProgressEnvelopeV1['execution']): boolean {
+function hasDefinitiveFailedSessionStartup(execution: WorkflowProgressEnvelopeV1['execution'], unattended: boolean): boolean {
   const failed = readFailedWorkflowSessionStartup(execution);
-  // A typed Home read refusal settles this attempt, not the Workflow. Keep
-  // ordinary user-initiated recovery available without retrying native work.
-  return failed !== undefined && readWorkflowSessionStartupError(failed).code !== 'project_requester_home_unavailable';
+  if (!failed) return false;
+  const refusal = readWorkflowSessionStartupError(failed);
+  // A Home read or empty pool can be repaired before the person retries.
+  return refusal.code !== 'project_requester_home_unavailable' && (unattended || !isWorkflowEmptyPoolStartupFailure(refusal));
 }
 
 function isAdmittedReachRefusal(record: WorkflowCoordinatorInvocation): boolean {
@@ -1514,7 +1515,8 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       const execution = record.execution;
       const agentExecution = execution?.kind === 'detached_run' || execution?.kind === 'session'
         || (execution?.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1);
-      if (isUnattendedWorkflowRun(automationCause) && (code === 'approval_rejected'
+      const unattended = isUnattendedWorkflowRun(automationCause);
+      if (unattended && (code === 'approval_rejected'
         // The Agent has ended and nobody is there to retry it. A Home read refusal settles only this attempt.
         || (agentExecution && isWorkflowAgentFailureTerminal(code))
         || (record.blockKind === 'code' && isWorkflowCodeFailureSettledV1(code, record.failureCause))
@@ -1528,7 +1530,7 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       // is collected or fail-stops; the leaf row does not encode that policy.
       const state = record.blockKind === 'step'
         && (code === 'workflow_startup_owner_absent' || code === 'workflow_startup_discovery_unavailable'
-          || hasDefinitiveFailedSessionStartup(record.execution))
+          || hasDefinitiveFailedSessionStartup(record.execution, unattended))
         ? 'failed' : 'interrupted';
       return new WorkflowLeafFailure(state, code, true, undefined, savedItemMessage, savedItemFailure);
     }

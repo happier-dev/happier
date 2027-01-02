@@ -3338,6 +3338,51 @@ describe('WorkflowRunContent', () => {
     expect(closed.findByTestId('workflow-run-cancel')).toBeTruthy();
   });
 
+  it('explains why the current Session step is waiting for its pool', async () => {
+    const store = getStorage();
+    const prior = store.getState().sessions;
+    const poolWaitingInputLocalIds = ['workflow-input'];
+    const issue = { v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
+      code: 'no_eligible_member', occurredAt: 1, failureCause: {
+        code: 'no_eligible_member', phase: 'turn_start', failureReason: 'unknown', poolWaitingInputLocalIds,
+      } } as const;
+    const session = createSessionFixture({ id: 'pooled-workflow-session', active: true,
+      latestTurnStatus: 'failed', lastRuntimeIssue: issue });
+    store.setState({ sessions: { ...prior, [session.id]: session } });
+    try {
+      const screen = await renderContent({
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'step', id: 'two', name: 'Two',
+          document: { text: 'Two', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] }),
+        run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'running' }),
+        invocations: [
+          createWorkflowInvocationIndexFixture({ id: 'root', parentRecordId: null, memberOrdinal: '0', sequence: '0' }),
+          createWorkflowInvocationIndexFixture({ id: 'two', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', lifecycle: 'running' }),
+        ],
+        invocationStructure: new Map([
+          ['root', { invocationId: 'root', blockId: '$root', nodeId: null, occurrence: [], isFrame: true, coverageKind: 'structural' }],
+          ['two', { invocationId: 'two', blockId: 'two', nodeId: 'two', occurrence: [], isFrame: false, coverageKind: 'executable' }],
+        ]),
+        invocationProgressById: new Map([['two', WorkflowProgressEnvelopeV1Schema.parse({
+          kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'two', scope: [] }, blockKind: 'step',
+          attempt: '0', logicalInvocationRecordId: 'two',
+          execution: { kind: 'session', sessionId: session.id, localInputId: 'workflow-input' },
+        })]]),
+      });
+      const reason = () => screen.findByTestId('workflow-run-pool-wait-reason');
+      expect(reason()?.props.children).toBe('connectedServices.diagnostics.body.no_eligible_group_member');
+      await act(async () => store.setState({ sessions: { ...prior, [session.id]: { ...session,
+        lastRuntimeIssue: { ...issue, failureCause: { ...issue.failureCause, poolWaitingInputLocalIds: ['other-input'] } },
+      } } }));
+      expect(reason()).toBeNull();
+      await act(async () => store.setState({ sessions: { ...prior, [session.id]: {
+        ...session, latestTurnStatus: 'in_progress',
+      } } }));
+      expect(reason()).toBeNull();
+    } finally {
+      await act(async () => store.setState({ sessions: prior }));
+    }
+  });
+
   it.each([
     ['running', 'running', 'runningStepSentence'],
     ['running', 'waiting_for_review', 'attentionReviewSentence'],

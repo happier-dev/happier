@@ -126,7 +126,7 @@ import {
     type WorkflowRecoveryChoiceHandlers,
 } from '../run/workflowRunDetailPresentation';
 import { describeWorkflowRunState, isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
-import { createWorkflowInvocationStructureProjector, isSameWorkflowOccurrence, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
+import { createWorkflowInvocationStructureProjector, isSameWorkflowOccurrence, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext, walkWorkflowInvocationAncestry } from '../run/workflowInvocationStructure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
@@ -1727,13 +1727,33 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ?? visibleAttentionInvocations[0] ?? null;
     const failureProgress = failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null;
     const failurePoolName = useWorkflowStepEmptyPoolName(summary, failureProgress, routeServerId);
-    const failureRecoveryReadPending = canReadRecovery && failureInvocation !== null
-        && !recoveryAvailabilityByInvocationId.has(failureInvocation.id);
-    const failurePresentation = React.useMemo(() => summary === null ? null : projectWorkflowRunFailure({
-        run: summary, invocation: failureInvocation,
-        progress: failureProgress, ownPoolName: failurePoolName,
-        recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
-        recoveryReadPending: failureRecoveryReadPending,
+    // The failed frame owns the reason; its interrupted executable step owns the offer.
+    const headerRecoveryStep = React.useMemo(() => {
+        if (!interrupted || failureInvocation === null) return null;
+        const byId = new Map(allInvocations.map(row => [row.id, row]));
+        const inFailure = visibleAttentionInvocations.filter(row =>
+            invocationStructure.get(row.id)?.coverageKind === 'executable'
+            && [...walkWorkflowInvocationAncestry(row.id, byId)].some(ancestor => ancestor.id === failureInvocation.id));
+        return inFailure.find(row => row.id === selectedInvocationId) ?? inFailure[0]
+            ?? failureInvocation;
+    }, [allInvocations, failureInvocation, interrupted, invocationStructure, selectedInvocationId, visibleAttentionInvocations]);
+    const pageRecoveryStep = canReadRecovery && !retryStarting && summary?.availability.cancel === true
+        && runMachineReachable !== false && headerRecoveryStep?.lifecycle !== 'failed'
+        ? headerRecoveryStep : null;
+    const pageRecoveryReadIdentity = pageRecoveryStep === null || accountLifetime === null || runMachineId === null
+        ? null : JSON.stringify([contentIdentity, runMachineId, summary?.revision, pageRecoveryStep.id, pageRecoveryStep.contentRevision]);
+    const [settledPageRecoveryRead, setSettledPageRecoveryRead] = React.useState<string | null>(null);
+    const pageRecoveryReadPending = pageRecoveryReadIdentity !== null && settledPageRecoveryRead !== pageRecoveryReadIdentity;
+    const projectFailure = React.useCallback((invocation: WorkflowRunInvocationIndexV1 | null, poolName?: string) =>
+        summary === null ? null : projectWorkflowRunFailure({
+        run: summary, invocation,
+        progress: invocation === null ? null : visibleProgressByInvocationId.get(invocation.id) ?? null,
+        ownPoolName: poolName,
+        recoveryAvailability: invocation === null ? null : recoveryAvailabilityByInvocationId.get(invocation.id) ?? null,
+        recoveryReadPending: invocation !== null && !recoveryAvailabilityByInvocationId.has(invocation.id)
+            && ((invocation.id === selectedInvocationId && selectedRecoveryReadPending)
+                || (canReadRecovery && invocation.lifecycle === 'failed' && firstFailedInvocationResolution === 'loading')
+                || (pageRecoveryReadPending && invocation.id === pageRecoveryStep?.id)),
         structure: invocationStructure, projection: announcementProjection,
         readConfiguredAgentTitle,
         machineName: runMachineName,
@@ -1743,9 +1763,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         } }),
         invocations: allInvocations,
         invocationHistoryComplete: invocationWindow?.loaded === true && invocationWindow.nextCursor == null,
-    }), [summary, failureInvocation, failureProgress, failurePoolName, recoveryAvailabilityByInvocationId,
-        failureRecoveryReadPending, invocationStructure, readConfiguredAgentTitle,
+    }), [summary, visibleProgressByInvocationId, recoveryAvailabilityByInvocationId,
+        canReadRecovery, firstFailedInvocationResolution, pageRecoveryReadPending, pageRecoveryStep?.id, selectedInvocationId, selectedRecoveryReadPending,
+        invocationStructure, readConfiguredAgentTitle,
         announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
+    const failurePresentation = React.useMemo(() => projectFailure(failureInvocation, failurePoolName),
+        [projectFailure, failureInvocation, failurePoolName]);
+    const attentionRecovery = React.useMemo(() => headerRecoveryStep === null || headerRecoveryStep.id === failureInvocation?.id
+        ? null : projectFailure(headerRecoveryStep), [failureInvocation?.id, headerRecoveryStep, projectFailure]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal
     // failure discovery so a completed output cannot briefly displace the failed step.
     const openingAdmissionReviewId = summary?.state === 'waiting_for_review' && summary.heldStep?.invocationId === workflowAdmissionReviewIdV1(summary.id)
@@ -1765,24 +1790,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const isExperimentPage = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
         && requestedInvocationId === null && props.embedded !== true;
     const canCheckExperimentSteps = isExperimentPage && canReadRecovery && !summary?.availability.resumeBoundary;
-    const experimentRecoverySteps = canCheckExperimentSteps ? allInvocations
-        .filter((entry) => isWorkflowAttentionInvocation(entry, invocationStructure.get(entry.id)?.coverageKind, summary?.state)) : [];
+    const recoveryReadSteps = canCheckExperimentSteps ? allInvocations
+        .filter((entry) => isWorkflowAttentionInvocation(entry, invocationStructure.get(entry.id)?.coverageKind, summary?.state))
+        : pageRecoveryStep !== null ? [pageRecoveryStep] : [];
     // The selected step already owns its exact read. Let it settle before asking for the other held steps.
     const foregroundStep = selectedInvocationId ?? (detailsPaneAvailable && invocationSelection === undefined ? openingInvocationId : null);
-    const foregroundRecoveryStep = experimentRecoverySteps.find(({ id }) => id === foregroundStep)?.id ?? null;
+    const foregroundRecoveryStep = recoveryReadSteps.find(({ id }) => id === foregroundStep)?.id ?? null;
     const foregroundRecoveryPending = foregroundRecoveryStep !== null && !recoveryAvailabilityByInvocationId.has(foregroundRecoveryStep)
         && (selectedInvocationId !== foregroundRecoveryStep || selectedReadPending);
-    const experimentRecoveryKey = JSON.stringify(experimentRecoverySteps
+    const recoveryReadKey = JSON.stringify(recoveryReadSteps
         .filter(({ id }) => id !== foregroundRecoveryStep).map(({ id, contentRevision }) => [id, contentRevision]));
     const [experimentRecoveryPending, startExperimentRecovery] = React.useTransition();
     React.useEffect(() => {
-        if (!canCheckExperimentSteps || foregroundRecoveryPending || runId === null || accountLifetime === null || runMachineId === null
-            || summary === null || experimentRecoveryKey === '[]') return;
-        const steps: readonly (readonly [string, string])[] = JSON.parse(experimentRecoveryKey);
+        if (!canReadRecovery || foregroundRecoveryPending || runId === null || accountLifetime === null || runMachineId === null
+            || summary === null || recoveryReadKey === '[]') return;
+        const steps: readonly (readonly [string, string])[] = JSON.parse(recoveryReadKey);
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
         const storeKey = workflowRunStoreKey(runId, accountLifetime.scope);
-        startExperimentRecovery(async () => {
+        const readRecovery = async () => {
             for (const [invocationId] of steps) {
                 if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
                 const storage = getStorage().getState();
@@ -1798,11 +1824,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     }
                 } catch {
                     // A failed read cannot establish recovery. Check the other held steps.
+                } finally {
+                    if (invocationId === pageRecoveryStep?.id && !controller.signal.aborted && accountLifetime.isCurrent()) {
+                        setSettledPageRecoveryRead(pageRecoveryReadIdentity);
+                    }
                 }
             }
-        });
+        };
+        if (canCheckExperimentSteps) startExperimentRecovery(readRecovery);
+        else void readRecovery();
         return () => { controller.abort(); retirement.dispose(); };
-    }, [accountLifetime, canCheckExperimentSteps, experimentRecoveryKey, foregroundRecoveryPending, runId, runMachineId, runMachineReachable,
+    }, [accountLifetime, canCheckExperimentSteps, canReadRecovery, recoveryReadKey, foregroundRecoveryPending,
+        pageRecoveryReadIdentity, pageRecoveryStep?.id, runId, runMachineId, runMachineReachable,
         summary?.revision, workflowRunDetailActions]);
     // The opening selection follows the Run's hold or result. A step the person
     // opened follows its own occurrence, and an exact attempt keeps its address.
@@ -3528,6 +3561,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 firstFailedInvocationId={visibleFirstFailedInvocation?.id ?? null}
                 firstFailedInvocationResolution={firstFailedInvocationResolution}
                 failurePresentation={failurePresentation}
+                attentionRecovery={attentionRecovery}
                 locatorRepair={locatorRepair}
                 testFilm={testFilm}
                 selectedInvocationProgress={selectedProgress}

@@ -811,7 +811,7 @@ async function resolveCredentialBindings(params: Readonly<{
       });
     }
     if (group.members.length === 0) {
-      throw new ConnectedServiceSpawnNoEligibleMemberError([], selection.serviceId, null, group.displayName);
+      throw new ConnectedServiceSpawnNoEligibleMemberError([], selection.serviceId, null, group.displayName, group.ref);
     }
     const teamMember = (params.refuseSharedPoolMember || params.admitTeamGroupMember) && readActiveConnectedAccountPoolMemberV4(group);
     if (teamMember && teamMember.kind === 'shared') {

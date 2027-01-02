@@ -9,6 +9,7 @@ import { countMaterializablePendingRows, type PendingQueueState } from '@/api/se
 import { isSessionPendingQueueHoldBlockingPendingDrain } from '@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol';
+import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SessionAgentActivityHeadlineV1Schema, SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { isInProgressAgentActivityStatus } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
@@ -45,17 +46,26 @@ type WakeWinner =
   | { kind: 'context_only'; changed: boolean };
 
 export class ProviderInputGroupUnavailableError extends Error {
-  readonly code: 'connected_service_auth_group_authority_group_missing' | 'no_eligible_member';
-  readonly failureCause: Readonly<{ code: ProviderInputGroupUnavailableError['code']; phase: 'turn_start'; failureReason: 'unknown' }>;
+  readonly code: 'connected_service_auth_group_authority_group_missing' | typeof POOL_WITHOUT_ACCOUNT;
+  readonly failureCause: Readonly<{
+    code: ProviderInputGroupUnavailableError['code'];
+    phase: 'turn_start';
+    failureReason: 'unknown';
+    poolWaitingInputLocalIds?: readonly string[];
+  }>;
 
-  constructor(reason: ProviderInputGroupUnavailableDisposition['reason']) {
+  constructor(readonly reason: ProviderInputGroupUnavailableDisposition['reason'], waitingInputLocalIds: readonly string[] = []) {
     const code = reason === 'group_missing'
       ? 'connected_service_auth_group_authority_group_missing'
-      : 'no_eligible_member';
+      : POOL_WITHOUT_ACCOUNT;
     super(code);
     this.name = 'ProviderInputGroupUnavailableError';
     this.code = code;
-    this.failureCause = { code, phase: 'turn_start', failureReason: 'unknown' };
+    this.failureCause = {
+      code, phase: 'turn_start', failureReason: 'unknown',
+      ...(code === POOL_WITHOUT_ACCOUNT && waitingInputLocalIds.length > 0
+        ? { poolWaitingInputLocalIds: waitingInputLocalIds } : {}),
+    };
   }
 }
 

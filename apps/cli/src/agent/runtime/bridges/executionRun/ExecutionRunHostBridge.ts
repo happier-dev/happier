@@ -286,6 +286,7 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 import { isAgentStructuredQuestionRequest, isExecutionRunWaitQuestion } from '@/agent/permissions/requestKind';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions, type LiveQuestionAnswer } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
+import { POOL_WITHOUT_ACCOUNT, describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, markExecutionRunStartPreparationFailure, readExecutionRunErrorCode } from './errors';
 import { readUnfinishedExecutionRunTurnResult } from './turnResult';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -618,7 +619,7 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     runId: string;
     registration: ExecutionRunConnectedServicesLaunchV1;
     signal?: AbortSignal;
-  }>) => Promise<Readonly<{ current: boolean }>>;
+  }>) => Promise<Readonly<{ current: boolean; refusal?: typeof POOL_WITHOUT_ACCOUNT }>>;
   /** Whose sharing of this directly lent model was withdrawn; null while it stands or when nobody could be asked. */
   readModelWithdrawal?: (input: Readonly<{
     model: Readonly<{ resourceId: string; teamId: string | null }>;
@@ -6002,11 +6003,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!registration) return { ok: true };
     const checker = this.checkConnectedServicesGenerationCurrent;
     if (checker) {
-      let generationCurrent = true;
+      let generation: Awaited<ReturnType<typeof checker>> = { current: true };
       try {
-        generationCurrent = (await checker({ runId, registration,
+        generation = await checker({ runId, registration,
           ...(controller?.kind === 'backend' ? { signal: controller.backend.getRuntimeLifetimeSignal() } : {}),
-        })).current;
+        });
       } catch {
         // Only a known change refuses: a message is not lost because nobody could be asked.
       }
@@ -6014,7 +6015,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (current === run && current.launch?.connectedServicesRegistration === registration
         && this.controllers.get(runId) === controller) {
         if (!canAcceptInput(current)) return unavailable();
-        if (generationCurrent) return { ok: true };
+        if (generation.current) return { ok: true };
+        if (run.sessionId === null && generation.refusal === POOL_WITHOUT_ACCOUNT) {
+          return { ok: false, errorCode: generation.refusal, error: describePoolWithoutAccountV1() };
+        }
       }
     }
     return {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { createSpawnBindingAccountApi } from '../spawnBindingAccountApi';
 
 import { isExecutionRunConnectedServiceGenerationCurrent, readExecutionRunConnectedServiceGenerationCurrent } from './executionRunGenerationAdmission';
@@ -41,6 +41,35 @@ describe('isExecutionRunConnectedServiceGenerationCurrent', () => {
       expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toMatchObject({ ok: false, failureCause: { errorCode: 'ECONNREFUSED' } });
     } finally { get.mockRestore(); }
   });
+  it('distinguishes removing the last account from switching accounts during start', async () => {
+    const service = { pluginId: 'acme.project-launch', localId: 'upstream' };
+    const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service, groupId: 'pool' }, incarnation: 'pool-row', displayName: 'Pool',
+      activeConnectedAccountId: 'replacement', generation: 8, runtimeStateRevision: 0, policy: { autoSwitch: true },
+      state: {}, createdAt: 1, updatedAt: 1, members: [
+        { v: 1, connectedAccountId: 'replacement', state: {}, createdAt: 1, updatedAt: 1 },
+      ],
+    });
+    let currentGroup = group;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      expect(config?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: url.includes('/qualified/group?') ? { group: currentGroup } : { service, accounts: [] } };
+    });
+    try {
+      const registry = new ConnectedServiceRuntimeRegistry();
+      const target = { ...registry.registerRunTarget({ runKey: 'guest-run', pid: process.pid,
+        materializationKey: 'guest-run', connectedServicesBindingsRaw: null, connectedServiceSelectionsEnv: {} }),
+        activeBindings: [{ serviceId: 'acme.project-launch/upstream', groupId: 'pool', groupGeneration: 7,
+          profileId: 'previous', credentialRevision: revision }] };
+      const input = { runId: 'guest-run', target, api: createSpawnBindingAccountApi({ token: 'guest-token' }) };
+      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toEqual({ ok: true, current: false });
+      currentGroup = { ...group, activeConnectedAccountId: null, generation: 9, members: [] };
+      expect(await readExecutionRunConnectedServiceGenerationCurrent(input))
+        .toEqual({ ok: true, current: false, refusal: 'no_eligible_member' });
+    } finally { get.mockRestore(); }
+  });
+
   it('accepts only the exact materialized group generation and credential revision', () => {
     const target = {
       materializationKey: 'run-1',

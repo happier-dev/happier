@@ -1,3 +1,4 @@
+import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import type { ConnectedServiceProjectionSnapshot } from '../accountGroups/generation/connectedServiceProjectionSnapshot';
 import type { ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -38,7 +39,11 @@ export async function readExecutionRunConnectedServiceGenerationCurrent(input: R
       return account?.revisionSemantics === 'revisioned' ? account.credentialRevision : null;
     },
   };
-  return { ok: true, current: isExecutionRunConnectedServiceGenerationCurrent({ ...input, projection }) };
+  const current = isExecutionRunConnectedServiceGenerationCurrent({ ...input, projection });
+  if (!current && snapshots.some(snapshot => snapshot?.groups.some(group => group?.members.length === 0))) {
+    return { ok: true, current: false, refusal: POOL_WITHOUT_ACCOUNT };
+  }
+  return { ok: true, current };
 }
 
 export function isExecutionRunConnectedServiceGenerationCurrent(input: Readonly<{

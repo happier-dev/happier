@@ -1,4 +1,5 @@
 import { isScmActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
@@ -1166,6 +1167,7 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
         workflow: details.name ?? t('workflows.triggers.checks.aCheckLead'),
     });
     if (details.code === 'ACP_CATALOG_UNAVAILABLE') return t('workflows.recovery.ownAgentUnavailable', { agent: readAcpDefinitionDisplayIdV1(details.definitionId) });
+    if (details.code === POOL_WITHOUT_ACCOUNT) return t('connectedServices.diagnostics.body.no_eligible_group_member');
     return details.code === 'provider_secret_missing'
         ? presentMissingPresetSecret(details.missingPresetSecret)
         : t(`workflows.problem.conversationChecks.${details.reason}`);

@@ -309,7 +309,7 @@ export function connectUiActionClient(params: Readonly<{
         recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1,
         metaOverrides?: Record<string, unknown>):
         Promise<import('../../sync/domains/session/input/types.js').SubmitSessionUserMessageResult>;
-    openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
+    openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; runtimeIssue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
         status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;
         readPending(): Promise<void>;
         keptAnswerId(request: Readonly<{ id: string; turnId?: string; createdAt: number }>): Promise<string | null>;

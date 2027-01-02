@@ -17,7 +17,10 @@ export function projectConnectedAccountPoolSpawnRefusal(
             ...(error.failureCause ? { failureCause: error.failureCause } : {}),
             message: error.failureCause?.code === 'usage_limit' ? 'The selected pool has reached its usage limits.'
                 : describePoolWithoutAccountV1(),
-            connectedAccountPool: { serviceId: error.serviceId, excluded: [...error.excluded] },
+            connectedAccountPool: {
+                serviceId: error.serviceId, excluded: [...error.excluded],
+                ...(error.emptyPoolRef ? { emptyPoolRef: error.emptyPoolRef } : {}),
+            },
         },
     };
 }

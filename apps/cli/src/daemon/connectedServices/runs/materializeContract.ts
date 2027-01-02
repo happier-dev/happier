@@ -1,3 +1,4 @@
+import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionStartSelectionUnavailableV1Schema, type SessionStartSelectionUnavailableReasonV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
@@ -192,7 +193,7 @@ export type ConnectedServiceRunGenerationCurrentRequest = z.infer<
 >;
 
 export const ConnectedServiceRunGenerationCurrentResultSchema = z.discriminatedUnion('ok', [
-    z.object({ ok: z.literal(true), current: z.boolean() }),
+    z.object({ ok: z.literal(true), current: z.boolean(), refusal: z.optional(z.literal(POOL_WITHOUT_ACCOUNT)) }),
     z.object({ ok: z.literal(false), failureCause: ActionFailureCauseV1Schema }),
 ]);
 export type ConnectedServiceRunGenerationCurrentResult = z.infer<typeof ConnectedServiceRunGenerationCurrentResultSchema>;
