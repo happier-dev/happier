@@ -6890,6 +6890,24 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeStepGuards` (boolean): Include step guards
 - `includeAskedBy` (boolean): Include asked by
 
+## `deployment.version.moveStep`
+
+**Move a feature flag step** — Go back to the previous audience or on to the next saved step of a feature flag.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+**Input guidance**
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (integer, required): Expected revision
+- `direction` (select, required): Direction
+
 ## `deployment.version.pause`
 
 **Pause a test with visitors** — Stop letting new visitors into a running test, or let them in again

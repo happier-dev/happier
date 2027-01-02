@@ -2425,6 +2425,7 @@
 | `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |
 | `./database` | `isDatabaseActionIdV1` | value | any |
 | `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
+| `./database` | `judgeDeploymentVersionFlagStepV1` | value | any |
 | `./database` | `measureDatabaseStatementTableJson` | value | any |
 | `./database` | `metricPeriodAlignment` | value | any |
 | `./database` | `productAnalyticsCollectorActions` | value | any |
@@ -3546,6 +3547,7 @@
 | `./protocol` | `readTodoClaimedSessionIdV1` | value | any |
 | `./protocol` | `readTodoOutsideTakeWorkBlockV1` | value | any |
 | `./protocol` | `readTodoReturnAcceptanceV1` | value | any |
+| `./protocol` | `replaceStoredObject` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
 | `./protocol` | `revisionFromWorkspaceStat` | value | any |
