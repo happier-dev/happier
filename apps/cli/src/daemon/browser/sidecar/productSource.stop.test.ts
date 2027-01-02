@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
-import { access, lstat, mkdtemp, rm } from 'node:fs/promises';
+import { removeTempDir } from '@/testkit/fs/tempDir';
+import { access, lstat, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -102,7 +103,7 @@ describe('product Browser Session stop', () => {
             }
             await Promise.all(exits);
             await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-            await rm(directory, { recursive: true, force: true });
+            await removeTempDir(directory);
         }
     });
 });
