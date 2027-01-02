@@ -188,7 +188,8 @@ it('finishes the authenticated feature read when bootstrapping a refresh credent
                 serverId: home.id, serverUrl, credentials: stored, bootstrap: true,
             });
             expect(committed).toEqual(renewed);
-            expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toBeNull();
+            // P03 decision: same-Account bearer renewal keeps an already-ready authenticated snapshot.
+            expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toMatchObject({ status: 'ready' });
             joined = Promise.allSettled([
                 refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: renewed }),
             ]);
@@ -199,6 +200,61 @@ it('finishes the authenticated feature read when bootstrapping a refresh credent
         expect(await joined).toMatchObject([{ status: 'fulfilled', value: { status: 'ready' } }]);
         expect(signedReads).toBe(2);
         expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toMatchObject({ status: 'ready' });
+    } finally {
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
+    }
+});
+
+it('keeps a ready authenticated features snapshot on same-Account bearer renewal, and retires it on sign-out, Account change, or error snapshot', async () => {
+    const serverUrl = 'https://feature-keep-on-renewal.example.test';
+    const home = await upsertAndActivateServer({ serverUrl });
+    const signInId = 'same-sign-in-renewal';
+    const accountId = 'feature-keep-account';
+    const stored = { token: createAccountTokenForTests(accountId, {
+        currentAccount: true, signInId, expiresAtSeconds: 4_102_444_000,
+    }) };
+    const renewed = createRenewableSignIn(accountId, signInId);
+    const otherAccount = createRenewableSignIn('other-account', 'other-sign-in');
+    let signedReads = 0;
+    boundary.fetch.mockImplementation(async (input) => {
+        switch (new URL(String(input)).pathname) {
+            case '/v1/features/authenticated':
+                signedReads += 1;
+                return Response.json(createRootLayoutFeaturesResponse());
+            case ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1:
+                return Response.json(renewed);
+            default:
+                return Response.json({ ok: true });
+        }
+    });
+
+    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, stored)).toBe(true);
+    try {
+        await expect(refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: stored }))
+            .resolves.toMatchObject({ status: 'ready' });
+        expect(signedReads).toBe(1);
+
+        // Same-Account bearer renewal must keep the ready authenticated snapshot and trigger zero re-fetches.
+        const committed = await refreshStoredCredentialsForServer({
+            serverId: home.id, serverUrl, credentials: stored, bootstrap: true,
+        });
+        expect(committed).toEqual(renewed);
+        expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toMatchObject({ status: 'ready' });
+        await expect(refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: renewed }))
+            .resolves.toMatchObject({ status: 'ready' });
+        expect(signedReads).toBe(1);
+
+        // Another Account on the same Home must retire the cached snapshot.
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, otherAccount)).toBe(true);
+        expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toBeNull();
+
+        await expect(refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: otherAccount }))
+            .resolves.toMatchObject({ status: 'ready' });
+        expect(signedReads).toBe(2);
+
+        // Sign-out / ended Account must retire the cached snapshot.
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
+        expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toBeNull();
     } finally {
         await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
     }

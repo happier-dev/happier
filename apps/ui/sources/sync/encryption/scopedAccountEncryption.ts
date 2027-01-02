@@ -14,7 +14,10 @@ import {
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { decodeBase64 } from '@/encryption/base64';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { captureHomeCredentialRecovery, retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
@@ -57,9 +60,23 @@ type AccountEncryptionOwner = {
     pending: Promise<Encryption | null>;
     identityInvalidated: boolean;
     checkingIdentity: Promise<Encryption | null> | null;
-    readIdentity: ((onAdmission?: HomeAdmissionReadObservation, seedSocketBootWitness?: true) => Promise<AccountEncryptionIdentity>) | null;
+    readIdentity: ((
+        onAdmission?: HomeAdmissionReadObservation,
+        seedSocketBootWitness?: true,
+        preparedTransport?: PreparedAccountEncryptionReadTransport,
+    ) => Promise<AccountEncryptionIdentity>) | null;
     unsubscribeMode: () => void;
 };
+
+export type PreparedAccountEncryptionReadTransport = Readonly<{
+    endpointUrl: string;
+    runtimeOrigin?: string;
+    carrier?: 'https' | 'iroh';
+    homeCarrier?: HomeCarrier | null;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    generation: number;
+    isCurrent?: () => boolean;
+}>;
 
 // Retain the Account's existing Encryption owner, not a second envelope/key cache.
 // Every Machine/Session read still admits its own fresh row and access identity.
@@ -178,6 +195,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     credentials: AuthCredentials;
     onAdmission?: HomeAdmissionReadObservation;
     observedIdentity?: AccountEncryptionIdentity;
+    /** Already-verified active Home transport handed on by syncInit so boot avoids re-probing. */
+    preparedTransport?: PreparedAccountEncryptionReadTransport;
     /** Opt-in for active socket-boot connection attempts (syncInit / switchServer) immediately followed by apiSocket.initialize. */
     seedSocketBootWitness?: true;
 }>): Promise<Encryption | null> {
@@ -197,7 +216,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             previous.checkingIdentity = previous.pending.then(async encryption => {
                 previous.identityInvalidated = false;
                 if (!previous.readIdentity) throw new AccountEncryptionMaterialUnavailableError();
-                const identity = await previous.readIdentity(params.onAdmission, params.seedSocketBootWitness);
+                const identity = await previous.readIdentity(params.onAdmission, params.seedSocketBootWitness, params.preparedTransport);
                 if (!isOwnerCurrent(previous)) {
                     throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
                 }
@@ -256,25 +275,63 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 // Re-admit on demand; invalidation alone cannot retire material.
                 owner.identityInvalidated = true;
             }, serverId);
-            owner.readIdentity = async (onAdmission, seedSocketBootWitness) => {
+            owner.readIdentity = async (onAdmission, seedSocketBootWitness, preparedTransport) => {
                 // Material survives access renewal. Use the current bearer for each demanded identity read.
                 const credentials = owner.requestCredentials;
                 const observation = captureAccountEncryptionObservationForHome({ serverId, endpointUrl: serverUrl, credentials });
                 let publishedTerminalRefusal = false;
-                const transport = createCapturedServerReadTransport({ serverId, credentials,
-                    profile: getServerProfileById(serverId) ?? { serverUrl }, accountEncryptionObservation: observation,
-                    ...(onAdmission ? {
-                        isCurrent: onAdmission.isCurrent,
-                        onCarrier: result => onAdmission.publish(homeAdmissionCarrierVerdict(result)),
-                        onAuthenticationRefusal: async (response: Response) => {
-                            const refusal = await readHomeAdmissionExplicitRefusal(response);
-                            if (refusal && !publishedTerminalRefusal) {
-                                publishedTerminalRefusal = true;
-                                onAdmission.publish(refusal);
-                            }
-                        },
-                    } : {}),
-                });
+                const onAuthenticationRefusal = onAdmission
+                    ? async (response: Response) => {
+                        const refusal = await readHomeAdmissionExplicitRefusal(response);
+                        if (refusal && !publishedTerminalRefusal) {
+                            publishedTerminalRefusal = true;
+                            onAdmission.publish(refusal);
+                        }
+                    }
+                    : undefined;
+                const usePrepared = preparedTransport && preparedTransport.isCurrent?.() !== false;
+                const transport = usePrepared
+                    ? (() => {
+                        const { readCurrentCredentials, onRecoveredCredentials } = captureHomeCredentialRecovery(serverId, credentials, false);
+                        const isReadCurrent = () => (onAdmission?.isCurrent() ?? true) && (preparedTransport.isCurrent?.() ?? true);
+                        const requestFn = createServerFetchAtEndpoint({
+                            endpointUrl: preparedTransport.endpointUrl,
+                            runtimeOrigin: preparedTransport.runtimeOrigin,
+                            serverId,
+                            credentials,
+                            readCurrentCredentials,
+                            onRecoveredCredentials,
+                            accountEncryptionObservation: observation,
+                            recoverStoredCredentials: true,
+                            isCurrent: isReadCurrent,
+                            ...(onAuthenticationRefusal ? { onAuthenticationRefusal } : {}),
+                            superviseReachability: false,
+                            ...(preparedTransport.homeCarrier ? { homeCarrier: preparedTransport.homeCarrier } : {}),
+                            ...(preparedTransport.certificateEndpoint ? { certificateEndpoint: preparedTransport.certificateEndpoint } : {}),
+                        });
+                        return createCapturedServerReadTransport({
+                            serverId,
+                            credentials,
+                            accountEncryptionObservation: observation,
+                            prepared: {
+                                endpointUrl: preparedTransport.endpointUrl,
+                                runtimeOrigin: preparedTransport.runtimeOrigin,
+                                carrier: preparedTransport.carrier,
+                                homeCarrier: preparedTransport.homeCarrier,
+                                certificateEndpoint: preparedTransport.certificateEndpoint,
+                                generation: preparedTransport.generation,
+                                request: requestFn,
+                            },
+                        });
+                    })()
+                    : createCapturedServerReadTransport({ serverId, credentials,
+                        profile: getServerProfileById(serverId) ?? { serverUrl }, accountEncryptionObservation: observation,
+                        ...(onAdmission ? {
+                            isCurrent: onAdmission.isCurrent,
+                            onCarrier: result => onAdmission.publish(homeAdmissionCarrierVerdict(result)),
+                            onAuthenticationRefusal,
+                        } : {}),
+                    });
                 const request = bindAccountEncryptionObservation(async (path: string, init?: RequestInit) =>
                     transport.read(path, init, { includeAuth: false, retry: 'none' }, bufferResponse), observation);
                 try {
@@ -300,7 +357,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                     throw error;
                 }
             };
-            const identity = params.observedIdentity ?? await owner.readIdentity(params.onAdmission, params.seedSocketBootWitness);
+            const identity = params.observedIdentity ?? await owner.readIdentity(params.onAdmission, params.seedSocketBootWitness, params.preparedTransport);
             if (!isOwnerCurrent(owner)) {
                 throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
             }

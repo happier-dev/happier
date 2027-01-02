@@ -1420,12 +1420,21 @@ async function restoreTransportToActiveServer(
         // ever observed the exact descriptor. That first observation can also retire Sync's target.
         const initialOrigin = initialTarget.runtimeOrigin
             ?? resolveSavedHomeRuntimeOrigin(initialTarget.serverUrl, snapshot.serverId) ?? initialTarget.serverUrl;
+        const savedDescriptorMatches = Boolean(
+            descriptor
+            && expectedIdentity
+            && descriptor.homeServerIdentityId === expectedIdentity
+            && (!profile?.serverIdentityId || descriptor.homeServerIdentityId === profile.serverIdentityId),
+        );
         const firstHttpsDiscovery = Boolean(expectedIdentity) && !descriptor && initialTarget.carrier === undefined
             && new URL(initialOrigin).protocol === 'https:';
-        if (expectedIdentity && (initialTarget.carrier === 'https' || firstHttpsDiscovery) && !discovery.signal.aborted) {
+        const nextDescriptorGenerationForInitial = expectedIdentity
+            ? captureAcceptedHomeDescriptorSuccessor(snapshot, initialOrigin)
+            : null;
+        if (expectedIdentity && (firstHttpsDiscovery || (initialTarget.carrier === 'https' && !savedDescriptorMatches)) && !discovery.signal.aborted) {
             // Complete exact descriptor discovery before reading Account data on a generation it can retire.
             const retire = () => discovery.abort();
-            const nextDescriptorGeneration = captureAcceptedHomeDescriptorSuccessor(snapshot, initialOrigin);
+            const nextDescriptorGeneration = nextDescriptorGenerationForInitial!;
             const unsubscribe = subscribeActiveServer(current => {
                 if (current.generation !== snapshot.generation && !nextDescriptorGeneration(current)) retire();
             });
@@ -1488,7 +1497,10 @@ async function restoreTransportToActiveServer(
         if (releasing) await releasing;
         admission.dispose();
     }
-    if (!capturePreparedSyncTarget(snapshot) || admission.retired() || coldRestore?.admission !== admission) {
+    const postRestoreActive = getActiveServerSnapshot();
+    const descriptorAdvancedDuringRestore = postRestoreActive.generation !== snapshot.generation
+        && captureAcceptedHomeDescriptorSuccessor(snapshot, syncTarget.runtimeOrigin ?? syncTarget.serverUrl)(postRestoreActive);
+    if ((!capturePreparedSyncTarget(snapshot) && !descriptorAdvancedDuringRestore) || admission.retired() || coldRestore?.admission !== admission) {
         throw new ServerScopedTransportUnavailableError();
     }
     lastAppliedGeneration = Math.max(lastAppliedGeneration, snapshot.generation);
@@ -1500,4 +1512,28 @@ async function restoreTransportToActiveServer(
     observeAppliedSignInRefusal();
     stopFailedApplyRecovery?.();
     bootstrapAppliedCredentials(admission.readCredentials(), syncTarget);
+    if (descriptorAdvancedDuringRestore) {
+        fireAndForget(switchConnectionToActiveServer(), { tag: 'connectionManager.descriptorAdvanceDuringRestore' });
+    } else if (syncTarget.carrier === 'https') {
+        const nextDescriptorGeneration = captureAcceptedHomeDescriptorSuccessor(snapshot, syncTarget.runtimeOrigin ?? syncTarget.serverUrl);
+        // Join the single-flight authenticated features read started by sync.restore (no extra HTTP call)
+        // so a newer descriptor revision arriving after restore still transitions to the updated generation.
+        void refreshAuthenticatedServerFeaturesSnapshot({
+            credentials: admission.readCredentials(),
+            serverId: syncTarget.serverId,
+            scopedTransport: {
+                canonicalServerUrl: syncTarget.serverUrl,
+                runtimeOrigin: syncTarget.runtimeOrigin ?? syncTarget.serverUrl,
+                carrier: syncTarget.carrier,
+                ...(syncTarget.homeCarrier ? { homeCarrier: syncTarget.homeCarrier } : {}),
+                ...(syncTarget.certificateEndpoint ? { certificateEndpoint: syncTarget.certificateEndpoint } : {}),
+                release: async () => {},
+            },
+        }).then(() => {
+            const current = getActiveServerSnapshot();
+            if (current.generation !== snapshot.generation && nextDescriptorGeneration(current)) {
+                fireAndForget(switchConnectionToActiveServer(), { tag: 'connectionManager.descriptorAdvanceAfterRestore' });
+            }
+        }, () => undefined);
+    }
 }

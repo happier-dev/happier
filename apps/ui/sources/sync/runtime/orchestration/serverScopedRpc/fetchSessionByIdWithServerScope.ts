@@ -623,6 +623,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     log: { log: (message: string) => void };
     timeoutMs?: number;
     signal?: AbortSignal;
+    awaitBeforeApply?: () => Promise<boolean>;
     includeTurnsProjection?: boolean | 'required';
     turnIds?: readonly string[];
     initialTranscript?: 'main';
@@ -754,6 +755,14 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
             accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(params.serverId),
             clientEncryptionRequirement,
+            awaitBeforeApply: params.awaitBeforeApply,
+            resolveClientEncryptionRequirement: () => {
+                const latestSettings = storage.getState().settings;
+                return resolveUiClientEncryptionRequirement({
+                    syncedSettings: latestSettings,
+                    localSettings: latestSettings,
+                });
+            },
         } satisfies Parameters<typeof fetchAndApplySessionById>[0];
         return await completeAuthorizedFullRead({
             readParams,
@@ -842,6 +851,13 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
         accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(context.targetServerId),
         clientEncryptionRequirement: scopedClientEncryptionRequirement,
+        awaitBeforeApply: params.awaitBeforeApply,
+        resolveClientEncryptionRequirement: () => {
+            const latestSettings = storage.getState().settings;
+            return targetAccountScope
+                ? resolveUiClientEncryptionRequirementForScope({ scope: targetAccountScope, focusedSettings: latestSettings })
+                : resolveUiClientEncryptionRequirement({ syncedSettings: latestSettings, localSettings: latestSettings });
+        },
     } satisfies Parameters<typeof fetchAndApplySessionById>[0];
     return await completeAuthorizedFullRead({
         readParams,

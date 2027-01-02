@@ -7,7 +7,7 @@ import { classifyAccessEndpointHostedHttpsCompatibility } from '@/sync/domains/a
 import { sanitizeEndpointErrorMessage } from './sanitizeEndpointErrorMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
-import { acquireServerReachabilitySupervisor, probeServerReadiness, subscribeServerReachabilityState, type ServerReachabilityLease } from './serverReachabilitySupervisorPool';
+import { acquireServerReachabilitySupervisor, canAdoptCanonicalReachabilityEntry, probeServerReadiness, subscribeServerReachabilityState, type ServerReachabilityLease } from './serverReachabilitySupervisorPool';
 
 /** Probe-local browser refusal detail, independent of the message shown to people. */
 export type EndpointReadinessProbeResult = ReadinessProbeResult & Readonly<{
@@ -88,6 +88,10 @@ export function readEndpointReadinessBlockedResult(
 
 export function createEndpointReadinessProbe(params: Readonly<{
     endpoint: string;
+    /** Canonical Home URL used to key the shared reachability supervisor when probing an alternate origin. */
+    reachabilityServerUrl?: string;
+    /** Caller just ran verifyHomeEndpointIdentity at endpoint; skip only the initial probe's duplicate check. */
+    skipInitialPlainHttpIdentityCheck?: true;
     token: string | null | (() => string | null) | (() => Promise<string | null>);
     readToken?: () => string | null;
     signal?: AbortSignal;
@@ -162,10 +166,20 @@ export function createEndpointReadinessProbe(params: Readonly<{
                 if (settled) return;
                 // The Home pool owns the network probe. This caller observes its
                 // verdict and releases only its own demand, including on abort.
-                // An endpoint probe names its exact address: it is the transport.
-                const leasePromise = acquireServerReachabilitySupervisor({ serverUrl: endpoint, token, runtimeOrigin: endpoint,
+                // Key by canonicalServerUrl only when handing off a lease and no
+                // other selected transport occupies that canonical entry; otherwise
+                // probe under the candidate endpoint key so a live entry is untouched.
+                const requestedCanonicalUrl = params.onReadyLease && params.reachabilityServerUrl
+                    ? normalizeAbsoluteHttpBaseUrl(params.reachabilityServerUrl)
+                    : null;
+                const reachabilityServerUrl = requestedCanonicalUrl
+                    && canAdoptCanonicalReachabilityEntry(requestedCanonicalUrl, token, endpoint, params.certificateEndpoint)
+                    ? requestedCanonicalUrl
+                    : endpoint;
+                const leasePromise = acquireServerReachabilitySupervisor({ serverUrl: reachabilityServerUrl, token, runtimeOrigin: endpoint,
                     certificateEndpoint: params.certificateEndpoint, signal: params.signal,
                     ...(params.readToken ? { readToken: params.readToken } : {}),
+                    ...(params.skipInitialPlainHttpIdentityCheck ? { skipInitialPlainHttpIdentityCheck: true } : {}),
                 });
                 release = () => {
                     void leasePromise.then((lease) => lease.release()).catch(() => {});
@@ -201,7 +215,7 @@ export function createEndpointReadinessProbe(params: Readonly<{
                     cleanup();
                     resolve(result);
                 };
-                const detach = subscribeServerReachabilityState(endpoint, (state) => {
+                const detach = subscribeServerReachabilityState(reachabilityServerUrl, (state) => {
                     const result = readEndpointReadinessResultFromState(state);
                     if (result) finish(result);
                 }, token, params.certificateEndpoint);

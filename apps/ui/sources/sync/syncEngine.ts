@@ -5236,6 +5236,8 @@ class Sync {
                 scopeCurrentness?: () => boolean;
                 /** Exact record observers use the reader initialized by a coalesced hydration. */
                 onHydratedSessionReader?: (read: () => ReturnType<Encryption['getSessionEncryption']>) => void;
+                /** Optional barrier resolved after the HTTP fetch and before applying the Session or enforcing Settings. */
+                awaitBeforeApply?: () => Promise<boolean>;
             }>,
         ): Promise<EnsureSessionVisibleForRouteResult> => {
             const normalized = String(sessionId ?? '').trim();
@@ -5595,6 +5597,7 @@ class Sync {
                         isCurrent: isHydrationCurrent,
                         isHistoricalSessionDemandCurrent: () => isHydrationCurrent() && isDemanded(),
                         onSessionObservation: snapshotRead.observe,
+                        awaitBeforeApply: options?.awaitBeforeApply,
                     });
                     // Retirement can abort the physical read before it returns its stale
                     // response. Preserve the hydration owner's settled stale-result contract.
@@ -11023,16 +11026,27 @@ class Sync {
               if (!isCurrent()) throw new SupersededOperationError();
               return this.settingsSync.invalidateAndAwait({ settleOnFirstAttempt: true, signal: settingsSignal });
           }).finally(() => { delete foregroundReady.settings; });
-          // Settings owns the client encryption requirement. Once it has
-          // applied, start the demanded route through the existing coalesced
-          // exact reader while Profile/root admission can still be pending.
-          const routeReady = settingsReady.then(async () => {
+          // Settings owns the client encryption requirement. Start the demanded
+          // route's HTTP read beside Settings after initialBaseReady, and wait for
+          // settingsReady before enforcing that requirement and applying any row.
+          const awaitRouteSettings = async (): Promise<boolean> => {
+              try {
+                  await settingsReady;
+                  return isCurrent();
+              } catch {
+                  return false;
+              }
+          };
+          const routeReady = initialBaseReady.then(async () => {
               if (!isCurrent()) return;
               const route = getRouteAnchorSessionAddress();
               if (!route) return;
               // The route's own read: its destination joins this one and its first page.
               await this.ensureSessionVisibleForMessageRoute(route.sessionId, {
-                  serverId: route.serverId, includeTurnsProjection: true,
+                  serverId: route.serverId,
+                  includeTurnsProjection: true,
+                  awaitBeforeApply: awaitRouteSettings,
+                  scopeCurrentness: isCurrent,
               });
           }, () => undefined).catch((error) => {
               // Foreground failure uses the existing error/retry projection;
@@ -19419,6 +19433,17 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
         const encryption = await resolveScopedAccountEncryption({
             serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials: preparedCredentials,
             onAdmission: target?.onHomeAdmission, seedSocketBootWitness: true,
+            ...(target ? {
+                preparedTransport: {
+                    endpointUrl: target.serverUrl,
+                    runtimeOrigin: target.runtimeOrigin,
+                    carrier: target.carrier,
+                    homeCarrier: target.homeCarrier,
+                    certificateEndpoint: target.certificateEndpoint,
+                    generation: target.generation,
+                    isCurrent: () => isFocusedSyncServerTargetCurrent(target),
+                },
+            } : {}),
         }).catch((error: unknown) => {
             // A locked device starts no Sync, but its shell must still reach Account
             // encryption settings, where this device reclassifies its keys.

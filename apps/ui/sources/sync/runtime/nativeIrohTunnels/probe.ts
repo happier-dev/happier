@@ -133,6 +133,8 @@ export async function probeIrohHomeTunnelOrigin(
     }
     const probeReadiness = (bearer: string | null, followBearer?: () => string | null) => createEndpointReadinessProbe({
         endpoint: url,
+        ...(options?.onReadyLease && request.canonicalServerUrl ? { reachabilityServerUrl: request.canonicalServerUrl } : {}),
+        skipInitialPlainHttpIdentityCheck: true,
         token: bearer,
         ...(followBearer ? { readToken: followBearer } : {}),
         purpose: 'home_carrier_admission',

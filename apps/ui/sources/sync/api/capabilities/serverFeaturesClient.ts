@@ -207,6 +207,8 @@ function retainServerFeaturesSnapshot(
  * instead of reading again. A different Home never matches.
  */
 const pendingReads = new Map<string, () => AuthCredentials | undefined>();
+/** Credential that produced each cached ready authenticated features snapshot, used to keep known features across same-Account bearer renewal. */
+const authenticatedSnapshotCredentials = new Map<string, AuthCredentials>();
 
 function resolveSameHomeReadKey(cacheKey: string): string {
     if (pendingReads.has(cacheKey)) return cacheKey;
@@ -229,6 +231,7 @@ function writeActiveProjectionSnapshot(
     snapshot: ServerFeaturesSnapshot,
     ttlMs: number,
     serverUrl: string | null,
+    authenticatedCredential?: AuthCredentials,
 ): ServerFeaturesSnapshot {
     const sameProjection = projection !== 'authenticated' || authenticatedSnapshotKeys.has(cacheKey);
     if (sameProjection && isServerFeaturesProbeRetryable(snapshot)) {
@@ -241,7 +244,16 @@ function writeActiveProjectionSnapshot(
             return previous.value;
         }
     }
-    if (projection === 'authenticated') authenticatedSnapshotKeys.add(cacheKey);
+    if (projection === 'authenticated') {
+        authenticatedSnapshotKeys.add(cacheKey);
+        if (snapshot.status === 'ready' && authenticatedCredential) {
+            authenticatedSnapshotCredentials.set(cacheKey, authenticatedCredential);
+        } else {
+            authenticatedSnapshotCredentials.delete(cacheKey);
+        }
+    } else {
+        authenticatedSnapshotCredentials.delete(cacheKey);
+    }
     transientRetryAtByHome.delete(cacheKey);
     // An offline health verdict settles this observation without replacing
     // the last feature declaration received from the Home.
@@ -539,7 +551,8 @@ async function getServerFeaturesSnapshotWithRetry(
         const publishSnapshot = (value: ServerFeaturesSnapshot, key = cacheKey): ServerFeaturesSnapshot => {
             return isCurrent()
                 ? writeActiveProjectionSnapshot(projection, key, value, getCacheTtlMs(value),
-                    isExplicitServerRequest ? explicitServerUrl : activeSnapshot.serverUrl)
+                    isExplicitServerRequest ? explicitServerUrl : activeSnapshot.serverUrl,
+                    projection === 'authenticated' ? credentials : undefined)
                 : value;
         };
         const cachedEntry2 = cache.get(cacheKey);
@@ -1260,6 +1273,7 @@ function deleteCachedServerFeaturesSnapshot(cacheKey: string, retainPendingRead 
     }
     etagByCacheKey.delete(cacheKey);
     authenticatedSnapshotKeys.delete(cacheKey);
+    authenticatedSnapshotCredentials.delete(cacheKey);
     persistPublicSnapshot(cacheKey);
     transientRetryAtByHome.delete(cacheKey);
 }
@@ -1274,9 +1288,21 @@ subscribeHomeCredentialChange((event, { accountLeft, storageMutation }) => {
     for (const key of keys) {
         const sameHome = areServerProfileIdentifiersEquivalent(key, event.serverId);
         if (!sameHome && publicSnapshotServerUrl(key) !== url) continue;
-        const credential = pendingReads.get(key)?.();
-        const retainPendingRead = sameHome && !accountLeft && credential !== undefined
-            && retainsHomeReadOnCredentialRenewal(credential, event);
+        const pendingCredential = pendingReads.get(key)?.();
+        const cachedEntry = cache.get(key);
+        const cachedCredential = authenticatedSnapshotCredentials.get(key);
+        const retainReadyAuthenticatedSnapshot = sameHome && !accountLeft
+            && authenticatedSnapshotKeys.has(key)
+            && cachedEntry?.kind === 'success' && cachedEntry.value.status === 'ready'
+            && cachedCredential !== undefined && event.credentials != null
+            && retainsHomeReadOnCredentialRenewal(cachedCredential, event)
+            && (!pendingCredential || retainsHomeReadOnCredentialRenewal(pendingCredential, event));
+        if (retainReadyAuthenticatedSnapshot && event.credentials) {
+            authenticatedSnapshotCredentials.set(key, event.credentials);
+            continue;
+        }
+        const retainPendingRead = sameHome && !accountLeft && pendingCredential !== undefined
+            && retainsHomeReadOnCredentialRenewal(pendingCredential, event);
         deleteCachedServerFeaturesSnapshot(key, retainPendingRead);
         invalidated = true;
     }
@@ -1467,6 +1493,7 @@ export function resetServerFeaturesClientForTests(): void {
     cache.clear();
     etagByCacheKey.clear();
     authenticatedSnapshotKeys.clear();
+    authenticatedSnapshotCredentials.clear();
     endpointCache.clear();
     transientRetryAtByHome.clear();
     pendingReads.clear();

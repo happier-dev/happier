@@ -497,6 +497,10 @@ type SessionByIdReadParams = Readonly<{
   isCurrent?: () => boolean;
   accessProjectionVersion?: 1;
   clientEncryptionRequirement?: ClientEncryptionRequirement;
+  /** Optional barrier resolved after HTTP fetch and before enforcing Settings or applying any row. */
+  awaitBeforeApply?: () => Promise<boolean>;
+  /** Re-evaluates the client encryption requirement after awaitBeforeApply settles. */
+  resolveClientEncryptionRequirement?: () => ClientEncryptionRequirement;
 }>;
 
 type SessionByIdReadResult = {
@@ -617,6 +621,10 @@ async function fetchAndApplySessionByIdWithHistory(
   }
   await ensureAccountCurrentness();
   if (!isCurrent()) return staleResult();
+  if (params.awaitBeforeApply) {
+    const allowedToApply = await params.awaitBeforeApply();
+    if (!allowedToApply || !isCurrent()) return staleResult();
+  }
 
   if (!responseOk) {
     // Detail refusals concern this Session, including parts of a successful
@@ -704,8 +712,10 @@ async function fetchAndApplySessionByIdWithHistory(
     if (!isAccountModeDowngradeUnverifiedError(error)) throw error;
     return { ok: false, session: null, errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
   }
+  const effectiveClientEncryptionRequirement = params.resolveClientEncryptionRequirement?.()
+    ?? params.clientEncryptionRequirement ?? 'follow_account';
   if (!isSessionEncryptionModeAllowedByClientRequirement(
-    params.clientEncryptionRequirement ?? 'follow_account',
+    effectiveClientEncryptionRequirement,
     encryptionMode,
   )) {
     return { ok: false, session: null, errorCode: 'client_e2ee_required' };

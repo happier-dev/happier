@@ -211,6 +211,8 @@ type ReachabilitySupervisorEntry = {
     pendingStartCount: number;
     stopInFlight: Promise<void> | null;
     recordedFailuresForOfflineEpisode: Set<string>;
+    /** One-shot origin just verified by verifyHomeEndpointIdentity; consumed on the very next probe only. */
+    skipNextPlainHttpIdentityCheckOrigin: string | null;
 };
 
 /** Failure evidence and the dial it causes within this window are one event. */
@@ -331,6 +333,7 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null, cer
         pendingStartCount: 0,
         stopInFlight: null,
         recordedFailuresForOfflineEpisode: new Set(),
+        skipNextPlainHttpIdentityCheckOrigin: null,
     };
 
     entriesByScopeKey.set(scopeKey, entry);
@@ -640,6 +643,25 @@ export function peekServerReachabilityState(serverUrl: string, token?: string | 
     return findEntryForRead(serverUrl, token, certificateEndpoint)?.state ?? null;
 }
 
+/**
+ * Whether a candidate readiness handoff for `runtimeOriginRaw` may attach to the
+ * Home's canonical reachability entry without replacing another selected transport
+ * or inheriting an already-online verdict from a different address.
+ */
+export function canAdoptCanonicalReachabilityEntry(
+    serverUrlRaw: string,
+    token: string | null,
+    runtimeOriginRaw: string,
+    certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): boolean {
+    const existing = findEntryForRead(serverUrlRaw, token, certificateEndpoint);
+    if (!existing || !existing.transportSelected) return true;
+    if (existing.homeCarrier !== null) return false;
+    const existingOrigin = canonicalizeServerUrl(resolveReachabilityEndpoint(existing.serverUrl, existing.runtimeOrigin));
+    const candidateOrigin = canonicalizeServerUrl(runtimeOriginRaw);
+    return Boolean(existingOrigin && candidateOrigin && existingOrigin === candidateOrigin);
+}
+
 export async function waitForServerReachable(params: Readonly<{
     serverUrl: string;
     token: string | null;
@@ -799,9 +821,14 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
     }
     // Every probe starts or restarts a connection. The machine at a plain-HTTP address can have changed
     // since the last one, so it is asked who it is before the bearer goes there.
-    if (token && !entry.homeCarrier && networkAllowed) {
+    const entryAddress = readEntryAddress(entry);
+    const skipOnceOrigin = entry.skipNextPlainHttpIdentityCheckOrigin;
+    entry.skipNextPlainHttpIdentityCheckOrigin = null;
+    const identityJustVerified = skipOnceOrigin !== null
+        && canonicalizeServerUrl(skipOnceOrigin) === canonicalizeServerUrl(entryAddress.runtimeOrigin);
+    if (token && !entry.homeCarrier && networkAllowed && !identityJustVerified) {
         const answer = await checkPlainHttpHome({
-            ...readEntryAddress(entry), signal: entry.probeLifetime.signal,
+            ...entryAddress, signal: entry.probeLifetime.signal,
         });
         if (answer !== 'same_home') {
             const probe: ReadinessProbeResult = answer === 'another_machine'
@@ -923,6 +950,7 @@ async function invalidateEntrySupervisor(entry: ReachabilitySupervisorEntry, opt
         return;
     }
 
+    entry.skipNextPlainHttpIdentityCheckOrigin = null;
     const { supersede, tokenChanged, requireFreshProbe } = options;
     const remainingCoalesceMs = supersede ? 0 : TRANSPORT_FAILURE_COALESCE_MS - (Date.now() - entry.lastInvalidateAt);
     // Only an outstanding probe is replaced. A healthy online entry keeps the
@@ -1112,6 +1140,8 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
     homeCarrier?: HomeCarrier | null;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     signal?: AbortSignal;
+    /** Caller just verified plain-HTTP Home identity at runtimeOrigin; skip only the first probe's redundant check. */
+    skipInitialPlainHttpIdentityCheck?: true;
 }>): Promise<void> {
     throwIfAborted(params.signal);
     const entry = getOrCreateEntry(params.serverUrl, params.token, params.certificateEndpoint);
@@ -1157,15 +1187,29 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
             return;
         }
 
+        const startWithInitialIdentitySkip = async (): Promise<void> => {
+            const armedOrigin = params.skipInitialPlainHttpIdentityCheck && canonicalRuntimeOrigin
+                ? canonicalRuntimeOrigin
+                : null;
+            if (armedOrigin) entry.skipNextPlainHttpIdentityCheckOrigin = armedOrigin;
+            try {
+                await startEntrySupervisor(entry);
+            } finally {
+                if (armedOrigin && entry.skipNextPlainHttpIdentityCheckOrigin === armedOrigin) {
+                    entry.skipNextPlainHttpIdentityCheckOrigin = null;
+                }
+            }
+        };
+
         if (entry.state.phase === 'idle' || entry.state.phase === 'shutting_down') {
-            await startEntrySupervisor(entry);
+            await startWithInitialIdentitySkip();
         } else if (transportChanged && entry.state.phase === 'online') {
             // Tracked, so a caller that arrives meanwhile waits for this address's answer.
             await invalidateEntrySupervisor(entry, { supersede: true });
         } else if (transportChanged || (entry.state.phase === 'auth_failed' && tokenChanged)) {
             await entry.supervisor.stop();
             throwIfAborted(params.signal);
-            await startEntrySupervisor(entry);
+            await startWithInitialIdentitySkip();
         } else if (entry.state.phase === 'connecting') {
             // A start publishes connecting before its readiness probe, so a concurrent owner
             // joins that in-flight start; during a retry probe start() returns at once.
@@ -1195,6 +1239,7 @@ export async function acquireServerReachabilitySupervisor(params: Readonly<{
     homeCarrier?: HomeCarrier | null;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     signal?: AbortSignal;
+    skipInitialPlainHttpIdentityCheck?: true;
 }>): Promise<ServerReachabilityLease> {
     throwIfAborted(params.signal);
     const entry = getOrCreateEntry(params.serverUrl, params.token, params.certificateEndpoint);
@@ -1238,6 +1283,7 @@ export async function withdrawServerReachabilityTransport(serverUrl: string, tok
     entry.transportSelected = false;
     entry.runtimeOrigin = null;
     entry.homeCarrier = null;
+    entry.skipNextPlainHttpIdentityCheckOrigin = null;
     replaceProbeLifetime(entry).abort();
     // The next start waits for this stop, so it cannot be stopped by it.
     const stop = entry.supervisor.stop();
