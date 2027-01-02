@@ -1216,8 +1216,8 @@ describe("composed saved Workflow start admission", () => {
                         expect(nextStepRefusal, JSON.stringify({ result, stepMintResponses })).toBe(teamWithdrawal === 'model' ? 'team_credential_model_not_allowed' : 'team_credential_access_removed');
                         expect(result).toMatchObject({ state: 'failed' });
                         expect(stepMintResponses).toEqual([
-                            { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },
-                            { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },
+                            { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'admitting', status: 200 },
+                            { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'admitting', status: 200 },
                         ]);
                         return;
                     }
@@ -1247,7 +1247,7 @@ describe("composed saved Workflow start admission", () => {
                         }
                     }
                     expect(stepMintResponses).toEqual([
-                        { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },
+                        { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'admitting', status: 200 },
                         { actionId: WORKFLOW_TRIGGER_LIST_ACTION_ID, lifecycle: 'admitting', status: 200 },
                         { actionId: SESSION_LIST_ACTION_ID_V1, lifecycle: 'admitting', status: fullWorker ? 400 : 403 },
                     ]);
