@@ -419,7 +419,7 @@ internal class HostedWebArtifactRegistry(
     }
 
     private fun normalizeRequestPath(requestPath: String): NormalizedRequestPath? {
-      val rawPath = requestPath.substringBefore('?')
+      val rawPath = normalizeHostedResourceRequestPath(requestPath.substringBefore('?'))
       // Keep this identical to Protocol's native-table policy boundary. In
       // particular, do this before decoding the complete path: an encoded
       // separator or dot segment changes the grammar a WebView handler sees.
@@ -597,6 +597,9 @@ internal data class HostedWebArtifactResponse private constructor(
     )
   }
 }
+
+// WebViewAssetLoader strips the registered "/" prefix before dispatch.
+internal fun normalizeHostedResourceRequestPath(path: String): String = path.ifEmpty { "/" }
 
 private data class NormalizedRequestPath(
   val path: String,

@@ -44,7 +44,8 @@ internal object HostedInlineDocumentRegistry {
 
   fun <T> withResolved(token: String, requestPath: String, body: (HostedWebArtifactResponse) -> T): T = lock.read {
     val document = documents[token]
-    val response = if (document != null && requestPath == "/") {
+    val path = normalizeHostedResourceRequestPath(requestPath)
+    val response = if (document != null && path == "/") {
       HostedWebArtifactResponse.content(
         resourceId = "inline-document",
         contentType = "text/html; charset=utf-8",
@@ -56,7 +57,7 @@ internal object HostedInlineDocumentRegistry {
         fallback = false
       )
     } else {
-      HostedWebArtifactResponse.rejected(if (requestPath.startsWith("/")) 404 else 400)
+      HostedWebArtifactResponse.rejected(if (path.startsWith("/")) 404 else 400)
     }
     body(response)
   }

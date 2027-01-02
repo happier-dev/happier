@@ -440,16 +440,7 @@ internal class HostedWebArtifactView(
       // The document CSP governs network destinations. The artifact registry is read-only.
       if (!isActiveOrigin) return null
       if (request.method != "GET") return rejectionResponse(405)
-      val handler = activePathHandler ?: return rejectionResponse(404)
-      // WebViewAssetLoader's PathHandler receives a decoded path on some
-      // WebView releases. Preserve encoded traversal/separator evidence here
-      // so the Protocol policy's fail-closed request grammar remains exact.
-      val encodedPath = request.url.encodedPath ?: "/"
-      if (encodedPath.contains('%') || encodedPath.contains('\\')) {
-        return handler.handle(encodedPath)
-      }
-      return activeLoader?.shouldInterceptRequest(request.url)
-        ?: handler.handle(encodedPath)
+      return interceptActiveOrigin(request.url)
     }
 
     @Deprecated("Deprecated in Java")
@@ -460,7 +451,15 @@ internal class HostedWebArtifactView(
       val isActiveOrigin = origin.matches(uri)
       if (isReservedHostedWebDomain(uri.host, isActiveOrigin)) return rejectionResponse(404)
       if (!isActiveOrigin) return null
+      return interceptActiveOrigin(uri)
+    }
+
+    private fun interceptActiveOrigin(uri: Uri): WebResourceResponse {
       val handler = activePathHandler ?: return rejectionResponse(404)
+      if (!handler.acceptsUrl(uri)) return rejectionResponse(404)
+      // WebViewAssetLoader's PathHandler receives a decoded path on some
+      // WebView releases. Preserve encoded traversal/separator evidence here
+      // so the Protocol policy's fail-closed request grammar remains exact.
       val encodedPath = uri.encodedPath ?: "/"
       if (encodedPath.contains('%') || encodedPath.contains('\\')) {
         return handler.handle(encodedPath)
@@ -569,6 +568,9 @@ internal class HostedWebArtifactView(
     private val token: String,
     private val inlineDocument: Boolean
   ) : WebViewAssetLoader.PathHandler {
+    fun acceptsUrl(uri: Uri): Boolean =
+      !inlineDocument || HostedInlineDocumentRegistry.isCurrentDocumentUrl(token, uri.toString())
+
     override fun handle(path: String): WebResourceResponse {
       val render: (HostedWebArtifactResponse) -> WebResourceResponse = { response ->
         if (response.status != 200 || response.bytes == null || response.contentType == null) {

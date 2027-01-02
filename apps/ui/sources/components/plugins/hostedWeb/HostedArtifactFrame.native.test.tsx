@@ -1100,6 +1100,32 @@ describe('HostedArtifactFrame native adapter', () => {
         }
     });
 
+    it('opens a fresh passive document frame when the person retries a failed preview', async () => {
+        const { PluginPassiveDocumentFrame } = await import('../surfaces/PluginPassiveDocumentFrame');
+        const screen = await renderScreen(<PluginPassiveDocumentFrame
+            title="Preview"
+            bundle={artifactHtmlBundleFromBodyV1('<main>Private preview</main>')}
+        />);
+        const currentFrame = () => nativeViewMock.mock.calls.at(-1)?.[0];
+        try {
+            await vi.waitFor(() => expect(currentFrame()?.testID).toBe('plugin-passive-document-frame'));
+            const failed = currentFrame();
+            const token = failed?.inlineDocumentHandleToken;
+            expect(token).toMatch(/^hpa_/);
+            await act(async () => {
+                failed?.onLoadError?.({ nativeEvent: { code: 'hosted_web_artifact_load_failed' } });
+            });
+            expect(nativeModuleMock.unregisterInlineDocument).toHaveBeenCalledWith(token);
+            await screen.pressByTestIdAsync('plugin-passive-document-unavailable-action');
+            await vi.waitFor(() => {
+                expect(currentFrame()?.inlineDocumentHandleToken).toMatch(/^hpa_/);
+                expect(currentFrame()?.inlineDocumentHandleToken).not.toBe(token);
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('synchronously retires the old inline token on replacement and the current token on unmount', async () => {
         const { HostedInlineDocumentFrame } = await import('./HostedArtifactFrame.native');
         let root: renderer.ReactTestRenderer | null = null;

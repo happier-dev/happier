@@ -255,7 +255,7 @@ describe('hosted Artifact native-frame Expo module config', () => {
         const refuseReservedSibling = requestCallback.indexOf('if (isReservedHostedWebDomain(request.url.host, isActiveOrigin)) return rejectionResponse(404)');
         const allowWebViewNetwork = requestCallback.indexOf('if (!isActiveOrigin) return null');
         const refuseLocalWrite = requestCallback.indexOf('if (request.method != "GET") return rejectionResponse(405)');
-        const resolveLocalArtifact = requestCallback.indexOf('val handler = activePathHandler');
+        const resolveLocalArtifact = requestCallback.indexOf('return interceptActiveOrigin(request.url)');
 
         expect(refuseReservedSibling).toBeGreaterThan(-1);
         expect(allowWebViewNetwork).toBeGreaterThan(refuseReservedSibling);

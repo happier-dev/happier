@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
-import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 export function PluginPassiveDocumentFrame({ title, bundle, testID = 'plugin-passive-document' }: PassiveDocumentProps) {
@@ -14,7 +14,18 @@ export function PluginPassiveDocumentFrame({ title, bundle, testID = 'plugin-pas
         testID={testID}
         frameTestID={`${testID}-frame`}
         onError={() => setFailedBundle(bundle)}
-        failure={deviceReason => <Text>{deviceReason ?? t('common.unavailable')}</Text>}
+        failure={deviceReason => <SurfaceStateCard
+            testID={`${testID}-unavailable`}
+            kind="error"
+            title={t('common.unavailable')}
+            reason={deviceReason ?? undefined}
+            action={deviceReason ? undefined : {
+                label: t('common.retry'),
+                testID: `${testID}-unavailable-action`,
+                onPress: () => setFailedBundle(undefined),
+            }}
+            accessibilitySemantics="alert"
+        />}
         loading={null}
     />;
 }
