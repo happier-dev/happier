@@ -370,7 +370,7 @@ type TestRunCallEvidence = Readonly<{
     workingDirectory: string | null;
     runners: readonly TestRunnerEvidence[];
     ownsOutput: boolean;
-    order?: 'conditional' | 'sequential';
+    order?: 'conditional' | 'sequential' | 'conditional-tail';
 }>;
 
 type TestRunOutcome = Readonly<{ invocationKey: string; failed: boolean }>;
@@ -455,13 +455,21 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const hasSequentialCommands = parts.some(({ followedBy }) => isSequentialShellSeparator(followedBy));
     // With errexit an earlier list item can supply the nonzero status, even if the last runner passed or never ran.
     const failureBelongsToLast = !exitOnError || !hasSequentialCommands;
+    const tailFilter = /^tail(?: (?:-n )?-?\d+)?$/;
+    const finalRunnerIndex = parts.length - 2;
+    const endsInTail = !hasSequentialCommands && parts[finalRunnerIndex]?.followedBy?.startsWith('|') === true
+        && tailFilter.test(parts.at(-1)!.words.join(' '));
     const directoryChanges: [string, string | undefined][] = [];
     const candidates = parts.map(({ source, words, followedBy }, index): TestRunnerEvidence | undefined => {
         if (words[0] === 'cd') directoryChanges.push([source, followedBy]);
         const runner = readTestRunner(words);
         if (!runner) return undefined;
+        // This trailing redirection feeds the reporter output to tail without changing the test command.
+        const mergedOutputAt = endsInTail && index === finalRunnerIndex
+            ? maskShellArguments(source).search(/[ \t]+2>&1$/) : -1;
+        const invocationSource = mergedOutputAt < 0 ? source : source.slice(0, mergedOutputAt);
         // Go's verbose flag changes the output, while keeping the same set of tests.
-        const invocation = source.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1');
+        const invocation = invocationSource.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1');
         return {
             invocationKey: `${JSON.stringify([workingDirectory, directoryChanges])}\u0000${invocation}`,
             status: index < firstWithSuccess ? 'unrelated'
@@ -476,24 +484,24 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const lastRunner = candidates.map(candidate => candidate !== undefined).lastIndexOf(true);
     const sharesOutput = parts.every(({ words }, index) => {
         if (parts[index - 1]?.followedBy?.startsWith('|')) {
-            return candidates[index - 1] !== undefined && /^tail(?: (?:-n )?-?\d+)?$/.test(words.join(' '));
+            return candidates[index - 1] !== undefined && tailFilter.test(words.join(' '));
         }
         return candidates[index] !== undefined || canShareTestOutput(words.join(' '))
             || (firstWithSuccess === 0 && index > lastRunner && isConditionalTestRunFollowUp(words))
             || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
     });
     if (!ownsOutput && !sharesOutput) return null;
-    // Once the suffix is admitted, its command names don't affect the order of the runners.
     const orderedRunners = parts.every(({ words, followedBy }, index) => {
         if (index < firstRunner) return words[0] === 'cd' && followedBy === '&&';
+        if (endsInTail && index === parts.length - 1) return lastRunner === finalRunnerIndex;
         if (index > lastRunner) return !parts[index - 1]?.followedBy?.startsWith('|');
-        return candidates[index] !== undefined
-            && (followedBy === undefined || followedBy === '&&' || isSequentialShellSeparator(followedBy));
+        return candidates[index] !== undefined && (followedBy === undefined || followedBy === '&&'
+            || isSequentialShellSeparator(followedBy) || (endsInTail && index === finalRunnerIndex));
     });
     const order = firstWithSuccess === 0 && !hasSequentialCommands && parts.every(({ words }, index) =>
         candidates[index] || words[0] === 'cd' || index > lastRunner)
         ? 'conditional'
-        : orderedRunners ? 'sequential' : undefined;
+        : orderedRunners ? (endsInTail ? 'conditional-tail' : 'sequential') : undefined;
     return { command, workingDirectory, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
 }
 
@@ -529,6 +537,18 @@ function readSummaryReporter(groups: RegExpMatchArray['groups']): TestRunnerEvid
     return undefined;
 }
 
+function redirectsTestStdout(invocationKey: string): boolean {
+    // The part after the separator is the original shell fragment with its redirections.
+    const invocation = invocationKey.slice(invocationKey.indexOf('\u0000') + 1);
+    const redirections = maskShellArguments(invocation).matchAll(/(?:(?<![^ \t])(\d+))?(&?>>?|<>)(?:&[ \t]*(\d+|-))?/g);
+    for (const [, descriptor, operator, destination] of redirections) {
+        const writesStdout = operator === '&>' || operator === '&>>'
+            || (descriptor ?? (operator === '<>' ? '0' : '1')) === '1';
+        if (writesStdout && destination !== '1') return true;
+    }
+    return false;
+}
+
 /** Uses shell order when each summary identifies one invocation. */
 function readOrderedTestResults(
     { runners, order }: TestRunCallEvidence,
@@ -546,7 +566,9 @@ function readOrderedTestResults(
         // Go and Cargo can emit several matching summaries from one invocation.
         if (reporter !== runner.reporter || reporter === 'go' || reporter === 'cargo') return undefined;
         const outcome = resolveTestRunnerResult('unrelated', [summary], false, false, false);
-        if (outcome === undefined || (order === 'conditional' && outcome && index < summaries.length - 1)) return undefined;
+        if (outcome === undefined || (order !== 'sequential' && outcome && index < summaries.length - 1)) return undefined;
+        // A redirected runner can have run before the first visible result of a short-circuited chain.
+        if (!completeReport && redirectsTestStdout(runner.invocationKey)) return undefined;
         results.push({ invocationKey: runner.invocationKey, failed: outcome });
     }
     // A nonzero chain can still report all tests passing if an admitted follow-up ran next.
@@ -562,7 +584,7 @@ export function resolveTestRunCallResults(
     isError: boolean,
     isRetry: (invocationKey: string) => boolean,
 ): readonly TestRunOutcome[] {
-    const { command, workingDirectory, runners, ownsOutput, order } = evidence;
+    const { command, workingDirectory, runners, ownsOutput } = evidence;
     const exitCode = readToolExitCode(output);
     const failed = isError || (exitCode !== undefined && exitCode !== 0);
     // Not every Agent reports how a command ended.
@@ -577,7 +599,8 @@ export function resolveTestRunCallResults(
 
     // Reuse the opaque invocation key for a failure that can only be repaired by proving the whole command passed.
     const joinedKey = `${JSON.stringify([workingDirectory, command])}\u0000`;
-    if (order === 'conditional' && passed) {
+    // Shell status proves all runners only when each has its own success evidence.
+    if (passed && runners.every(({ status }) => status !== 'unrelated')) {
         return [...runners.map(({ invocationKey }) => ({ invocationKey, failed: false })), { invocationKey: joinedKey, failed: false }];
     }
     const summaries = [...text.matchAll(runnerSummary)];

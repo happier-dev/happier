@@ -10,10 +10,27 @@ const testChain = 'vitest run a.test.ts && vitest run b.test.ts && pnpm typechec
 const alternateTestChain = 'vitest run a.test.ts && vitest run b.test.ts && pnpm build && pnpm lint && git commit -m probe';
 const testPair = 'vitest run a.test.ts && vitest run b.test.ts';
 const testPairWithMessage = testPair + '; echo finished';
+const testPairWithTail = testPair + ' 2>&1 | tail -n 25';
+const silentA = 'vitest run a.test.ts > a.log';
+const silentSequential = 'set -e; ' + silentA + '; vitest run b.test.ts';
+const silentConditional = silentA + ' && vitest run b.test.ts';
 const failure = 'Tests  1 failed (1)';
 const success = 'Tests  1 passed (1)';
 
 it.each([
+    { name: 'plain conditional chain clears the first runner after its standalone retry', first: testPair,
+        retry: 'vitest run a.test.ts', cwd: '/app', stdout: success, failed: false },
+    { name: 'plain conditional chain keeps the first failure when the skipped sibling passes', first: testPair,
+        retry: 'vitest run b.test.ts', cwd: '/app', stdout: success, failed: true },
+    { name: 'plain conditional chain clears the second runner after its standalone retry', first: testPair + ' && vitest run c.test.ts',
+        firstOutput: success + '\n' + failure, retry: 'vitest run b.test.ts', cwd: '/app', stdout: success, failed: false },
+    { name: 'a silent sibling keeps its failure until the whole errexit list passes', first: silentSequential,
+        retry: silentSequential, cwd: '/app', stdout: success, failed: false },
+    { name: 'a silent sibling cannot take the visible failure on a conditional list', first: silentConditional,
+        retry: silentA, cwd: '/app', stdout: '', failed: true },
+    { name: 'a silent sibling in a plain semicolon list is still uncertain on exit 0',
+        first: silentSequential.replace('set -e; ', ''), retry: silentSequential.replace('set -e; ', ''),
+        cwd: '/app', stdout: success, failed: true },
     { name: 'the identical chain passes', first: testChain, retry: testChain, cwd: '/app', stdout: success + '\n' + success, failed: false },
     { name: 'the identical build, lint and commit chain passes', first: alternateTestChain, retry: alternateTestChain, cwd: '/app', stdout: success + '\n' + success, failed: false },
     { name: 'only the short-circuited test passes', first: testChain, retry: 'vitest run b.test.ts', cwd: '/app', stdout: success, failed: true },
@@ -22,6 +39,15 @@ it.each([
     { name: 'a piped test fails after enabling pipefail', first: 'set -o pipefail; vitest run a.test.ts 2>&1 | tail -n 25', failed: true },
     { name: 'a mixed chain retries after the second test failed', first: testPairWithMessage, firstOutput: success + '\n' + failure,
         firstExit: 0, retry: testPairWithMessage, cwd: '/app', stdout: success + '\n' + success, failed: false },
+    { name: 'the last test passes on its own after failure through tail', first: testPairWithTail,
+        firstOutput: success + '\n' + failure, firstExit: 0, retry: 'vitest run b.test.ts', cwd: '/app',
+        stdout: success, failed: false },
+    { name: 'the last test passes on its own after failure through tail with pipefail', first: 'set -o pipefail; ' + testPairWithTail,
+        firstOutput: success + '\n' + failure, retry: 'vitest run b.test.ts', cwd: '/app', stdout: success, failed: false },
+    { name: 'tail output lacks the first same-format summary', first: testPairWithTail,
+        firstOutput: failure, firstExit: 0, retry: 'vitest run b.test.ts', cwd: '/app', stdout: success, failed: true },
+    { name: 'tail output lacks the final same-format summary', first: 'vitest run b.test.ts',
+        retry: testPairWithTail, cwd: '/app', stdout: success, failed: true },
     { name: 'the same retry works without a final message', first: testPair, firstOutput: success + '\n' + failure,
         retry: testPair, cwd: '/app', stdout: success + '\n' + success, failed: false },
     { name: 'a retry clears an earlier failure with combined options', first: 'vitest run a.test.ts 2>&1 | tail -n 25',

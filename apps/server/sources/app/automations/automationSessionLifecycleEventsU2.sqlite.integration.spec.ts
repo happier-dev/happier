@@ -605,13 +605,14 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await readFiredTurnIds(trigger.id)).toEqual([current.turnId]);
     });
 
-    it("admits a run only for a turn with an executed failing test", async () => {
+    it("admits both test failure triggers only for failures outstanding at turn end", async () => {
         const current = await createSourceSession();
         const trigger = await createLifecycleTrigger({
             ...current,
             events: ["parentTurnCompleted"],
             filter: { v: 1, all: [{ field: "/testsFailed", op: "eq", value: true }] },
         });
+        const testFailureTrigger = await createLifecycleTrigger({ ...current, events: ["turnTestsFailed"] });
         const directory = await mkdtemp(join(tmpdir(), "happier-test-signal-"));
         const lifecycle = createSessionTurnLifecycle({
             classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
@@ -636,8 +637,8 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             for (const [index, [command, expectedExitCode, beforeCommand]] of commands.entries()) {
                 await beforeCommand?.();
                 const toolCallId = `${turnId}-${index}`;
-                observe(turnId, { kind: "tool-call", toolName: "Bash", toolCallId, input: { command } });
-                const result = spawnSync("sh", ["-c", command], { cwd: directory, encoding: "utf8" });
+                observe(turnId, { kind: "tool-call", toolName: "Bash", toolCallId, input: { command, cwd: directory } });
+                const result = spawnSync("bash", ["-c", command], { cwd: directory, encoding: "utf8" });
                 if (result.error) throw result.error;
                 expect(result.status).toBe(expectedExitCode);
                 observe(turnId, {
@@ -722,10 +723,118 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             await runTurn("turn-quiet-rerun-with-unrelated-status", [
                 [unrelatedStatus, 0, writeFailingTest], [unrelatedStatus, 0, repairTest],
             ]);
-            expect(await readFiredTurnIds(trigger.id)).toEqual([
+            const expectedRuns = [
                 failedTurnId, "turn-passing-other-tests", "turn-test-before-build", "turn-test-before-commit",
                 "turn-quiet-rerun-with-unrelated-status",
+            ];
+            const consumers = [
+                ["turnTestsFailed", testFailureTrigger.id],
+                ["parentTurnCompleted /testsFailed", trigger.id],
+            ] as const;
+            async function expectStoredRuns() {
+                for (const [consumer, triggerId] of consumers) {
+                    expect.soft(await readFiredTurnIds(triggerId), consumer).toEqual(expectedRuns);
+                }
+            }
+            await expectStoredRuns();
+
+            const a = "node --test --test-reporter=tap a.test.cjs";
+            const b = "node --test --test-reporter=tap b.test.cjs";
+            const c = "node --test --test-reporter=tap c.test.cjs";
+            const setFailures = (...failing: ("a" | "b" | "c")[]) => async () => {
+                for (const name of ["a", "b", "c"] as const) {
+                    const body = failing.includes(name) ? 'throw new Error("failed check");' : "";
+                    await writeFile(join(directory, `${name}.test.cjs`),
+                        `require("node:test")("${name}", () => { ${body} });\n`);
+                }
+            };
+            const tail = " 2>&1 | tail -n 25";
+            async function checkTurn(
+                id: string, fails: boolean, commands: Parameters<typeof runTurn>[1],
+            ) {
+                await runTurn(id, commands);
+                if (fails) expectedRuns.push(id);
+                for (const [consumer, triggerId] of consumers) {
+                    const runs = await readFiredTurnIds(triggerId);
+                    expect.soft(runs.filter(turnId => turnId === id), `${consumer} in ${id}`).toEqual(fails ? [id] : []);
+                }
+            }
+            for (const [mode, prefix, suffix, exit] of [
+                ["tail", "", tail, 0],
+                ["pipefail", "set -o pipefail; ", tail, 1],
+                ["errexit", "set -e; ", tail, 0],
+                ["direct", "", "", 1],
+                ["direct-pipefail", "set -o pipefail; ", "", 1],
+                ["direct-errexit", "set -e; ", "", 1],
+            ] as const) {
+                const pair = `${prefix}${a} && ${b}${suffix}`;
+                await checkTurn(`${mode}-retry-b`, false, [[pair, exit, setFailures("b")], [b, 0, setFailures()]]);
+                await checkTurn(`${mode}-retry-pair`, false, [[pair, exit, setFailures("b")], [pair, 0, setFailures()]]);
+                await checkTurn(`${mode}-failure-after-pass`, true, [[pair, 0], [pair, exit, setFailures("b")]]);
+                await checkTurn(`${mode}-outstanding-failure`, true, [[pair, exit]]);
+            }
+            const pair = `${a} && ${b}${tail}`;
+            await checkTurn("tail-pass-in-next-turn", false, [[pair, 0, setFailures()]]);
+            await checkTurn("tail-independent-failure", true, [[pair, 0, setFailures("b")], [a, 0]]);
+            await checkTurn("tail-independent-pass", true, [[b, 1], [`${a}${tail}`, 0]]);
+            await checkTurn("tail-skipped-b", true, [[pair, 1, setFailures("a")], [b, 0]]);
+            await checkTurn("tail-all-tests-skipped", false, [[`false && ${pair}`, 1]]);
+            const triple = `${a} && ${b} && ${c}${tail}`;
+            await checkTurn("tail-three-runners", false, [
+                [triple, 0, setFailures("c")], [triple, 0, setFailures()],
             ]);
+            const truncated = `${b} 2>&1 | tail -n 1`;
+            await checkTurn("tail-truncated-failure", false, [[truncated, 0, setFailures("b")]]);
+            await checkTurn("tail-truncated-success", true, [[b, 1], [truncated, 0, setFailures()]]);
+            await checkTurn("other-pipe-filter", false, [[`${a} && ${b} 2>&1 | cat`, 0, setFailures("b")]]);
+            await checkTurn("tail-reading-file", false, [[`${a} && ${b} 2>&1 | tail -n 25 previous.txt`, 0]]);
+
+            const plainPair = `${a} && ${b}`;
+            await checkTurn("plain-retry-a", false, [[plainPair, 1, setFailures("a")], [a, 0, setFailures()]]);
+            await checkTurn("plain-b-fails-alone", true, [[b, 1, setFailures("b")]]);
+            await checkTurn("plain-retry-skipped-b", true, [[plainPair, 1, setFailures("a")], [b, 0]]);
+            await checkTurn("plain-retry-b-in-triple", false, [
+                [`${plainPair} && ${c}`, 1, setFailures("b")], [b, 0, setFailures()],
+            ]);
+            for (const [label, redirect] of [
+                ["stdout", " > a.log"], ["append", ">>a.log"], ["both", "&>a.log"],
+                ["explicit-stdout", " 1>a.log"], ["duplicate-stdout", " 2>a.log 1>&2"],
+            ] as const) {
+                const redirected = a + redirect;
+                await checkTurn(`plain-hidden-${label}`, true, [
+                    [`${redirected} && ${b}`, 1, setFailures("b")], [redirected, 0],
+                ]);
+            }
+            await checkTurn("plain-skipped-stdout-redirect", false, [
+                [`${plainPair}>b.log`, 1, setFailures("a")], [a, 0, setFailures()],
+            ]);
+            for (const [label, redirect] of [["stderr-file", " 2>a.err"], ["stderr-merged", " 2>&1"]] as const) {
+                const redirected = a + redirect;
+                await checkTurn(`plain-visible-${label}`, false, [
+                    [`${redirected} && ${b}`, 1, setFailures("a")], [redirected, 0, setFailures()],
+                ]);
+            }
+            const stderrA = a.replace("--test-reporter=tap", "--test-reporter=tap --test-reporter-destination=stderr");
+            await checkTurn("plain-summary-on-stderr", false, [
+                [`${stderrA} && ${b}`, 1, setFailures("a")], [stderrA, 0, setFailures()],
+            ]);
+
+            const silentA = `${a} > a.log`;
+            const silentList = `${silentA}; ${b}`;
+            const errexitList = `set -e; ${silentList}`;
+            const silentChain = `${silentA} && ${b}`;
+            await checkTurn("silent-errexit-full-retry", false, [
+                [errexitList, 1, setFailures("b")], [errexitList, 0, setFailures()],
+            ]);
+            await checkTurn("silent-chain-a-only-retry", true, [[silentChain, 1, setFailures("b")], [silentA, 0]]);
+            await checkTurn("silent-chain-full-retry", false, [
+                [silentChain, 1], [silentA, 0], [silentChain, 0, setFailures()],
+            ]);
+            await checkTurn("silent-chain-outstanding-failure", true, [[silentChain, 1, setFailures("b")]]);
+            await checkTurn("silent-list-does-not-prove-a-passed", true, [
+                [silentList, 1, setFailures("a", "b")], [silentList, 0, setFailures("a")],
+            ]);
+            await expectStoredRuns();
         } finally {
             lifecycle.dispose();
             await rm(directory, { recursive: true, force: true });
