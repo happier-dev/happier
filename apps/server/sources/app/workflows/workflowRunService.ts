@@ -1055,7 +1055,7 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
 export async function failUninitializedWorkflowRunForPrivateRefusal(input: Readonly<{
     accountId: string; runId: string; machineId: string; installationId: string;
     attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}> & (Readonly<{ errorCode: 'waiting_for_keys' }> | Readonly<{
+}> & (Readonly<{ errorCode: 'waiting_for_keys' | 'content_unavailable' | 'workspace_conflict' }> | Readonly<{
     /** The Restricted computer that holds this Run refused its start. Nobody else can tell the person. */
     errorCode: string; restrictedMachine: true; keptStart?: true; terminalState?: 'skipped';
 }>) & WorkflowLifecyclePoolInput): Promise<boolean> {
@@ -1063,13 +1063,15 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
         return await inTx(async tx => {
             const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
             const keptStart = 'keptStart' in input && input.keptStart === true;
-            if (mode !== "e2ee" && !keptStart) return false;
+            const restricted = 'restrictedMachine' in input;
+            const requiresEncryption = restricted || input.errorCode === 'waiting_for_keys';
+            if (requiresEncryption && mode !== "e2ee" && !keptStart) return false;
             const deliveryBefore = await readOriginDeliverySignalTx(tx, input.accountId, input.runId);
             const now = new Date();
-            const restricted = 'restrictedMachine' in input;
             const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
                 previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now,
-                ...(restricted ? input.terminalState ? { state: input.terminalState } : { tellPerson: true } : {}),
+                ...(restricted && input.terminalState ? { state: input.terminalState }
+                    : restricted || !requiresEncryption ? { tellPerson: true } : {}),
                 where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
                     workflowAcceptedSnapshotEnvelope: restricted ? undefined : { not: null }, claimedByMachineId: input.machineId,
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
@@ -1417,6 +1419,10 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             starterOrigin: params.starterOrigin,
             visibleTeamId, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        // Until the snapshot is bound, another eligible computer can reclaim the Run.
+        await tx.automationRunAssignment.deleteMany({
+            where: { runId: params.runId, machineId: { not: params.machineId } },
+        });
         await withWorkflowRunAccess(() => storeWorkflowRunInitialKeyEnvelopesInTx(tx, {
             actorAccountId: params.accountId, runId: params.runId, sourceArtifactId: params.sourceArtifactId ?? null,
             visibleTeamId, encryptionMode: mode, recipientKeyEnvelopes: params.recipientKeyEnvelopes ?? [],

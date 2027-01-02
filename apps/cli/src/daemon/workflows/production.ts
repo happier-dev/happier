@@ -5053,19 +5053,34 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const claimedSnapshot = claim.workflowSnapshot && claim.acceptedEnvelope
       ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
       : undefined;
-    const initial: RunStorageSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claim.loadedSnapshot ?? claimedSnapshot
-      ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
+    const availableSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claim.loadedSnapshot ?? claimedSnapshot;
+    let initial: RunStorageSnapshot;
+    if (availableSnapshot) {
+      initial = availableSnapshot;
+    } else {
+      try {
+        initial = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
+      } catch (error) {
+        if (readAxiosResponseErrorCode(error) !== 'content_unavailable') throw error;
+        return { state: 'failed', reason: 'content_unavailable', preInitializationFailure: true };
+      }
+    }
+    const beforeInitialization = initial.run.state === 'claimed' && initial.checkpointEnvelope === null && initial.rootProgress == null;
+    const refuseStoredStart = (reason: 'content_unavailable' | 'workspace_conflict'): WorkflowClaimCoordinationResult => {
+      if (!beforeInitialization) return { state: 'failed', reason };
+      if (restricted) return refuseWorkflowTriggerAdmission(reason);
+      return { state: 'failed', reason, preInitializationFailure: true };
+    };
     // Every claim meets here, before any step. Home can hand over a Run, but can't make one for this Account.
     const resolved = await resolveWorkflowRunDataKeyV1({ encryption: runEncryption, census: initial.keyCensus, accountMadeOnly: true });
     if (resolved.kind !== 'available' || initial.keyCensus.ownerAccountId !== params.accountId) {
       logger.debug('[WORKFLOW] Run key unavailable before initialization', { runId: claim.runId, attempt: claim.attempt,
         stage: 'run_key', reason: resolved.kind === 'unavailable' ? resolved.reason : 'owner_mismatch' });
       if (resolved.kind === 'unavailable' && resolved.reason === 'waiting_for_keys'
-        && initial.keyCensus.ownerAccountId === params.accountId && initial.run.state === 'claimed'
-        && initial.checkpointEnvelope === null && initial.rootProgress == null) {
+        && initial.keyCensus.ownerAccountId === params.accountId && beforeInitialization) {
         return { state: 'failed', reason: resolved.reason, preInitializationFailure: true };
       }
-      return { state: 'failed', reason: 'content_unavailable' };
+      return refuseStoredStart('content_unavailable');
     }
     const encryption = resolved.encryption;
     // Recipients are prepared once per Run claim from the claimed snapshot's
@@ -5083,7 +5098,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     if (resolvedAcceptedEnvelope !== undefined && initial.acceptedEnvelope !== resolvedAcceptedEnvelope) {
       logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
         runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'envelope_mismatch' });
-      return { state: 'failed', reason: 'content_unavailable' };
+      return refuseStoredStart('content_unavailable');
     }
     let accepted: WorkflowAcceptedSnapshotV1;
     if (createdAcceptedSnapshot !== undefined && initial.acceptedEnvelope === resolvedAcceptedEnvelope) {
@@ -5093,7 +5108,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (!acceptedEnvelope) {
         logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
           runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'invalid_envelope' });
-        return { state: 'failed', reason: 'content_unavailable' };
+        return refuseStoredStart('content_unavailable');
       }
       const openedAccepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
         ...openMode(encryption),
@@ -5103,7 +5118,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (openedAccepted.kind !== 'available') {
         logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
           runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: openedAccepted.kind });
-        return { state: 'failed', reason: 'content_unavailable' };
+        return refuseStoredStart('content_unavailable');
       }
       accepted = openedAccepted.content;
     }
@@ -5114,7 +5129,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     if (initial.run.machineId !== params.machineId
       || accepted.machineId !== params.machineId
       || accepted.workspaceTarget.project.machineId !== params.machineId) {
-      return { state: 'failed', reason: 'workspace_conflict' };
+      return refuseStoredStart('workspace_conflict');
     }
     const automationOrigin = initial.run.origin.kind === 'automation' ? initial.run.origin : undefined;
     const pullRequestCause = automationOrigin?.cause;

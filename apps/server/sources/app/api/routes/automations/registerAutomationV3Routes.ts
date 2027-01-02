@@ -1585,10 +1585,11 @@ export function registerAutomationV3Routes(
             runId: request.params.runId,
         });
         if (!publisher) return reply.code(401).send(null);
-        if (body.errorCode === 'waiting_for_keys' && body.errorDetailEnvelope === null
-            && body.producedSessionId == null && body.terminalState === undefined
+        if ((body.errorCode === 'waiting_for_keys' || body.errorCode === 'content_unavailable' || body.errorCode === 'workspace_conflict')
+            && body.errorDetailEnvelope === null && body.producedSessionId == null && body.terminalState === undefined
+            && body.spendingLimitPausedUntil === undefined
             && await failUninitializedWorkflowRunForPrivateRefusal({
-                errorCode: 'waiting_for_keys', accountId: request.userId, runId: request.params.runId, machineId: body.machineId,
+                errorCode: body.errorCode, accountId: request.userId, runId: request.params.runId, machineId: body.machineId,
                 installationId: publisher.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness,
                 ...(app.machineDaemonPresence ? { lifecyclePoolSelections: await prepareWorkflowRunLifecyclePoolSelections({
                     runId: request.params.runId, io: app.machineDaemonPresence,

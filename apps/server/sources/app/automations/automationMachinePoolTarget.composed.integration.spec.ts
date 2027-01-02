@@ -392,6 +392,39 @@ describe('a schedule that runs on a Machine Pool', () => {
         }
     });
 
+    it('grants one simultaneous claim while keeping both computers eligible until snapshot resolution', async () => {
+        const computers = [await computer({ active: false }), await computer({ active: false })];
+        online.clear();
+        const poolId = await savePool(computers.map(machineId => ({ machineId, priorityTier: 0, enabled: true })));
+        const { run } = await fire(await schedule(poolId));
+        expect(run.assignments).toHaveLength(2);
+
+        await db.machine.updateMany({ where: { id: { in: computers } }, data: { active: true } });
+        for (const computer of computers) online.add(computer);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(run.dueAt.getTime());
+            const requestClaim = async (machineId: string) => {
+                const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+                if (!installationId) throw new Error('Expected the computer installation');
+                const result = await claimAutomationRun({ accountId: owner, machineId, leaseDurationMs: 30_000, scope: 'workflow',
+                    claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+                return result.run === null ? [] : [{ machineId, run: result.run }];
+            };
+            const winners = (await Promise.all(computers.map(requestClaim))).flat();
+            expect(winners).toHaveLength(1);
+            const [winner] = winners;
+            expect(winner?.run).toMatchObject({ id: run.id, attempt: 1 });
+            const persisted = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, include: { assignments: true } });
+            expect(persisted).toMatchObject({
+                attempt: 1, claimedByMachineId: winner?.machineId, workflowAcceptedSnapshotEnvelope: null,
+            });
+            expect(persisted.assignments.map(assignment => assignment.machineId).sort()).toEqual([...computers].sort());
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('says that the most computers are made when the Pool\'s only one takes no Run', async () => {
         const presetId = await savePreset();
         const poolId = await savePool([presetMember(presetId)]);
