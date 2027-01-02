@@ -1,12 +1,18 @@
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import { VOICE_DEFAULT_ACCESS_CHOICES, VOICE_SUMMON_SHARE_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
 
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { useVoiceVisualPreferences, VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { useAccountSettingsScope } from '@/sync/store/settingsReadHooks';
@@ -18,7 +24,7 @@ import { VOICE_CONVERSATIONS_SETTINGS } from '../voiceSettingsDeclarations';
 
 const { summonShare, defaultAccess, pointOnScreen, observationMode } = VOICE_CONVERSATIONS_SETTINGS.settings;
 
-// Every choice says what it means, so the trigger keeps one subtitle line whichever is chosen.
+// Every choice says what it means, so the closed row keeps one subtitle line whichever is chosen.
 const SUMMON_SHARE_NOTE_KEYS = {
     none: 'settingsVoice.visual.noneNote',
     active_browser_tab: 'settingsVoice.visual.activeBrowserTabNote',
@@ -31,10 +37,56 @@ const OBSERVATION_MODE_NOTE_KEYS = {
     live_watch: 'settingsVoice.visual.liveWatchNote',
 } as const satisfies Record<(typeof VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES)[number], string>;
 
-export function VoiceVisualSettingsSection({ voice, popoverBoundaryRef }: Readonly<{
-    voice: VoiceSettings;
-    popoverBoundaryRef: React.RefObject<unknown>;
+/**
+ * One choice that rests as its value and opens in place (lab voice-skydive-v2, Voice settings). The row stays open
+ * after choosing: the arrow keys choose while they move, and the meaning of the other options stays readable.
+ */
+function InPlaceChoiceRow<T extends string>(props: Readonly<{
+    testID: string;
+    title: string;
+    options: readonly Readonly<{ id: T; title: string; description: string }>[];
+    value: T;
+    onChange: (next: T) => void;
+    expanded: boolean;
+    onExpandedChange: (next: boolean) => void;
+    showDivider?: boolean;
 }>) {
+    const pluginTheme = usePluginUiTheme(useUnistyles().theme);
+    const chosen = props.options.find(option => option.id === props.value);
+    return (
+        <ExpandableItem
+            expanded={props.expanded}
+            onExpandedChange={props.onExpandedChange}
+            showDivider={props.showDivider}
+            header={({ headerProps }) => (
+                <Item
+                    {...headerProps}
+                    testID={props.testID}
+                    title={props.title}
+                    subtitle={props.expanded ? undefined : chosen?.description}
+                    subtitleLines={0}
+                    detail={chosen?.title}
+                />
+            )}
+        >
+            <SectionContentRow continuesRow showDivider={false}>
+                <CorePluginUiPresentationScope>
+                    <HappierRadioChoiceList<T>
+                        presentation="rows"
+                        accessibilityLabel={props.title}
+                        testIDPrefix={props.testID}
+                        theme={pluginTheme}
+                        options={props.options}
+                        value={props.value}
+                        onChange={props.onChange}
+                    />
+                </CorePluginUiPresentationScope>
+            </SectionContentRow>
+        </ExpandableItem>
+    );
+}
+
+export function VoiceVisualSettingsSection({ voice }: Readonly<{ voice: VoiceSettings }>) {
     const [available, setAvailable] = React.useState(() => readSettledVoiceVisualFeatureAvailability() === true);
     const [open, setOpen] = React.useState<'summonShare' | 'observationMode' | null>(null);
     const writeSetting = useSettingActionWriter();
@@ -53,57 +105,35 @@ export function VoiceVisualSettingsSection({ voice, popoverBoundaryRef }: Readon
     return <>
         <ItemGroup title={t('settingsVoice.visual.observationTitle')} description={t('settingsVoice.visual.observationDescription')}>
             <SettingAnchor setting={observationMode}>
-                <DropdownMenu
+                <InPlaceChoiceRow
                     testID="settings.voice.visual.observationMode"
-                    open={open === 'observationMode'}
-                    onOpenChange={next => setOpen(next ? 'observationMode' : null)}
-                    variant="selectable"
-                    search={false}
-                    selectedId={visual.observationMode}
-                    matchTriggerWidth
-                    connectToTrigger
-                    rowKind="item"
-                    popoverBoundaryRef={popoverBoundaryRef}
-                    itemTrigger={{ title: t(observationMode.titleKey) }}
-                    items={VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES.map(id => ({
+                    title={t(observationMode.titleKey)}
+                    expanded={open === 'observationMode'}
+                    onExpandedChange={next => setOpen(next ? 'observationMode' : null)}
+                    value={visual.observationMode}
+                    options={VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES.map(id => ({
                         id,
-                        testID: `settings.voice.visual.observationMode:${id}`,
                         title: t(`settingsVoice.visual.${id}`),
-                        subtitle: t(OBSERVATION_MODE_NOTE_KEYS[id]),
+                        description: t(OBSERVATION_MODE_NOTE_KEYS[id]),
                     }))}
-                    onSelect={id => {
-                        setOpen(null);
-                        const next = VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES.find(option => option === id);
-                        if (next) fireAndForget(writeSetting(observationMode, next, { confirmed: true }), { tag: 'settings.voice.visual.observationMode' });
-                    }}
+                    onChange={next => fireAndForget(writeSetting(observationMode, next, { confirmed: true }), { tag: 'settings.voice.visual.observationMode' })}
                 />
             </SettingAnchor>
         </ItemGroup>
         <ItemGroup title={t('settingsVoice.visual.sharingTitle')} description={t('settingsVoice.visual.sharingDescription')}>
             <SettingAnchor setting={summonShare}>
-                <DropdownMenu
+                <InPlaceChoiceRow
                     testID="settings.voice.visual.summonShare"
-                    open={open === 'summonShare'}
-                    onOpenChange={next => setOpen(next ? 'summonShare' : null)}
-                    variant="selectable"
-                    search={false}
-                    selectedId={visual.summonShare}
-                    matchTriggerWidth
-                    connectToTrigger
-                    rowKind="item"
-                    popoverBoundaryRef={popoverBoundaryRef}
-                    itemTrigger={{ title: t(summonShare.titleKey) }}
-                    items={VOICE_SUMMON_SHARE_CHOICES.map(id => ({
+                    title={t(summonShare.titleKey)}
+                    expanded={open === 'summonShare'}
+                    onExpandedChange={next => setOpen(next ? 'summonShare' : null)}
+                    value={visual.summonShare}
+                    options={VOICE_SUMMON_SHARE_CHOICES.map(id => ({
                         id,
-                        testID: `settings.voice.visual.summonShare:${id}`,
                         title: t(`settingsVoice.visual.${id}`),
-                        subtitle: t(SUMMON_SHARE_NOTE_KEYS[id]),
+                        description: t(SUMMON_SHARE_NOTE_KEYS[id]),
                     }))}
-                    onSelect={id => {
-                        setOpen(null);
-                        const next = VOICE_SUMMON_SHARE_CHOICES.find(option => option === id);
-                        if (next) fireAndForget(writeSetting(summonShare, next), { tag: 'settings.voice.visual.summonShare' });
-                    }}
+                    onChange={next => fireAndForget(writeSetting(summonShare, next), { tag: 'settings.voice.visual.summonShare' })}
                 />
             </SettingAnchor>
             <SettingAnchor setting={defaultAccess}>

@@ -13,7 +13,6 @@ import {
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { isVoiceVisualFeatureAvailable } from '@/voice/visual/registerVoiceVisualFeature';
 
 import { storage } from '@/sync/domains/state/storage';
@@ -50,10 +49,7 @@ async function renderSection(
   onRender?: React.ProfilerOnRenderCallback,
 ) {
   const section = (
-    <VoiceVisualSettingsSection
-      voice={voice}
-      popoverBoundaryRef={React.createRef()}
-    />
+    <VoiceVisualSettingsSection voice={voice} />
   );
   screen = await renderScreen(
     onRender ? (
@@ -122,22 +118,40 @@ describe('VoiceVisualSettingsSection', () => {
     expect(toggle()!.props.value).toBe(true);
   });
 
-  it('selects Automatic once for either saved value', async ({ skip }) => {
+  const radios = (rendered: RenderScreenResult) => rendered.root
+    .findAll(node => typeof node.type === 'string' && (node.props.role ?? node.props.accessibilityRole) === 'radio'
+      && /^settings\.voice\.visual\.(observationMode|summonShare):/.test(node.props.testID ?? ''))
+    .map(node => ({
+      id: String(node.props.testID).split(':')[1],
+      checked: node.props['aria-checked'] ?? node.props.accessibilityState?.checked,
+    }));
+
+  it('selects Automatic once for either saved value, in the opened row', async ({ skip }) => {
     if (!(await isVoiceVisualFeatureAvailable())) return skip();
     for (const observationMode of ['auto', 'turn_snapshot'] as const) {
-      const rendered = await renderScreen(<VoiceVisualSettingsSection
-        voice={voiceWith({ observationMode })}
-        popoverBoundaryRef={React.createRef()}
-      />);
+      const rendered = await renderScreen(<VoiceVisualSettingsSection voice={voiceWith({ observationMode })} />);
       try {
-        const menu = rendered.findAllByType(DropdownMenu)
-          .find(node => node.props.testID === 'settings.voice.visual.observationMode')!;
-        expect(menu.props.selectedId).toBe('auto');
-        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['auto', 'live_watch']);
+        await rendered.pressByTestIdAsync('settings.voice.visual.observationMode');
+        expect(radios(rendered)).toEqual([{ id: 'auto', checked: true }, { id: 'live_watch', checked: false }]);
       } finally {
         await rendered.unmount();
       }
     }
+  });
+
+  it('opens the choices in place, one row at a time', async ({ skip }) => {
+    if (!(await isVoiceVisualFeatureAvailable())) return skip();
+    const rendered = await renderSection(voiceWith({ summonShare: 'none' }));
+    const header = (key: string) => rendered.findByTestId(`settings.voice.visual.${key}`)!;
+    expect(radios(rendered)).toEqual([]);
+
+    await rendered.pressByTestIdAsync('settings.voice.visual.summonShare');
+    expect(radios(rendered).map(radio => radio.id)).toEqual(['none', 'active_browser_tab', 'front_window', 'whole_display']);
+    expect(rendered.getTextContent()).toContain(t('settingsVoice.visual.wholeDisplayNote'));
+
+    await rendered.pressByTestIdAsync('settings.voice.visual.observationMode');
+    expect(header('observationMode').props.accessibilityState?.expanded ?? header('observationMode').props['aria-expanded']).toBe(true);
+    expect(header('summonShare').props.accessibilityState?.expanded ?? header('summonShare').props['aria-expanded']).toBe(false);
   });
 
   it.for([
@@ -146,7 +160,7 @@ describe('VoiceVisualSettingsSection', () => {
     ['front_window', 'live_watch'],
     ['whole_display', 'auto'],
   ] as const)(
-    'keeps the chosen %s and %s explained under their triggers',
+    'keeps the chosen %s and %s explained under their closed rows',
     async ([summonShare, observationMode], { skip }) => {
       if (!(await isVoiceVisualFeatureAvailable())) return skip();
       const rendered = await renderSection(

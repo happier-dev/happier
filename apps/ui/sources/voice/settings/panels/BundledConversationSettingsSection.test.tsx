@@ -276,7 +276,10 @@ describe('BundledConversationSettingsSection', () => {
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare');
     await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare:whole_display');
-    await waitForTestEvent(screen.subscribe, () => expect(screen.getTextContent()).toContain('Whole display'));
+    // The row stays open and marks the saved choice.
+    await waitForTestEvent(screen.subscribe, () => expect(screen.root.findAll(node => typeof node.type === 'string'
+      && node.props.testID === 'settings.voice.visual.summonShare:whole_display'
+      && (node.props['aria-checked'] ?? node.props.accessibilityState?.checked) === true)).toHaveLength(1));
 
     await screen.pressByTestIdAsync('settings.voice.visual.defaultAccess:use');
     await vi.waitFor(() => expect(readVoiceVisualPreferences(account.scope)).toMatchObject({
@@ -290,8 +293,6 @@ describe('BundledConversationSettingsSection', () => {
     await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.observationMode:live_watch');
     await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.observationMode).toBe('live_watch'));
-    await screen.pressByTestIdAsync('settings.voice.visual.observationMode');
-    await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.observationMode:auto');
     await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual).toEqual({
       summonShare: 'front_window', defaultAccess: 'see', observationMode: 'auto',
