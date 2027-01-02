@@ -23,6 +23,33 @@ const recordedReasons = [
   'Dangerous rm operation on statically-unresolvable target: command substitution output',
   "Dangerous rm operation on 'a/*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove",
 ];
+// `mkdir -p g/a && cd g && rm -rf a/*`: Claude reports one result per subcommand.
+const compoundRemoval = {
+  permission_suggestions: [],
+  decision_reason: recordedReasons[4],
+  decision_reason_type: 'subcommandResults',
+  classifier_approvable: false,
+  suppress_always_allow_rule: true,
+};
+// `whoami; rm -rf /example` while the user has an ask rule for `whoami`.
+const removalWithAskRule = {
+  permission_suggestions: [],
+  decision_reason: recordedReasons[1],
+  decision_reason_type: 'safetyCheck',
+  matched_ask_rule: { source: 'userSettings', tool_name: 'Bash', rule_content: 'whoami:*' },
+  classifier_approvable: false,
+  suppress_always_allow_rule: true,
+};
+// `rm -rf /example` while a PreToolUse hook also answers `ask`.
+const removalWithHookAsk = {
+  permission_suggestions: [],
+  decision_reason: recordedReasons[1],
+  decision_reason_type: 'safetyCheck',
+  hook_asked: true,
+  hook_ask_reason: 'Team asks first',
+  classifier_approvable: false,
+  suppress_always_allow_rule: true,
+};
 // Present in the same Claude Code build for commands it cannot fully parse.
 const unverifiableReasons = [
   'This command could not be checked for dangerous rm operations: the shell may read it differently than it was parsed. This requires explicit approval.',
@@ -119,6 +146,35 @@ describe('Claude PermissionHandler - removal safety check', () => {
         },
       });
       expect(client.agentState.requests).toEqual({});
+      stdout.end();
+    });
+
+    it.each([
+      ['a compound command', compoundRemoval],
+      ['a command that also matches an ask rule', removalWithAskRule],
+    ])('returns the denial to Claude for %s', async (_label, request) => {
+      const { client, stdin, stdout } = sendRequest('removal-stream-json-compound', request, 'deny');
+
+      const [line] = await once(stdin, 'data');
+
+      expect(JSON.parse(String(line))).toMatchObject({
+        response: { response: { behavior: 'deny', message: expect.stringContaining(request.decision_reason) } },
+      });
+      expect(client.agentState.requests).toEqual({});
+      stdout.end();
+    });
+
+    it.each([
+      // Claude does not report an ask rule that another subcommand matched.
+      ['automatic approval of a compound command', 'allow_once', compoundRemoval],
+      ['automatic approval when an ask rule also matched', 'allow_once', removalWithAskRule],
+      ['automatic approval when a hook also asked', 'allow_once', removalWithHookAsk],
+      ['a compound result without a safety check', 'deny', { ...compoundRemoval, classifier_approvable: undefined }],
+    ] as const)('asks the user for %s', async (_label, policy, request) => {
+      const { client, stdin, stdout } = sendRequest('removal-stream-json-compound-ask', request, policy);
+
+      await vi.waitFor(() => expect(client.agentState.requests).toHaveProperty('toolu_removal'));
+      expect(stdin.readableLength).toBe(0);
       stdout.end();
     });
 

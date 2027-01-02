@@ -642,7 +642,7 @@ export class PermissionHandler {
             && this.resolveEffectiveClaudeModeForToolCall(mode) === 'bypassPermissions'
             && (!claimedToolUseId || !this.permissionCoordinator.getResponseContext(claimedToolUseId))) {
             const policy = resolveClaudeYoloRemovalSafetyPolicy(getActiveAccountSettingsSnapshot()?.settings.claudeYoloRemovalSafetyPolicy);
-            if (policy === 'allow_once') {
+            if (policy === 'allow_once' && !options.removalNeedsOtherApproval) {
                 return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
             }
             if (policy === 'deny') {

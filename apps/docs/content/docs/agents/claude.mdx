@@ -119,6 +119,8 @@ If you request changes, Claude stays in plan mode and revises the plan instead o
 
 Claude can ask for approval in YOLO when it detects a dangerous file removal or cannot rule one out. In development builds, use **File removal safety checks** in the Claude settings to choose **Ask** (the default), **Deny automatically**, or **Approve automatically** for these requests in sessions using the Agent SDK or stream JSON runner. Automatic approval applies to the matching command once. Claude can run the command without review.
 
+Automatic approval leaves the request to you when Claude reports that one of your own ask rules or hooks also applies. Older Claude Code versions do not report hooks here. If you rely on a hook that asks, use Claude Code 2.1.337 or later, or choose **Ask** or **Deny automatically**. Happier also asks for some commands that combine several steps, such as `mkdir -p out && cd out && rm -rf tmp/*`, because Claude does not say whether an ask rule matches another step. **Deny automatically** covers these commands too.
+
 In Unified Terminal sessions, respond to Claude's own permission dialog. If your response location includes the app, Happier mirrors supported terminal dialogs there.
 
 ### Local ↔ remote switching
