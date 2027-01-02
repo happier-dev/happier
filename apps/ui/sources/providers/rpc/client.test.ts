@@ -443,6 +443,10 @@ describe('provider settings RPC client', () => {
         }));
         machineRpcWithServerScope.mockResolvedValueOnce({ ...projection, rawSecret: 'must-not-enter-the-picker' });
         await expect(describeProviderModels({ machineId: 'machine-a', serverId: 'server-a', agentTargetKey, currentSelection }))
+            .resolves.toEqual(consumed);
+
+        machineRpcWithServerScope.mockResolvedValueOnce({ ...projection, groups: null });
+        await expect(describeProviderModels({ machineId: 'machine-a', serverId: 'server-a', agentTargetKey, currentSelection }))
             .rejects.toMatchObject({ code: 'provider_rpc_response_invalid' });
     });
 
