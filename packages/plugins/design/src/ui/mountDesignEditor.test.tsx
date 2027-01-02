@@ -5583,7 +5583,7 @@ describe('Studio tools on a brand-new Work', () => {
         expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is being repaired');
         expect(page.textContent).toContain('Being repaired');
         await press('See it work');
-        expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'make' }, { signal: expect.any(AbortSignal) });
+        expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'make', record: null }, { signal: expect.any(AbortSignal) });
         expect(presentFailure).toHaveBeenLastCalledWith(refusedOpen, expect.any(AbortSignal));
         expect(onStatus).toHaveBeenLastCalledWith('The Session is private.');
         await press('See it work');
