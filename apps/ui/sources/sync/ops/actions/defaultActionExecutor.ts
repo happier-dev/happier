@@ -1486,8 +1486,12 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const scopedAgentApproval = approvedAsk && context.approvedActionReplay?.scopedRequesterSessionStart
         && (disposition?.kind === 'requester' || ownScopedApproval);
-      const approvedAccountMode = scopedAgentApproval ? await accountContext.resolveAccountMode(signal) : undefined;
-      const sealApprovedAgentStart = approvedAccountMode === 'e2ee';
+      const fullAgentApproval = approvedAsk && !startsScoped && disposition?.kind === 'requester'
+        && disclosure?.effectiveAccessClass === 'full'
+        && context.approvedActionReplay?.origin?.caller.kind === 'session'
+        && context.approvedActionReplay.origin.agentStartWorkDepth !== undefined;
+      const approvedAccountMode = scopedAgentApproval || fullAgentApproval ? await accountContext.resolveAccountMode(signal) : undefined;
+      const sealApprovedAgentStart = scopedAgentApproval && approvedAccountMode === 'e2ee';
       // An encrypted person's sign-in would open all their Discussions there. This Session gets the one it answers in.
       const answersInDiscussion = Boolean(reservedDiscussionParticipantLaunch) && disposition?.kind === 'requester'
         && await accountContext.resolveAccountMode(signal) === 'e2ee';
@@ -1570,6 +1574,13 @@ function deferActionPort<T>(create: () => T): () => T {
           target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        const approvedInvocation = invocation && fullAgentApproval && approvedAccountMode === 'plain' ? {
+          ...invocation,
+          requesterPolicy: {
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: approval.requestId, approvalRequired: false,
+            approvedAsk: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, artifactId: approval.artifactId },
+          },
+        } : invocation;
         const restrictedSpawnBeforeActionSelection = movesSession || copiesSession ? [] : signsBeforeRules
           ? await readRestrictedSpawnBeforeActionSelectionV1(confirmedContext) : undefined;
         if (signsBeforeRules && !restrictedSpawnBeforeActionSelection) return actionAutomationAdmissionUnavailableV1('selection_unavailable');
@@ -1593,7 +1604,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(confirmedContext.readCrewLeadMemory ? { readCrewLeadMemory: confirmedContext.readCrewLeadMemory } : {}),
           mountedAgentAccountSettings: (context as UiActionExecutorContext).mountedAgentAccountSettings,
           agentAccountSettingsNearerLayers: defaults?.nearerSettings,
-          ...(invocation ? { invocation } : {}),
+          ...(approvedInvocation ? { invocation: approvedInvocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
           actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('session.spawn_new').sideEffectClass);

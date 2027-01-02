@@ -1544,6 +1544,24 @@ describe('requester credential disclosure at the human Action front door', () =>
         });
         const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
         if (agentApproval) {
+            const sessionId = 'asking-session';
+            const secret = new Uint8Array(32).fill(7);
+            const row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true,
+                metadata: { host: 'host', homeDir: '/home', machineId: 'lead-machine', path: '/workspace/project' } });
+            if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected owner metadata');
+            const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+            const { SecretBoxEncryption } = await import('@/sync/encryption/encryptor');
+            const [sharedMetadata] = await new SecretBoxEncryption(secret).encrypt([JSON.parse(row.metadata)]);
+            const session = { ...row, encryptionMode: 'e2ee', metadata: encodeBase64(sharedMetadata!), dataEncryptionKey: null,
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    ownerMetadata: row.ownerMetadata.v, randomBytes: getRandomBytes }) };
+            harness.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session } });
+            harness.answer(serverId, 'POST /v2/sessions/read-batch', { select: body => ({ body: { results: [{ sessionId,
+                detail: { status: 200, body: { session } },
+                ...((body as { includeTurns?: boolean }).includeTurns !== false
+                    ? { turns: { status: 200, body: { v: 1, sessionId, updatedAt: 1, turns: [] } } } : {}),
+            }] } }) });
             const target = { kind: 'machine', machineId: 'alice-machine' } as const;
             const initialInput = { text: 'Start with the approved text.' };
             expect(serverId).not.toBe(homeId);
@@ -1589,11 +1607,12 @@ describe('requester credential disclosure at the human Action front door', () =>
             expect(sent, trace).toEqual([expect.objectContaining({ restrictedSpawnBeforeActionSelection: [],
                 envelope: expect.objectContaining({ v: 2, target }) })]);
             expect(sent[0]?.startsWithoutSignIn).toBe(true);
+            expect.soft(sent[0]?.requesterSessionBirthLead).toEqual({ sessionId: 'asking-session', workDepth: 2 });
             expect(sent[0]).not.toHaveProperty('sessionActionOrigin');
             expect(sent[0]).not.toHaveProperty('installationProof');
             expect(received, trace).toEqual([{
                 depth: 2,
-                input: expect.objectContaining({ permissionMode: 'read-only', initialInput,
+                input: expect.objectContaining({ permissionMode: 'read-only', initialInput, manager: { sessionId: 'asking-session' },
                     ...(agentWithFiles ? { sessionPlacement: actionArgs.sessionPlacement } : {}) }),
                 caller: { kind: 'host' },
                 surface: 'agent',

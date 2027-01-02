@@ -11,6 +11,7 @@ import {
   ApprovalExecutionOriginV1Schema,
   type ApprovalRequest,
   type ApprovalRequestV1,
+  type ApprovalRequestV2,
 } from '../approvals/approvalRequestV1.js';
 import { buildApprovalExecutionOriginV1 } from './actionExecutor.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
@@ -27,6 +28,9 @@ import { SessionAgentSpawnPolicyV1Schema } from '../account/settings/accountSett
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import type { AgentStartContextV1 } from '../account/settings/admitAgentStartV1.js';
+import { projectRequesterSessionCredentialDisclosure } from '../sessions/creation/sessionRequesterBootstrapV1.js';
+import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { SessionActionRpcOriginV1Schema } from '../rpc/socketWorkspaceSyncRoutingV1.js';
 
 const sessionSpawnInput = {
   creationKey: 'plugin-approval-1',
@@ -520,6 +524,58 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       defaultSessionId: childCaller.sessionId, actionRequestId: 'further-child', actionCaller: childCaller, callerPermissionMode: 'default',
     })).toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
     expect(createdSessions).toHaveLength(1);
+  });
+
+  it.each([
+    { scenario: 'full guest', access: 'full', sessionId: 'guest-lead', starterDepth: 1, turnDepth: 2, workDepth: 3 },
+    { scenario: 'scoped guest', access: 'restricted', sessionId: 'scoped-lead', starterDepth: 2, turnDepth: 4, workDepth: 5 },
+  ] as const)('retains the lead and admitted depth on approval for a $scenario', async (testCase) => {
+    const { access, sessionId, starterDepth, turnDepth, workDepth } = testCase;
+    const scoped = access === 'restricted';
+    const caller = { kind: 'session', sessionId, starterDepth, turnDepth } as const;
+    const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller, sourceTurnId: 'source-turn',
+      callerPermissionMode: 'default', requestId: 'guest-start', agentStartAdmission: { workDepth } });
+    const requesterContext = { serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'guest-1' };
+    const storage: { request?: ApprovalRequestV2 } = {};
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const deps = {
+      approvalsCreate: async ({ request }) => { storage.request = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'guest-start' }; },
+      approvalsGet: async () => storage.request ?? null,
+      approvalsUpdate: async ({ request }) => { storage.request = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      buildApprovalPreview: async ({ defaultPreview }) => ({ ...defaultPreview, requesterCredentialDisclosure: {
+        ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: 'guest-1', machineId: 'machine-1',
+          custodian: { accountId: 'computer-owner', displayName: 'Computer owner' }, effectiveAccessClass: access }), effectiveAccessClass: access } }),
+      resolveAgentStartContext: async () => ({ caller, baseline: { machineId: 'machine-1', directory: '/workspace/project' },
+        ledSubtreeSessionIds: [], workDepthLimit: workDepth, roles: {}, callerPermissionCeiling: 'default' }),
+      sessionSpawnNew: async (args) => { births.push(args); return { type: 'success', disposition: 'created', sessionId: 'guest-child',
+        executionTarget: sessionSpawnInput.executionTarget, organizationPlacement: sessionSpawnInput.organizationPlacement,
+        initialInput: { status: 'accepted', localId: 'guest-first-input' } }; },
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+    } satisfies Pick<ActionExecutorDeps, 'approvalsCreate' | 'approvalsGet' | 'approvalsUpdate'
+      | 'isApprovalExecutionOriginCurrent' | 'buildApprovalPreview' | 'resolveAgentStartContext' | 'sessionSpawnNew' | 'sessionSendMessage'>;
+    expect(await createActionExecutor(deps as unknown as ActionExecutorDeps).execute('session.spawn_new', sessionSpawnInput, {
+      ...requesterContext, surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: sessionId,
+      defaultSessionMachineId: 'machine-1', actionRequestId: 'guest-start', callerPermissionMode: 'default', requesterReviewRequired: true,
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1' },
+      ...(scoped ? { scopedRequesterSessionStart: { sourceMachineId: 'machine-1', origin } } : {}),
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(storage.request))).toMatchObject({ kind: 'app' });
+    expect.soft(storage.request).toMatchObject({ executionOriginV1: { caller, agentStartWorkDepth: workDepth } });
+    expect(births).toEqual([]);
+
+    const restarted = createActionExecutor(deps as unknown as ActionExecutorDeps);
+    const person = { ...requesterContext, surface: 'ui', authority: 'present_user' } as const;
+    const decision = { artifactId: 'guest-start', decision: 'approve' } as const;
+    expect(await restarted.execute('approval.request.decide', decision, person))
+      .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(await restarted.execute('approval.request.decide', decision, person))
+      .toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(storage.request?.decision).toMatchObject({ authority: 'present_user', decidingAccountId: 'guest-1' });
+    expect(births).toHaveLength(1);
+    expect(births[0]).toMatchObject({ workDepth, manager: { sessionId }, actionCaller: { kind: 'host' },
+      context: { authority: 'present_user' } });
+    expect(births[0]?.admittedInput).toMatchObject({ manager: { sessionId } });
   });
 
   it.each([

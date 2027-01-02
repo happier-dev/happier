@@ -1389,6 +1389,30 @@ async function runSdkStreamUntilEof() {
 
     if (scenario === 'organise-nested-return' && await answerNestedReturnPrompt(submittedPrompt)) continue;
 
+    if (scenario === 'organise-offer' && submittedPrompt.includes('worker_id=')
+      && submittedPrompt.includes('GUEST_OFFER_SESSION_REPORT')) {
+      emitSdk(createAssistantMessage([{ type: 'text', text: 'The guest offer report is ready.' }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+    if (scenario === 'organise-offer' && submittedPrompt.includes('Ask a Session to write the guest offer report.')) {
+      await executeRecordedSessionAction({ requestId: 'guest-offer-start-session',
+        actionId: 'session.spawn_new', input: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          permissionMode: 'default', initialInput: { text: 'Write the guest offer Session report.' },
+        } }, { native: true });
+      emitSdk(createAssistantMessage([{ type: 'text', text: 'I asked for a Session to write the guest offer report.' }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+    if (scenario === 'organise-offer' && submittedPrompt.includes('Write the guest offer Session report.')) {
+      const summary = 'GUEST_OFFER_SESSION_REPORT';
+      await executeRecordedSessionAction({ requestId: 'guest-offer-post-session-report',
+        actionId: 'session.update.post', input: { summary } }, { native: true });
+      emitSdk(createAssistantMessage([{ type: 'text', text: summary }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
     const offerPage = scenario === 'organise-offer' && /Check the (spring|autumn|winter) offer sale page\./u.exec(submittedPrompt);
     const offerPictures = scenario === 'organise-offer' && /Recommend the (spring|autumn|winter) offer pictures\./u.exec(submittedPrompt);
     if (scenario === 'organise-offer' && !offerPage && !offerPictures && await answerOfferPrompt(submittedPrompt)) continue;

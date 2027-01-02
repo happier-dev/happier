@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFailed } from 'vitest';
-import { connectUiPersonActionClient, connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
+import { connectUiPersonActionClient, connectUiSignedInActionClient, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 
 import { AccountKvMutationRequestSchema } from '@happier-dev/protocol/account/accountJsonKv';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -34,6 +35,7 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -44,7 +46,7 @@ import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFa
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { execGit } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { sleep, waitFor } from '../../src/testkit/timing';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/adapter';
@@ -55,6 +57,224 @@ const nativeTurnWaitMs = 60_000;
 const journeyTimeoutMs = 900_000;
 const quietIntervalMinutes = 1;
 const quietIntervalMs = quietIntervalMinutes * 60_000;
+
+it('returns an approved plain guest Session report after the computer restarts', { timeout: journeyTimeoutMs }, async () => {
+  let checkpoint = 'start the SQLite Home';
+  onTestFailed(() => { console.info(`Requester journey checkpoint: ${checkpoint}`); });
+  const testDir = run.testDir('work-loop-requester');
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', observeActionRequests: true,
+    // Home was still completing its SQLite startup at the default worker deadline.
+    serverStartupTimeoutMs: 180_000,
+    daemonAuthentication: 'existing-terminal',
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' },
+  });
+  const restoreFirstUse = installPersonFirstUseAnswerBoundary();
+  const restoreConfirmation = installPersonTransientConfirmationBoundary();
+  try {
+    checkpoint = 'enroll the installed Account’s daemon and prepare its workspace';
+    const [owner, requester, outsider] = await Promise.all(['owner', 'requester', 'outsider'].map(name =>
+      home.createAccount(name, { encryptionMode: 'plain' })));
+    const ownerId = readAccountIdFromToken(owner.auth.token);
+    const requesterId = readAccountIdFromToken(requester.auth.token);
+    if (!ownerId || !requesterId) throw new Error('An Account identity is missing');
+    const native = await createIsolatedFakeClaudeControlShim({
+      testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'organise-offer',
+    });
+    const machine = await home.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    checkpoint = 'add the requester to the installed Account’s Team';
+    await home.claimHomeOwner(owner);
+    const team = await owner.executeAsPerson('teams.create', {
+      v: 1, name: 'Spring offer', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
+    });
+    if (!team.ok) throw new Error(`Creating the guest Team refused: ${team.errorCode}`);
+    const { id: teamId } = TeamSummaryV1Schema.parse(team.result);
+    expect(await owner.executeAsPerson('teams.members.add', {
+      v: 1, teamId, accountId: requesterId, role: 'member', historyAccess: 'all_existing',
+    })).toMatchObject({ ok: true });
+    checkpoint = 'grant the requester access to the computer';
+    expect(await owner.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: requesterId },
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    checkpoint = 'start the requester’s roleless Session';
+    const { sessionId, metadata } = await home.assertKnownGoodSessionControl(requester, machine, {
+      surface: 'person', permissionMode: 'default',
+    });
+    expect(readSessionRoleIdV1(metadata)).toBeNull();
+    const context = { defaultSessionId: sessionId };
+    const withTranscript = <T>(id: string, use: (read: () => Promise<
+      ReturnType<typeof SessionTranscriptGetSemanticSuccessSchema.parse>['items']
+    >) => Promise<T>) => requester.withPersonActionClient(execute => use(async () => {
+      const response = await execute('session.transcript.get', { sessionId: id, scope: 'main' }, { defaultSessionId: id });
+      if (!response.ok) throw new Error(`Reopening ${id} refused: ${response.errorCode}`);
+      return SessionTranscriptGetSemanticSuccessSchema.parse(response.result).items;
+    }));
+    const request = 'Ask a Session to write the guest offer report.';
+    checkpoint = 'complete a guest control turn through ordinary Send';
+    await requester.withPersonActionClient(async (_execute, compose) => {
+      expect(await compose(sessionId, 'What is two plus two?')).toMatchObject({ type: 'success' });
+    });
+    await withTranscript(sessionId, read => waitFor(
+      async () => (await read()).some(item => item.role === 'assistant' && item.text === 'Four.'),
+      { context: 'the guest’s ordinary control turn completes', timeoutMs: nativeTurnWaitMs },
+    ));
+
+    checkpoint = 'refuse the outsider before starting any helper';
+    await outsider.withPersonActionClient(async execute => {
+      home.takeRequestObservations();
+      expect(await execute('session.message.send', { sessionId, message: request, reply: 'none' }))
+        .toMatchObject({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable' } });
+      expect(home.takeRequestObservations().filter(({ method, path }) => {
+        const url = new URL(path, home.actionServerApiUrl);
+        return url.pathname === WORKFLOW_RUN_STORAGE_HTTP_PATH
+          || (method === 'POST' && ['/v1/sessions', '/v1/artifacts'].includes(url.pathname))
+          || (method === 'GET' && url.pathname === '/v1/artifacts'
+            && url.searchParams.get('kind') === 'work_board');
+      })).toEqual([]);
+    }, { confirmation: 'direct' });
+    expect((await readFakeClaudeLogEvents(native.logPath)).filter(event => event.userText === request
+      || event.type === 'session_mcp_action_result')).toEqual([]);
+
+    checkpoint = 'choose Ask First for the requester’s Agent Session starts';
+    expect(await requester.executeAsPerson('actions.policy.set', {
+      actionId: 'session.spawn_new', audience: 'agent', mode: 'ask_first',
+    })).toMatchObject({ ok: true });
+    const depthSetting = { anchor: 'delegation.workDepthLimit' };
+    const previousDepth = await requester.execute('settings.get', { ...depthSetting, includeVersion: true });
+    if (!previousDepth.ok) throw new Error(`Could not read the guest's depth setting: ${previousDepth.errorCode}`);
+    const previous = SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(previousDepth.result);
+    if (!('settingsVersion' in previous) || previous.settingsVersion === undefined) {
+      throw new Error('The guest depth setting read did not return a settings version');
+    }
+    const depthWrite = await requester.executeReviewed('settings.set', {
+      ...depthSetting, value: 1, expectedSettingsVersion: previous.settingsVersion,
+    });
+    if (!depthWrite.ok) throw new Error(`Could not write the guest's depth setting: ${depthWrite.errorCode}`);
+    const written = SettingsDeclarationActionOutputSchemasV1['settings.set'].parse(depthWrite.result);
+    expect(written).toMatchObject({ value: 1, settingsVersion: expect.any(Number) });
+    console.info('Guest depth settings write', JSON.stringify({
+      previousSettingsVersion: previous.settingsVersion,
+      settingsVersion: 'settingsVersion' in written ? written.settingsVersion : undefined,
+    }));
+
+    checkpoint = 'send the guest request and observe the Agent’s Ask';
+    await requester.withPersonActionClient(async (_execute, compose) => {
+      expect(await compose(sessionId, request)).toMatchObject({ type: 'success' });
+    });
+    const start = () => readFakeClaudeLogEvents(native.logPath).then(events =>
+      events.find(event => event.type === 'session_mcp_action_result' && event.requestId === 'guest-offer-start-session'));
+    await waitFor(async () => (await start()) !== undefined,
+      { context: 'the guest Agent requests a child Session', timeoutMs: nativeTurnWaitMs });
+    const response = ActionExecuteResultSchema.parse((await start())?.result);
+    if (!response.ok) throw new Error(`The guest’s Agent start refused: ${response.errorCode}`);
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(response.result);
+    checkpoint = 'restart the installed Account’s daemon while the guest’s Ask is open';
+    const beforeRestart = await requester.executeAsPerson('approval.request.get', { artifactId }, context);
+    expect(beforeRestart).toMatchObject({ ok: true, result: { request: { status: 'open' } } });
+    await machine.restart('graceful');
+    checkpoint = 'approve the Session start and reopen its retained receipt after restart';
+    const listSessionIds = async () => (await fetchSessionsV2(home.server.baseUrl, requester.auth.token))
+      .sessions.map(session => session.id).sort();
+    const beforeApproval = await listSessionIds();
+    const approvedChild = await requester.withPersonActionClient(async execute => {
+      const observed = await execute('approval.request.get', { artifactId }, context);
+      if (!observed.ok) throw new Error(`The guest’s Ask could not be opened: ${observed.errorCode}`);
+      const { request: approval } = ApprovalRequestGetResultV1Schema.parse(observed.result);
+      expect(approval).toMatchObject({
+        status: 'open', actionId: 'session.spawn_new', executionOriginV1: {
+          accountId: requesterId, machineId: machine.target.machineId, sessionId,
+          caller: { kind: 'session', sessionId }, callerPermissionMode: 'default',
+        },
+      });
+      const decide = { artifactId, decision: 'approve' };
+      const approved = await execute('approval.request.decide', decide, context);
+      expect(approved).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+      const receipt = await execute('approval.request.get', { artifactId }, context);
+      if (!receipt.ok) throw new Error(`The guest’s receipt could not be reopened: ${receipt.errorCode}`);
+      const { request: settled } = ApprovalRequestGetResultV1Schema.parse(receipt.result);
+      const spawned = SessionSpawnNewActionResultV1Schema.parse(settled.execution?.result);
+      expect(await execute('approval.request.decide', decide, context)).toMatchObject({
+        ok: true, result: { status: 'executed', execution: { ok: true, result: spawned } },
+      });
+      return {
+        spawned,
+        admittedDepth: 'executionOriginV1' in approval ? approval.executionOriginV1?.agentStartWorkDepth : undefined,
+      };
+    });
+    const child = approvedChild.spawned;
+    if (child.type !== 'success') throw new Error(`Session admission: ${JSON.stringify(child)}`);
+    checkpoint = 'read the single approved child’s lead and depth from Home';
+    expect(await listSessionIds()).toEqual([...beforeApproval, child.sessionId].sort());
+    const childRow = await fetchSessionV2(home.server.baseUrl, requester.auth.token, child.sessionId);
+    expect(approvedChild.admittedDepth, 'The Agent’s original admission granted depth 1').toBe(1);
+    expect(childRow, 'Home persists the asking Session and the first admission’s depth')
+      .toMatchObject({ manager: { sessionId }, workDepth: approvedChild.admittedDepth });
+    checkpoint = 'change the permission of the guest’s own lead Session';
+    const changed = await requester.executeAsPerson('session.permission_mode.set', {
+      sessionId, permissionMode: 'safe-yolo', applyTiming: 'immediate',
+    });
+    if (!changed.ok) throw new Error(`The guest’s own lead Session permission change refused: ${changed.errorCode}`);
+    expect(changed.result).toMatchObject({ ok: true });
+    await withTranscript(child.sessionId, read => waitFor(async () => (await read()).some(item =>
+      item.role === 'assistant' && item.text === 'GUEST_OFFER_SESSION_REPORT'),
+    { context: 'the requester reopens the child Session’s answer', timeoutMs: nativeTurnWaitMs }));
+    const delegateFromChild = async (requestId: string, permissionMode: 'safe-yolo' | 'default') => {
+      const probe = { requestId, native: true, actionId: 'subagents.delegate.start', input: {
+        backendTargetKeys: ['agent:claude'], instructions: 'Draft a second review.', permissionMode,
+      } };
+      await requester.withPersonActionClient(async (_execute, compose) => {
+        expect(await compose(child.sessionId, `SESSION_MCP_ACTION_JSON:${JSON.stringify(probe)}`))
+          .toMatchObject({ type: 'success' });
+      });
+      const outcome = async () => (await readFakeClaudeLogEvents(native.logPath))
+        .find(event => event.type === 'session_mcp_action_result' && event.requestId === requestId)?.result;
+      await waitFor(async () => (await outcome()) !== undefined,
+        { context: 'the guest’s child receives the delegation outcome', timeoutMs: nativeTurnWaitMs });
+      return outcome();
+    };
+    checkpoint = 'preserve the approved child’s permission after the lead changes';
+    expect(await delegateFromChild('guest-permission-ceiling', 'safe-yolo'))
+      .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    checkpoint = 'refuse a further helper at the requester’s configured depth limit';
+    console.info('Guest child Session depth', JSON.stringify({
+      sessionId: child.sessionId, admittedDepth: approvedChild.admittedDepth ?? null,
+      storedDepth: childRow.workDepth ?? null, origin: childRow.origin ?? null, manager: childRow.manager ?? null,
+    }));
+    const readDepthOutcome = async (requestId: string) => {
+      const outcome = ActionExecuteResultSchema.parse(await delegateFromChild(requestId, 'default'));
+      console.info('Guest depth delegation', JSON.stringify(outcome.ok
+        ? { requestId, ok: true }
+        : { requestId, ok: false, errorCode: outcome.errorCode }));
+      return outcome;
+    };
+    expect(await readDepthOutcome('guest-depth-limit')).toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
+    checkpoint = 'read the approved child’s report at the asking Session';
+    await waitFor(async () => {
+      const events = await readFakeClaudeLogEvents(native.logPath);
+      const report = events.find(event => event.requestId === 'guest-offer-post-session-report');
+      const received = events.find(event => event.type === 'sdk_stdin' && event.invocationId !== report?.invocationId
+        && typeof event.userText === 'string' && event.userText.includes('GUEST_OFFER_SESSION_REPORT')
+        && event.userText.includes(child.sessionId));
+      if (!report) return false;
+      expect(ActionExecuteResultSchema.parse(report.result)).toMatchObject({ ok: true });
+      return received !== undefined;
+    }, { context: 'the approved child posts its report and the asking Agent receives it', timeoutMs: nativeTurnWaitMs });
+    console.info('Approved plain guest birth verified', JSON.stringify({
+      admittedDepth: approvedChild.admittedDepth, workDepth: childRow.workDepth,
+      managerMatchesLead: childRow.manager?.sessionId === sessionId,
+      repeatApprovalReturnedSameChild: true, depthLimitRefused: true, childReportReceived: true,
+    }));
+    await withTranscript(sessionId, read => waitFor(
+      async () => (await read()).some(item => item.role === 'assistant' && item.text === 'The guest offer report is ready.'),
+      { context: 'the asking Session answers after receiving the child’s report', timeoutMs: nativeTurnWaitMs },
+    ));
+  } finally {
+    restoreConfirmation();
+    restoreFirstUse();
+    await home.stop();
+  }
+});
 
 it('returns a Workflow failure through the Run that started it and reopens the Session answer', { timeout: journeyTimeoutMs }, async () => {
   let checkpoint = 'start the Home and computer';

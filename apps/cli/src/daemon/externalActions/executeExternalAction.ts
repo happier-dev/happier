@@ -114,6 +114,7 @@ import { readRequesterAccountActionContext, settleRequesterActionCleanup } from 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { matchesExecutingWorkflowStepApproval } from '@/daemon/workflows/actionApproval';
+import { readApprovedPlainGuestSessionStart } from './readApprovedPlainGuestSessionStart';
 import { isDeploymentBackupEvidenceActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createExternalActionStartDiagnosticRecorder, refuseExternalActionPhase, runExternalActionPhase, traceExternalActionStage, readSessionInputAdmissionDiagnostic } from './externalActionPhase';
 import { setApprovalTraceArtifactId, timeApprovalPhase, timeApprovalPhaseSync, timeWebLatencyPhase, withApprovalActionTrace, withWebLatencyTrace } from './webLatencyTrace';
@@ -1964,6 +1965,31 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ? invocation?.requesterPolicy
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
+  let approvedGuestStart: Readonly<{ sessionId: string; workDepth: number }> | undefined;
+  const spawnPolicy = ownInvocation?.requesterPolicy;
+  const spawnAsk = spawnPolicy?.approvedAsk;
+  if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && spawnAsk?.actionId === actionId.data
+    && admittedAuthorization?.binding.accountEncryptionMode === 'plain' && !scopedStart
+    && admittedAuthorization.binding.accountId !== admittedAuthorization.binding.custodianAccountId) {
+    const binding = admittedAuthorization.binding;
+    const requester = readRequesterAccountActionContext(admittedAuthorization);
+    const refuse = (failure: ActionExecuteFailure) => prepare({
+      v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+      execution: { ...failure, effectAttempted: false },
+    });
+    if (!requester || ownInvocation !== requesterContext?.invocation || !appApprovedAgentInput
+      || spawnPolicy?.actionId !== binding.actionId || spawnPolicy.requestId !== binding.requestId
+      || resolveExternalActionRootInvocationAuthority(admittedAuthorization) !== 'present_user') {
+      return refuse({ ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+    }
+    const read = await runExternalActionPhase('approved_session_start', input.currentMachineId, async () =>
+      await readApprovedPlainGuestSessionStart({
+        binding, artifactId: spawnAsk.artifactId, requester, input: decodedInput, signal: requesterSignal,
+      }));
+    if (!read.ok) return refuse(read.executionFailure ?? projectUnexpectedActionFailureV1(false, binding.requestId));
+    if (!read.value) return refuse({ ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+    approvedGuestStart = read.value;
+  }
   const workflowSessionLeaf = admittedAuthorization
     ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : undefined;
   const workspaceWrites = resolveWorkspaceWritesV1(invocation?.workspaceWrites, workflowSessionLeaf?.workspaceWrites,
@@ -1971,6 +1997,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const defaultSessionId = ownInvocation?.defaultSessionId ?? plainPressedStart?.workflowRunOriginSessionId;
   let context: RpcActionExecutorContext = {
     ...(defaultSessionId ? { defaultSessionId } : {}),
+    ...(approvedGuestStart ? { defaultSessionId: approvedGuestStart.sessionId,
+      agentStartWorkDepth: approvedGuestStart.workDepth } : {}),
     ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
     ...(keptReviewSession && root ? { openRequesterSessionHere: async (sessionId, signal) =>
       sessionId === keptReviewSession.sessionId ? await input.openRetainedSession?.(root, sessionId, signal) : undefined } : {}),

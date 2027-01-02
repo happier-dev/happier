@@ -10613,7 +10613,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (linked?.kind === 'linked' && (!firstTurn?.text || firstTurn.attachments || firstTurn.reviewComments)) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false };
           }
-          const admittedSpawnInput = firstTurn ? { ...admitted, initialInput: undefined } : admitted;
+          const approvedOrigin = ctx.approvedActionReplay?.origin;
+          const approvedManager = ctx.presentUserConfirmation?.requesterDisclosure
+            && ctx.actionCaller?.kind === 'host' && ctx.authority === 'present_user'
+            && approvedOrigin?.caller.kind === 'session' && approvedOrigin.agentStartWorkDepth !== undefined
+            && !admitted.discussionParticipant && !ctx.sessionStartRunNamespace
+            && ctx.admittedSessionRolesV1?.startedCrewRow?.crewName === undefined && admitted.manager === undefined
+            ? { sessionId: approvedOrigin.caller.sessionId } : undefined;
+          const admittedSpawnInput = {
+            ...admitted,
+            ...(firstTurn ? { initialInput: undefined } : {}),
+            ...(approvedManager ? { manager: approvedManager } : {}),
+          };
           if (admittedSpawnInput.initialVoiceConversation
             && (ctx.authority !== 'present_user' || isAgentCaller(ctx))) {
             return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };

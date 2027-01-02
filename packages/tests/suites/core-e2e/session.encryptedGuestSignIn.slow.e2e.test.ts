@@ -9,7 +9,8 @@ import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { connectUiPersonActionClient, connectUiSignedInActionClient, installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
-import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -2144,6 +2145,90 @@ it('starts an encrypted guest member on a Restricted computer and reports back t
     }
   });
 }, 300_000);
+
+it('replays an encrypted guest Agent’s approved Session start after the receiver restarts', async () => {
+  let checkpoint = 'share the receiver with the encrypted guest';
+  onTestFailed(() => { console.error(`Encrypted guest approved start stopped at: ${checkpoint}`); });
+  const shared = await shareComputer('session-mcp-tool', undefined, { mode: 'e2ee' });
+  const { fixture, owner, guest, machine, agent } = shared;
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  })).toMatchObject({ kind: 'saved' });
+  checkpoint = 'enroll the lead on the guest’s own computer';
+  const leadAgent = await createIsolatedFakeClaudeControlShim({ testDir: join(shared.testDir, 'approved-lead'),
+    captureEnvironmentKeys: [], scenario: 'session-mcp-tool', logFullStdin: true });
+  const leadMachine = await fixture.enrollDaemon(guest, { env: { HAPPIER_CLAUDE_PATH: leadAgent.executablePath } });
+  await guest.withPersonActionClient(async execute => {
+    const { start, act } = guestCalls(execute, { ...shared, machine: leadMachine });
+    await act('actions.policy.set', { actionId: 'session.spawn_new', audience: 'agent', mode: 'ask_first' });
+    checkpoint = 'start the asking Session on the guest’s own computer';
+    const leadId = await start({ permissionMode: 'default' });
+    checkpoint = 'read the Agent’s Ask for the Restricted computer';
+    const requestId = randomUUID();
+    const send = await act('session.message.send', { sessionId: leadId, reply: 'none',
+      message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId, native: true, actionId: 'session.spawn_new', input: {
+        executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget, connectedServices: shared.connectedServices, permissionMode: 'default',
+      } })}` });
+    expect(send).toMatchObject({ status: 'accepted' });
+    let received: unknown;
+    await waitFor(async () => {
+      const answer = (await readFakeClaudeLogEvents(leadAgent.logPath)).find(event =>
+        event.type === 'session_mcp_action_result' && event.requestId === requestId);
+      received = answer?.result;
+      return answer !== undefined;
+    }, { timeoutMs: 120_000, context: 'the Agent receives the approval request' });
+    const asked = ActionExecuteResultSchema.parse(received);
+    if (!asked.ok) throw new Error(`The encrypted guest's Agent could not ask: ${JSON.stringify(asked)}`);
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.result);
+    const approval = ApprovalRequestGetResultV1Schema.parse(await act('approval.request.get', { artifactId })).request;
+    expect(approval).toMatchObject({ status: 'open', executionOriginV1: {
+      caller: { kind: 'session', sessionId: leadId }, agentStartWorkDepth: 1,
+    } });
+    checkpoint = 'restart the receiving computer before approving';
+    await machine.restart('graceful');
+    const decision = { artifactId, decision: 'approve' } as const;
+    const listSessionIds = async () => (await fetchSessionsV2(fixture.server.baseUrl, guest.auth.token))
+      .sessions.map(session => session.id).sort();
+    const beforeApproval = await listSessionIds();
+    checkpoint = 'approve the retained Ask from the App';
+    const settled = await execute('approval.request.decide', decision, { defaultSessionId: leadId });
+    expect(settled).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    checkpoint = 'read the encrypted child birth and repeat the decision';
+    const receipt = ApprovalRequestGetResultV1Schema.parse(await act('approval.request.get', { artifactId })).request;
+    if (!receipt.execution?.ok) throw new Error('The approval receipt did not record an accepted start');
+    const accepted = receipt.execution.result;
+    const joined = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, { ok: true, result: accepted });
+    if (!joined.ok) throw new Error(`The approved start was refused: ${JSON.stringify(joined)}`);
+    const child = SessionSpawnNewActionResultV1Schema.parse(joined.result);
+    if (child.type !== 'success') throw new Error(`The approved start did not publish a child: ${JSON.stringify(child)}`);
+    expect(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, child.sessionId))
+      .toMatchObject({ encryptionMode: 'e2ee', manager: { sessionId: leadId }, workDepth: 1 });
+    expect(await execute('approval.request.decide', decision, { defaultSessionId: leadId })).toMatchObject({
+      ok: true, result: { status: 'executed', execution: { ok: true, result: accepted } },
+    });
+    expect(await listSessionIds()).toEqual([...beforeApproval, child.sessionId].sort());
+    checkpoint = 'post the child’s report and receive it at the lead';
+    const reportId = randomUUID();
+    const summary = `Approved encrypted guest report ${randomUUID()}`;
+    expect(await act('session.message.send', { sessionId: child.sessionId, reply: 'none',
+      message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId: reportId, native: true,
+        actionId: 'session.update.post', input: { summary } })}`,
+    })).toMatchObject({ status: 'accepted' });
+    let reportOutcome: unknown;
+    await waitFor(async () => {
+      const posted = (await readFakeClaudeLogEvents(agent.logPath)).find(event =>
+        event.type === 'session_mcp_action_result' && event.requestId === reportId);
+      reportOutcome = posted?.result;
+      return posted !== undefined;
+    }, { timeoutMs: 120_000, context: 'the encrypted child posts its report' });
+    const reportResult = ActionExecuteResultSchema.parse(reportOutcome);
+    if (!reportResult.ok) throw new Error(`The encrypted child could not post its report: ${reportResult.errorCode ?? reportResult.error}`);
+    await waitForFakeClaudeUserText(leadAgent.logPath, text => text.includes(summary) && text.includes(child.sessionId),
+      { timeoutMs: 120_000 });
+  }, { surface: 'coreAction' });
+}, 900_000);
 
 it('shows a plain guest the exact ordinary Send refusal after Full returns', async () => {
   const shared = await shareComputer('echo-user-text', undefined, { mode: 'plain' });
