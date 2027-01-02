@@ -329,10 +329,10 @@ describe('SessionCreationCorrespondenceV1', () => {
     })).toBe(false);
   });
 
-  it('treats an omitted coding prompt override as the empty inherited override, and still refuses a real one', () => {
+  it.each(['planStepsGuidance', 'workingWithHelpersGuidance'] as const)('compares an inherited %s setting and an explicit override', key => {
     const inherited = { ...correspondence, recipe: { ...correspondence.recipe, codingPromptBehaviorOverrides: {} } };
     const overridden = { ...correspondence, recipe: { ...correspondence.recipe,
-      codingPromptBehaviorOverrides: { planStepsGuidance: false } } };
+      codingPromptBehaviorOverrides: { [key]: false } } };
     expect(sessionCreationCorrespondenceMatchesV1(correspondence, inherited)).toBe(true);
     expect(sessionCreationCorrespondenceMatchesV1(inherited, correspondence)).toBe(true);
     expect(sessionCreationCorrespondenceMatchesV1(correspondence, overridden)).toBe(false);

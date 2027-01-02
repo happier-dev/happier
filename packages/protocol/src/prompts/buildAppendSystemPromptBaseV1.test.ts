@@ -1,10 +1,32 @@
 import { describe, expect, it } from 'vitest';
 
 import { getActionSpec } from '../actions/actionSpecs.js';
-import { buildAppendSystemPromptBaseV1 } from './buildAppendSystemPromptBaseV1.js';
+import { buildAppendSystemPromptBaseV1, buildCodingSessionPromptPlanBaseV1 } from './buildAppendSystemPromptBaseV1.js';
+
+import { renderSessionInputPromptPlanV1 } from './promptPlanV1.js';
+import { readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
 
 describe('buildAppendSystemPromptBaseV1', () => {
-  it('uses the tested Plan-first guidance in the shared helper block', () => {
+  it('removes only the helper advice when the Account turns it off', () => {
+    const on = buildAppendSystemPromptBaseV1({ settings: {}, base: 'BASE' });
+    const off = buildAppendSystemPromptBaseV1({
+      settings: { codingPromptBehaviorV1: { workingWithHelpersGuidance: false } },
+      base: 'BASE',
+    });
+    expect(off).toContain('## How to take on work');
+    expect(off).toContain('Before you finish, compare the result with what the user asked for.');
+    expect(on).toBe(off + '\n\n' + on.slice(on.indexOf('## Working with helpers')));
+    expect(on).toContain('Keep steps that need each other with one agent.');
+    expect(off).not.toContain('## Working with helpers');
+  });
+
+  it.each([true, false])('hides the work advice in sent input with helper guidance set to %s', workingWithHelpersGuidance => {
+    const plan = buildCodingSessionPromptPlanBaseV1({ settings: { codingPromptBehaviorV1: { workingWithHelpersGuidance } } });
+    expect(readSessionInputPromptUserTextV1(renderSessionInputPromptPlanV1(plan) + '\n\nReview the release.'))
+      .toBe('Review the release.');
+  });
+
+  it('includes the Plan-first guidance in the work advice', () => {
     expect(buildAppendSystemPromptBaseV1({ settings: {} })).toContain(
       'If the user wants to see the plan first, switch this Session to Plan with session.mode.set before you start anything. Then show the plan and wait until they start it.',
     );
@@ -31,7 +53,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
         executionRunsGuidanceEntries: [{ id: 'rule', description: 'Use a Happier review run' }],
       },
       base: 'BASE',
-    })).toMatch(/^BASE\n\n## Working with helpers\n/);
+    })).toMatch(/^BASE\n\n## How to take on work\n/);
   });
 
   it('does not mention custom rules when no valid enabled rules exist', () => {
@@ -45,7 +67,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
       base: 'BASE',
     });
 
-    expect(out).toMatch(/^BASE\n\n## Working with helpers\n/);
+    expect(out).toMatch(/^BASE\n\n## How to take on work\n/);
     expect(out.toLowerCase()).not.toContain('custom rule');
     expect(out).not.toContain('Disabled custom rule');
   });
@@ -66,7 +88,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
       base: 'BASE',
     });
 
-    expect(out).toMatch(/^BASE\n\n## Working with helpers\n/);
+    expect(out).toMatch(/^BASE\n\n## How to take on work\n/);
     expect(out).not.toContain('Always use execution runs for code reviews.');
   });
 

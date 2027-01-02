@@ -18,6 +18,7 @@ export const CodingPromptBehaviorV1Schema = lazyZodSchema(() => z.catch(z.pipe(z
     sessionTitleInstructions: z.optional(z.string()),
     sessionCompactionNudge: z._default(z.boolean(), false),
     planStepsGuidance: z._default(z.boolean(), true),
+    workingWithHelpersGuidance: z._default(z.boolean(), true),
     visualSuggestions: z._default(z.boolean(), true),
     sessionStatusGuidance: z._default(z.boolean(), true),
     decisionRequests: z._default(z.boolean(), true),
@@ -30,6 +31,7 @@ export const CodingPromptBehaviorV1Schema = lazyZodSchema(() => z.catch(z.pipe(z
     sessionTitleUpdates: 'background',
     sessionCompactionNudge: false,
     planStepsGuidance: true,
+    workingWithHelpersGuidance: true,
     visualSuggestions: true,
     sessionStatusGuidance: true,
     decisionRequests: true,
@@ -48,6 +50,7 @@ export const CodingPromptBehaviorOverridesV1Schema = lazyZodSchema(() => z.stric
     sessionTitleUpdates: z.optional(CodingPromptSessionTitleUpdatesInputV1Schema),
     responseOptions: z.optional(CodingPromptBehaviorModeV1Schema),
     planStepsGuidance: z.optional(z.boolean()),
+    workingWithHelpersGuidance: z.optional(z.boolean()),
   }));
 
 export type CodingPromptBehaviorOverridesV1 = z.infer<typeof CodingPromptBehaviorOverridesV1Schema>;
@@ -96,6 +99,7 @@ export function applyCodingPromptBehaviorOverridesV1(
       ? {}
       : { sessionTitleUpdates: overrides.sessionTitleUpdates }),
     ...(overrides.planStepsGuidance === undefined ? {} : { planStepsGuidance: overrides.planStepsGuidance }),
+    ...(overrides.workingWithHelpersGuidance === undefined ? {} : { workingWithHelpersGuidance: overrides.workingWithHelpersGuidance }),
     ...(overrides.responseOptions === undefined
       ? {}
       : { responseOptions: overrides.responseOptions }),

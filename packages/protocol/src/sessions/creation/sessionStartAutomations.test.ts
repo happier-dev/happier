@@ -47,7 +47,7 @@ it('prepares a Discussion participant without arming the Role or Preset automati
 it('starts a Crew member with all its Preset holds, its Automations once', async () => {
   const { documents: { preset } } = startFacts();
   const memberPreset = LaunchProfileV2Schema.parse({ ...preset, automations: [atBirth],
-    toolCalls: 'hidden', codingPromptBehaviorOverrides: { planStepsGuidance: false } });
+    toolCalls: 'hidden', codingPromptBehaviorOverrides: { planStepsGuidance: false, workingWithHelpersGuidance: false } });
   const memberRoleId = 'assistant';
   const override = RoleInstructionsOverrideV1Schema.parse({ roleId: memberRoleId, automations: [afterTurn] });
   const memberRole = resolveRoleDefinitionV1({ roleId: memberRoleId, settingsOverrides: { [memberRoleId]: override } });
@@ -68,7 +68,7 @@ it('starts a Crew member with all its Preset holds, its Automations once', async
   const input = SessionSpawnNewActionInputV2Schema.parse({ agentTarget: target, initialTriggers: [afterTurn] });
   const facts = { managed: {}, routingFor: () => routing };
   expect(projectSessionSpawnStartV1(input, { ...facts, documents })).toMatchObject({ ok: true, input: {
-    initialTriggers: [afterTurn, atBirth], initialToolCalls: 'hidden', codingPromptBehaviorOverrides: { planStepsGuidance: false },
+    initialTriggers: [afterTurn, atBirth], initialToolCalls: 'hidden', codingPromptBehaviorOverrides: { planStepsGuidance: false, workingWithHelpersGuidance: false },
   } });
   // The Preset a person starts with still decides over the row's.
   const chosen = LaunchProfileV2Schema.parse({ ...preset, toolCalls: 'shown' });

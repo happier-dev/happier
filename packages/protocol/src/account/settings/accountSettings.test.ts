@@ -1488,6 +1488,7 @@ describe('accountSettings', () => {
       sessionTitleUpdates: 'background',
       sessionCompactionNudge: false,
       planStepsGuidance: true,
+      workingWithHelpersGuidance: true,
       visualSuggestions: true,
       sessionStatusGuidance: true,
       decisionRequests: true,
@@ -1496,11 +1497,11 @@ describe('accountSettings', () => {
   });
 
   it('keeps the plan, visual, status and decision switches on unless explicitly turned off', () => {
-    const off = { planStepsGuidance: false, visualSuggestions: false, sessionStatusGuidance: false, decisionRequests: false };
+    const off = { planStepsGuidance: false, workingWithHelpersGuidance: false, visualSuggestions: false, sessionStatusGuidance: false, decisionRequests: false };
     expect(accountSettingsParse({ codingPromptBehaviorV1: off }).codingPromptBehaviorV1).toMatchObject(off);
-    for (const malformed of [{ planStepsGuidance: 'no' }, { visualSuggestions: 0 }, { sessionStatusGuidance: 'no' }, { decisionRequests: 1 }]) {
+    for (const malformed of [{ planStepsGuidance: 'no' }, { workingWithHelpersGuidance: 'no' }, { visualSuggestions: 0 }, { sessionStatusGuidance: 'no' }, { decisionRequests: 1 }]) {
       expect(accountSettingsParse({ codingPromptBehaviorV1: malformed }).codingPromptBehaviorV1)
-        .toMatchObject({ planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
+        .toMatchObject({ planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
     }
   });
 
@@ -1518,6 +1519,7 @@ describe('accountSettings', () => {
       sessionTitleUpdates: 'ongoing',
       sessionCompactionNudge: false,
       planStepsGuidance: true,
+      workingWithHelpersGuidance: true,
       visualSuggestions: true,
       sessionStatusGuidance: true,
       decisionRequests: true,
@@ -1539,6 +1541,7 @@ describe('accountSettings', () => {
       sessionTitleUpdates: 'initial',
       sessionCompactionNudge: false,
       planStepsGuidance: true,
+      workingWithHelpersGuidance: true,
       visualSuggestions: true,
       sessionStatusGuidance: true,
       decisionRequests: true,
@@ -1560,6 +1563,7 @@ describe('accountSettings', () => {
       sessionTitleUpdates: 'disabled',
       sessionCompactionNudge: false,
       planStepsGuidance: true,
+      workingWithHelpersGuidance: true,
       visualSuggestions: true,
       sessionStatusGuidance: true,
       decisionRequests: true,

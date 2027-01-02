@@ -5,7 +5,6 @@ import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonV
 import { isPluginError, type PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPluginServicesPreparationCauseV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { HAPPIER_WORKING_WITH_HELPERS_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -134,8 +133,6 @@ export type SessionInputDispatchServices = Readonly<{
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
   readAutomaticFixRounds?: () => Promise<AutomaticFixRoundsDecision>;
-  /** The current system prompt, when its delivery is witnessed by the caller. */
-  sessionSystemPrompt?: string;
   /** Only exact host-plan fragments actually injected into this dispatch. */
   injectedPromptComponents?: readonly UsagePromptCompositionComponent[];
   retainPromptComposition?: (composition: UsagePromptComposition) => Promise<void>;
@@ -231,7 +228,6 @@ export type SessionInputProviderPromptInput = Readonly<{
   transformedUserText: string;
   providerNativeCommand: boolean;
   resolvedContext: StructuredInputProviderDispatchContext;
-  sessionSystemPrompt?: string;
   inertHappierText?: (text: string) => string;
 }>;
 
@@ -302,9 +298,7 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     : '';
   const preferences = input.prompt.workStartPreferencesV1;
   const bigWork = preferences?.bigWork === 'show_plan_first'
-    ? input.sessionSystemPrompt?.includes(HAPPIER_WORKING_WITH_HELPERS_V1)
-      ? 'For big work, the user wants to see the plan first. Do small work yourself as usual.'
-      : 'For big work, enter Plan mode before you start. Show the plan and wait for the person to start it. Do small work yourself as usual.'
+    ? 'For big work, enter Plan mode before you start. Show the plan and wait for the person to start it. Do small work yourself as usual.'
     : '';
   const saveAsTasks = preferences?.saveAsTasks === 'only_when_i_ask'
     ? 'Offer or save Tasks only when the person asks.'
@@ -340,7 +334,6 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   const context = input.resolvedContext ?? await resolveSessionInputForProviderDispatch(input);
   const renderBasePrompt = (optionalContext: Parameters<typeof renderSessionInputProviderPrompt>[1] = {}) =>
     renderSessionInputProviderPrompt({ ...input, resolvedContext: context,
-      sessionSystemPrompt: services?.sessionSystemPrompt,
       ...(services?.inertHappierText ? { inertHappierText: services.inertHappierText } : {}) }, optionalContext);
   const requiredPrompt = renderBasePrompt();
   finalPrompt = requiredPrompt;

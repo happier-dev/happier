@@ -321,7 +321,7 @@ describe('Session start from a Preset', () => {
                 placement: { kind: 'managed' },
                 toolCalls: 'hidden',
                 automations: [automation],
-                codingPromptBehaviorOverrides: { planStepsGuidance: false },
+                codingPromptBehaviorOverrides: { planStepsGuidance: false, workingWithHelpersGuidance: false },
                 settings: { usageLimitRecoveryPreference: 'wait' },
                 preferredAgentTargetKey: key,
                 preferredModelSelection: modelSelection,
@@ -413,7 +413,7 @@ describe('Session start from a Preset', () => {
             roleId: 'assistant', directory: ingress === 'released daemon spawn'
                 ? { kind: 'path', path: '/released-start' } : { kind: 'managed' },
             initialToolCalls: 'hidden',
-            codingPromptBehaviorOverrides: { planStepsGuidance: false },
+            codingPromptBehaviorOverrides: { planStepsGuidance: false, workingWithHelpersGuidance: false },
         });
         if (prepareSessionSpawnNewInput) {
             expect(launch.context?.sessionCreationDefaults?.startSettingsApplied?.usageLimitRecoveryPreference)

@@ -150,21 +150,24 @@ async function dispatchPlans(turns: readonly PlanTurn[], nativePlans?: (string |
 }
 
 describe('session prompt-plan re-delivery', () => {
-  it('states the Plan-first choice after sending the shared instructions and restores the fallback when the block is withdrawn', async () => {
+  it('sends the full Plan-first choice on every turn, including after helper advice is withdrawn', async () => {
     const plan = buildAppendSystemPromptBaseV1({ settings: {} });
+    const planWithoutHelperGuidance = buildAppendSystemPromptBaseV1({
+      settings: { codingPromptBehaviorV1: { workingWithHelpersGuidance: false } },
+    });
     const workStartPreferencesV1 = { v: 1, bigWork: 'show_plan_first' } as const;
     const prompts = await dispatchPlans([
       { text: 'First big request', plan, workStartPreferencesV1 },
       { text: 'Second big request', plan, workStartPreferencesV1 },
-      { text: 'Big request without helper guidance', plan: '', workStartPreferencesV1 },
+      { text: 'Big request without helper guidance', plan: planWithoutHelperGuidance, workStartPreferencesV1 },
     ]);
     expect(prompts[0]).toContain('## Working with helpers');
     expect(prompts[1]).not.toContain('## Working with helpers');
-    for (const prompt of prompts.slice(0, 2)) {
-      expect(prompt).toContain('For big work, the user wants to see the plan first. Do small work yourself as usual.');
-      expect(prompt).not.toContain('enter Plan mode before you start');
+    expect(prompts[2]).not.toContain('## Working with helpers');
+    expect(prompts[2]).toContain('## How to take on work');
+    for (const prompt of prompts) {
+      expect(prompt).toContain('For big work, enter Plan mode before you start. Show the plan and wait for the person to start it. Do small work yourself as usual.');
     }
-    expect(prompts[2]).toContain('enter Plan mode before you start');
   });
   it('sends native control bytes unchanged and retains review notes for the following ordinary input', async () => {
     const noteText = formatFileReviewNoteV1({ action: 'discard', paths: ['app.ts'] }, 'agent');

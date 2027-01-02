@@ -5,6 +5,7 @@ import { SessionApprovalProfilePolicyV1Schema } from '@happier-dev/protocol/acti
 import { readBackendTargetKeyV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionHelperConnectedAccountDefaultsV1Schema, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { CodingPromptBehaviorOverridesV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { RoleLeftOutV1Schema } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -160,6 +161,7 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
         coordinationAutonomousCheckIn: z.optional(fields.coordinationAutonomousCheckIn),
         automaticFixRounds: z.optional(z.nullable(fields.automaticFixRounds)),
         actionsSettingsV1: z.optional(fields.actionsSettingsV1),
+        codingPromptBehaviorV1: z.optional(z.pick(CodingPromptBehaviorOverridesV1Schema, { workingWithHelpersGuidance: true })),
         notificationsSettingsV1: z.optional(z.strictObject({ readyIncludeMessageText: z.boolean() })),
         sessionIdleCompactionEnabledByTargetKey: z.optional(fields.sessionIdleCompactionEnabledByTargetKey),
         sessionIdleCompactionMinContextTokensByTargetKey: z.optional(fields.sessionIdleCompactionMinContextTokensByTargetKey),
@@ -200,6 +202,9 @@ export function projectSessionHostRequesterSettings(
       ...(coordinationAutonomousCheckIn ? { coordinationAutonomousCheckIn } : {}),
       ...(automaticFixRounds === undefined ? {} : { automaticFixRounds }),
       ...(actionsSettingsV1 ? { actionsSettingsV1 } : {}),
+      ...(!settingsWithheld ? {
+        codingPromptBehaviorV1: { workingWithHelpersGuidance: snapshot.settings.codingPromptBehaviorV1.workingWithHelpersGuidance },
+      } : {}),
       notificationsSettingsV1: { readyIncludeMessageText },
       ...(targetKey && idleEnabled !== undefined ? { sessionIdleCompactionEnabledByTargetKey: { [targetKey]: idleEnabled } } : {}),
       ...(targetKey && idleMinimum !== undefined ? { sessionIdleCompactionMinContextTokensByTargetKey: { [targetKey]: idleMinimum } } : {}),

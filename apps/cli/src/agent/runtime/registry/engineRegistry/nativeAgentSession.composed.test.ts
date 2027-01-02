@@ -10411,7 +10411,7 @@ describe('native Agent session host adapter', () => {
         const session = createMutableApiSessionClientFixture({ sessionId: 'tools-title-parent', metadata: createTestMetadata() });
         const settings = accountSettingsParse({});
         let behavior: CodingPromptBehaviorV1 = { v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'agent', sessionCompactionNudge: false,
-          planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true };
+          planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true };
         const controls: Partial<SessionRuntimeControls> = {};
         const published = { readCodingPromptBehavior: () => behavior };
         applySessionRuntimeControls(controls, published);

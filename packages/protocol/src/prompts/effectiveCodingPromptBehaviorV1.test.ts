@@ -35,17 +35,17 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
     const settings = { codingPromptBehaviorV1: { v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent' },
       profiles: [launchProfile({ sessionTitleUpdates: 'disabled' })] };
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: profile.id, selectedProfile: profile }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: profile.id, selectedProfile: null }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
   });
   it('returns the Account default when no profile is selected', () => {
     expect(resolveEffectiveCodingPromptBehaviorV1({
       settings: { codingPromptBehaviorV1: { v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled' } },
       profileId: null,
-    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
   });
 
@@ -55,7 +55,7 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
     { codingPromptBehaviorV1: { sessionTitleUpdates: 'invalid' } },
   ])('defaults absent or invalid Account title preferences to background generation for %j', (settings) => {
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: null }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'background', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'background', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
     expect(DEFAULT_CODING_PROMPT_BEHAVIOR_V1.sessionTitleUpdates).toBe('background');
   });
@@ -80,7 +80,7 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
         profiles: [launchProfile({ sessionTitleUpdates: 'disabled' })],
       },
       profileId: 'focused',
-    })).toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+    })).toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
   });
 
@@ -93,10 +93,10 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
       profiles: access === 'owner' ? [{ artifactId: artifact.artifactId }] : [] };
     const input = { settings, profileId: 'focused', artifactsById: new Map([[artifact.artifactId, artifact]]) };
     expect(resolveEffectiveCodingPromptBehaviorV1(input))
-      .toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'disabled', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
     expect(resolveEffectiveCodingPromptBehaviorV1({ ...input, artifactsById: new Map() }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
   });
 
@@ -107,7 +107,7 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
         profiles: [launchProfile({})],
       },
       profileId: 'focused',
-    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
   });
 
@@ -135,7 +135,7 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
         }],
       },
       profileId: 'remote-dev-profile',
-    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+    })).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
   });
 
@@ -145,10 +145,10 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
       profiles: [launchProfile(undefined)],
     };
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: 'missing' }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: 'focused' }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
   });
 });

@@ -2338,6 +2338,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
                 sessionTitleUpdates: parsed.sessionTitleUpdates,
                 sessionCompactionNudge: parsed.sessionCompactionNudge,
                 planStepsGuidance: parsed.planStepsGuidance,
+                workingWithHelpersGuidance: parsed.workingWithHelpersGuidance,
                 visualSuggestions: parsed.visualSuggestions,
                 sessionStatusGuidance: parsed.sessionStatusGuidance,
                 decisionRequests: parsed.decisionRequests,

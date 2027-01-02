@@ -115,12 +115,14 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(disabled).toContain('session_needs_you_raise');
   });
 
-  it('delivers one Session helper block after the shared base on the shell bridge', async () => {
+  it('delivers the work and helper advice after the shared base on the shell bridge', async () => {
     const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
       toolDelivery: 'shell_bridge', toolDeliverySessionId: 'session', toolDeliveryDirectory: '/repo',
       memoryRecallGuidanceEnabled: false });
-    expect(result.plan.blocks.slice(0, 2)).toMatchObject([
-      { id: 'coding.base' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    expect(result.plan.blocks.slice(0, 3)).toMatchObject([
+      { id: 'coding.base' },
+      { id: 'coding.how_to_take_on_work', scope: 'session' },
+      { id: 'coding.working_with_helpers', scope: 'session' },
     ]);
     expect(result.plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
   });
@@ -136,11 +138,13 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(role).not.toMatch(/native subagent|end your turn|choose a session for ongoing work/i);
   });
 
-  it('inserts one Session helper block after the personal base', async () => {
+  it('inserts the work and helper advice after the personal base', async () => {
     const { plan } = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
       toolDelivery: 'native_mcp', baseOverride: 'BASE', memoryRecallGuidanceEnabled: false });
-    expect(plan.blocks.slice(0, 2)).toMatchObject([
-      { id: 'coding.base', text: 'BASE' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    expect(plan.blocks.slice(0, 3)).toMatchObject([
+      { id: 'coding.base', text: 'BASE' },
+      { id: 'coding.how_to_take_on_work', scope: 'session' },
+      { id: 'coding.working_with_helpers', scope: 'session' },
     ]);
     expect(plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
   });
@@ -370,7 +374,21 @@ describe('resolveEffectiveCodingPromptText', () => {
       toolDelivery: 'native_mcp' } satisfies ResolveEffectiveCodingPromptArgs;
     const plan = await resolveEffectiveCodingPromptPlan(args);
     expect(plan.codingPromptBehavior).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false,
-      planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
+      planStepsGuidance: true, workingWithHelpersGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
+  });
+
+  it.each([
+    { account: true, preset: false, expected: false },
+    { account: false, preset: true, expected: true },
+    { account: false, preset: undefined, expected: false },
+  ])('uses the admitted helper advice choice $preset over the Account choice $account', async ({ account, preset, expected }) => {
+    const plan = await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', profileId: 'work', agentId: 'claude', memoryRecallGuidanceEnabled: false,
+      settings: { codingPromptBehaviorV1: { workingWithHelpersGuidance: account } },
+      admittedPromptBehaviorOverrides: preset === undefined ? {} : { workingWithHelpersGuidance: preset },
+    });
+    expect(plan.text).toContain('## How to take on work');
+    expect(plan.text.includes('## Working with helpers')).toBe(expected);
   });
 
   it.each([{ overrides: { planStepsGuidance: false }, expected: false }, { overrides: undefined, expected: true }])

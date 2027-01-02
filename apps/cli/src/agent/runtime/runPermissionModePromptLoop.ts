@@ -716,7 +716,6 @@ export async function runPermissionModePromptLoop(opts: {
     text: string;
     marker?: AgentSessionStartupInstructionsMarkerV1;
     native?: boolean;
-    includedVerbatim?: boolean;
   }>;
   let lastDeliveredSessionSystemPrompt: SessionSystemPromptDelivery | null = null;
   let pendingSessionSystemPromptDelivery: SessionSystemPromptDelivery | null = null;
@@ -1901,9 +1900,6 @@ export async function runPermissionModePromptLoop(opts: {
         // in the permission-mode queue.
         recordPreparationPhase('agent_context_transform');
         const includesSystemPromptVerbatim = shouldApplyFreshSessionSystemPrompt && transformedDispatchPrompt === providerPrompt;
-        const sessionSystemPrompt = resolveSessionPlan && (deliveredNatively || includesSystemPromptVerbatim
-          || (!planChanged && !shouldApplyFreshSessionSystemPrompt && lastDeliveredSessionSystemPrompt?.includedVerbatim))
-          ? effectiveAppendSystemPrompt : undefined;
         const preparedDispatch = await prepareSessionInputForProviderDispatch({
           prompt: message.message,
           mode: message.mode,
@@ -1920,7 +1916,6 @@ export async function runPermissionModePromptLoop(opts: {
               toolSelection: agentComposition ? { managedPluginIds: agentComposition.managedPluginIds,
                 selectedTools: agentComposition.selectedTools, selectedToolBindings: agentComposition.selectedToolBindings } : null,
               readSelection: () => projectSessionModelTransitionRequestedSelectionV1(opts.readActiveModelSelection!()) } } : {}),
-            sessionSystemPrompt,
             ...(includesSystemPromptVerbatim
               ? { injectedPromptComponents: opts.readSessionPromptPlanComposition?.()?.components } : {}),
             retainPromptComposition: async composition => {
@@ -2219,7 +2214,7 @@ export async function runPermissionModePromptLoop(opts: {
             ? opts.prepareAcceptedTitleInput(message.message) : undefined;
           const sessionSystemPromptDelivery = shouldApplyFreshSessionSystemPrompt || preparedNativePlan
             ? { text: effectiveAppendSystemPrompt, ...(marker ? { marker } : {}),
-                ...(preparedNativePlan ? { native: true } : {}), includedVerbatim: includesSystemPromptVerbatim } : null;
+                ...(preparedNativePlan ? { native: true } : {}) } : null;
           if (sessionSystemPromptDelivery) pendingSessionSystemPromptDelivery = sessionSystemPromptDelivery;
           opts.registerProviderAcceptedEffect(
             localId,

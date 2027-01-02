@@ -594,7 +594,7 @@ it.each([
 
 it('carries the same Preset prompt behavior in a person and an Agent delegation', async () => {
   const presetId = 'delegation-prompt';
-  const codingPromptBehaviorOverrides = { responseOptions: 'agent', planStepsGuidance: false };
+  const codingPromptBehaviorOverrides = { responseOptions: 'agent', planStepsGuidance: false, workingWithHelpersGuidance: false };
   const deps = createDeps({ profileActionExecute: createRunPresetActionPort(presetId, () => ({
     agentTargetKey: START_TARGET_KEY, permission: 'read-only', codingPromptBehaviorOverrides,
   })) });

@@ -16,6 +16,10 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 
+import { buildAppendSystemPromptBaseV1 } from '@happier-dev/protocol/prompts/buildAppendSystemPromptBaseV1';
+import { DEFAULT_CODING_PROMPT_BEHAVIOR_V1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { projectSessionHostRequesterSettings, readSessionHostRequesterSettingsContext } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+
 const notices = vi.hoisted(() => [] as unknown[]);
 // The Session host's local socket is the process boundary; capture what the person is shown.
 vi.mock('@/session/transport/rpc/localSessionRpcChannel', async importOriginal => ({
@@ -32,12 +36,30 @@ async function expectAdmittedRequesterFacts(fixture: Awaited<ReturnType<typeof c
   });
 }
 
-it('projects Run settings from the bound requester when the installed Account differs', async () => {
+it('uses the bound requester’s helper advice setting for Session and Run settings', async () => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
-    requesterSettings: { executionRunsNotifyParentOnCompletionDefault: true } });
+    requesterSettings: {
+      executionRunsNotifyParentOnCompletionDefault: true,
+      codingPromptBehaviorV1: { ...DEFAULT_CODING_PROMPT_BEHAVIOR_V1, workingWithHelpersGuidance: false },
+    } });
   try {
     expect(fixture.snapshot.settings.executionRunsNotifyParentOnCompletionDefault).toBe(false);
-    expect(fixture.requester?.bootstrap.attribution.accountId).toBe('guest');
+    const requester = fixture.requester;
+    if (!requester) throw new Error('Expected the guest requester to be bound');
+    const { attribution } = requester.bootstrap;
+    expect(attribution.accountId).toBe('guest');
+    expect(buildAppendSystemPromptBaseV1({ settings: fixture.snapshot.settings })).toContain('## Working with helpers');
+
+    const scope = { accountId: attribution.accountId, serverId: attribution.serverId, sessionId: 'parent-session', versionFloor: 0 };
+    const snapshot = requester.readAccountSettingsSnapshot();
+    const target = { kind: 'backend', backendId: fixture.fixture.agentId } as const;
+    const launchSettings = projectSessionHostRequesterSettings(scope, snapshot, target);
+    const withheld = projectSessionHostRequesterSettings(scope, snapshot, target, true);
+    expect(withheld.admitted?.values).not.toHaveProperty('codingPromptBehaviorV1');
+    const sessionSettings = readSessionHostRequesterSettingsContext(launchSettings)?.settings;
+    const sessionPrompt = buildAppendSystemPromptBaseV1({ settings: sessionSettings });
+    expect(sessionPrompt).not.toContain('## Working with helpers');
+    expect(sessionPrompt).toContain('## How to take on work');
     const runnerWitness = vi.spyOn(fixture.context, 'isCurrent');
     const reply = AgentRuntimeDaemonServiceResponseV1Schema.parse(await fixture.dispatch({
       kind: 'admitted_facts.read', demand: { kind: 'execution_run_settings' },
@@ -45,6 +67,12 @@ it('projects Run settings from the bound requester when the installed Account di
     expect(reply).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
       kind: 'execution_run_settings', settings: { executionRunsNotifyParentOnCompletionDefault: true },
     } } });
+    if (!reply.ok || reply.result.kind !== 'admitted_facts' || reply.result.facts.kind !== 'execution_run_settings') {
+      throw new Error('Expected the guest Run settings');
+    }
+    const runPrompt = buildAppendSystemPromptBaseV1({ settings: reply.result.facts.settings });
+    expect(runPrompt).not.toContain('## Working with helpers');
+    expect(runPrompt).toContain('## How to take on work');
     // Runner custody is needed at dispatch admission and when returning protected Settings.
     expect(runnerWitness).toHaveBeenCalledTimes(2);
   } finally { await fixture.cleanup(); }

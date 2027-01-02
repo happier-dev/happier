@@ -80,8 +80,8 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
     expect({ firstTurn: bytes(plan.text), toolSchemas: bytes(JSON.stringify(toolSchemas)) }).toMatchInlineSnapshot(`
       {
         "firstTurn": {
-          "length": 5302,
-          "sha256": "a2727b6940fa334c4daba74a96967166c0bd5d11b0c9f2f69a78d8d3ea0695eb",
+          "length": 5789,
+          "sha256": "364cb9d16bc5084a8f3a35c0aa323fbfce68b94017c29284e8f206a69a7d0ad8",
         },
         "toolSchemas": {
           "length": 3540,

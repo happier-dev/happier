@@ -9,23 +9,21 @@ import { createPromptCompositionScope } from '@/agent/prompting/promptCompositio
 
 describe('host dispatch composition evidence', () => {
   it.each([
-    { name: 'the shared helper block', settings: {}, metadata: undefined, hasGuidance: true },
-    { name: 'Happier tools off', settings: {}, metadata: { mcpSelectionV1: { happierToolsEnabled: false } }, hasGuidance: false },
-  ])('states the Plan-first choice with $name', async ({ settings, metadata, hasGuidance }) => {
+    [true, 'show_plan_first'], [false, 'show_plan_first'],
+    [true, 'start_right_away'], [false, 'start_right_away'],
+  ] as const)('uses the work-start choice with helper advice %s and big work set to %s', async (workingWithHelpersGuidance, bigWork) => {
     const text = 'Plan the next release and delegate the checks.';
-    const sessionSystemPrompt = buildAppendSystemPromptBaseV1({ settings, sessionMetadata: metadata });
+    const sessionSystemPrompt = buildAppendSystemPromptBaseV1({ settings: { codingPromptBehaviorV1: { workingWithHelpersGuidance } } });
+    const transformedUserText = [sessionSystemPrompt, text].join('\n\n');
     const prepared = await prepareSessionInputForProviderDispatch({
-      prompt: { text, localId: null, workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } },
-      transformedUserText: text, providerNativeCommand: false, signal: new AbortController().signal,
-      localId: null, services: { sessionSystemPrompt },
+      prompt: { text, localId: null, workStartPreferencesV1: { v: 1, bigWork } },
+      transformedUserText, providerNativeCommand: false, signal: new AbortController().signal, localId: null,
     });
+    const guidance = 'For big work, enter Plan mode before you start. Show the plan and wait for the person to start it. Do small work yourself as usual.';
     const prompt = prepared.renderPrompt();
-    if (hasGuidance) {
-      expect(prompt).toContain('For big work, the user wants to see the plan first. Do small work yourself as usual.');
-      expect(prompt).not.toContain('enter Plan mode before you start');
-    } else {
-      expect(prompt).toContain('enter Plan mode before you start');
-    }
+    if (bigWork === 'show_plan_first') expect(prompt).toContain(guidance);
+    else expect(prompt).toBe(transformedUserText);
+    expect(prompt.includes('## Working with helpers')).toBe(workingWithHelpersGuidance);
   });
   it('matches identical dispatched requests only inside the same private host scope, preserving model identity separately', async () => {
     const scope = createPromptCompositionScope();
