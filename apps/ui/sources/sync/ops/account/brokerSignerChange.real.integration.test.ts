@@ -10,6 +10,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import {
     BROKER_ENTRIES_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
+    SignedBrokerSignerChangeV1Schema,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -178,6 +179,7 @@ async function createPerson(deviceStorage: Map<string, string>, onClose: (close:
     });
     const service = { running: await start(), connection: 'open' as 'open' | 'down' | 'answerLost', refusal: null as string | null, changes: 0,
         async restore() { await service.running.close(); service.running = await start(Date.now() + 120_000); } };
+    const forwardedChanges: { signature: string; status: number; replyLost: boolean }[] = [];
     onClose(() => service.running.close());
     const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
         const url = new URL(String(target));
@@ -188,6 +190,10 @@ async function createPerson(deviceStorage: Map<string, string>, onClose: (close:
         if (service.refusal) return Response.json({ ok: false, errorCode: service.refusal, error: service.refusal }, { status: 403 });
         const answer = await service.running.app.inject({ method: 'POST', url: url.pathname,
             headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+        if (change) {
+            const sent = SignedBrokerSignerChangeV1Schema.parse(JSON.parse(String(init?.body)).signerChange);
+            forwardedChanges.push({ signature: sent.signature, status: answer.statusCode, replyLost: service.connection === 'answerLost' });
+        }
         if (service.connection === 'answerLost' && change) throw new TypeError('fetch failed');
         return new Response(answer.body, { status: answer.statusCode });
     });
@@ -262,7 +268,7 @@ async function createPerson(deviceStorage: Map<string, string>, onClose: (close:
         forgetPlainSigner() {
             for (const key of deviceStorage.keys()) if (key.includes('private-data-view-signer')) deviceStorage.delete(key);
         },
-        accountId, service, weekly, daily, backup: formatRecoveryKey(secret), post, request,
+        accountId, service, forwardedChanges, weekly, daily, backup: formatRecoveryKey(secret), post, request,
         get credentials() { return credentials; }, get serverId() { return signedIn.serverId; }, get mode() { return mode; },
         broker: (send = request(), bearer = credentials.token) => {
             const broker = bindSwitchBroker({ kind: 'bound', pin, cloud: false }, { request: send, token: bearer });
@@ -495,12 +501,14 @@ it('says in Account security that the last key change is still on its way', asyn
     });
 });
 
-it.each(['down', 'answerLost'] as const)('sends the change with the next request when the service was %s', async connection => {
+it.each(['down', 'answerLost'] as const)('delivers the pending change when the service returns from %s', async connection => {
     await withPerson(async person => {
         const { service, weekly } = person;
         const { result } = await person.turnEncryption('off', [weekly], () => { service.connection = connection; });
         expect(result).toEqual({ mode: 'plain', brokerSignerChange: { status: 'undelivered' } });
-        expect(await person.column()).not.toBeNull();
+        const waiting = z.tuple([SignedBrokerSignerChangeV1Schema]).parse(await person.column())[0];
+        expect(person.forwardedChanges.some(change => change.signature === waiting.signature && change.replyLost))
+            .toBe(connection === 'answerLost');
         expect(await fetchAccountEncryptionCurrentness(person.credentials, { request: person.request() }))
             .toMatchObject({ mode: 'plain', brokerSignerChangeUndelivered: true });
 
@@ -510,12 +518,12 @@ it.each(['down', 'answerLost'] as const)('sends the change with the next request
         expect((await db.account.findUniqueOrThrow({ where: { id: person.accountId } })).encryptionMode).toBe('plain');
 
         service.connection = 'open';
-        const sent = service.changes;
         expect(await person.use()).toMatchObject({ ok: true, result: ['sign-in works'] });
-        expect(service.changes).toBe(sent + 1);
+        expect(person.forwardedChanges.some(change => change.signature === waiting.signature && change.status === 200 && !change.replyLost))
+            .toBe(true);
         expect(await person.column()).toBeNull();
         expect(await person.use()).toMatchObject({ ok: true });
-        expect(service.changes).toBe(sent + 1);
+        expect(await person.column()).toBeNull();
         expect(await person.report(weekly)).toMatchObject({ ok: true, result: 'weekly' });
         expect((await fetchAccountEncryptionCurrentness(person.credentials, { request: person.request() })).brokerSignerChangeUndelivered)
             .not.toBe(true);
@@ -640,7 +648,6 @@ async function replaceKeysUnheard(person: Awaited<ReturnType<typeof createPerson
             ...await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId, secret: recovery.bytes,
                 locator: recovery.locator, expectedAccountId: person.accountId, requireExistingAccount: true }) } as AuthCredentials);
     }
-    person.service.connection = 'open';
     return former;
 }
 
@@ -649,6 +656,7 @@ it.each([1, 2])('hands everything over as soon as the service is back after %s n
         const { service, weekly, daily } = person;
         const formerDevice = person.request();
         const former = await replaceKeysUnheard(person, keys);
+        service.connection = 'open';
 
         // The former key signs nobody in, and a sign-in of today can't use it either.
         expect(await person.use(former[0], formerDevice)).toMatchObject({ error: 'invalid_token' });
@@ -674,10 +682,16 @@ it.each([1, 2])('hands everything over as soon as the service is back after %s n
 it('sends no later change after the service refused the one before it', async () => {
     await withPerson(async person => {
         await replaceKeysUnheard(person, 2);
+        const waiting = z.array(SignedBrokerSignerChangeV1Schema).parse(await person.column());
+        expect(waiting).toHaveLength(2);
         await person.service.restore();
-        const sent = person.service.changes;
+        const sent = person.forwardedChanges.length;
+        person.service.connection = 'open';
         expect(await person.use()).toMatchObject({ ok: false });
-        expect(person.service.changes).toBe(sent + 1);
+        const answered = person.forwardedChanges.slice(sent);
+        expect(answered.length).toBeGreaterThan(0);
+        // Currentness and the press can both try the first change. Its refusal ends the chain.
+        expect(answered.every(change => change.signature === waiting[0]?.signature && change.status === 403)).toBe(true);
         expect(await person.column()).toBeNull();
     });
 });
