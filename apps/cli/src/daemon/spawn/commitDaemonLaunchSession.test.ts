@@ -1317,7 +1317,8 @@ describe('commitDaemonLaunchSession', () => {
                 bornSession = { ...beforeStop, pendingActivationAuthorization: undefined };
                 personMessageAt = 19;
                 returnedBeforeDispatchAt = 19;
-                expect(await ended()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
+                // A message returned by the ended runner still predates Stop and never reaches launch.
+                expect(await ended()).toBeUndefined();
                 returnedBeforeDispatchAt = undefined;
                 bornSession = { ...beforeStop, pendingActivationAuthorization: {
                   status: 'waiting', requestId: 'waiting-message', requestedAt: 25, admittedTarget: target,
