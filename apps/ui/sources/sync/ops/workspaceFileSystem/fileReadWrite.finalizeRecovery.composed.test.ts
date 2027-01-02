@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { OpenableContentSaveResultV1Schema, type OpenableContentRefV1 } from '@happier-dev/protocol/plugins/openableContent';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { ManagedWorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
 import { Modal } from '@/modal';
 import type { IModal } from '@/modal';
@@ -60,7 +60,7 @@ it('carries the managed checkout into both the full download and the guarded upl
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
     const bytes = new TextEncoder().encode('abcdefghijklm\n');
     harness = await createWorkspaceFileDownloadHarness({ bytes });
-    const workspace: ManagedWorkspaceAddressV2 = { v: 2, kind: 'managed', serverId: harness.scope.serverId,
+    const workspace: Extract<WorkspaceAddressV2, { kind: 'managed' }> = { v: 2, kind: 'managed', serverId: harness.scope.serverId,
         workspaceId: 'managed-project', managedId: 'guest', rootPath: '/guest',
         controller: { machineId: harness.scope.machineId, installationId: 'controller-installation' } };
     const target = { kind: 'managed', workspace } as const;
