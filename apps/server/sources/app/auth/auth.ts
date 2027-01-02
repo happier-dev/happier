@@ -2873,19 +2873,21 @@ class AuthModule {
     /**
      * After a Home got new signing keys it can't verify the bearers it issued before. For somebody who
      * has just proved the Account key, such a bearer may name a sign-in this Home still keeps. An ended
-     * one is no longer kept, so it stays ended. The claims themselves are unverified and grant nothing.
+     * one is no longer kept, so it stays ended. One from before sign-ins were listed names none, and the
+     * renewal refuses it once the person ended all of those. The claims themselves are unverified and grant nothing.
      */
-    async readKeptSignInOfUnverifiableBearer(token: string, accountId: string): Promise<{ signInId: string; tokenEpoch: number } | null> {
+    async readKeptSignInOfUnverifiableBearer(token: string, accountId: string): Promise<{ signInId?: string; tokenEpoch: number } | null> {
         if (!this.tokens) throw new Error('Auth module not initialized');
         if (isApiTokenCandidate(token) || await this.tokens.verify(token, { allowExpired: true })) return null;
         let claims: DecodedAuthToken | null;
         try {
             const { sub, ...extras } = decodeJwt(token);
-            claims = this.decodeAuthToken({ user: sub, extras }, { allowLegacyHome: false });
+            claims = this.decodeAuthToken({ user: sub, extras }, { allowLegacyHome: true });
         } catch {
             return null;
         }
-        if (!claims?.signInId || claims.userId !== accountId || claims.provenance.kind !== "account") return null;
+        if (!claims || claims.userId !== accountId || claims.provenance.kind !== "account") return null;
+        if (!claims.signInId) return claims.legacySignIn ? { tokenEpoch: claims.tokenEpoch } : null;
         const kept = await db.accountSignIn.findUnique({ where: { id: claims.signInId, accountId, kind: "account" }, select: { id: true } });
         return kept ? { signInId: kept.id, tokenEpoch: claims.tokenEpoch } : null;
     }

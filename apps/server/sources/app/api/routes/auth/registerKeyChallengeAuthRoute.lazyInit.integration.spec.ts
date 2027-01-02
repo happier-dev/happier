@@ -1615,14 +1615,27 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             expect((await renew(accountId, ended.bearer)).statusCode).toBe(401);
             expect((await renew(accountId, ended.token)).statusCode).toBe(401);
 
-            // A bearer that names no sign-in, as Happier 0.2 issued them, can't show it wasn't ended.
+            // A bearer from before sign-ins were listed names none. It gets one, unless the person ended all of those.
             const { sid: _sid, ...withoutSignIn } = device.extras;
-            expect((await renew(accountId, await earlierKeys.new({ user: accountId, extras: withoutSignIn }))).statusCode).toBe(401);
-            expect((await renew(accountId, await earlierKeys.new({ user: accountId }))).statusCode).toBe(401);
+            const unnamed = [await earlierKeys.new({ user: accountId, extras: withoutSignIn }), await earlierKeys.new({ user: accountId })];
+            // A new Account never had such bearers. This one stands for an Account from before.
+            for (const bearer of unnamed) expect((await renew(accountId, bearer)).statusCode).toBe(401);
+            await db.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: false } });
+            for (const bearer of unnamed) {
+                expect((await renew(accountId, bearer, tweetnacl.sign.keyPair())).statusCode).toBe(401);
+                const listed = await renew(accountId, bearer);
+                expect(listed.statusCode, listed.body).toBe(200);
+                const signInId = (await auth.verifyTokenForRoute(listed.json().token))?.signIn?.id;
+                await expect(db.accountSignIn.findUnique({ where: { id: signInId } })).resolves.toMatchObject({ accountId, kind: "account" });
+            }
+            await db.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: true } });
+            for (const bearer of unnamed) expect((await renew(accountId, bearer)).statusCode).toBe(401);
+            await db.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: false } });
 
             // "Sign out everywhere" raises the epoch the bearer was issued under.
             await db.account.update({ where: { id: accountId }, data: { tokenEpoch: { increment: 1 } } });
             expect((await renew(accountId, device.bearer)).statusCode).toBe(401);
+            for (const bearer of unnamed) expect((await renew(accountId, bearer)).statusCode).toBe(401);
             expect((await renew(accountId, "hap_not-a-sign-in")).statusCode).toBe(401);
         } finally {
             await app.close();
