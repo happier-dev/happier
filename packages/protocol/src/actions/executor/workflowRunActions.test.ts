@@ -5334,8 +5334,9 @@ definition:
       storageReads.length = 0;
       const replay = await executor.execute('review.new_round', { runId: priorRunId, reviewerIds: ['step-1-reviewer-1'] }, roundContext);
       expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true });
-      expect(storageReads).toEqual([priorRunId]);
       expect(childRunId).not.toBe(priorRunId);
+      // The Run this same press may already have started is looked up first, then its source once.
+      expect(storageReads).toEqual([childRunId, priorRunId]);
       const next = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId } });
