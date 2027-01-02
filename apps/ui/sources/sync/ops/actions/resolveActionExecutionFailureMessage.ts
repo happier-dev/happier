@@ -71,7 +71,7 @@ import { presentPoolWithoutAccount, presentExecutionRunStartupUnavailable, prese
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
-import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, describeSavedContentAuthorshipRefusal, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveHomeMintUpgradeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, describeSavedContentAuthorshipRefusal, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
@@ -618,10 +618,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('settings.relayAccess.missingUpstreamUrl');
     }
     if (code === 'client_update_required') {
-        const cause = readActionFailureCauseV1(record.failureCause);
-        return cause.phase === 'home.authorization.mint' && cause.errorCode === 'client-upgrade-required'
-            ? t('errors.homeNeedsNewerApp')
-            : t('errors.accountKeyProofRequired');
+        return resolveHomeMintUpgradeRefusalCopy(code, record.failureCause) ?? t('errors.accountKeyProofRequired');
     }
     if (code === 'prompt_doc_wrong_kind') return t('runs.runDetails.documentWrongKind');
     if (code === 'prompt_doc_not_found') return t('runs.runDetails.documentNotFound');

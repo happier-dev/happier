@@ -82,6 +82,19 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     expect(presentSessionCredentialReconnectFailure(borrowerFailure, reconnect, alert)).toBe(false);
     expect(alert).not.toHaveBeenCalled();
   });
+  it('gives the Home upgrade instruction when authorization refused the start before anything ran', async () => {
+    await preloadTranslations('en');
+    const failure = {
+      ok: false, errorCode: 'client_update_required', error: 'client-upgrade-required', effectAttempted: false,
+      failureCause: { phase: 'home.authorization.mint', errorClass: 'HttpStatusError',
+        errorCode: 'client-upgrade-required', httpStatus: 426 },
+    } as const;
+
+    expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details')).toBe(t('errors.homeNeedsNewerApp'));
+    expect(resolveSessionSpawnNewActionFailureMessage({ ...failure, failureCause: undefined }, 'details'))
+      .toBe(t('newSession.failedToStart'));
+  });
+
   it('says which step a Machine refused an encrypted start at', async () => {
     await preloadTranslations('en');
     const failureCause = { phase: 'external_action.envelope_admission', errorClass: 'Error', errorCode: 'invalid_encrypted_envelope',

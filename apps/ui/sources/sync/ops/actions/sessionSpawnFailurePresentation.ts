@@ -29,7 +29,7 @@ import { describeSharedModelRefusal } from '@/providers/connection/sharedModelRe
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
-import { resolveExternalActionEnvelopeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveExternalActionEnvelopeRefusalCopy, resolveHomeMintUpgradeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { t } from '@/text';
@@ -196,6 +196,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
     codePlacement: SessionSpawnFailureCodePlacement = 'inline',
     context?: MachineUnsupportedOperationContext & Readonly<{ crewRow?: true }>,
 ): string {
+    const homeUpgradeCopy = resolveHomeMintUpgradeRefusalCopy(result.errorCode, result.failureCause);
+    if (homeUpgradeCopy) return homeUpgradeCopy;
     const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(result.errorCode, result.failureCause, context?.displayName);
     if (requesterMaterialCopy) return requesterMaterialCopy;
     const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(result.errorCode, result.failureCause, context);

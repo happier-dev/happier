@@ -19,7 +19,7 @@ import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailure
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipKindSchema, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, readActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipKindSchema, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { APP_CANNOT_RUN_CREATION_SETUP } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
@@ -28,6 +28,13 @@ import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creati
 import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, readExternalActionEnvelopeRefusalStepV1, type ExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+
+export function resolveHomeMintUpgradeRefusalCopy(code: unknown, failureCause: unknown): string | null {
+    if (code !== 'client_update_required') return null;
+    const cause = readActionFailureCauseV1(failureCause);
+    if (cause.phase !== 'home.authorization.mint' || cause.errorCode !== 'client-upgrade-required') return null;
+    return t('errors.homeNeedsNewerApp');
+}
 
 export function resolveMachineAccessWithdrawalCopy(code: unknown): string | null {
     return code === 'access_removed' ? t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) : null;
