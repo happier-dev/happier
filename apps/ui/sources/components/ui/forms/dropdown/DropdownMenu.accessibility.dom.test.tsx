@@ -146,6 +146,27 @@ it('brings the row the keys reach into view, not only the one the menu opens on'
     }
 });
 
+it.each([false, true])('keeps the row the keys reached while the list slides under a resting pointer (search %s)', async (search) => {
+    const items = Array.from({ length: 12 }, (_, index) => ({ id: `row-${index}`, title: `Choice ${index}` }));
+    const pointer = (type: string, x: number, target: EventTarget) => act(async () => {
+        target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 200 }), { pointerType: 'mouse' }));
+    });
+    const enter = (id: string) => pointer('pointerover', 120, document.querySelector(`[data-testid="dropdown-option-${id}:scroll-frame"]`)!);
+    await withOpenMenu({ items, search }, async (picked) => {
+        await vi.waitFor(() => expect(announcedRow()).toBe(row('row-0')));
+        await pointer('pointermove', 120, document.body);
+        await press('End');
+        await enter('row-5');
+        await pointer('pointermove', 120, document.body);
+        expect(announcedRow()).toBe(row('row-11'));
+        await pointer('pointermove', 124, document.body);
+        expect(row('row-5')?.getAttribute('data-state')).toBe('selected');
+        await press('End');
+        await press('Enter');
+        await vi.waitFor(() => expect(picked).toEqual(['row-11']));
+    });
+});
+
 it('announces submenu state and returns to the parent item on Left', async () => {
     await withOpenMenu({ items: [
         { id: 'more', title: 'More', submenu: { items: [{ id: 'child', title: 'Child' }] } },

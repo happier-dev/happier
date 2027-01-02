@@ -553,6 +553,8 @@ type SelectableMenuResultsProps = {
     categories: ReadonlyArray<SelectableMenuCategory>;
     selectedIndex: number;
     onSelectionChange: (index: number) => void;
+    /** Decides when a row the pointer entered counts (`useKeyboardHighlightHold`); without it, at once. */
+    admitHover?: (enter: () => void) => void;
     onPressItem: (item: SelectableMenuItem, primaryModifier?: true) => void;
     onOpenSubmenu?: (itemId: string, anchorRef: React.RefObject<unknown>) => void;
     /** The pointer rests on a row (mouse/pen); the menu decides whether its submenu opens or closes. */
@@ -617,6 +619,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
+    const admitHover = props.admitHover ?? ((enter: () => void) => enter());
     // A choice row (radio) shows which one is current; the mark yields to a row's own trailing content.
     const checkMark = <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} />;
     const [rowAnchorRefs] = React.useState(() => ({ current: new Map<string, React.RefObject<View | null>>() }));
@@ -993,8 +996,10 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                         }}
                                         onHoverIn={() => {
                                             if (item.disabled) return;
-                                            props.onSelectionChange(itemIndex);
-                                            handleOpenItemSubmenu();
+                                            admitHover(() => {
+                                                props.onSelectionChange(itemIndex);
+                                                handleOpenItemSubmenu();
+                                            });
                                         }}
                                         style={({ pressed }) => [styles.swatchHit, pressed ? styles.swatchHitPressed : null]}
                                     >
@@ -1108,8 +1113,10 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 }}
                                 onHover={() => {
                                     if (item.disabled) return;
-                                    props.onSelectionChange(itemIndex);
-                                    handleOpenItemSubmenu();
+                                    admitHover(() => {
+                                        props.onSelectionChange(itemIndex);
+                                        handleOpenItemSubmenu();
+                                    });
                                 }}
                             />
                         );
@@ -1122,8 +1129,10 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                         // Touch has no hover: a tap opens the submenu through the press path.
                         const pointerType = (event as { nativeEvent?: { pointerType?: unknown }; pointerType?: unknown } | null);
                         if ((pointerType?.nativeEvent?.pointerType ?? pointerType?.pointerType) === 'touch' || item.disabled) return;
-                        props.onSelectionChange(itemIndex);
-                        handleOpenItemSubmenu();
+                        admitHover(() => {
+                            props.onSelectionChange(itemIndex);
+                            handleOpenItemSubmenu();
+                        });
                     } : undefined;
                     const rowFrameChildren = (
                         <>

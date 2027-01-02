@@ -32,6 +32,7 @@ import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Typography } from '@/constants/Typography';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { iconMatchedSpinnerSize, isHappierFocusVisible } from '@happier-dev/plugin-ui/presentation';
+import { useKeyboardHighlightHold } from './useKeyboardHighlightHold';
 import { handleSubmenuBackKey, SUBMENU_POPOVER_GAP_PX, useSubmenuHoverIntent } from '@/components/ui/forms/dropdown/useSubmenuHoverIntent';
 
 const DROPDOWN_ACTION_FRAME_FALLBACK_MS = 100;
@@ -927,9 +928,11 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         const height = event.nativeEvent.layout.height;
         setResultsMinHeight((current) => (height > current ? height : current));
     }, []);
+    const keyboardHighlight = useKeyboardHighlightHold();
     const followKeyboardSelection = React.useCallback((index: number) => {
+        keyboardHighlight.hold();
         if (!searchable) resultsRef.current?.focusItem(index, { reveal: true });
-    }, [searchable]);
+    }, [keyboardHighlight, searchable]);
     const {
         searchQuery,
         selectedIndex,
@@ -1339,6 +1342,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                     categories={presentation === 'sheet' ? sheetCategories : filteredCategories}
                     selectedIndex={selectedIndex}
                     onSelectionChange={handleResultsSelectionChange}
+                    admitHover={keyboardHighlight.admitHover}
                     highlightVisible={highlightVisible}
                     onPressItem={handlePressMenuItem}
                     onOpenSubmenu={handleOpenSubmenu}

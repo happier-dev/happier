@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Popover } from '@/components/ui/popover';
 import { SelectableMenuResults } from '@/components/ui/forms/dropdown/SelectableMenuResults';
 import type { SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
+import { useKeyboardHighlightHold } from '@/components/ui/forms/dropdown/useKeyboardHighlightHold';
 import { CREATE_ITEM_ID, useSelectableMenu } from '@/components/ui/forms/dropdown/useSelectableMenu';
 import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollRectIntoView';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -59,6 +60,7 @@ export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps)
     // Git lab BR: one list read top to bottom (current, branches, kept aside, worktrees, start something new).
     const items = React.useMemo(() => [...props.branchItems, ...props.worktreeItems], [props.branchItems, props.worktreeItems]);
     const allowCreateBranch = props.onCreateBranch ?? null;
+    const keyboardHighlight = useKeyboardHighlightHold();
     const { searchQuery, selectedIndex, filteredCategories, scrollTargetId, inputRef, handleSearchChange, handleKeyPress, setSelectedIndex } = useSelectableMenu({
         items,
         onRequestClose: () => props.onOpenChange(false),
@@ -80,6 +82,7 @@ export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps)
             })
             : null,
         allowEmptySelection: false,
+        onKeyboardSelectionChange: keyboardHighlight.hold,
     });
     // The results follow this scroller, so a repository with thousands of branches mounts only the rows in view, and
     // the highlighted branch (the current one on open, then wherever the keys move) is revealed once.
@@ -207,6 +210,7 @@ export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps)
                                 categories={filteredCategories}
                                 selectedIndex={selectedIndex}
                                 onSelectionChange={setSelectedIndex}
+                                admitHover={keyboardHighlight.admitHover}
                                 onPressItem={handleActivateItem}
                                 rowVariant="slim"
                                 emptyLabel={t('files.branchMenu.empty')}
