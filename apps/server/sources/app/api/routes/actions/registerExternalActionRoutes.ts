@@ -28,7 +28,7 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
@@ -55,10 +55,11 @@ import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1, isDeploymentVersionWorkflowEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentRolloutActionIdV1, isDeploymentVersionWorkflowEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isDeploymentReadCarrierAdmissionV1, isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { ExternalActionTokenSessionInvocationRecipientV1Schema, ExternalActionTokenSessionInvocationSelectionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
@@ -132,7 +133,7 @@ import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessi
 import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
-import { readAccountResourceRecipientAdmissionsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readInstallationCustodianProofInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { isRestrictedProjectScriptBindingV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
@@ -163,7 +164,7 @@ import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActi
 import { readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
-import { verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { checkRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { Fastify } from "../../types";
@@ -1660,7 +1661,7 @@ export function registerExternalActionRoutes(
                 }
                 const installationKeys = installed && projectMachineInstallationRecipient(installed);
                 // Whoever may send this computer work gets the one pair of keys that work is sealed to.
-                const installationRecipient = installed?.installationId && installationKeys ? {
+                const installedRecipient = installed?.installationId && installationKeys ? {
                         installationId: installed.installationId,
                         installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
                         accessClass: installed.accessClass,
@@ -1673,19 +1674,32 @@ export function registerExternalActionRoutes(
                     } : undefined;
                 const sessionDirectTeamModel = readExternalActionSessionDirectTeamModelV1(actionId.data, body.data.envelope);
                 const sessionDirectTeamModelNeedsGrant = sessionDirectTeamModel && target.kind === 'session'
-                    && installationRecipient && await inReadSnapshot(tx => readDirectModelGrantRequirementInTx(tx, {
+                    && installedRecipient && await inReadSnapshot(tx => readDirectModelGrantRequirementInTx(tx, {
                         sessionId: target.sessionId, accountId: principal.accountId,
-                        machineId: receivingMachineId, installationId: installationRecipient.installationId,
+                        machineId: receivingMachineId, installationId: installedRecipient.installationId,
                     }));
-                const custodianAdmission = sealsStartKey || plainScopedBackgroundStart || sessionDirectTeamModelNeedsGrant
-                    ? (await inReadSnapshot(tx => readAccountResourceRecipientAdmissionsInTx(
-                        tx, [admission.custodianAccountId], undefined, { includePlainAccount: true }))).get(admission.custodianAccountId)
-                    : undefined;
-                const custodianRecipient = custodianAdmission?.status === 'available' ? custodianAdmission.value : undefined;
+                const foreignRecipient = principal.accountId !== admission.custodianAccountId;
+                const workflowMachineDelivery = body.data.workflowActionOrigin && target.kind === 'machine'
+                    && (actionId.data === MACHINE_SETUP_APPLY_ACTION_ID_V1
+                        || actionId.data === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action
+                        || actionId.data === VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 || isDeploymentActionIdV1(actionId.data));
+                // The encrypted Run input names the sub-action. Home cannot see whether it is a follow-up.
+                const reviewFollowUpDelivery = actionId.data === EXECUTION_RUN_ACTION_ACTION_ID_V1
+                    && (body.data.envelope.v === 2
+                        || readReviewRunRequestV1(actionId.data, body.data.envelope.input)?.kind === 'follow_up');
+                const fullInstallation = installedRecipient?.accessClass === 'full';
+                const projectsDeliveryProof = foreignRecipient && fullInstallation
+                    && (sessionDirectTeamModelNeedsGrant || workflowMachineDelivery || reviewFollowUpDelivery);
+                const installationRecipient = installedRecipient && {
+                    ...installedRecipient,
+                    ...(projectsDeliveryProof ? readStoredEnrolledInstallationBinding(installed?.installationBinding) : {}),
+                    ...(sealsStartKey || plainScopedBackgroundStart || sessionDirectTeamModelNeedsGrant || projectsDeliveryProof
+                        ? await inReadSnapshot(tx => readInstallationCustodianProofInTx(tx, admission.custodianAccountId)) : {}),
+                };
                 const scopedStartNotAdmitted = scopedStartCodec && !scopedPersonStart && !enrolledWorkflowRunStep;
                 // The sender checks the same recipient the same way before it seals anything.
-                if (sealsStartKey && (scopedStartNotAdmitted || !installationRecipient
-                    || !await verifyRestrictedSpawnSessionRecipientV1({
+                const checkedStart = sealsStartKey && !scopedStartNotAdmitted && installationRecipient
+                    ? await checkRestrictedSpawnSessionRecipientV1({
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
                             machineId: receivingMachineId, installationId: installationRecipient.installationId,
@@ -1696,17 +1710,21 @@ export function registerExternalActionRoutes(
                             ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                             ...(restrictedWorkflowStart ? { restrictedWorkflowStart: true } : {}) },
                         managedId: request.authRestrictedMachine?.managedEnrollment?.managedId,
-                        installation: { ...installationRecipient, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
-                    // Signed, and still refused: the keys this Machine registered are not the ones its owner signed.
-                    if (custodianRecipient && (scopedPersonStart || sealedRunStart) && installationRecipient?.installationBinding) {
+                        installation: installationRecipient }) : null;
+                if (sealsStartKey && !checkedStart?.ok) {
+                    const changed = fullInstallation ? checkedStart?.reason === 'machine_key_changed'
+                        : installationRecipient?.custodianRecipient && installationRecipient.installationBinding
+                            && (scopedPersonStart || sealedRunStart);
+                    if (changed) {
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                             undefined, undefined, undefined, undefined,
                             projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'machine_key_changed' }));
                     }
-                    if (!scopedStartNotAdmitted && installationRecipient && principal.accountId !== admission.custodianAccountId
-                        && !fullRequesterStart && (restrictedWorkflowStart || scopedDetachedRun
+                    if (checkedStart && !fullInstallation && foreignRecipient && !fullRequesterStart
+                        && (restrictedWorkflowStart || scopedDetachedRun
                             || readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass))
-                        && custodianAdmission?.status === 'unavailable' && custodianAdmission.reason === 'plain_account') {
+                        && (await db.account.findUnique({ where: { id: admission.custodianAccountId },
+                            select: { encryptionMode: true } }))?.encryptionMode === 'plain') {
                         return sendExternalActionHttpError(reply, 'computer_owner_encryption_disabled', body.data.envelope.requestId);
                     }
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
@@ -1946,15 +1964,22 @@ export function registerExternalActionRoutes(
                     || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }
+                const deliveryRecipient = installationRecipient?.installationId === authorization.binding.installationId
+                    ? installationRecipient : undefined;
+                const foreignDeploymentDelivery = (deploymentReadCarrier || isDeploymentReadCarrierAdmissionV1(readScope))
+                    && !telemetryCollectorCodec && authorization.binding.restrictedTarget !== true
+                    && authorization.binding.accountId !== authorization.binding.custodianAccountId
+                    && !isRestrictedDeploymentCarrierCodecV1(authorization.binding);
+                const deliveryProof = deliveryRecipient && fullInstallation && !projectsDeliveryProof
+                    && (foreignDeploymentDelivery || hasRestrictedProjectCopySourceV1(authorization.binding))
+                    ? {
+                        ...readStoredEnrolledInstallationBinding(installed?.installationBinding),
+                        ...await inReadSnapshot(tx => readInstallationCustodianProofInTx(tx, authorization.binding.custodianAccountId)),
+                    } : {};
                 return reply.header("cache-control", "no-store").send({
                     ...authorization,
                     ...(managedFiniteWake ? { managedFiniteWake } : {}),
-                    ...(installationRecipient?.installationId === authorization.binding.installationId ? { installationRecipient: { ...installationRecipient,
-                        ...(custodianRecipient ? { custodianRecipient: {
-                            signedXWingRecipient: custodianRecipient.signedXWingRecipient,
-                            recipientEd25519Pk: custodianRecipient.recipientEd25519Pk,
-                        } } : {}),
-                    } } : {}),
+                    ...(deliveryRecipient ? { installationRecipient: { ...deliveryRecipient, ...deliveryProof } } : {}),
                 });
             } catch (error) {
                 if (error instanceof ApiTokenOperationError && (error.code === "credential_scope_denied" || error.code === "invalid_token"

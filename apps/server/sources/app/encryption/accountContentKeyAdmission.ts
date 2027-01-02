@@ -402,6 +402,12 @@ export type AccountResourceRecipientAdmission =
     | Readonly<{ status: "available"; value: CurrentAccountResourceRecipient }>
     | AccountResourceRecipientRefusal;
 
+/** Project only the owner proof the admitted installation's recipient needs. */
+export async function readInstallationCustodianProofInTx(tx: Tx, custodianAccountId: string) {
+    const current = await readCurrentAccountPqBindingInTx(tx, custodianAccountId);
+    return current ? { custodianRecipient: { signedXWingRecipient: current.proof, recipientEd25519Pk: current.binding.ed25519Pk } } : {};
+}
+
 export function projectResourceBirthRecipientState(admission: AccountResourceRecipientAdmission | undefined) {
     if (admission?.status === "available") return "current" as const;
     return admission?.reason === "encryption_setup_required" ? "predecessor" as const : "unavailable" as const;
@@ -426,7 +432,6 @@ export async function readCurrentAccountResourceRecipientsInTx(
 export async function readAccountResourceRecipientAdmissionsInTx(
     tx: Tx, accountIds: readonly string[],
     installationScope?: Pick<MachineInstallationRecipientV1, "accountId" | "machineId" | "installationId">,
-    options?: Readonly<{ includePlainAccount: boolean }>,
 ): Promise<ReadonlyMap<string, AccountResourceRecipientAdmission>> {
     const recipients = new Map<string, AccountResourceRecipientAdmission>();
     if (!accountIds.length) return recipients;
@@ -440,11 +445,7 @@ export async function readAccountResourceRecipientAdmissionsInTx(
         for (const id of ids) recipients.set(id, { status: "unavailable", reason: "encryption_inconsistent" });
         for (const account of accounts) {
             if (account.encryptionMode !== "e2ee") {
-                if (options?.includePlainAccount && account.encryptionMode === "plain") {
-                    recipients.set(account.id, { status: "unavailable", reason: "plain_account" });
-                } else {
-                    recipients.delete(account.id);
-                }
+                recipients.delete(account.id);
                 continue;
             }
             const state = await readAccountPqEnrollmentState({ account, homeId, accountId: account.id });

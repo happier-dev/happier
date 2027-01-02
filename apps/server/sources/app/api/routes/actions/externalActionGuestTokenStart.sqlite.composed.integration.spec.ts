@@ -1,3 +1,17 @@
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { checkGuestSessionInstallationRecipientV1, verifyGuestSessionInstallationRecipientV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { readCurrentAccountPqBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { applyAccountEncryptionTransitionInTx } from '@/app/encryption/accountEncryptionTransition';
+import { resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from '@/app/machines/installationIdentityUpdate';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { createSessionDataKeyCipher } from '@/app/session/follow/sessionFollowGuestSourceKey.testkit';
+import { setSessionFollowSource } from '@/app/session/follow/sessionFollowEdgeService';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -69,7 +83,7 @@ import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
-import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { db } from '@/storage/db';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inTx } from '@/storage/inTx';
@@ -81,6 +95,7 @@ import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { accessKeysRoutes } from '../accessKeys/accessKeysRoutes';
 import { registerSessionArchiveRoutes } from '../session/registerSessionArchiveRoutes';
 import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
+import { registerSessionFollowSourceRoutes } from '../session/registerSessionFollowSourceRoutes';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerSessionMessageRoutes } from '../session/registerSessionMessageRoutes';
 import { registerSessionSecretGrantRoutes } from '../session/registerSessionSecretGrantRoutes';
@@ -181,8 +196,10 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: signed.token,
             effectActionId: actionId, target: signed.binding.target, installationId, requestId: signed.binding.requestId,
             method, path, body, privateKey: keys.secretKey }) });
-    const installed = (signed: ExternalActionExecutionAuthorizationV1) => (method: 'GET' | 'POST', path: string, body?: Record<string, unknown>) =>
+    const installed = (signed: ExternalActionExecutionAuthorizationV1) => (method: 'GET' | 'POST', path: string,
+        body?: Record<string, unknown>, launch?: { machineId: string; installationId: string }) =>
         app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: { ...currentAccountStoredContentCompatibilityHeaders,
+            ...(launch ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(launch) } : {}),
             ...(installedBearer ? { authorization: `Bearer ${installedBearer}` } : {}), ...sign(signed, method, path, body) } });
     /** The computer's own sign-in, which it sends beside the proof of a Session's running process. */
     const machineBearer = async () => {
@@ -597,11 +614,17 @@ it('keeps project picking available after an ordinary Full requester-custody bir
         expect(selected.statusCode, selected.body).toBe(200);
         expect(selected.json()).toMatchObject({ lent: null, projectSelection: {
             machineId: j.machineId, custodianAccountId: j.owner.id, hasProject: false, workspaceRef: null,
+            installation: { accessClass: 'full' },
         } });
         const reopened = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
             headers: { authorization: `Bearer ${bearer}` } });
         expect(reopened.statusCode, reopened.body).toBe(200);
         expect(reopened.json()).toEqual(selected.json());
+        await db.account.update({ where: { id: j.owner.id }, data: { encryptionMode: 'e2ee' } });
+        const unavailable = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+            headers: { authorization: `Bearer ${bearer}` } });
+        expect(unavailable.statusCode, unavailable.body).toBe(200);
+        expect(unavailable.json()).not.toHaveProperty('projectSelection.installation.custodianRecipient');
     } finally { restoreHttp(); await j.app.close(); }
 });
 
@@ -1177,8 +1200,8 @@ it("leaves a start on the person's own computer with their key", async () => {
 });
 
 /** A guest who signs in as a person, and a Restricted computer that registered its keys while its plain owner signed nothing. */
-async function createUnsignedRestrictedJourney(starter: 'guest' | 'owner' = 'guest') {
-    const j = await createGuestJourney('restricted', { starter });
+async function createUnsignedRestrictedJourney(starter: 'guest' | 'owner' = 'guest', accessClass: 'full' | 'restricted' = 'restricted') {
+    const j = await createGuestJourney(accessClass, { starter });
     const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
     const seed = new Uint8Array(randomBytes(32));
     await db.machine.update({ where: { id: j.machineId }, data: {
@@ -1187,16 +1210,17 @@ async function createUnsignedRestrictedJourney(starter: 'guest' | 'owner' = 'gue
     const bearer = await signIn(j.guest.id);
     const request = () => ({ requestId: randomUUID(), target: { kind: 'machine' as const, machineId: j.machineId }, input: {
         directory: { kind: 'path', path: '/workspace' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } });
-    const ask = (as = bearer, envelope: Record<string, unknown> = { v: 1, ...request() }) => j.app.inject({ method: 'POST',
+    const ask = (as = bearer, envelope: Record<string, unknown> = { v: 1, ...request() }, startsWithoutSignIn?: true) => j.app.inject({ method: 'POST',
         url: `/v1/actions/${actionId}/execution-authorization`, headers: { authorization: `Bearer ${as}` },
-        payload: { v: 1, machineId: j.machineId, envelope } });
-    const askEncrypted = async (accountId: string, as: string) => {
+        payload: { v: 1, machineId: j.machineId, envelope,
+            ...(startsWithoutSignIn ? { startsWithoutSignIn, restrictedSpawnBeforeActionSelection: [] } : {}) } });
+    const askEncrypted = async (accountId: string, as: string, startsWithoutSignIn?: true) => {
         const { input, ...bound } = request();
         const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
         return ask(as, sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes,
             material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, input, binding: { serverIdentityId: await getOrCreateServerIdentityId(),
-                accountId, authentication: { kind: 'account', tokenEpoch }, actionId, ...bound } }));
+                accountId, authentication: { kind: 'account', tokenEpoch }, actionId, ...bound } }), startsWithoutSignIn);
     };
     const published: { path: string; status: number }[] = [];
     const publish = (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, dataKey: Uint8Array | undefined,
@@ -1369,6 +1393,174 @@ it.each(['grant changes', 'older work sign-in', 'new publisher generation', 'rep
         expect((await read(sessionId)).statusCode).toBe(403);
         await inTx(tx => removeMachineAccessGrantInTx(tx, grant));
         expect((await read(sessionId)).statusCode).toBe(403);
+    } finally { await j.app.close(); }
+});
+
+it.each(['plain', 'e2ee'] as const)('starts, lends and Follows on a Full computer with a %s owner and no current binding', async ownerMode => {
+    const j = await createUnsignedRestrictedJourney('guest', 'full');
+    registerSessionFollowSourceRoutes(j.app);
+    try {
+        const ownerSeed = ownerMode === 'plain' ? 66 : 67;
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id,
+            machineId: j.machineId, principal: { kind: 'account', accountId: j.guest.id }, level: 'view', accessClass: 'restricted',
+        }))).toMatchObject({ kind: 'saved', grant: { accessClass: 'restricted' } });
+        const owner = await createRotatedE2eeAccount({ existingAccountId: j.owner.id, seed: ownerSeed });
+        const guest = await createRotatedE2eeAccount({ existingAccountId: j.guest.id });
+        const pq = await inTx(tx => readCurrentAccountPqBindingInTx(tx, j.owner.id));
+        const machine = await db.machine.findUniqueOrThrow({ where: { id: j.machineId } });
+        if (!pq || !machine.installationId || !machine.installationMlDsa65PublicKey || !machine.installationXWingPublicKey) {
+            throw new Error('Expected the paired Account and installation keys');
+        }
+        const { homeId, mlDsa65Pk } = pq.binding;
+        const { installationId, installationMlDsa65PublicKey, installationXWingPublicKey } = machine;
+        const sign = (recoverySecret: Uint8Array<ArrayBuffer>, accountMlDsa65Pk: string) => signMachineInstallationBindingV1({
+            payload: { v: 1, homeId, accountId: j.owner.id, machineId: j.machineId, installationId,
+                installationMlDsa65Pk: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
+                installationXWingPk: Buffer.from(installationXWingPublicKey).toString('base64url') },
+            recoverySecret, accountMlDsa65Pk, randomBytes,
+        });
+        const formerBinding = ownerMode === 'plain' ? await sign(new Uint8Array(32).fill(ownerSeed + 12), mlDsa65Pk) : null;
+        if (ownerMode === 'e2ee') {
+            const { retiredContent } = owner;
+            const key = createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: retiredContent.secretKey },
+                dataKeyPublicKey: retiredContent.publicKey, randomBytes });
+            const metadata = await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(machine.metadata), key.encryptionKey);
+            await db.machine.update({ where: { id: j.machineId }, data: {
+                metadata: Buffer.from(metadata).toString('base64'), dataEncryptionKey: new Uint8Array(key.dataEncryptionKey),
+            } });
+            const custodian = { actorAccountId: j.owner.id, machineId: j.machineId };
+            const census = await inTx(tx => readMachineRecipientCensusInTx(tx, custodian));
+            if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) {
+                throw new Error('Expected the custodian’s Machine key census');
+            }
+            const { machineOwnerEnvelopeFingerprint, callerDataEncryptionKey } = census;
+            const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'machine',
+                dataKey: key.encryptionKey, homeId, randomBytes, actor: { accountId: j.owner.id }, admits: () => true,
+                recipients: census.recipients.filter(recipient => recipient.recipientAccountId === j.guest.id) });
+            expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { ...custodian,
+                expectedMachineOwnerEnvelopeFingerprint: machineOwnerEnvelopeFingerprint,
+                expectedCallerDataEncryptionKey: callerDataEncryptionKey, expectedMetadataVersion: census.content.metadataVersion,
+                expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes,
+            }))).toMatchObject({ appliedRecipientAccountIds: [j.guest.id] });
+        }
+        if (formerBinding) {
+            const identity = { installationId, installationMlDsa65PublicKey, installationXWingPublicKey,
+                installationPublicKey: null, contentPublicKeyFingerprint: null, replacesMachineId: null };
+            const paired = resolveInstallationIdentityUpdate(machine, { ...identity, installationBinding: formerBinding });
+            if (!paired.ok) throw new Error(paired.reason);
+            await inTx(tx => updateMachineInstallationIdentityInTx(tx, machine, paired.data));
+
+            const admittedOwner = await db.account.findUniqueOrThrow({ where: { id: j.owner.id }, select: { seq: true } });
+            await expect(inTx(tx => applyAccountEncryptionTransitionInTx(tx, { accountId: j.owner.id,
+                expectedVersion: admittedOwner.seq, toMode: 'plain', contentKey: { kind: 'preserve' },
+            }))).resolves.toMatchObject({ mode: 'plain' });
+            const beforeRepublish = await db.machine.findUniqueOrThrow({ where: { id: j.machineId } });
+            const republished = resolveInstallationIdentityUpdate(beforeRepublish, identity);
+            if (!republished.ok) throw new Error(republished.reason);
+            await inTx(tx => updateMachineInstallationIdentityInTx(tx, beforeRepublish, republished.data));
+            expect(await db.machine.findUniqueOrThrow({ where: { id: j.machineId } })).toMatchObject({
+                installationId, installationBinding: formerBinding,
+            });
+        }
+
+        const minted = await j.askEncrypted(j.guest.id, j.bearer, true);
+        expect(minted.statusCode, minted.body).toBe(200);
+        const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...minted.json() });
+        expect(start.installationRecipient).toMatchObject({ installationId, accessClass: 'full' });
+        if (ownerMode === 'e2ee') {
+            expect(start.installationRecipient?.custodianRecipient).toBeDefined();
+            expect(start.installationRecipient).not.toHaveProperty('installationBinding');
+        }
+        await expect(verifyRestrictedSpawnSessionRecipientV1({ binding: start.binding, installation: start.installationRecipient! }))
+            .resolves.not.toBeNull();
+
+        const sessionDataKey = randomBytes(32);
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', dataKey: sessionDataKey,
+            contentRoot: guest.rotatedRoot, randomBytes });
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: j.guest.id } });
+        const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: 'contentRoot', contentRoot: guest.rotatedRoot }, ownerMetadata: { v: 1 }, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+        });
+        const born = await j.installed(start)('POST', '/v1/sessions', {
+            tag: deriveRestrictedSpawnSessionCreationTagV1(start.binding), metadataLayoutVersion: 1,
+            sharedMetadata: { ciphertext: 'opaque' }, ownerMetadata,
+            dataEncryptionKey: Buffer.from(ownerEnvelope).toString('base64'), encryptionMode: 'e2ee', preparedFinalSessionId: randomUUID(),
+        }, { machineId: j.machineId, installationId });
+        expect(born.statusCode, born.body).toBe(200);
+        const sessionId: string = born.json().session.id;
+        const runtimeMachineTarget = { homeId, accountId: j.guest.id, sessionId, machineId: j.machineId, installationId };
+        expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({ runtimeMachineTarget });
+        const resourceId = `secret-${j.guest.id}`;
+        const resourceDataKey = randomBytes(32);
+        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [j.guest.id]))).get(j.guest.id)?.recipient;
+        if (!recipient) throw new Error('Expected the guest’s current recipient');
+        const ownerKeyEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
+            purpose: 'saved-secret', dataKey: resourceDataKey, randomBytes });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: j.guest.id, resourceId,
+            displayName: 'Token', kind: 'token', encryptionMode: 'e2ee',
+            storedContent: sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId, resourceDataKey,
+                content: { v: 1, name: 'Token', kind: 'token', value: 'guest-secret' }, randomBytes }),
+            keyEnvelopes: [{ ...ownerKeyEnvelope, encryptedDataKey: decodeBase64(ownerKeyEnvelope.encryptedDataKey) }],
+        }))).toMatchObject({ ok: true });
+        await j.publish(start, sessionId, sessionDataKey, [
+            { credential: { kind: 'savedSecret', resourceId, resourceRevision: 1 },
+                open: async () => ({ kind: 'savedSecret', value: 'guest-secret' }) },
+        ]);
+        const loan = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+            headers: { authorization: `Bearer ${j.bearer}` } });
+        expect(loan.statusCode, loan.body).toBe(200);
+        const placement = loan.json().projectSelection;
+        expect(placement).toMatchObject({ custodianAccountId: j.owner.id, installation: { installationId, accessClass: 'full' } });
+        if (formerBinding) expect(placement.installation.installationBinding).toEqual(formerBinding);
+        else expect(placement.installation).not.toHaveProperty('installationBinding');
+        await expect(verifyGuestSessionInstallationRecipientV1({ binding: start.binding, installation: placement.installation })).resolves.not.toBeNull();
+
+        const read = await j.readGrants(start, sessionId);
+        expect(read.statusCode, read.body).toBe(200);
+        const grants = SessionSecretGrantResultV1Schema.parse(read.json());
+        if (!grants.ok) throw new Error('Expected the admitted Session’s loan');
+        expect(await Promise.all(grants.grants.map(grant => openMachineSessionSecretGrantV1({
+            grant, sessionCipher: createSessionDataKeyCipher(sessionDataKey), sessionId, machineId: j.machineId,
+            installationId, installationXWingSeed: j.seed, issuer: { homeId, accountId: j.guest.id },
+        })))).toEqual([{ kind: 'savedSecret', value: 'guest-secret' }]);
+
+        let followWrites = 0;
+        const prepareFollow = async () => {
+            const source = await db.session.create({ data: { accountId: j.guest.id, tag: randomUUID(), encryptionMode: 'e2ee', metadata: 'opaque' } });
+            const follow = { accountId: j.guest.id, sourceSessionId: source.id, destinationSessionId: sessionId,
+                relation: 'follower' as const, authentication: createPresentUserSessionAccessAuthentication({ env: {} }) };
+            expect(await setSessionFollowSource({ ...follow, policy: { preset: 'everything' } })).toMatchObject({ ok: true });
+            return prepareSessionFollowGuestSourceKeyV1({ ...follow, requesterAccountId: j.guest.id,
+                homeId, machineId: j.machineId, sourceDataKey: randomBytes(32), openDestinationDataKey: async () => sessionDataKey.slice(),
+                randomBytes, createSessionCipher: createSessionDataKeyCipher, request: async request => {
+                    if (request.method === 'PUT') followWrites++;
+                    const answer = await j.app.inject({ method: request.method, url: request.path,
+                        headers: { authorization: `Bearer ${j.bearer}` },
+                        ...(request.method === 'PUT' ? { payload: request.body } : {}) });
+                    return answer.json();
+                } });
+        };
+        expect(await prepareFollow()).toEqual({ kind: 'prepared' });
+        expect(followWrites).toBe(1);
+
+        if (ownerMode === 'e2ee') {
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const wrongSecret = new Uint8Array(32).fill(99);
+            const wrongKey = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(wrongSecret))).toString('base64url');
+            const wrongBinding = await sign(wrongSecret, wrongKey);
+            if (!wrongBinding) throw new Error('Expected a binding signed by the wrong key');
+            await db.machine.update({ where: { id: j.machineId }, data: { installationBinding: wrongBinding } });
+            const refusedLoan = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+                headers: { authorization: `Bearer ${j.bearer}` } });
+            expect(refusedLoan.statusCode, refusedLoan.body).toBe(200);
+            await expect(checkGuestSessionInstallationRecipientV1({
+                binding: start.binding, installation: refusedLoan.json().projectSelection.installation,
+            })).resolves.toEqual({ ok: false, reason: 'machine_key_changed' });
+            expect(await prepareFollow()).toMatchObject({ kind: 'waiting', cause: 'machine_key_changed' });
+            expect(followWrites).toBe(1);
+        }
     } finally { await j.app.close(); }
 });
 

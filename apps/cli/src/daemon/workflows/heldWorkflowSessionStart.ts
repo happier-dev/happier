@@ -21,7 +21,7 @@ import { readRestrictedRunStartProjectV1, selectStartSkills } from '@happier-dev
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { SessionSecretGrantErrorV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, readRestrictedSpawnTeamSelectionV1, verifyRestrictedSpawnSessionRecipientV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { checkRestrictedSpawnSessionRecipientV1, projectGuestInstallationRefusalV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, readRestrictedSpawnTeamSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -59,7 +59,7 @@ type StepAdmission = NonNullable<Parameters<WorkflowSessionStartup>[0]['actionAd
 
 type WorkflowStepTeamModelPick = NonNullable<Parameters<typeof publishRestrictedSpawnSessionV1>[0]['teamCredentialBindings']>[number];
 
-function throwStepSignInFailure(failure: ActionExecuteFailure): never {
+function throwWorkflowStepFailure(failure: ActionExecuteFailure): never {
   throw new WorkflowSessionCompositionError(failure.errorCode, failure.error, undefined, undefined, undefined, failure.failureCause);
 }
 
@@ -74,7 +74,7 @@ function prepareWorkflowStepSignIn(
     connectedServices: requestedAccounts,
     modelRef: authoredModel?.ref,
   });
-  if (!projected.ok) throwStepSignInFailure(projected);
+  if (!projected.ok) throwWorkflowStepFailure(projected);
   const { teamCredentialModel, poolName } = projected;
   const connectedServices = projected.connectedServices ?? undefined;
   let modelSelection = start.modelSelection;
@@ -100,7 +100,7 @@ function requireWorkflowStepTeamSignIn(
 ): void {
   if (teamModel && (!carriesRequesterSignIn || teamModelPick?.deliveryMode !== 'brokered')) {
     const errorCode = 'team_credential_provider_binding_unavailable';
-    throwStepSignInFailure(poolName
+    throwWorkflowStepFailure(poolName
       ? nameSharedPoolStartFailureV1(poolName, { ok: false, errorCode, error: errorCode, effectAttempted: false })
       : { ok: false, errorCode, error: describeUnavailableStepTeamModel(teamModel.modelId), effectAttempted: false });
   }
@@ -358,8 +358,14 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       || (pressed && (binding.enrolledWorkflowRunStep?.pressed !== true || binding.sealsRequesterSignIn
         || binding.custodianAccountId !== admission?.custodianAccountId || binding.accountEncryptionMode !== 'e2ee'))
       // The Home's signature doesn't make a step: the opened definition must have the one it signed.
-      || !acceptedStep
-      || !await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: installationRecipient, managedId })) {
+      || !acceptedStep) {
+      throw new WorkflowSessionCompositionError('credential_scope_denied');
+    }
+    const checkedRecipient = await checkRestrictedSpawnSessionRecipientV1({ binding, installation: installationRecipient, managedId });
+    if (!checkedRecipient.ok) {
+      if (binding.custodianAccountId !== accountId && installationRecipient.accessClass === 'full' && checkedRecipient.reason === 'machine_key_changed') {
+        throwWorkflowStepFailure(projectGuestInstallationRefusalV1(checkedRecipient.reason));
+      }
       throw new WorkflowSessionCompositionError('credential_scope_denied');
     }
     // A Full start carries the requester's sign-in. A pressed step carries only the exact brokered model lent to it.
@@ -368,7 +374,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       credentials, serverHttpBaseUrl, machineId, ownMachine: binding.custodianAccountId === accountId,
       accountMode: 'e2ee', signal,
     }, savedSignIns, start).catch((error: unknown) => {
-      if (isActionExecuteFailure(error)) throwStepSignInFailure(error);
+      if (isActionExecuteFailure(error)) throwWorkflowStepFailure(error);
       throw error;
     }) : savedSignIns;
     const { selection, lent, named } = savedStepSignIn ?? prepareSignIn(signIns);

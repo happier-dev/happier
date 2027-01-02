@@ -16,7 +16,7 @@ import { projectTeamDirectMaterialReconnectDenialV1, type TeamCredentialDirectMa
 import type { TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/providerModelSelectionV1.js';
 import type { SessionTeamCredentialBindingMetadataPatchV1 } from '../../teams/credentials/sessionBindingV1.js';
 import { SessionMetadataVersionConflictV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
-import { sealRestrictedSpawnSelectedGrantsV1, verifyInstallationRecipientV1 } from './sessionCreationAuthorizationV1.js';
+import { checkActionDeliveryInstallationRecipientV1, projectGuestInstallationRefusalV1, sealRestrictedSpawnSelectedGrantsV1 } from './sessionCreationAuthorizationV1.js';
 
 type GrantResponse = Readonly<{ status: number; body: unknown }>;
 type GrantRequest = (path: string, body: SessionSecretGrantRequestV1, headers: Readonly<Record<string, string>>) => Promise<GrantResponse>;
@@ -79,9 +79,11 @@ export async function prepareSessionDirectTeamModelCommitV1(input: Readonly<{
     const selection = binding.sessionDirectTeamModel;
     if (binding.actionId !== SESSION_MODEL_SET_ACTION_ID_V1 || binding.sessionDirectTeamModelNeedsGrant !== true
         || binding.target.kind !== 'session' || binding.target.sessionId !== sessionId || !selection
-        || !installationRecipient || !await verifyInstallationRecipientV1({ binding, installation: installationRecipient })) {
+        || !installationRecipient) {
         throw refusal('admission_unavailable');
     }
+    const recipient = await checkActionDeliveryInstallationRecipientV1(input.authorization);
+    if (!recipient.ok) throw createActionExecuteFailureError(projectGuestInstallationRefusalV1(recipient.reason));
     const headers = { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: token };
     const path = `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`;
     const send = async (body: SessionSecretGrantRequestV1) => {

@@ -816,14 +816,17 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
   }
 });
 
-it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Workflow with %s access', async accessClass => {
-  const { owner, guest } = people.encrypted;
-  const agentDir = join(testDir, `pressed-${accessClass}`);
+it.each([
+  { accessClass: 'restricted', ownerMode: 'encrypted' },
+  { accessClass: 'full', ownerMode: 'encrypted' },
+  { accessClass: 'restricted', ownerMode: 'plain' },
+] as const)('finishes a pressed encrypted guest Workflow with $accessClass access from a $ownerMode owner', async ({ accessClass, ownerMode }) => {
+  const { guest } = people.encrypted;
+  const { owner } = people[ownerMode];
+  const agentDir = join(testDir, `pressed-${accessClass}-${ownerMode}`);
   await mkdir(agentDir, { recursive: true });
   await writeOpenCodeResponsesBoundary(agentDir, { echo: true });
-  // Scoped starts require the custodian's signature over the enrolled installation keys.
-  const pairingOwner = { ...owner, uiCredentials: buildTestAccountCliAuthCredentials({ auth: owner.auth, mode: 'legacy' }) };
-  const machine = await fixture.enrollDaemon(pairingOwner, { env: { ...FEATURES, HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+  const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_OPENCODE_BACKEND_MODE: 'server',
     HAPPIER_OPENCODE_PATH: join(agentDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') } });
   expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
     principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
@@ -852,7 +855,7 @@ it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Wor
     if (!result.ok) throw new Error(`${actionId} refused: ${JSON.stringify(result)}`);
     return result.result;
   };
-  const connectionId = ProviderConnectionIdSchema.parse(`pc_pressed_${accessClass}`);
+  const connectionId = ProviderConnectionIdSchema.parse(`pc_pressed_${accessClass}_${ownerMode}`);
   const modelId = 'guest-workflow-local';
   const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
     await accept(guest, 'secrets.create', { name: prompt, kind: 'apiKey', value: `synthetic-${randomUUID()}` }));

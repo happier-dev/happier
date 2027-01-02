@@ -9,7 +9,8 @@ import {
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import type { DiscussionSessionKeyV1 } from '@happier-dev/protocol/discussions/participants';
 import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
-import { verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { projectGuestInstallationRefusalV1, verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -33,16 +34,25 @@ function grantPath(sessionId: string): string {
     return `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`;
 }
 
-async function readTarget(account: Pick<LazyActionAccountContext, 'request' | 'serverIdentityId'>,
-    accountId: string, sessionId: string, signal?: AbortSignal): Promise<SessionProjectSelectionV1 | null> {
+export async function readSessionGuestInstallationTarget(account: Pick<LazyActionAccountContext, 'request' | 'serverIdentityId'>,
+    accountId: string, sessionId: string, signal?: AbortSignal) {
     const response = await account.request(`${grantPath(sessionId)}/lent?project=1`, { method: 'GET', signal });
-    if (!response.ok) return null;
-    const parsed = SessionLentAccountsResponseV1Schema.safeParse(await response.json());
-    const selected = parsed.success ? parsed.data.projectSelection : null;
-    return selected && selected.homeId === account.serverIdentityId && selected.custodianAccountId !== accountId ? selected : null;
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+        const refusal = ExternalActionHttpErrorSchema.safeParse(body);
+        return { placement: null, refusal: refusal.success ? projectExternalActionHttpFailureV1(refusal.data) : null };
+    }
+    const parsed = SessionLentAccountsResponseV1Schema.safeParse(body);
+    const placement = parsed.success ? parsed.data.projectSelection ?? null : null;
+    const matches = placement && placement.homeId === account.serverIdentityId && placement.custodianAccountId !== accountId;
+    return { placement: matches ? placement : null, refusal: placement?.installation.accessClass === 'full' && !matches
+        ? projectGuestInstallationRefusalV1('machine_key_changed') : null };
 }
 
-export { readTarget as readSessionGuestInstallationTarget };
+async function readTarget(account: Parameters<typeof readSessionGuestInstallationTarget>[0],
+    accountId: string, sessionId: string, signal?: AbortSignal) {
+    return (await readSessionGuestInstallationTarget(account, accountId, sessionId, signal)).placement;
+}
 
 export async function publishGuestSessionSavedSecretGrants(account: LazyActionAccountContext, accountSession: Readonly<{
     sessionId: string;
@@ -109,8 +119,7 @@ export async function readSessionProjectSelection({ scope, sessionId, signal }: 
 
 /**
  * Runs `seal` with what a grant for this Session's computer is sealed to. Null unless the Session is the person's own and
- * in an encrypted Account, its computer's keys match what that computer's owner signed, if they signed any. `other_mode` for a Session from
- * before its Account's encryption changed.
+ * its computer can receive the grant. `other_mode` for a Session from before its Account's encryption changed.
  */
 async function withSessionComputer<T>(account: LazyActionAccountContext, sessionId: string, target: SessionProjectSelectionV1,
     signal: AbortSignal | undefined, seal: (computer: Readonly<{ installationXWingPublicKey: Uint8Array;
@@ -118,6 +127,11 @@ async function withSessionComputer<T>(account: LazyActionAccountContext, session
     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
     const { accountId, serverId, credentials } = account;
     const { homeId, machineId, installationId, installation, custodianAccountId } = target;
+    const verifyRecipient = () => verifyGuestSessionInstallationRecipientV1({
+        installation, binding: { accountId, serverIdentityId: homeId, custodianAccountId, machineId, installationId },
+    });
+    const fullRecipient = installation.accessClass === 'full' ? await verifyRecipient() : undefined;
+    if (fullRecipient === null) return null;
     const session = await resolveScopedSessionCryptoContext({
         sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
         credentials, encryption, readTransport: account.readTransport, signal,
@@ -126,17 +140,16 @@ async function withSessionComputer<T>(account: LazyActionAccountContext, session
     });
     try {
         if (session.encryptionMode !== accountMode) return 'other_mode';
-        let publicKey = installation.installationXWingPublicKey;
+        let recipient = fullRecipient;
         if (session.encryptionMode === 'e2ee') {
             if (session.viewerRole !== 'owner') return null;
             if (!await servedSessionKeyMatchesOwnRecord({ sessionId, key: session, envelope: session.ownerMetadata,
                 credentials, encryption, signal })) return null;
-            const verified = await verifyGuestSessionInstallationRecipientV1({
-                installation, binding: { accountId, serverIdentityId: homeId, custodianAccountId, machineId, installationId },
-            });
-            if (!verified) return null;
-            publicKey = verified.expected.installationXWingPk;
+            const encryptedRecipient = fullRecipient ?? await verifyRecipient();
+            if (!encryptedRecipient) return null;
+            recipient = encryptedRecipient;
         }
+        const publicKey = recipient?.expected.installationXWingPk ?? installation.installationXWingPublicKey;
         return await seal({ installationXWingPublicKey: decodeBase64(publicKey, 'base64url'),
             sessionCipher: session.sessionDataKey ? createSessionDataKeyCipher(session.sessionDataKey) : null });
     } finally {

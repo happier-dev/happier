@@ -30,7 +30,7 @@ import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachine
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
 import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readInstallationCustodianProofInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -678,15 +678,12 @@ async function readLentInstallationInTx(tx: Tx, input: Readonly<{
         || machine.revokedAt || machine.replacedByMachineId || machine.accountId === input.accountId
         || (input.admittedCustodianAccountId ? machine.accountId !== input.admittedCustodianAccountId
             : !await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId: input.accountId }))) return null;
-    const custodian = (await readCurrentAccountResourceRecipientsInTx(tx, [machine.accountId])).get(machine.accountId);
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return null;
     return { homeId, custodianAccountId: machine.accountId,
         installation: { installationId, accessClass: machine.accessClass,
             installationMlDsa65PublicKey: encodeBase64(machine.installationMlDsa65PublicKey, 'base64url'), ...recipient,
-            // The guest's device verifies this signed key itself; the Home's own verified projection stays here.
-            ...(custodian ? { custodianRecipient: { signedXWingRecipient: custodian.signedXWingRecipient,
-                recipientEd25519Pk: custodian.recipientEd25519Pk } } : {}) } };
+            ...await readInstallationCustodianProofInTx(tx, machine.accountId) } };
 }
 
 /** Archive or delete retires the Session's placement; idle and runtime exit do not (R5). */

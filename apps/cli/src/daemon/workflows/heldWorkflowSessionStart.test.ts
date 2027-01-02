@@ -275,7 +275,9 @@ async function createFixture(homeNames: keyof typeof secrets,
   const order: string[] = [];
   const sessionReads: string[] = [];
   const folderChecks: unknown[] = [];
-  const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, accessEnded: false, servesKeyCopy: false, sealsRequesterSignIn: false, keyCopy: null as string | null, grants: new Array<SessionSecretGrantRequestV1>() };
+  const home = { custodyProof: undefined as NonNullable<z.infer<typeof ExternalActionExecutionAuthorizationV1Schema>['installationRecipient']>['custodianRecipient'],
+    foreignBinding: undefined as NonNullable<z.infer<typeof ExternalActionExecutionAuthorizationV1Schema>['installationRecipient']>['installationBinding'],
+    installationXWingPk: installed.installationXWingPk, recipientChanged: false, accessEnded: false, servesKeyCopy: false, sealsRequesterSignIn: false, keyCopy: null as string | null, grants: new Array<SessionSecretGrantRequestV1>() };
   const teamPicks = new Map<string, SessionTeamCredentialBindingIntentV1>();
   const sharedAccount = {
     lender: 'carol', borrower: 'bob', available: true, modelAllowed: true,
@@ -315,7 +317,10 @@ async function createFixture(homeNames: keyof typeof secrets,
         ...(home.sealsRequesterSignIn ? { sealsRequesterSignIn: true } : {}),
         ...(body.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: { ...body.enrolledWorkflowRunStep, pressed: true } } : {}),
       }, installationRecipient: { installationId: installed.installationId, installationMlDsa65PublicKey: installed.installationMlDsa65Pk,
-        installationXWingPublicKey: home.installationXWingPk, accessClass: pairing ? 'restricted' : 'full', ...pairing } }) };
+        installationXWingPublicKey: home.installationXWingPk, accessClass: pairing ? 'restricted' : 'full', ...pairing,
+        ...(home.custodyProof ? { custodianRecipient: home.custodyProof } : {}),
+        ...(home.foreignBinding ? { installationBinding: home.foreignBinding } : {}),
+      } }) };
     }
     if (path === '/v1/sessions') {
       if (home.recipientChanged) return { status: 409, data: { error: 'recipient_changed' } };
@@ -1414,6 +1419,30 @@ describe('prepareHeldWorkflowSessionStart', () => {
             reason: expect.objectContaining({ code: 'team_credential_access_removed', message: expect.stringContaining(poolName) }) }),
         }) }),
       ]));
+    });
+  });
+
+  it('checks a Full computer’s current owner proof before sealing a guest Workflow step', async () => {
+    await withGuestRun('guest', async f => {
+      const current = await enrollPresetRecipient(homeId, 'alice', 72, randomBytes);
+      const old = await enrollPresetRecipient(homeId, 'alice', 73, randomBytes);
+      const { recipientEd25519Pk, signedXWingRecipient } = current.census;
+      if (!recipientEd25519Pk || !signedXWingRecipient || !old.census.signedXWingRecipient) {
+        throw new Error('Expected the computer owner’s keys');
+      }
+      f.home.custodyProof = { recipientEd25519Pk, signedXWingRecipient };
+      await expect(f.prepare()).resolves.toMatchObject({ authorization: { binding: { accountId: 'bob', custodianAccountId: 'alice' } } });
+
+      const wrongBinding = await signMachineInstallationBindingV1({
+        recoverySecret: new Uint8Array(32).fill(73), accountMlDsa65Pk: old.census.signedXWingRecipient.binding.mlDsa65Pk, randomBytes,
+        payload: { v: 1, homeId, accountId: 'alice', machineId, installationId: f.installed.installationId,
+          installationMlDsa65Pk: f.installed.installationMlDsa65Pk, installationXWingPk: f.installed.installationXWingPk },
+      });
+      if (!wrongBinding) throw new Error('Expected an installation binding signed with the old key');
+      f.home.foreignBinding = wrongBinding;
+      const before = f.order.length;
+      await expect(f.prepare()).rejects.toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'machine_key_changed' } });
+      expect(f.order.slice(before)).toEqual(['mint']);
     });
   });
 

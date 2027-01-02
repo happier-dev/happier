@@ -1356,6 +1356,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             mintedEnvelope = request.envelope;
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-project-root',
                 ...(managedWake ? { managedFiniteWake: { target: wakeTarget, requesterCredentialDisclosure: controller.access.custodian,
+                    accessClass: 'full',
                     ...installationKeysAnswerFixture(controllerInstallation, controller.installationId) } } : {}),
                 installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,

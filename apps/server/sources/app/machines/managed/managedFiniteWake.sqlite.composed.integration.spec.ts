@@ -1,3 +1,4 @@
+import { checkManagedFiniteWakeInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createManagedPolicyProofV1, createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
@@ -3450,11 +3451,18 @@ describe('finite managed wake original Action authority (real storage)', () => {
         } finally { await app.close(); }
     });
 
-    it.each(['shared', 'owned'] as const)('returns only the current Home-proved finite controller custody recipient on the unchanged original %s guest root', async guestOwnership => {
+    it.each(['shared', 'owned', 'requester-controller'] as const)('returns only the current Home-proved finite controller custody recipient on the unchanged original %s guest root', async guestOwnership => {
         const test = await setup();
-        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = guestOwnership === 'requester-controller' ? test.account : await db.account.create({ data: { encryptionMode: 'plain' } });
+        if (guestOwnership === 'requester-controller') {
+            const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.machine.update({ where: { id: test.guest.id }, data: { accountId: other.id } });
+            await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: other.id, machineId: test.guest.id,
+                principal: { kind: 'account', accountId: requester.id }, level: 'admin' }));
+        }
         if (guestOwnership === 'owned') await db.machine.update({ where: { id: test.guest.id }, data: { accountId: requester.id } });
-        for (const machine of guestOwnership === 'shared' ? [test.controller, test.guest] : [test.controller]) {
+        for (const machine of guestOwnership === 'shared' ? [test.controller, test.guest]
+            : guestOwnership === 'owned' ? [test.controller] : []) {
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: machine.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'admin' }));
         }
@@ -3473,18 +3481,26 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const issued = await issue();
             expect(issued.statusCode, issued.body).toBe(200);
             expect(issued.json()).toMatchObject({ managedFiniteWake: {
-                target: test.target,
+                target: test.target, ...(guestOwnership === 'requester-controller' ? {} : { accessClass: 'full' }),
                 installationMlDsa65PublicKey: encodeBase64(test.controller.installationMlDsa65PublicKey!, 'base64url'),
             } });
             expect(issued.json().managedFiniteWake.requesterCredentialDisclosure).toEqual(guestOwnership === 'owned'
                 ? { accountId: test.account.id, displayName: '' } : undefined);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
             expect(await auth.verifyExternalActionExecutionAuthorization(root.token)).toEqual(root.binding);
+            if (guestOwnership === 'requester-controller') {
+                expect(root.binding.custodianAccountId).not.toBe(requester.id);
+                expect(root.managedFiniteWake?.controllerUsesInstalledSignIn).toBe(true);
+                expect(root.managedFiniteWake?.requesterCredentialDisclosure).toBeUndefined();
+                expect(await checkManagedFiniteWakeInstallationRecipientV1(root)).toMatchObject({ ok: true });
+                return;
+            }
             expect(root.binding).toMatchObject({ accountId: requester.id,
                 custodianAccountId: guestOwnership === 'owned' ? requester.id : test.account.id,
                 machineId: test.guest.id, installationId: test.guest.installationId,
                 target: envelope.target, actionId: 'projects.script.run', requestId: test.requestId });
             expect(root.binding).not.toHaveProperty('sessionActionOrigin');
+            expect(await checkManagedFiniteWakeInstallationRecipientV1(root)).toMatchObject({ ok: true });
             if (guestOwnership === 'owned') {
                 await db.machine.update({ where: { id: test.controller.id }, data: { accessClass: 'restricted' } });
                 try {
@@ -3763,8 +3779,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
                     const wake = ManagedFiniteWakeRequestV1Schema.parse(request.callParams);
                     expect(wake).toMatchObject({ target: test.target, actionOrigin: {
-                        token: carrier?.token, binding: carrier?.binding, managedFiniteWake: carrier?.managedFiniteWake,
+                        token: carrier?.token, binding: carrier?.binding, managedFiniteWake: {
+                            target: carrier?.managedFiniteWake?.target,
+                            requesterAccountContext: carrier?.managedFiniteWake?.requesterAccountContext,
+                        },
                     } });
+                    expect(carrier?.managedFiniteWake).toHaveProperty('accessClass', 'full');
+                    expect(wake.actionOrigin?.managedFiniteWake).not.toHaveProperty('accessClass');
                     await test.check(carrier);
                     return { ok: true, result: { ok: false, errorCode: refusal, error: 'controller refused' } };
                 }

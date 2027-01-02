@@ -14,7 +14,7 @@ import { createScopedWorkProofsV1, verifyScopedWorkProofsV1 } from '@happier-dev
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { checkGuestSessionInstallationRecipientV1, projectGuestInstallationRefusalV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     doesUsageLimitWaitHoldMessagesV1,
@@ -115,6 +115,12 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
     if (reported && reported.machineId !== machineId) return;
     if (sent && (sent.machineId !== machineId || sent.installationId !== installationId
         || sent.installationXWingPublicKey !== installation.installationXWingPublicKey)) return unavailable;
+    const binding = { accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId };
+    const guestRecipient = custodianAccountId !== accountId && installation.accessClass === 'full'
+        ? await checkGuestSessionInstallationRecipientV1({ installation, binding }) : undefined;
+    if (guestRecipient?.ok === false) {
+        return guestRecipient.reason === 'machine_key_changed' ? projectGuestInstallationRefusalV1(guestRecipient.reason) : unavailable;
+    }
     const proofRequest = (grant: Parameters<typeof sessionConnectedAccountPickProofRequestV1>[2]) =>
         sessionConnectedAccountPickProofRequestV1(homeId, accountId, grant);
     const needsWorkProof = picked && accountMode === 'e2ee';
@@ -146,10 +152,10 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
         const bringsSignIn = !picked && !reported && sealed && subjects.some(({ credential }) => credential.kind === 'requesterSignIn');
         if (accounts.length === 0 && !project && secrets.length === 0 && !bringsSignIn) return;
         const readEncryptedSessionRecipient = async () => {
-            const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation, binding: { actionId: 'session.spawn_new',
-                accountEncryptionMode: 'e2ee', accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
-            if (!recipient) return null;
-            if (!encryption) return null;
+            const recipient = guestRecipient?.verified ?? await verifyRestrictedSpawnSessionRecipientV1({
+                installation, binding: { ...binding, actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee' },
+            });
+            if (!recipient || !encryption) return null;
             const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
                 credentials, encryption, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
                     readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
@@ -159,12 +165,13 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
                 crypto.sessionDataKey.fill(0);
                 return null;
             }
-            return { installationMlDsa65Pk: recipient.expected.installationMlDsa65Pk,
-                installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
+            return { recipient, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
         };
         const encrypted = sent && await readEncryptedSessionRecipient();
         if (encrypted === null) return unavailable;
-        const installationXWingPublicKey = decodeBase64(encrypted?.installationXWingPk ?? installation.installationXWingPublicKey, 'base64url');
+        const recipient = encrypted?.recipient ?? guestRecipient?.verified;
+        const installationXWingPk = recipient?.expected.installationXWingPk ?? installation.installationXWingPublicKey;
+        const installationXWingPublicKey = decodeBase64(installationXWingPk, 'base64url');
         const { sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
         const seal = (credential: (typeof subjects)[number]['credential'], content: MachineSessionSecretGrantContentV1) =>
             sealMachineSessionSecretGrantV1({ sessionCipher: encrypted?.sessionCipher ?? null, issuer: { homeId, accountId }, content,
@@ -190,8 +197,8 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
                 try {
                     const kept = await readUiRentedSessionSignIns(account, accounts, {
                         kind: 'rental-session-sign-in', managedId: rental.managedId, machineId, installationId, sessionId,
-                        installationMlDsa65Pk: encrypted?.installationMlDsa65Pk ?? installation.installationMlDsa65PublicKey,
-                        installationXWingPk: encrypted?.installationXWingPk ?? installation.installationXWingPublicKey,
+                        installationMlDsa65Pk: recipient?.expected.installationMlDsa65Pk ?? installation.installationMlDsa65PublicKey,
+                        installationXWingPk,
                     }, undefined, signal);
                     for (const { account: ref, authenticationModeId, credentialRevision, packet } of kept.brokerSignIns) {
                         await addConnectedGrant(ref, { kind: 'brokerConnectedService', authenticationModeId, credentialRevision, packet });

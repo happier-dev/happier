@@ -60,7 +60,7 @@ const selection = { kind: 'team_credential_provider_model' as const, teamId: 'te
 
 /** The Home's answers. Its Session key is either the one the owner record names, or another one made with the Account's public key. */
 function answerAsHome(servedKey: 'named by the owner' | 'another key', { credentials, machineKey, contentRoot, publicKey }: Person = paired,
-  viewOnly = false) {
+  { viewOnly = false, fullInstallation = true }: Readonly<{ viewOnly?: boolean; fullInstallation?: boolean }> = {}) {
   const metadata = { machineId, path: '/project', host: 'host', flavor: 'codex' };
   const content = createEncryptedSessionContentFixture({ sessionId, metadata, machineKey, contentRoot, keyMadeByAccount: true });
   const otherKey = new Uint8Array(32).fill(66);
@@ -96,7 +96,8 @@ function answerAsHome(servedKey: 'named by the owner' | 'another key', { credent
       const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       authorizedModels.push(readExternalActionSessionDirectTeamModelV1('session.model.set', envelope));
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-        v: 1, token: 'home-authorization', installationRecipient: installationRecipientAnswerFixture(installation, installationId),
+        v: 1, token: 'home-authorization', installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId),
+          accessClass: fullInstallation ? 'full' : 'restricted' },
         binding: { accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId: homeId, machineId,
           custodianAccountId: 'computer-owner', installationId, accountEncryptionMode: 'e2ee', actionId: 'session.model.set',
           requestId: envelope.requestId, target: envelope.target, sessionDirectTeamModel: selection, sessionDirectTeamModelNeedsGrant: true,
@@ -133,9 +134,13 @@ function answerAsHome(servedKey: 'named by the owner' | 'another key', { credent
 const change = ({ credentials }: Person = paired) => setSessionModel({ credentials, idOrPrefix: sessionId, modelId: selection.modelId, teamCredentialModel: selection,
   applyTiming: 'next_prompt', context: { serverIdentityId: homeId } });
 
-it.each([['paired', paired], ['signed in with a recovery key', signedInWithRecoveryKey]] as const)(
-  'seals the shared value with the Session key its owner record names (%s)', async (_name, owner) => {
-  const home = answerAsHome('named by the owner', owner);
+it.each([
+  ['paired, Full', paired, true],
+  ['signed in with a recovery key, Full', signedInWithRecoveryKey, true],
+  ['paired, unsigned Restricted', paired, false],
+] as const)(
+  'seals the shared value with the Session key its owner record names (%s)', async (_name, owner, fullInstallation) => {
+  const home = answerAsHome('named by the owner', owner, { fullInstallation });
   await expect(change(owner)).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
   expect(home.opened).toHaveLength(1);
   expect(home.grants.map(request => request.operation)).toEqual(['pick', 'set']);
@@ -194,7 +199,7 @@ it.each(['actions invoke', 'session set-model'] as const)('sets a shared Team mo
 });
 
 it('refuses a requester with a view-only Session share before borrowing the Team credential', async () => {
-  const home = answerAsHome('named by the owner', paired, true);
+  const home = answerAsHome('named by the owner', paired, { viewOnly: true });
   const { kind: _kind, ...route } = selection;
   const executor = createActionExecutor(createCliActionDeps({ credentials: paired.credentials, token, sessionId: '',
     mode: 'e2ee', ctx: null }));

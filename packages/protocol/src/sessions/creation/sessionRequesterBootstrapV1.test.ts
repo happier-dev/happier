@@ -7,6 +7,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '../../actions/actio
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as bootstrap from './sessionRequesterBootstrapV1.js';
+import { checkGuestSessionInstallationRecipientV1, loadInstallationRecipientV1 } from './sessionCreationAuthorizationV1.js';
 import { SessionHandoffPrepareTargetRequestSchema } from '../control/handoff/handoffSchemas.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '../../actions/externalActionApi.js';
 import { ManagedMachineActionInputSchemasV1, readMachineSetupPlanChildInputV1 } from '../../machines/managed/actionsV1.js';
@@ -63,7 +64,13 @@ describe('requester bootstrap installation confidentiality', () => {
     const guestWorkKey = tweetnacl.randomBytes(32);
     const scope = { homeId: 'home', accountId: 'guest', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
     const request = { sessionId: scope.sessionId, intent: 'delegate', instructions: 'Describe the change' };
-    const handoff = bootstrap.sealSessionRunStartWorkKeyV1({ ...scope, ...installationRecipientFixture(installed),
+    const checked = await checkGuestSessionInstallationRecipientV1({
+      binding: { ...scope, serverIdentityId: scope.homeId, custodianAccountId: 'owner' },
+      installation: { ...installationRecipientAnswerFixture(installed, scope.installationId), accessClass: 'full' },
+    });
+    if (!checked.ok) throw new Error(checked.reason);
+    const recipient = await loadInstallationRecipientV1(checked.verified);
+    const handoff = bootstrap.sealSessionRunStartWorkKeyV1({ ...scope, ...recipient,
       requestId: '2a5fba82-d860-4f0e-8e02-edce7ca39d93', request, guestWorkKey, randomBytes: tweetnacl.randomBytes,
       executorKeyPin: { machineId: scope.machineId, ...installationKeyFingerprintsFixture(installed.publicKey) },
     });

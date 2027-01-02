@@ -1,5 +1,7 @@
+import { checkGuestSessionInstallationRecipientV1, loadInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { access, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
@@ -632,8 +634,16 @@ it('admits only a guest Provider sealed for this Session and enabled on its Mach
     if (!requester || !homeId) throw new Error('Expected an issued requester and its Home');
     const { attribution } = requester.bootstrap;
     const installation = await readOrCreateInstallationIdentity();
-    const recipient = await readOwnInstallationRecipient(installation);
+    const installed = await readOwnInstallationRecipient(installation);
     const scope = { homeId, accountId: attribution.accountId, sessionId, machineId, installationId: installation.installationId };
+    const checked = await checkGuestSessionInstallationRecipientV1({
+      binding: { ...scope, serverIdentityId: homeId, custodianAccountId: 'account' },
+      installation: { installationId: scope.installationId, accessClass: 'full',
+        installationMlDsa65PublicKey: encodeBase64(installed.installationMlDsa65PublicKey, 'base64url'),
+        installationXWingPublicKey: encodeBase64(installed.installationXWing.publicKey, 'base64url') },
+    });
+    if (!checked.ok) throw new Error(checked.reason);
+    const recipient = await loadInstallationRecipientV1(checked.verified);
     tracked.scopedSessionRequester = { attribution, homeServerIdentityId: homeId,
       start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new',
         authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', accountId: attribution.accountId,

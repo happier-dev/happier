@@ -1,4 +1,6 @@
 import { WorkflowJobPresetWorkSettingsV1Schema } from '../workStartPreferencesV1.js';
+import { assertVerifiedInstallationRecipientScopeV1, type VerifiedInstallationRecipientV1 } from './sessionCreationAuthorizationV1.js';
+export { readManagedFiniteWakeControllerOwnerAccountIdV1 } from './sessionCreationAuthorizationV1.js';
 import { RunBrowserSecretFillRequestV1Schema } from '../../browser/automation/v1.js';
 import { BrokerRunCredentialRefreshV1Schema } from '../../broker/brokerMachineCredentialV1.js';
 import { ReviewDocumentEditionV1Schema } from '../../reviews/reviewKindsV1.js';
@@ -1545,9 +1547,10 @@ function sessionModelTransitionProviderContext({ homeId, accountId, sessionId, m
 }
 
 /** The Session owner sends just the chosen Provider and its keys to this installation. */
-export function sealSessionModelTransitionProviderV1(input: InstallationSealerInput & SessionModelTransitionProviderScope & Readonly<{
+export function sealSessionModelTransitionProviderV1(input: InstallationSealerInput & VerifiedInstallationRecipientV1 & SessionModelTransitionProviderScope & Readonly<{
   selectedProviderConnection: z.infer<typeof SelectedProviderConnectionV1Schema>;
 }>) {
+  assertVerifiedInstallationRecipientScopeV1(input, input);
   const selected = SelectedProviderConnectionV1Schema.parse(input.selectedProviderConnection);
   if (selected.machineId !== input.machineId) throw new Error('requester_provider_machine_mismatch');
   return prepareInstallationSealer(input)(selected, sessionModelTransitionProviderContext(input));
@@ -1590,13 +1593,24 @@ function sessionRunStartWorkKeyContext({ homeId, accountId, sessionId, machineId
   }));
 }
 
-export function sealSessionRunStartWorkKeyV1(input: InstallationSealerInput & SessionRunStartWorkKeyScope & Readonly<{
+type SessionRunStartWorkKeyRequest = Pick<SessionRunStartWorkKeyScope, 'request' | 'requestId'> & Readonly<{
   guestWorkKey: Uint8Array;
-}>): SessionRunStartWorkKeyHandoffV1 {
-  const guestWorkKey = ManagedControllerCodecPlaintextV1Schema.shape.guestWorkKey.parse(encodeBase64(input.guestWorkKey));
-  return { requestId: input.requestId, sealed: prepareInstallationSealer(input)(
-    guestWorkKey, sessionRunStartWorkKeyContext(input),
-  ) };
+}>;
+
+/** Check the published pin before resuming the Session. Bind the box to the final request once it is ready. */
+export function prepareSessionRunStartWorkKeySealerV1(input: InstallationSealerInput & VerifiedInstallationRecipientV1 &
+  Omit<SessionRunStartWorkKeyScope, 'request' | 'requestId'>) {
+  assertVerifiedInstallationRecipientScopeV1(input, input);
+  const seal = prepareInstallationSealer(input);
+  return (request: SessionRunStartWorkKeyRequest): SessionRunStartWorkKeyHandoffV1 => {
+    const guestWorkKey = ManagedControllerCodecPlaintextV1Schema.shape.guestWorkKey.parse(encodeBase64(request.guestWorkKey));
+    return { requestId: request.requestId, sealed: seal(guestWorkKey, sessionRunStartWorkKeyContext({ ...input, ...request })) };
+  };
+}
+
+export function sealSessionRunStartWorkKeyV1(input: InstallationSealerInput & VerifiedInstallationRecipientV1 &
+  SessionRunStartWorkKeyScope & SessionRunStartWorkKeyRequest): SessionRunStartWorkKeyHandoffV1 {
+  return prepareSessionRunStartWorkKeySealerV1(input)(input);
 }
 
 export function openSessionRunStartWorkKeyV1(input: Omit<SessionRunStartWorkKeyScope, 'requestId'> & Readonly<{
@@ -1630,11 +1644,6 @@ function projectRequesterAccountContextPurpose(input: ExternalActionRequesterAcc
       createCanonicalJsonSigningInput(input.params === undefined ? null : input.params),
     ]),
   });
-}
-
-/** Whose Machine controls the admitted wake. The Home names its custodian only when that is not the woken Machine's. */
-export function readManagedFiniteWakeControllerOwnerAccountIdV1(authorization: ExternalActionExecutionAuthorizationV1): string {
-  return authorization.managedFiniteWake?.requesterCredentialDisclosure?.accountId ?? authorization.binding.custodianAccountId;
 }
 
 /** The signed binding proves ownership only for its own installation. */
@@ -1825,6 +1834,21 @@ function sealRestrictedProjectCopy(input: InstallationRecipientV1 & RestrictedCo
   };
 }
 
+type VerifiedActionDeliveryInput = VerifiedInstallationRecipientV1 & (RestrictedCopySealInput |
+  (CredentialRequesterAccountContextInput & Readonly<{
+    purpose: Extract<ExternalActionRequesterAccountContextPurposeV1, { kind: 'external_action' | 'managed_finite_wake' }>;
+  }>));
+
+/** Deliver fresh credentials or work keys only to the installation verified for this carrier. */
+export function sealVerifiedActionDeliveryV1(input: VerifiedActionDeliveryInput): ExternalActionExecutionAuthorizationV1 {
+  const { binding, managedFiniteWake } = input.authorization;
+  const target = input.purpose.kind === 'managed_finite_wake' ? managedFiniteWake?.target.controller : binding;
+  if (!target) throw new Error('requester_account_controller_mismatch');
+  assertVerifiedInstallationRecipientScopeV1(input, { ...target, homeId: binding.serverIdentityId });
+  return 'restrictedProjectCopy' in input ? sealExternalActionRequesterAccountContextV1(input)
+    : sealExternalActionRequesterAccountContextV1(input);
+}
+
 export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 & RestrictedCopySealInput): ExternalActionExecutionAuthorizationV1;
 export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 & CredentialRequesterAccountContextInput): ExternalActionExecutionAuthorizationV1;
 export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 &
@@ -1923,8 +1947,13 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
     machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
     accountEncryptionMode: mode,
   });
-  return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
-    : { ...authorization, requesterAccountContext: sealed, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
+  if (wake) {
+    // The certificate is for the sender. The receiver opens the context under the admitted controller target.
+    const { target, installationMlDsa65PublicKey, installationXWingPublicKey, requesterCredentialDisclosure } = wake;
+    return { ...authorization, managedFiniteWake: { target, installationMlDsa65PublicKey, installationXWingPublicKey,
+      ...(requesterCredentialDisclosure ? { requesterCredentialDisclosure } : {}), requesterAccountContext: sealed } };
+  }
+  return { ...authorization, requesterAccountContext: sealed, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
 }
 
 /** Authority is verified by ingress first; opening can only recover this exact root's private custody. */

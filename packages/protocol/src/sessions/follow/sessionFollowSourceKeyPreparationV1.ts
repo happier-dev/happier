@@ -11,6 +11,7 @@ import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
 import type { MachineSessionFollowSourceGrantV1 } from '../../deployments/machineSecretGrantV1.js';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '../../actions/externalActionHttpError.js';
 import { ExternalActionInstallationRecipientV1Schema } from '../../actions/externalActionInstallationRecipientV1.js';
 import { SessionFollowSourcesErrorCodeV1Schema, SessionFollowSourcesErrorResponseSchema } from './sessionFollowSourcesApi.js';
 
@@ -123,6 +124,8 @@ export const SessionFollowSourceKeyPreparationWaitingCauseV1Schema = lazyZodSche
   'machine_target_not_current',
   'machine_rpc_failed',
   'machine_rpc_invalid_response',
+  'machine_key_changed',
+  'computer_owner_encryption_disabled',
 ]), SessionFollowSourcesErrorCodeV1Schema]));
 export type SessionFollowSourceKeyPreparationWaitingCauseV1 = z.infer<
   typeof SessionFollowSourceKeyPreparationWaitingCauseV1Schema
@@ -264,7 +267,17 @@ const GUEST_SOURCE_KEY_UNAVAILABLE = { kind: 'waiting', reason: 'runner_key_unav
 
 function readGuestSourceKeyPreparationFailure(response: unknown): SessionFollowSourceKeyPreparationResultV1 {
   const refusal = SessionFollowSourcesErrorResponseSchema.safeParse(response);
-  if (!refusal.success) return GUEST_SOURCE_KEY_UNAVAILABLE;
+  if (!refusal.success) {
+    const http = ExternalActionHttpErrorSchema.safeParse(response);
+    if (http.success) {
+      const failure = projectExternalActionHttpFailureV1(http.data);
+      const cause = failure.failureCause?.errorCode ?? failure.errorCode;
+      if (cause === 'machine_key_changed' || cause === 'computer_owner_encryption_disabled') {
+        return { ...GUEST_SOURCE_KEY_UNAVAILABLE, cause };
+      }
+    }
+    return GUEST_SOURCE_KEY_UNAVAILABLE;
+  }
   const cause = refusal.data.error;
   const reason = cause === 'source_not_found' || cause === 'source_unavailable' || cause === 'session_not_found'
     || cause === 'session_archived' || cause === 'session_follow_source_forbidden' ? 'source_key_unavailable'
@@ -301,12 +314,13 @@ export async function prepareSessionFollowGuestSourceKeyV1(input: Readonly<{
   if (sourceDataKey?.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
     return { kind: 'waiting', reason: 'source_key_unavailable' };
   }
-  const { loadInstallationRecipientV1, verifyGuestSessionInstallationRecipientV1 } = await import('../creation/sessionCreationAuthorizationV1.js');
-  const verified = await verifyGuestSessionInstallationRecipientV1({
+  const { checkGuestSessionInstallationRecipientV1, loadInstallationRecipientV1 } = await import('../creation/sessionCreationAuthorizationV1.js');
+  const checked = await checkGuestSessionInstallationRecipientV1({
     binding: { accountId: requesterAccountId, custodianAccountId, machineId, installationId, serverIdentityId: homeId },
     installation: installationRecipient,
   });
-  if (!verified) return GUEST_SOURCE_KEY_UNAVAILABLE;
+  if (!checked.ok) return installationRecipient.accessClass === 'full' && checked.reason === 'machine_key_changed'
+    ? { ...GUEST_SOURCE_KEY_UNAVAILABLE, cause: checked.reason } : GUEST_SOURCE_KEY_UNAVAILABLE;
   const destinationKey = await input.openDestinationDataKey();
   if (!destinationKey) return GUEST_SOURCE_KEY_UNAVAILABLE;
   const credential = { kind: 'followSource', sourceSessionId: input.sourceSessionId,
@@ -314,7 +328,7 @@ export async function prepareSessionFollowGuestSourceKeyV1(input: Readonly<{
   const grant = await (async () => {
     try {
       if (destinationKey.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) return null;
-      const { installationXWing } = await loadInstallationRecipientV1(verified);
+      const { installationXWing } = await loadInstallationRecipientV1(checked.verified);
       const { sealMachineSessionSecretGrantV1 } = await import('../../deployments/machineSessionSecretGrantV1.js');
       return await sealMachineSessionSecretGrantV1({
         issuer: { homeId, accountId: requesterAccountId },

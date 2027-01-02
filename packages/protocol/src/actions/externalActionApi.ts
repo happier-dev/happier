@@ -2848,6 +2848,10 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         target: typeof ManagedWakeTargetV1Schema;
         installationMlDsa65PublicKey: typeof MachineInstallationMlDsa65PublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
+        accessClass: typeof ExternalActionInstallationRecipientV1Schema.shape.accessClass;
+        installationBinding: typeof ExternalActionInstallationRecipientV1Schema.shape.installationBinding;
+        custodianRecipient: typeof ExternalActionInstallationRecipientV1Schema.shape.custodianRecipient;
+        controllerUsesInstalledSignIn: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         requesterCredentialDisclosure: z.ZodMiniOptional<typeof MachineCustodianV1Schema>;
         requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     }, z.core.$strict>>;
@@ -2875,13 +2879,19 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     target: ManagedWakeTargetV1Schema,
     installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    accessClass: ExternalActionInstallationRecipientV1Schema.shape.accessClass,
+    installationBinding: ExternalActionInstallationRecipientV1Schema.shape.installationBinding,
+    custodianRecipient: ExternalActionInstallationRecipientV1Schema.shape.custodianRecipient,
+    /** The requester owns the controller and another Account owns the guest. */
+    controllerUsesInstalledSignIn: z.optional(z.literal(true)),
     /** Home selects an additional person receiving credentials beyond the guest recipient. */
     requesterCredentialDisclosure: z.optional(MachineCustodianV1Schema),
     requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   })),
 }).check(z.superRefine((value, context) => {
   if (value.installationRecipient && value.installationRecipient.installationId !== value.binding.installationId) {
-    context.addIssue({ code: 'custom', path: ['installationRecipient'], message: 'Expected the admitted installation' });
+    context.addIssue({ code: 'custom', path: ['installationRecipient'], message: 'Expected the admitted installation',
+      ...(value.installationRecipient.accessClass === 'full' ? { params: { errorCode: 'machine_key_changed' } } : {}) });
   }
   if (value.sessionProjectFilesSource && value.sessionProjectFilesSource.installationId
     !== readSessionCopyAdmissionV1(value.binding)?.source.installationId) {
@@ -2920,6 +2930,11 @@ export const ExternalActionExecutionAuthorizationAnswerV1Schema: typeof External
       })),
     });
   }));
+
+export function isExternalActionInstallationRecipientMismatchV1(error: z.core.$ZodError): boolean {
+  const [issue] = error.issues;
+  return error.issues.length === 1 && issue?.code === 'custom' && issue.params?.errorCode === 'machine_key_changed';
+}
 
 /**
  * Admitted host-local Account ports, attached to the existing authorization

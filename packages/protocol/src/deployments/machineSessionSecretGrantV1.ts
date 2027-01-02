@@ -8,7 +8,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schema, MachineInstallationMlDsa65PublicKeySchema,
     MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
-import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { ExternalActionInstallationRecipientV1Schema } from '../actions/externalActionInstallationRecipientV1.js';
 import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
@@ -283,7 +283,7 @@ const sessionGrantInstallationSchema = lazyZodSchema(() => z.strictObject({
     installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     installationBinding: z.optional(MachineInstallationStoredBindingSchema),
-    custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
+    custodianRecipient: ExternalActionInstallationRecipientV1Schema.shape.custodianRecipient,
 }));
 
 const sessionProjectSelectionSchema = lazyZodSchema(() => z.strictObject({

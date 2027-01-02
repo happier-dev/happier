@@ -5457,7 +5457,11 @@ describe("external Action execution authorization", () => {
                 intent: 'plan', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 instructions: 'Plan the change',
             });
-            expect((await mintRun()).json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+            const unboundRun = await mintRun();
+            expect(unboundRun.statusCode, unboundRun.body).toBe(physicallyRestricted ? 409 : 200);
+            expect(unboundRun.json()).toMatchObject(physicallyRestricted
+                ? { code: 'requester_account_material_unavailable' }
+                : { binding: { restrictedTarget: true }, installationRecipient: { accessClass: 'full', custodianRecipient: {} } });
             const unbound = await mint([]);
             expect(unbound.json()).toMatchObject(restrictedBy === 'physical machine'
                 ? { code: 'requester_account_material_unavailable' } : { binding: { restrictedSessionSpawnCodec: true } });
@@ -6090,6 +6094,20 @@ describe("external Action execution authorization", () => {
             }
             const registerInstallationKey = () => db.machine.update({ where: { id: machineId },
                 data: { installationXWingPublicKey: Buffer.from(installation.publicKey) } });
+            const bindInstallation = async (keys = { installationId,
+                mlDsa65PublicKey: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                xWingPublicKey: encodeProtocolBase64(installation.publicKey, 'base64url') },
+                recoverySecret = new Uint8Array(32).fill(17 + 12)) => {
+                const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+                const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+                const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+                const accountMlDsa65Pk = encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url');
+                const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes, accountMlDsa65Pk,
+                    payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId: keys.installationId,
+                        installationMlDsa65Pk: keys.mlDsa65PublicKey, installationXWingPk: keys.xWingPublicKey } });
+                if (!installationBinding) throw new Error('Expected the custodian-signed installation');
+                await db.machine.update({ where: { id: machineId }, data: { installationBinding } });
+            };
             const sessionId = crypto.randomUUID();
             const presence = createSessionPublisherPresence();
             const publisher = { data: {} };
@@ -6174,7 +6192,7 @@ describe("external Action execution authorization", () => {
                 return response.json().machine;
             };
             return { fixture, requesterFixture, presence, requester, classic, installation, homeId, machineId, installationId, currentPolicyAt, app, mint, signInFor, spawnInput,
-                registerInstallationKey, readMachine, startAgentSession, encryptMachineContent };
+                registerInstallationKey, bindInstallation, readMachine, startAgentSession, encryptMachineContent };
         }
 
         it.each([
@@ -6464,6 +6482,9 @@ describe("external Action execution authorization", () => {
                     signInId: signIn.id, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 2,
                     operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
                         externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+                if (ownCli) await shared.bindInstallation({ installationId: installation.installationId,
+                    mlDsa65PublicKey: encodeProtocolBase64(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, 'base64url')), 'base64url'),
+                    xWingPublicKey: await readInstallationXWingPublicKey(installation) });
                 await updateMachineRegistration(current => ({ ...current, accountId: fixture.account.id, machineId, confirmedByServer: true }));
                 const token = await auth.createToken(fixture.account.id, undefined,
                     { kind: 'terminal', authority: 'account_automation', signIn: { existing: signIn.id } });
@@ -6861,6 +6882,37 @@ describe("external Action execution authorization", () => {
                     metadata: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)),
                     ownerMetadata: JSON.stringify(ownerMetadata) } });
                 const { authorization, bearer } = await move.start(sessionId);
+                const target = { kind: 'session' as const, sessionId };
+                const actionId = 'session.model.set';
+                const mintModelChange = async (machineId: string, selection: unknown) => {
+                    const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: member.id }, select: { tokenEpoch: true } });
+                    const envelope = sealExternalActionRequestV2({
+                        writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                        material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes,
+                        input: { sessionId, teamCredentialModel: selection },
+                        binding: { serverIdentityId: homeId, accountId: member.id, authentication: { kind: 'account', tokenEpoch },
+                            actionId, requestId: crypto.randomUUID(), target },
+                    });
+                    return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                        headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId, envelope } });
+                };
+                if (switchModel && !accountOwnedNext) {
+                    const original = await db.machine.findUniqueOrThrow({ where: { id: own.machineId }, select: { accessClass: true } });
+                    await db.machine.update({ where: { id: own.machineId }, data: { accessClass: 'restricted' } });
+                    try {
+                        const ownGrant = await mintModelChange(own.machineId, {
+                            kind: 'team_credential_provider_model', teamId: team.id, resourceId: resource.id,
+                            expectedResourceRevision: resource.revision, deliveryMode: 'direct',
+                            agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-model',
+                        });
+                        expect(ownGrant.statusCode).toBe(200);
+                        const projected = ExternalActionExecutionAuthorizationV1Schema.parse(ownGrant.json());
+                        expect(projected.binding).toMatchObject({ ...own, custodianAccountId: member.id, sessionDirectTeamModelNeedsGrant: true });
+                        expect.soft(Boolean(projected.installationRecipient?.custodianRecipient)).toBe(true);
+                    } finally {
+                        await db.machine.update({ where: { id: own.machineId }, data: original });
+                    }
+                }
                 const credential = { kind: 'teamCredential' as const, teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision };
                 const slot = { kind: 'provider_model' } as const;
                 await publishRestrictedSpawnSessionV1({ authorization, installation: authorization.installationRecipient!, sessionId,
@@ -6895,18 +6947,7 @@ describe("external Action execution authorization", () => {
                 await publishMemberMaterial(next, 'replacement-provider-fixture');
                 const selection = { kind: 'team_credential_provider_model' as const, teamId: next.teamId, resourceId: next.id, expectedResourceRevision: next.revision,
                     deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-model-b' };
-                const actionId = 'session.model.set';
-                const target = { kind: 'session' as const, sessionId };
-                const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: member.id }, select: { tokenEpoch: true } });
-                const envelope = sealExternalActionRequestV2({
-                    writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                    material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes,
-                    input: { sessionId, teamCredentialModel: selection },
-                    binding: { serverIdentityId: homeId, accountId: member.id, authentication: { kind: 'account', tokenEpoch },
-                        actionId, requestId: crypto.randomUUID(), target },
-                });
-                const signed = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                    headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: there.machineId, envelope } });
+                const signed = await mintModelChange(there.machineId, selection);
                 // Keep authorization tokens and installation key material out of failed assertions.
                 expect(signed.statusCode).toBe(200);
                 const change = ExternalActionExecutionAuthorizationV1Schema.parse(signed.json());
@@ -7202,7 +7243,7 @@ describe("external Action execution authorization", () => {
                 expect(byAgent.json().binding).not.toHaveProperty('sealsRequesterSignIn');
                 expect(readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'))
                     .toMatchObject({ errorCode: 'requester_account_material_unavailable' });
-                expect(authorization.installationRecipient).toEqual({ installationId, accessClass: 'full',
+                expect(authorization.installationRecipient).toMatchObject({ installationId, accessClass: 'full',
                     installationMlDsa65PublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                     installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
 
@@ -7965,7 +8006,7 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
-        it.each(['plain', 'classic E2EE'] as const)('names the installation of a %s custodian that an encrypted guest seals a Workflow’s Run key to', async custodianMode => {
+        it.each(['plain', 'classic E2EE', 'post-quantum E2EE'] as const)('names the installation of a %s custodian that an encrypted guest seals a Workflow’s Run key to', async custodianMode => {
             const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
             const shared = await sharedFullMachine(custodianMode);
             const { app, fixture, requester, installationId } = shared;
@@ -7993,9 +8034,15 @@ describe("external Action execution authorization", () => {
                 expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
                     fullRequesterStart: true, accountEncryptionMode: 'e2ee' });
                 expect(authorization.binding).not.toHaveProperty('restrictedTarget');
-                expect(authorization.installationRecipient).toEqual({ installationId, accessClass: 'full',
+                expect(authorization.installationRecipient).toMatchObject({ installationId, accessClass: 'full',
                     installationMlDsa65PublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                     installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
+                expect(authorization.installationRecipient).not.toHaveProperty('installationBinding');
+                if (custodianMode === 'post-quantum E2EE') {
+                    await shared.bindInstallation(undefined, new Uint8Array(32).fill(99));
+                    const wrong = (await shared.mint(actionId, input, { workflowRequesterConfirmation })).response;
+                    expect(wrong.json()).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'machine_key_changed' } });
+                }
             } finally { await app.close(); }
         });
 
@@ -8031,7 +8078,7 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
-        it.each(['plain', 'classic E2EE'] as const)('reports why an encrypted guest cannot start a Workflow on a Restricted computer with a %s owner', async custodianMode => {
+        it.each(['plain', 'classic E2EE'] as const)('admits an encrypted guest’s Restricted Workflow according to a %s owner’s installation proof', async custodianMode => {
             const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
             const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } = await import('@happier-dev/protocol/actions/externalActionHttpError');
             const shared = await sharedFullMachine(custodianMode);
@@ -8045,6 +8092,16 @@ describe("external Action execution authorization", () => {
                     version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }] } } });
                 const workflowRequesterConfirmation = { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
                     stepActionIds: [], requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'restricted' } };
+                for (const signIn of ['app', 'own CLI'] as const) {
+                    const { response } = await shared.mint(actionId, input, { signIn, workflowRequesterConfirmation });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const { binding, installationRecipient } = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                    expect(binding).toMatchObject({ restrictedWorkflowStart: true });
+                    expect(binding).not.toHaveProperty('sealsRequesterSignIn');
+                    expect(installationRecipient).toMatchObject({ accessClass: 'full' });
+                    expect(installationRecipient).not.toHaveProperty('installationBinding');
+                }
+                await db.machine.update({ where: { id: machineId }, data: { accessClass: 'restricted' } });
                 const expected = custodianMode === 'plain' ? 'computer_owner_encryption_disabled' : 'requester_account_material_unavailable';
                 for (const signIn of ['app', 'own CLI'] as const) {
                     const { response } = await shared.mint(actionId, input, { signIn, workflowRequesterConfirmation });
@@ -8064,14 +8121,13 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
-        it.each(['plain', 'classic E2EE'] as const)('names the installation of a %s custodian that an encrypted guest seals a background Run to', async custodianMode => {
+        it.each(['plain', 'post-quantum E2EE'] as const)('names the installation of a %s custodian that an encrypted guest seals a background Run to', async custodianMode => {
             const shared = await sharedFullMachine(custodianMode);
             const { app, fixture, requester, installationId, machineId } = shared;
             const input = { intent: 'plan', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 instructions: 'Plan the change' };
             const start = async (options: Parameters<typeof shared.mint>[2] = {}) => (await shared.mint('execution.run.start', input, options)).response;
             const ensureOrStart = async () => (await shared.mint('execution.run.ensure_or_start', { start: input })).response;
-            const restrictedRefusal = { code: custodianMode === 'plain' ? 'computer_owner_encryption_disabled' : 'requester_account_material_unavailable' };
             const refused = { code: 'pq_account_foreign_machine' };
             try {
                 const outdated = await start();
@@ -8097,11 +8153,31 @@ describe("external Action execution authorization", () => {
                 expect((await start({ accountId: shared.classic.id })).json()).toMatchObject({ ...refused, failureCause: { nativeErrorReason: 'account_upgrade_required' } });
                 const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
                 expect((await start({ accountId: outsider.id })).json()).toMatchObject({ code: 'target_unavailable' });
-                await db.machine.update({ where: { id: machineId }, data: { accessClass: 'restricted' } });
-                expect((await start()).json()).toMatchObject(restrictedRefusal);
+                await db.machine.update({ where: { id: machineId }, data: { accessClass: 'restricted',
+                    installationBinding: getActivePrismaRuntime().DbNull } });
+                expect((await start()).json()).toMatchObject({
+                    code: custodianMode === 'plain' ? 'computer_owner_encryption_disabled' : 'requester_account_material_unavailable',
+                });
                 await db.machine.update({ where: { id: machineId }, data: { accessClass: 'full' } });
                 await db.machineGrant.updateMany({ where: { machineId, accountId: requester.accountId }, data: { accessClass: 'restricted' } });
-                expect((await start()).json()).toMatchObject(restrictedRefusal);
+                const review = () => shared.mint('review.start', { target: { kind: 'detached' }, instructions: 'Review the change',
+                    reviewers: [{ kind: 'engine', engineId: 'codex' }] }).then(result => result.response);
+                for (const admit of [start, review]) {
+                    const scoped = await admit();
+                    expect(scoped.statusCode, scoped.body).toBe(200);
+                    const { binding, installationRecipient } = ExternalActionExecutionAuthorizationV1Schema.parse(scoped.json());
+                    expect(binding).toMatchObject({ restrictedTarget: true });
+                    expect(binding).not.toHaveProperty('sealsRequesterSignIn');
+                    expect(installationRecipient).toMatchObject({ accessClass: 'full' });
+                    expect(installationRecipient).not.toHaveProperty('installationBinding');
+                }
+                if (custodianMode === 'post-quantum E2EE') {
+                    await shared.bindInstallation(undefined, new Uint8Array(32).fill(99));
+                    for (const admit of [start, review]) {
+                        const wrong = await admit();
+                        expect(wrong.json()).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'machine_key_changed' } });
+                    }
+                }
             } finally { await app.close(); }
         });
 
@@ -8724,26 +8800,19 @@ describe("external Action execution authorization", () => {
         }, 180_000);
 
         it('refuses a Full installation whose custodian signature does not match its registered keys', async () => {
-            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
-            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
-            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
             const { app, ...shared } = await sharedFullMachine('post-quantum E2EE');
             try {
                 await shared.registerInstallationKey();
-                const sign = async (recoverySecret: Uint8Array) => {
-                    const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
-                        accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url'),
-                        payload: { v: 1, homeId: shared.homeId, accountId: shared.fixture.account.id, machineId: shared.machineId,
-                            installationId: shared.installationId,
-                            installationMlDsa65Pk: Buffer.from(shared.fixture.keyPair.publicKey).toString('base64url'),
-                            installationXWingPk: Buffer.from(shared.installation.publicKey).toString('base64url') } });
-                    if (!installationBinding) throw new Error('Expected a signed installation');
-                    await db.machine.update({ where: { id: shared.machineId }, data: { installationBinding } });
+                const sign = async (recoverySecret?: Uint8Array<ArrayBuffer>) => {
+                    await shared.bindInstallation(undefined, recoverySecret);
                     return (await shared.mint(spawnAction, shared.spawnInput)).response;
                 };
+                const unsigned = (await shared.mint(spawnAction, shared.spawnInput)).response;
+                expect(unsigned.statusCode, unsigned.body).toBe(200);
+                expect(unsigned.json().installationRecipient).not.toHaveProperty('installationBinding');
                 const mismatched = await sign(new Uint8Array(32).fill(99));
                 expect(mismatched.json()).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'machine_key_changed' } });
-                const current = await sign(new Uint8Array(32).fill(17 + 12));
+                const current = await sign();
                 expect(current.statusCode, current.body).toBe(200);
                 expect(current.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true }, installationRecipient: {
                     accessClass: 'full', installationBinding: {}, custodianRecipient: {} } });

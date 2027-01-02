@@ -161,7 +161,7 @@ import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareS
   projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
   readRestrictedSpawnConnectedServiceSelectionV1,
   projectSessionSentSecretsV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, readRequesterRunTeamCredentialSelectionV1,
-  type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
+  type RestrictedSpawnSelectedGrantV1, checkRestrictedSpawnSessionRecipientV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
@@ -233,7 +233,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { openResourceDataKeyEnvelope, requireOwnAccountSelfBirthRoot } from '@/api/encryption/resourceDataKey';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
-import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealRestrictedReviewBirthV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealRestrictedReviewBirthV1, sealExternalActionRequesterAccountContextV1, sealVerifiedActionDeliveryV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -267,7 +267,7 @@ import { DiscussionStoredParticipantsListResponseV1Schema } from '@happier-dev/p
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { buildDiscussionModelSessionCreationProofPayloadV1, loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readBackgroundStartRecipientV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { buildDiscussionModelSessionCreationProofPayloadV1, checkManagedFiniteWakeInstallationRecipientV1, loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readBackgroundStartRecipientV1, checkActionDeliveryInstallationRecipientV1, projectGuestInstallationRefusalV1, type SessionCreationAuthorizationV1, type VerifiedInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { DiscussionSealedParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, matchesDiscussionParticipantLaunchReservationV1,
   modelParticipantLaunchesEqual, type DiscussionParticipantLaunchReservationV1, type DiscussionStoredParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
@@ -3182,10 +3182,10 @@ async function prepareOriginalAccountAction(
         || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId, machineId: input.target.machineId, envelope })
         || !await isCurrent()) return fail('admission_unavailable', 'dispatch.workflow_authorization');
       try {
-        // Own-Account target: the sealer checks Home's key against its own content. A foreign
-        // custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
-        const recipient = await readAuthorizationRecipientV1(minted.authorization);
-        if (!recipient) return fail('admission_unavailable', 'dispatch.workflow_installation_key');
+        const delivery = await checkActionDeliveryInstallationRecipientV1(minted.authorization);
+        if (!delivery.ok) return delivery.reason === 'machine_key_changed'
+          ? projectGuestInstallationRefusalV1(delivery.reason) : fail('admission_unavailable', 'dispatch.workflow_installation_key');
+        const recipient = await loadInstallationRecipientV1(delivery.verified);
         let authorization: ExternalActionExecutionAuthorizationV1;
         if (sealSavedDescribe) {
           const sealed = await sealSavedDescribe(minted.authorization, recipient, input.invocation, input.signal);
@@ -3202,7 +3202,7 @@ async function prepareOriginalAccountAction(
           });
           const executorKeyPin = foreignLeaf ? undefined : await readOwnSignInPin(root.machineId, installed);
           authorization = credentials
-            ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
+            ? sealVerifiedActionDeliveryV1({ authorization: minted.authorization, executorKeyPin, credentials,
                 accountProofKeys: resolveAccountProofKeys(input.credentials),
                 ...(foreignLeaf ? { ...await prepareSyncRows(), workspaceSyncOpenInput: input.input,
                   // The receiving computer runs Plan only with this person's own Action rules.
@@ -3359,7 +3359,7 @@ async function prepareOriginalAccountAction(
     let reviewRunner: Pick<Parameters<typeof sealManagedControllerActionCodecV1>[0], 'reviewRoles' | 'runSignIns'> | undefined;
     let roundRoles: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRoles'];
     let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
-    let startRecipient: InstallationRecipientV1 | undefined;
+    let startRecipient: VerifiedInstallationRecipientV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
     const teamPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>> = [];
@@ -3371,17 +3371,25 @@ async function prepareOriginalAccountAction(
     }
     if ((encryptedRestrictedSpawn || encryptedRestrictedWorkflow || fullGuestWorkflow || encryptedReview || encryptedScopedRun || encryptedForeignRun)
       && installationRecipient) {
-      const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: installationRecipient });
-      if (!verified) return fullGuestWorkflow || fullGuestReview
-        ? refuseGuestAdmission('dispatch.restricted_spawn_recipient') : fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
-      startRecipient = await loadInstallationRecipientV1(verified);
+      const checked = await checkRestrictedSpawnSessionRecipientV1({ binding: root, installation: installationRecipient });
+      if (!checked.ok) {
+        if (root.accountId !== root.custodianAccountId && installationRecipient.accessClass === 'full' && checked.reason === 'machine_key_changed') {
+          return projectGuestInstallationRefusalV1(checked.reason);
+        }
+        return fullGuestWorkflow || fullGuestReview
+          ? refuseGuestAdmission('dispatch.restricted_spawn_recipient') : fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      }
+      startRecipient = await loadInstallationRecipientV1(checked.verified);
     }
     const workflowReviewId = encryptedRestrictedWorkflow ? root.workflowStartRuns?.reviewId : undefined;
     const carriedReviewId = workflowReviewId ?? (reviewRun ? reviewDiscussionId : undefined);
     let carriedReviewKey: typeof reviewRunKey;
     if (carriedReviewId) {
       if (reviewRun?.kind === 'follow_up' && !root.restrictedTarget && !signedAuthorization.managedFiniteWake) {
-        startRecipient = await readAuthorizationRecipientV1(minted.authorization) ?? undefined;
+        const delivery = await checkActionDeliveryInstallationRecipientV1(minted.authorization);
+        if (!delivery.ok) return delivery.reason === 'machine_key_changed'
+          ? projectGuestInstallationRefusalV1(delivery.reason) : fail('admission_unavailable', 'dispatch.review_key_recipient');
+        startRecipient = await loadInstallationRecipientV1(delivery.verified);
       }
       if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.review_key_recipient');
       try {
@@ -3474,7 +3482,9 @@ async function prepareOriginalAccountAction(
       if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.restricted_review_recipient');
       try {
         const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
-        if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) return fail('requester_account_material_unavailable');
+        if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) {
+          return fail('requester_account_material_unavailable', 'dispatch.review_birth');
+        }
         const birth = await createRestrictedReviewBirth({ contentRoot: account.material.contentRoot,
           dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
           token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
@@ -3511,14 +3521,15 @@ async function prepareOriginalAccountAction(
             } };
           }
         }
-        if (!await isCurrent()) return fail('requester_account_material_unavailable');
+        if (!await isCurrent()) return fail('requester_account_material_unavailable', 'dispatch.review_birth');
       } catch (error) {
         input.signal?.throwIfAborted();
-        return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
+        return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.review_birth');
       }
     }
     const plainRestrictedStart = mode.mode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
     const plainStartRecipient = plainRestrictedStart ? await readBackgroundStartRecipientV1(minted.authorization) : undefined;
+    if (plainStartRecipient && 'ok' in plainStartRecipient) return plainStartRecipient;
     if (plainStartRecipient?.kind === 'invalid' || plainRestrictedStart && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
@@ -3746,6 +3757,10 @@ async function prepareOriginalAccountAction(
       let authorization = signedAuthorization;
       let admittedBody: ExternalActionExecutionAuthorizationRequestV1;
       try {
+        const wake = restrictedSpawn ? undefined : authorization.managedFiniteWake;
+        const wakeDelivery = wake?.accessClass === 'full'
+          ? await checkManagedFiniteWakeInstallationRecipientV1(authorization) : undefined;
+        if (wakeDelivery && !wakeDelivery.ok) return projectGuestInstallationRefusalV1(wakeDelivery.reason);
         // A Team Preset's start on such a controller sends no sign-in: its invocation carries this person's Action
         // settings, captured Session defaults and references to secrets. Only the signed admission names one.
         if ((isDelegatedPresetStartV1(root) || (restrictedDeploymentCarrier || plainDeploymentRead && signedForeign)
@@ -3918,12 +3933,12 @@ async function prepareOriginalAccountAction(
               ? await readDetachedWorkKeys(input.credentials, root, !startsScopedWork && workProof.includeHistory) : [];
             if (!startsScopedWork) workProof.includedCurrentKey = scopedWorkKeys.length > 0;
             try {
-              authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
+              const sealInput = { authorization, executorKeyPin,
               ...(startsScopedWork ? { guestWorkKey: scopedWorkKeys[0] } : { guestWorkProofKeys: scopedWorkKeys }),
               ...syncRows,
               ...(syncRows?.workspaceSyncRows ? { workspaceSyncOpenInput: input.input } : {}),
               ...(!signedForeign || syncRows?.workspaceSyncRows ? { accountProofKeys: resolveAccountProofKeys(input.credentials) } : {}),
-              credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
+              credentials, purpose: { kind: 'external_action' as const }, ...(transportMaterial ? { transportMaterial } : {}),
               ...(workflowRunBirth ? { workflowRunBirth,
                 ...(scopedWorkflowSources?.length ? { workflowRunSources: scopedWorkflowSources } : {}),
                 ...(replaySourceKey ? { workflowReplaySourceKey: replaySourceKey } : {}),
@@ -3931,19 +3946,18 @@ async function prepareOriginalAccountAction(
               ...(runSignIns ? { runSignIns } : {}), ...(reviewRunKey ? { reviewRunKey } : {}),
               ...(roundRoles ? { reviewRoles: roundRoles } : {}),
               ...(invocation ? { invocation } : {}),
-              ...recipient, randomBytes });
+              ...recipient, randomBytes };
+              authorization = startRecipient ? sealVerifiedActionDeliveryV1({ ...sealInput, ...startRecipient })
+                : sealExternalActionRequesterAccountContextV1(sealInput);
             } finally {
               for (const key of scopedWorkKeys) key.fill(0);
             }
           }
         }
-        const wake = authorization.managedFiniteWake;
-        if (wake && !restrictedSpawn) {
+        if (wake && !(wake.accessClass === 'full' && wake.controllerUsesInstalledSignIn)) {
           const wakeController = wake.target.controller;
           if (!wakeController) return fail('admission_unavailable', 'dispatch.wake_controller');
-          // Home already admitted this exact controller and key. Guest Use need
-          // not grant controller inventory access, including delegated enrollment.
-          // The controller only starts the sleeping Machine: it gets the sign-in and reads no Account content.
+          // Delegated enrollment can admit the controller even when it is absent from the guest's inventory.
           if (wake.requesterCredentialDisclosure && input.credentials.credentialProvenance === 'api_token') {
             return fail('requester_account_material_unavailable');
           }
@@ -3952,9 +3966,11 @@ async function prepareOriginalAccountAction(
           const credentials = await prepareRequesterCredentials(input.credentials, { machineId: wakeController.machineId,
             ownMachine, serverHttpBaseUrl: homeUrl, signal });
           const executorKeyPin = ownMachine ? await readOwnSignInPin(wakeController.machineId, null) : undefined;
-          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose, credentials, executorKeyPin,
-            ...(wake.requesterCredentialDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
-            ...await loadInstallationKeysV1(wake), randomBytes });
+          const wakeSealInput = { authorization, purpose, credentials, executorKeyPin, randomBytes,
+            ...(wake.requesterCredentialDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }) };
+          authorization = wakeDelivery?.ok
+            ? sealVerifiedActionDeliveryV1({ ...wakeSealInput, ...await loadInstallationRecipientV1(wakeDelivery.verified) })
+            : sealExternalActionRequesterAccountContextV1({ ...wakeSealInput, ...await loadInstallationKeysV1(wake) });
         }
         admittedBody = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: destinationId, envelope,
           executionAuthorization: authorization });
@@ -5081,8 +5097,12 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   let reviewAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
   if (reviewMaterial && restrictedReviewBirth && reviewInstalled) {
     const recipient = minted.authorization.installationRecipient;
-    const verified = recipient && await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: recipient });
-    if (!verified || binding.installationId !== reviewInstalled.installationId
+    const checked = recipient && await checkRestrictedSpawnSessionRecipientV1({ binding, installation: recipient });
+    if (recipient?.accessClass === 'full' && checked && !checked.ok && checked.reason === 'machine_key_changed') {
+      const failure = projectGuestInstallationRefusalV1(checked.reason);
+      return { ...refused('binding', 'review_receiver_recipient'), code: failure.errorCode, failureCause: failure.failureCause };
+    }
+    if (!checked?.ok || binding.installationId !== reviewInstalled.installationId
       || binding.custodianAccountId !== reviewInstalled.access?.custodian.accountId) return refused('binding', 'review_receiver_recipient');
     try {
       const executorKeyPin = input.credentials && typeof reviewInstalled.metadata === 'string'
@@ -5093,7 +5113,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
         ...(input.credentials ? { accountProofKeys: resolveAccountProofKeys(input.credentials) } : {}),
         invocation: { surface: 'agent', authority: 'account_automation', caller: sessionActionOrigin!.caller,
           requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: binding.requestId, approvalRequired: false } },
-        ...await loadInstallationRecipientV1(verified),
+        ...await loadInstallationRecipientV1(checked.verified),
         randomBytes });
       reviewAuthorization = Object.freeze(authorization);
     } catch (error) {

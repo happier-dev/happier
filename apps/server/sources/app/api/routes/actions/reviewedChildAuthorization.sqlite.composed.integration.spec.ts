@@ -1244,6 +1244,33 @@ describe('public roots through real reviewed-child packet producers', () => {
         } finally { await f.close(); }
     });
 
+    it.each(['plain', 'e2ee'] as const)('projects a confirmed plain owner for a Full deployment read on a shared computer (%s requester)', async accountMode => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const f = await deploymentFixture({ machineCustodianAccountId: owner.id });
+        try {
+            await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: accountMode } });
+            const actionId = 'deployments.health.current';
+            const machineId = f.machine.id;
+            const envelope = sealExternalActionRequestV2({
+                binding: { serverIdentityId: f.serverId, accountId: f.account.id, actionId, requestId: crypto.randomUUID(),
+                    authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch }, target: { kind: 'machine', machineId } },
+                input: { serverId: f.serverId, environmentId: f.environment.id, targetLinkId: f.link.id, machineId },
+                material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, writePolicy: 'invocation',
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes,
+            });
+            const minted = await f.resourceApp.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${f.presentUserToken}` }, payload: { v: 1, machineId, envelope } });
+            expect(minted.statusCode, minted.statusCode === 200 ? undefined : minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: f.account.id, custodianAccountId: owner.id, accountEncryptionMode: accountMode });
+            expect(authorization.binding.restrictedTarget).toBeUndefined();
+            expect(authorization.installationRecipient?.accessClass).toBe('full');
+            expect(authorization.installationRecipient?.accessClass).toBe('full');
+        } finally {
+            await f.close();
+        }
+    });
+
     it('spends native Restart, receipt-read and Backup Restore roots on their exact signed purposes', async () => {
         const f = await deploymentFixture();
         try {

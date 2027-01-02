@@ -1,4 +1,5 @@
 import { SCOPED_WORKFLOW_ORIGIN_REPORT_ROUTE } from '../../workflows/workflowOriginReportV1.js';
+import { COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE } from './sessionMachineEncryptionCopyV1.js';
 import { isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1 } from '../../actions/actionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -201,33 +202,60 @@ export async function loadMachineRowRecipientV1(row: Parameters<typeof readMachi
     ...await loadInstallationKeysV1(keys) };
 }
 
-/** The verified recipient in the form every installation sealer takes. */
-export async function loadInstallationRecipientV1({ expected }:
-  NonNullable<Awaited<ReturnType<typeof verifyInstallationRecipientV1>>>): Promise<InstallationRecipientV1> {
-  return loadInstallationKeysV1({ installationMlDsa65PublicKey: expected.installationMlDsa65Pk,
+const checkedInstallation = Symbol('checkedInstallation');
+type CheckedInstallation = Readonly<{
+  expected: MachineInstallationBindingPayloadV1;
+  [checkedInstallation]: true;
+}>;
+export type VerifiedInstallationRecipientV1 = InstallationRecipientV1 & Readonly<{
+  [checkedInstallation]: MachineInstallationBindingPayloadV1;
+}>;
+
+/** Decode a recipient while retaining the installation and Home checked by the delivery policy. */
+export async function loadInstallationRecipientV1({ expected }: CheckedInstallation): Promise<VerifiedInstallationRecipientV1> {
+  const keys = await loadInstallationKeysV1({ installationMlDsa65PublicKey: expected.installationMlDsa65Pk,
     installationXWingPublicKey: expected.installationXWingPk });
+  return { ...keys, [checkedInstallation]: expected };
+}
+
+export function assertVerifiedInstallationRecipientScopeV1(recipient: VerifiedInstallationRecipientV1, scope: Readonly<{
+  homeId: string; machineId: string; installationId: string;
+}>): void {
+  const checked = recipient[checkedInstallation];
+  if (checked.homeId !== scope.homeId || checked.machineId !== scope.machineId || checked.installationId !== scope.installationId
+    || checked.installationMlDsa65Pk !== encodeBase64(recipient.installationMlDsa65PublicKey, 'base64url')
+    || checked.installationXWingPk !== encodeBase64(recipient.installationXWing.publicKey, 'base64url')) {
+    throw new Error('verified_installation_recipient_scope_mismatch');
+  }
+}
+
+async function checkNamedInstallationRecipientV1(input: InstallationRecipientInput): Promise<CheckedInstallation | null> {
+  const verified = await verifyInstallationRecipientV1(input);
+  return verified && { ...verified, [checkedInstallation]: true };
 }
 
 /** The computer the Home named beside this authorization, checked; null when it named none or its keys don't match. */
 export async function readAuthorizationRecipientV1({ binding, installationRecipient }:
   Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<InstallationRecipientV1 | null> {
   const verified = installationRecipient && await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
-  return verified ? await loadInstallationRecipientV1(verified) : null;
+  return verified ? await loadInstallationKeysV1({ installationMlDsa65PublicKey: verified.expected.installationMlDsa65Pk,
+    installationXWingPublicKey: verified.expected.installationXWingPk }) : null;
 }
 
 /**
- * The installation that receives a plain guest's background start: the one the Home named, `missing` when it named none.
- * A binding must match when the owner's current key can check it. An owner who turned encryption off or hasn't finished its
- * setup has no such key: the computer is used as named, also when an earlier binding is still there.
+ * The installation that receives a plain background start, as named by the Home.
  */
 export async function readBackgroundStartRecipientV1({ binding, installationRecipient }:
   Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<
-    { kind: 'available'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
+    { kind: 'available'; recipient: VerifiedInstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' } | ActionExecuteFailure
   > {
   if (!installationRecipient) return { kind: 'missing' };
-  if (installationRecipient.installationId !== binding.installationId
-    || !MachineInstallationMlDsa65PublicKeySchema.safeParse(installationRecipient.installationMlDsa65PublicKey).success) return { kind: 'invalid' };
-  const verified = await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
+  if (!MachineInstallationMlDsa65PublicKeySchema.safeParse(installationRecipient.installationMlDsa65PublicKey).success) return { kind: 'invalid' };
+  const input = { binding, installation: installationRecipient };
+  const guestFull = binding.accountId !== binding.custodianAccountId && installationRecipient.accessClass === 'full';
+  const checked = guestFull ? await checkGuestSessionInstallationRecipientV1(input) : undefined;
+  if (checked && !checked.ok) return projectGuestInstallationRefusalV1(checked.reason);
+  const verified = checked?.verified ?? await checkNamedInstallationRecipientV1(input);
   return verified ? { kind: 'available', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
 }
 
@@ -237,22 +265,80 @@ type GuestSessionInstallationRecipientInput = Readonly<{
   managedId?: string;
 }>;
 
-/** Verifies the exact foreign installation for Session birth and later Session key delivery. */
-export async function verifyGuestSessionInstallationRecipientV1(input: GuestSessionInstallationRecipientInput) {
+export type GuestInstallationRefusalV1 = 'admission_unavailable' | 'machine_key_changed' | 'computer_owner_encryption_disabled';
+
+type CheckedInstallationRecipient =
+  | { ok: true; verified: CheckedInstallation }
+  | { ok: false; reason: GuestInstallationRefusalV1 };
+
+/** Verifies the exact foreign installation for Session birth and later delivery. */
+export async function checkGuestSessionInstallationRecipientV1(
+  input: GuestSessionInstallationRecipientInput,
+): Promise<CheckedInstallationRecipient> {
   const { binding, installation } = input;
-  if (binding.accountId === binding.custodianAccountId
-    || installation.accessClass !== 'full' && (!installation.custodianRecipient || !installation.installationBinding)) return null;
-  return verifyInstallationRecipientV1(input);
+  if (binding.accountId === binding.custodianAccountId) return { ok: false, reason: 'admission_unavailable' };
+  if (installation.installationId !== binding.installationId) return { ok: false, reason: 'machine_key_changed' };
+  const { custodianRecipient, installationBinding, accessClass } = installation;
+  if (accessClass !== 'full' && (!custodianRecipient || !installationBinding)) {
+    return { ok: false, reason: 'admission_unavailable' };
+  }
+  const verified = await checkNamedInstallationRecipientV1(input);
+  return verified ? { ok: true, verified } : { ok: false, reason: 'machine_key_changed' };
 }
 
-/** Verify a Full installation named by the existing exact Machine publication. */
-export async function verifyFullGuestSessionMachineRowRecipientV1(
-  binding: GuestSessionInstallationRecipientInput['binding'],
-  row: Parameters<typeof readMachineRowRecipientKeysV1>[0] & Readonly<{ accessClass?: string }>,
-): ReturnType<typeof verifyGuestSessionInstallationRecipientV1> {
-  const keys = readMachineRowRecipientKeysV1(row);
-  return keys && row.accessClass === 'full'
-    ? await verifyGuestSessionInstallationRecipientV1({ binding, installation: { ...keys, accessClass: 'full' } }) : null;
+export async function verifyGuestSessionInstallationRecipientV1(input: GuestSessionInstallationRecipientInput) {
+  const checked = await checkGuestSessionInstallationRecipientV1(input);
+  return checked.ok ? checked.verified : null;
+}
+
+/** Delivery on the requester's own computer keeps its existing Account-content pin. */
+export async function checkActionDeliveryInstallationRecipientV1(
+  { binding, installationRecipient }: Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>,
+): Promise<CheckedInstallationRecipient> {
+  if (!installationRecipient) return { ok: false, reason: 'admission_unavailable' };
+  const input = { binding, installation: installationRecipient };
+  if (binding.accountId !== binding.custodianAccountId && installationRecipient.accessClass === 'full') {
+    return checkGuestSessionInstallationRecipientV1(input);
+  }
+  // Other deliveries use the Home-named keys and verify any complete custodian proof.
+  const verified = await checkNamedInstallationRecipientV1(input);
+  return verified ? { ok: true, verified } : { ok: false, reason: 'admission_unavailable' };
+}
+
+/** Whose installation controls the wake, including a custodian distinct from the resumed installation's. */
+export function readManagedFiniteWakeControllerOwnerAccountIdV1(authorization: ExternalActionExecutionAuthorizationV1): string {
+  const wake = authorization.managedFiniteWake;
+  return wake?.controllerUsesInstalledSignIn ? authorization.binding.accountId
+    : wake?.requesterCredentialDisclosure?.accountId ?? authorization.binding.custodianAccountId;
+}
+
+export async function checkManagedFiniteWakeInstallationRecipientV1(
+  authorization: ExternalActionExecutionAuthorizationV1,
+): Promise<CheckedInstallationRecipient> {
+  const wake = authorization.managedFiniteWake;
+  const controller = wake?.target.controller;
+  if (!wake || !controller || wake.target.homeId !== authorization.binding.serverIdentityId) {
+    return { ok: false, reason: 'admission_unavailable' };
+  }
+  const { installationMlDsa65PublicKey, installationXWingPublicKey, accessClass, installationBinding,
+    custodianRecipient } = wake;
+  return checkActionDeliveryInstallationRecipientV1({
+    binding: { ...authorization.binding, ...controller, enrolledWorkflowRunStep: undefined,
+      custodianAccountId: readManagedFiniteWakeControllerOwnerAccountIdV1(authorization) },
+    installationRecipient: { installationId: controller.installationId, installationMlDsa65PublicKey, installationXWingPublicKey,
+      accessClass, installationBinding, custodianRecipient },
+  });
+}
+
+export function projectGuestInstallationRefusalV1(reason: GuestInstallationRefusalV1): ActionExecuteFailure {
+  if (reason === 'machine_key_changed') return {
+    ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+    failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: reason },
+  };
+  if (reason === 'computer_owner_encryption_disabled') return {
+    ok: false, errorCode: reason, error: COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE, effectAttempted: false,
+  };
+  return { ok: false, errorCode: reason, error: reason, effectAttempted: false };
 }
 
 type RestrictedSpawnRecipientInput = Readonly<{
@@ -267,11 +353,11 @@ type RestrictedSpawnRecipientInput = Readonly<{
 
 /**
  * The invocation, the Session or Workflow Run key and a background Run's accounts and Review key all use the same direct installation recipient.
- * A Restricted Machine or a scoped Run needs its custodian's signature over these keys.
- * Full placement may have none; one the custodian's current key can check must still match.
- * The requester's own computer gets one only when it is Restricted or starts a step of its enrolled Run, and always with that signature.
+ * Foreign starts use the Session recipient rules. A physically Restricted installation requires a matching binding.
+ * The requester's own scoped starts and enrolled steps also require that binding.
  */
-export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }: RestrictedSpawnRecipientInput) {
+export async function checkRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }:
+  RestrictedSpawnRecipientInput): Promise<CheckedInstallationRecipient> {
   const sameAccount = binding.accountId === binding.custodianAccountId;
   const step = binding.enrolledWorkflowRunStep;
   // A signed Run birth already identifies the exact start. Check the recipient of its handover.
@@ -282,15 +368,20 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
     && !isBackgroundRunRequestV1(binding.actionId) && !fullGuestRunBirth
     && !scopedRun)
     || binding.accountEncryptionMode !== 'e2ee'
-    || step && (binding.actionId !== 'session.spawn_new' || !sameAccount && !step.pressed)) return null;
+    || step && (binding.actionId !== 'session.spawn_new' || !sameAccount && !step.pressed)) return { ok: false, reason: 'admission_unavailable' };
   const recipient = { binding, installation, ...(managedId ? { managedId } : {}) };
-  if (binding.restrictedWorkflowStart || step?.pressed || scopedRun || scopedReview) {
-    if (!installation.custodianRecipient || !installation.installationBinding) return null;
-    return verifyInstallationRecipientV1(recipient);
+  if (!sameAccount) return checkGuestSessionInstallationRecipientV1(recipient);
+  const ownScopedStart = binding.restrictedWorkflowStart || step || scopedRun || scopedReview || installation.accessClass === 'restricted';
+  if (!ownScopedStart || !installation.custodianRecipient || !installation.installationBinding) {
+    return { ok: false, reason: 'admission_unavailable' };
   }
-  if (!sameAccount) return verifyGuestSessionInstallationRecipientV1(recipient);
-  if (!step && installation.accessClass !== 'restricted' || !installation.custodianRecipient || !installation.installationBinding) return null;
-  return verifyInstallationRecipientV1(recipient);
+  const verified = await checkNamedInstallationRecipientV1(recipient);
+  return verified ? { ok: true, verified } : { ok: false, reason: 'machine_key_changed' };
+}
+
+export async function verifyRestrictedSpawnSessionRecipientV1(input: RestrictedSpawnRecipientInput) {
+  const checked = await checkRestrictedSpawnSessionRecipientV1(input);
+  return checked.ok ? checked.verified : null;
 }
 
 export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawnRecipientInput & Readonly<{

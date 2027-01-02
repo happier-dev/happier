@@ -54,20 +54,17 @@ describe('Home admission for an encrypted guest Review', () => {
         return { binding, installation };
     }
 
-    it('lets a guest seal a Review to a Full installation without sharing their account sign-in', async () => {
-        const admission = await signReview('full');
+    it.each(['full', 'restricted'] as const)('lets a guest with %s access seal a Review to the plain owner’s Full installation without sharing their account sign-in', async effectiveAccessClass => {
+        const admission = await signReview('full', effectiveAccessClass);
         await expect(verifyRestrictedSpawnSessionRecipientV1(admission)).resolves.not.toBeNull();
-        expect(admission.binding.restrictedTarget).toBeUndefined();
+        expect(admission.binding.restrictedTarget).toBe(effectiveAccessClass === 'restricted' ? true : undefined);
         expect(admission.binding.restrictedReviewStartCodec).toBe(true);
         expect(readRestrictedRequesterAccountRefusalV1(admission.binding, 'forwarded_context')).toBeNull();
         expect(readRestrictedRequesterAccountRefusalV1(admission.binding, 'account_credentials')).not.toBeNull();
     });
 
-    it.each([
-        ['a Restricted installation', 'restricted', 'restricted'],
-        ['a Restricted share', 'full', 'restricted'],
-    ] as const)('requires a signed installation binding for %s', async (_placement, accessClass, effectiveAccessClass) => {
-        const admission = await signReview(accessClass, effectiveAccessClass);
+    it('requires a signed installation binding for a Restricted installation', async () => {
+        const admission = await signReview('restricted');
         expect(admission.binding.restrictedTarget).toBe(true);
         await expect(verifyRestrictedSpawnSessionRecipientV1(admission)).resolves.toBeNull();
     });

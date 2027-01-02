@@ -1,5 +1,6 @@
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
+import { projectMachineInstallationRecipient, readStoredEnrolledInstallationBinding } from '@/app/machines/installationProof';
+import { readInstallationCustodianProofInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Prisma } from '@prisma/client';
 import {
     ManagedPresetAcquisitionWakeV1Schema,
@@ -120,7 +121,7 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
         || controller.custodianAccountId !== row.custodianAccountId) return null;
     const installed = await tx.machine.findUnique({ where: { id: controllerBinding.machineId }, select: {
         installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true,
-        accessClass: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
+        accessClass: true, installationBinding: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
     } });
     if (installed?.installationId !== controllerBinding.installationId || !installed.installationMlDsa65PublicKey) return null;
     const publicKey = MachineInstallationMlDsa65PublicKeySchema.safeParse(encodeBase64(installed.installationMlDsa65PublicKey, 'base64url'));
@@ -136,6 +137,13 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     // Enrollment may place another person's guest on this managed resource.
     // Guest disclosure covers its custodian once; only a new recipient needs another Ask.
     return { target, installationMlDsa65PublicKey: publicKey.data, installationXWingPublicKey: recipient.installationXWingPublicKey,
+        ...(!input.controller && installed.accessClass === 'full' && needsRequesterCustody && !requesterAccountRefusal ? {
+            accessClass: installed.accessClass,
+            ...readStoredEnrolledInstallationBinding(installed.installationBinding),
+            ...await readInstallationCustodianProofInTx(tx, controller.custodianAccountId),
+        } : {}),
+        ...(!input.controller && installed.accessClass === 'full' && !needsRequesterCustody && controller.custodianAccountId !== binding.custodianAccountId
+            ? { controllerUsesInstalledSignIn: true as const } : {}),
         ...(requesterAccountRefusal ? { requesterAccountRefusal } : {}),
         ...(needsRequesterCustody && controller.custodianAccountId !== binding.custodianAccountId
             ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,
@@ -514,14 +522,16 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     });
     if (controllerResolution.kind === 'unavailable') return controllerResolution.unavailable;
     const controller = controllerResolution.controller;
-    const controllerOrigin = {
-        ...wakeOrigin,
-        ...(managedFiniteWake ? { managedFiniteWake: {
-            ...managedFiniteWake,
+    const controllerOrigin: ExternalActionExecutionAuthorizationV1 = { ...wakeOrigin };
+    if (managedFiniteWake) {
+        const { controllerUsesInstalledSignIn: _controllerUsesInstalledSignIn, accessClass: _accessClass,
+            installationBinding: _installationBinding, custodianRecipient: _custodianRecipient, ...carrier } = managedFiniteWake;
+        controllerOrigin.managedFiniteWake = {
+            ...carrier,
             requesterAccountContext: controller.custodianAccountId === binding.accountId
-                ? undefined : managedFiniteWake.requesterAccountContext,
-        } } : {}),
-    };
+                ? undefined : carrier.requesterAccountContext,
+        };
+    }
     const exact = (candidate: RpcAckResponseEmitter) =>
         readMachineDaemonSocketIdentity(candidate.data)?.machineId === controllerBinding.machineId
         && readVerifiedMachineSocketInstallationIdFromSocketData(candidate.data) === controllerBinding.installationId;

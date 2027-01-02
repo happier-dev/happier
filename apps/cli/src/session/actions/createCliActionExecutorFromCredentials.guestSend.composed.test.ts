@@ -215,9 +215,11 @@ it.each([
       const machineContent = createMachineContentCodec(machineKey?.mode === 'e2ee'
         ? { encryptionMode: 'e2ee', encryptionKey: machineKey.dataKey, encryptionVariant: 'dataKey' }
         : { encryptionMode: 'plain' });
-      const machineMetadata = machineContent.encodeStored({
+      let publishedPin: 'matching' | 'missing' | 'stale' = 'matching';
+      const machineMetadata = () => machineContent.encodeStored({
         host: 'studio', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier',
-        ...machineMetadataKeysFixture(key.publicKey),
+        ...(publishedPin === 'missing' ? {} : machineMetadataKeysFixture(publishedPin === 'matching' ? key.publicKey
+          : installationKeyPairFixture(new Uint8Array(32).fill(27)).publicKey)),
       });
       const session = { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: mode, metadataLayoutVersion: 1,
         metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, machineId,
@@ -244,6 +246,7 @@ it.each([
       const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
       const routed: Array<{ method: unknown; hostUp: boolean }> = [];
       const openedRunStartHandoffs: boolean[] = [];
+      let fullInstallation = true;
       const answerStart = (requestId: string) => {
         homeCut = ownerComputer === 'startsDuringCut';
         if (ownerComputer === 'waitingForSignIn') heldForSignIn = requestId;
@@ -275,8 +278,13 @@ it.each([
         if (forkMode && (pathname === '/v1/account/entity-rows/connected-accounts/purposes'
           || pathname === '/v1/account/entity-rows/prompt-library')) return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+        if (pathname === `/v1/sessions/${sessionId}/machine-secret-grants/lent`) return { status: 200, data: {
+          lent: null, projectSelection: { homeId: serverIdentityId, machineId, installationId, custodianAccountId: 'owner',
+            installation: { ...installationRecipientAnswerFixture(key, installationId), accessClass: fullInstallation ? 'full' : 'restricted' },
+            hasProject: false, workspaceRef: null },
+        } };
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !machineOff, presenceProtocolVersion: 1, kind: 'persistent',
-          storageMode: mode, metadata: machineMetadata,
+          storageMode: mode, metadata: machineMetadata(),
           dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null,
           replacedByMachineId: null, managedMachineRef: null, installationId,
           ...machineRowKeysFixture(key, installationId), accessClass: forkMode === 'restricted' ? 'restricted' : 'full',
@@ -600,6 +608,37 @@ it.each([
             expect.soft(openedRunStartHandoffs, facts).toEqual([true]);
           }
         }
+      }
+      if (mode === 'e2ee') {
+        fullInstallation = false;
+        for (const active of [true, false]) {
+          stopSession('starts');
+          Object.assign(session, { active });
+          const refused = await executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+            sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look',
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          }, { ...person, actionRequestId: randomUUID() });
+          expect.soft(refused).toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable',
+            details: { reason: 'local_account_admission_unavailable' } });
+          expect.soft(routed.filter(call => call.method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`)).toEqual([]);
+          expect.soft(openedRunStartHandoffs).toEqual([]);
+          expect.soft(waiting).toHaveLength(0);
+          expect.soft(session.active).toBe(active);
+        }
+        fullInstallation = true;
+        for (const pin of ['missing', 'stale'] as const) {
+          stopSession('starts');
+          publishedPin = pin;
+          const refused = await executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+            sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look',
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          }, { ...person, actionRequestId: randomUUID() });
+          expect.soft(refused).toMatchObject({ ok: false, errorCode: pin === 'missing' ? 'installation_key_unbound' : 'installation_key_mismatch' });
+          expect.soft(routed.filter(({ method }) => !String(method).endsWith(':daemon.extensions.contributionRegistryProjection.describe'))).toEqual([]);
+          expect.soft(waiting).toHaveLength(0);
+          expect.soft(session.active).toBe(false);
+        }
+        publishedPin = 'matching';
       }
       expect.soft(refusedMachineNoticeWrites).toHaveBeenCalled();
       // Handing off a task keeps who asks: an Agent stays an Agent on this road, and one whose own Session can't be read starts nothing.

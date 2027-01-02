@@ -24,7 +24,7 @@ import { MachineSessionFollowSourceGrantV1Schema, machineSecretGrantSubjectKey,
     type MachineSessionFollowSourceGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { isGuestSessionSourceRelationV1, type SessionFollowGuestSourceKeyRecipientResponseV1,
     type SessionFollowSourceKeyPrepareResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
-import { verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { checkGuestSessionInstallationRecipientV1, type GuestInstallationRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, isRunFollowOriginalV1, resolveExecutionRunFollowOccurrenceV1, resolveSessionFollowTurnEventV1, type SessionFollowInputV1, type RunFollowOriginalV1, type RunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -85,7 +85,7 @@ import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublic
 import { canReadFollowSourceInTx, canReadFollowSourcesInTx, readExecutionRunFollowMachineAdmissionInTx } from './followSourceAdmission';
 import { readActiveMachineAdmissionInTx, readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessForMachinesInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readInstallationCustodianProofInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isExecutionRunFollowFrontierWitnessCurrentInTx, type ExecutionRunFollowFrontierWitness } from './executionRunFollowSource';
 import { pageFollowListV1, readFollowListCursorV1, parseFollowListRequestV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
@@ -455,7 +455,7 @@ export type SessionFollowSourceFailure =
 
 export type SessionFollowSourceResult<T> =
     | Readonly<{ ok: true; value: T }>
-    | Readonly<{ ok: false; error: SessionFollowSourceFailure }>;
+    | Readonly<{ ok: false; error: SessionFollowSourceFailure; recipientRefusal?: Exclude<GuestInstallationRefusalV1, 'admission_unavailable'> }>;
 
 export type SessionFollowSourceKeyPreparationAdmission = Readonly<{
     destinationRuntimeAccountId: string;
@@ -1470,18 +1470,16 @@ export async function readSessionFollowGuestSourceKeyRecipient(input: GuestSourc
         }
         const keys = projectMachineInstallationRecipient(machine);
         if (!keys || !machine.installationMlDsa65PublicKey) return { ok: false, error: 'session_follow_source_unavailable' };
-        const currentCustodian = (await readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId])).get(custodianAccountId);
         const installationRecipient = { installationId: target.installationId,
             installationMlDsa65PublicKey: Buffer.from(machine.installationMlDsa65PublicKey).toString('base64url'), accessClass: machine.accessClass,
-            ...keys, ...(currentCustodian ? { custodianRecipient: {
-                signedXWingRecipient: currentCustodian.signedXWingRecipient,
-                recipientEd25519Pk: currentCustodian.recipientEd25519Pk,
-            } } : {}) };
-        if (!await verifyGuestSessionInstallationRecipientV1({
+            ...keys, ...await readInstallationCustodianProofInTx(tx, custodianAccountId) };
+        const checked = await checkGuestSessionInstallationRecipientV1({
             binding: { accountId: input.accountId, custodianAccountId, serverIdentityId: target.homeId,
                 machineId: target.machineId, installationId: target.installationId },
             installation: installationRecipient,
-        })) return { ok: false, error: 'session_follow_source_unavailable' };
+        });
+        if (!checked.ok) return { ok: false, error: 'session_follow_source_unavailable',
+            ...(machine.accessClass === 'full' && checked.reason === 'machine_key_changed' ? { recipientRefusal: checked.reason } : {}) };
 
         return { ok: true, value: { v: 1, outcome: 'recipient', homeId: target.homeId, requesterAccountId: input.accountId,
             custodianAccountId, machineId: target.machineId, installationId: target.installationId, attachedAt, installationRecipient } };

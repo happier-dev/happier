@@ -2,7 +2,8 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
 import { CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionHttpErrorSchema, ExternalActionExecutionAuthorizationAnswerV1Schema,
-  type ExternalActionExecutionAuthorizationV1, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+  isExternalActionInstallationRecipientMismatchV1, type ExternalActionExecutionAuthorizationV1,
+  type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
@@ -14,6 +15,7 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import { logger } from '@/ui/logger';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ExternalActionHttpErrorCodeSchema, projectExternalActionHttpFailureV1, type ExternalActionHttpErrorCode } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { projectGuestInstallationRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -179,6 +181,10 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   }
   const authorization = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(response.data);
   if (authorization.success) return { ok: true, authorization: authorization.data };
+  if (isExternalActionInstallationRecipientMismatchV1(authorization.error)) {
+    const refusal = projectGuestInstallationRefusalV1('machine_key_changed');
+    return { ok: false, code: 'target_unavailable', failureCause: refusal.failureCause };
+  }
 
   // Field names only: the answer's values are secrets.
   logger.warnLocalFile('[Home] Invalid execution-authorization response', {

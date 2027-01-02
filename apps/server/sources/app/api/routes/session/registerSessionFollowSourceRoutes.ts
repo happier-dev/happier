@@ -1,4 +1,5 @@
 import { SESSION_FOLLOW_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { GetOtherSessionFollowSourceResponseSchema, ListSessionFollowSourcesQuerySchema, ListSessionFollowSourcesRecoveryResponseSchema, ListSessionFollowSourcesResponseSchema, RemoveSessionFollowSourceResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceRequestSchema, SetSessionFollowSourceResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyQueryV1Schema, SessionFollowGuestSourceKeyRecipientResponseV1Schema,
     SessionFollowSourceKeyPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -341,14 +342,24 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
                 scope: 'session', session: 'params.destinationSessionId', additionalSessions: ['params.sourceSessionId'], allowSessionRuntime: false,
             } },
         schema: { params: sourceParamsSchema, querystring: SessionFollowGuestSourceKeyQueryV1Schema,
-            response: { 200: SessionFollowGuestSourceKeyRecipientResponseV1Schema, ...errorResponses } },
+            response: { 200: SessionFollowGuestSourceKeyRecipientResponseV1Schema, ...errorResponses,
+                409: z.union([errorResponses[409], ExternalActionHttpErrorSchema]) } },
     }, async (request, reply) => {
         const params = sourceParamsSchema.safeParse(request.params);
         const query = SessionFollowGuestSourceKeyQueryV1Schema.safeParse(request.query);
         if (!params.success || !query.success) return reply.code(400).send({ error: 'invalid_parameters' });
         const result = await readSessionFollowGuestSourceKeyRecipient({ ...params.data, relation: query.data.relation ?? 'follower', accountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
-        if (!result.ok) return reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        if (!result.ok) {
+            if (result.recipientRefusal) {
+                const refusal = result.recipientRefusal === 'machine_key_changed'
+                    ? projectExternalActionHttpError('target_unavailable', undefined, undefined, undefined, undefined, undefined,
+                        { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: result.recipientRefusal })
+                    : projectExternalActionHttpError(result.recipientRefusal);
+                return reply.code(409).send(refusal.payload);
+            }
+            return reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        }
         return reply.send(result.value);
     });
 

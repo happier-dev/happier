@@ -1,4 +1,5 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1, EXECUTION_RUN_STREAM_READ_ACTION_ID_V1, EXECUTION_RUN_STREAM_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -15,10 +16,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { ExecutionRunGetResponseAnswerSchema, withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { loadInstallationRecipientV1, verifyFullGuestSessionMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { sealSessionRunStartWorkKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { checkGuestSessionInstallationRecipientV1, loadInstallationRecipientV1, projectGuestInstallationRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { prepareSessionRunStartWorkKeySealerV1, type sealSessionRunStartWorkKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import credentialAxios from '@/api/client/credentialAxios';
+import { SessionLentAccountsResponseV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1162,6 +1165,74 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const signed = await sendRunWithItsContent('execution.run.start', machineId, transport.sessionId, request, opts);
         if (signed) return signed.result;
       }
+      let sealGuestWorkHandoff: ((request: ExecutionRunStartRequest) => ReturnType<typeof sealSessionRunStartWorkKeyV1>) | undefined;
+      if (!localActionContext && !('externalAction' in rpcAuthority && rpcAuthority.externalAction) && role === 'owner' && machineId
+        && transport.rawSession.encryptionMode === 'e2ee' && transport.accountEncryptionCurrentness?.mode === 'e2ee'
+        && opts?.surface === 'cli'
+        && isPresentUserHostInvocation(opts) && params.credentials) {
+        const { readExternalActionInstalledMachineResult, readOwnContentRoot, readOwnInstalledExecutorKeyPin } =
+          await import('@/api/externalActionExecutionAuthorization');
+        const serverHttpBaseUrl = normalizeServerHttpBaseUrl(params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl());
+        const unreachable = () => ({ ok: false as const, code: 'server_unreachable',
+          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') });
+        const installed = await readExternalActionInstalledMachineResult({
+          serverHttpBaseUrl, machineId,
+          headers: { Authorization: `Bearer ${params.token}`, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' },
+          signal: opts.signal,
+        }).catch(() => null);
+        opts.signal?.throwIfAborted();
+        if (!installed) return unreachable();
+        if (installed.ok && installed.machine.accessClass === 'full') {
+          const { machine } = installed;
+          const custodianAccountId = machine.access?.custodian.accountId;
+          const accountId = readAccountIdFromToken(params.token);
+          if (accountId && custodianAccountId && custodianAccountId !== accountId) {
+            const own = readOwnContentRoot(params.credentials);
+            const homeId = transport.homeServerIdentityId;
+            if (!own || own.accountId !== accountId || !homeId) return unavailable('local_account_admission_unavailable');
+            const scope = { homeId, accountId, sessionId: transport.sessionId, machineId, installationId: machine.installationId };
+            const response = await credentialAxios.get<unknown>(
+              `${serverHttpBaseUrl}/v1/sessions/${encodeURIComponent(scope.sessionId)}/machine-secret-grants/lent?project=1`,
+              { headers: { Authorization: `Bearer ${params.token}` }, maxRedirects: 0, signal: opts.signal, validateStatus: () => true },
+            ).catch(() => null);
+            opts.signal?.throwIfAborted();
+            if (!response) return unreachable();
+            const typedRefusal = (failure: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure) => ({
+              ok: false as const, code: failure.errorCode ?? 'execution_run_target_unavailable', message: failure.error,
+              failureCause: failure.failureCause,
+              details: withExecutionRunStartFailureDetails(failure.details, 'noRunCreated'),
+            });
+            if (response.status !== 200) {
+              const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
+              if (refusal.success) return typedRefusal(projectExternalActionHttpFailureV1(refusal.data));
+              return unavailable('local_account_admission_unavailable');
+            }
+            const projection = SessionLentAccountsResponseV1Schema.safeParse(response.data);
+            const placement = projection.success ? projection.data.projectSelection : null;
+            if (!placement) return unavailable('local_account_admission_unavailable');
+            if (placement.homeId !== homeId || placement.machineId !== machineId
+              || placement.installationId !== scope.installationId || placement.custodianAccountId !== custodianAccountId)
+              return unavailable('admitted_machine_mismatch');
+            const checked = await checkGuestSessionInstallationRecipientV1({
+              binding: { ...scope, serverIdentityId: homeId, custodianAccountId }, installation: placement.installation,
+            });
+            if (!checked.ok) return checked.reason === 'admission_unavailable' ? unavailable('local_account_admission_unavailable')
+              : typedRefusal(projectGuestInstallationRefusalV1(checked.reason));
+            const recipient = await loadInstallationRecipientV1(checked.verified);
+            const executorKeyPin = await readOwnInstalledExecutorKeyPin(machine, params.credentials, 'e2ee');
+            opts.signal?.throwIfAborted();
+            const seal = prepareSessionRunStartWorkKeySealerV1({ ...scope, ...recipient, executorKeyPin, randomBytes });
+            sealGuestWorkHandoff = request => {
+              const guestWorkKey = deriveScopedWorkProofKeyV1(own.contentRoot, scope);
+              try {
+                return seal({ request, requestId: randomUUID(), guestWorkKey });
+              } finally {
+                guestWorkKey.fill(0);
+              }
+            };
+          }
+        }
+      }
       const resumed = await resumeInactiveSessionTransport({
         transport,
         localId: `execution.run.start:${randomUUID()}`,
@@ -1189,7 +1260,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       const localRoute = localActionContext && resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
         request, token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext });
       if (localActionContext && !localRoute) return unavailable('local_session_rpc_unavailable');
-      // The account goes to the running Session, so a stopped one was started again first.
+      // A stopped Session is ready before the Run uses its saved sign-ins.
       if (!usesSessionSelection && review?.admittedReview?.authorization.binding.restrictedTarget !== true) {
         if (request.intent !== 'review' && transport.rawSession.active !== true) {
           const signed = await sendRunWithItsContent('execution.run.start', machineId, transport.sessionId, request, opts);
@@ -1197,45 +1268,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         }
         request = withSignInsBroughtAlong(transport.sessionId, request, opts);
       }
-      let handoff: ReturnType<typeof sealSessionRunStartWorkKeyV1> | undefined;
-      if (!localActionContext && !('externalAction' in rpcAuthority && rpcAuthority.externalAction) && role === 'owner' && machineId
-        && transport.rawSession.encryptionMode === 'e2ee' && transport.accountEncryptionCurrentness?.mode === 'e2ee'
-        && opts?.surface === 'cli'
-        && isPresentUserHostInvocation(opts) && params.credentials) {
-        const { readExternalActionInstalledMachineResult, readOwnContentRoot, readOwnInstalledExecutorKeyPin } =
-          await import('@/api/externalActionExecutionAuthorization');
-        const installed = await readExternalActionInstalledMachineResult({
-          serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), machineId,
-          headers: { Authorization: `Bearer ${params.token}`, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' },
-          signal: opts.signal,
-        });
-        if (installed.ok && installed.machine.accessClass === 'full') {
-          const { machine } = installed;
-          const custodianAccountId = machine.access?.custodian.accountId;
-          const accountId = readAccountIdFromToken(params.token);
-          if (accountId && custodianAccountId && custodianAccountId !== accountId) {
-            const own = readOwnContentRoot(params.credentials);
-            const homeId = transport.homeServerIdentityId;
-            if (!own || own.accountId !== accountId || !homeId) return unavailable('local_account_admission_unavailable');
-            const scope = { homeId, accountId, sessionId: transport.sessionId, machineId, installationId: machine.installationId };
-            const verified = await verifyFullGuestSessionMachineRowRecipientV1({
-              ...scope, serverIdentityId: homeId, custodianAccountId,
-            }, machine);
-            if (!verified) return unavailable('admitted_machine_mismatch');
-            const recipient = await loadInstallationRecipientV1(verified);
-            const executorKeyPin = await readOwnInstalledExecutorKeyPin(machine, params.credentials, 'e2ee');
-            opts.signal?.throwIfAborted();
-            const guestWorkKey = deriveScopedWorkProofKeyV1(own.contentRoot, scope);
-            try {
-              handoff = sealSessionRunStartWorkKeyV1({
-                ...scope, ...recipient, request, requestId: randomUUID(), guestWorkKey, executorKeyPin, randomBytes,
-              });
-            } finally {
-              guestWorkKey.fill(0);
-            }
-          }
-        }
-      }
+      const handoff = sealGuestWorkHandoff?.(request);
       const { startExecutionRun } = await import("@/session/services/executionRuns");
       const start = (input: ExecutionRunStartRequest) => startExecutionRun({
         ...transport,

@@ -14,7 +14,7 @@ import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protoco
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { createMachineFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
@@ -440,15 +440,20 @@ describe('Provider Account source visibility Action', () => {
         });
         const { serverId, accountId } = await account.restore({ catalog, serverIdentityId: homeId,
             currentAccount: true, e2eeSecret: new Uint8Array(32).fill(17),
+            machines: [createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId,
+                machine: { ...createMachineFixture({ id: machineId, installationId }),
+                    ...machineRowKeysFixture(keys, installationId), access: machine.access } })],
         });
         account.home.answer(serverId, `GET /v1/machines/${machineId}`, { body: {
             machine: { ...machine, ...machineRowKeysFixture(keys, installationId) },
         } });
         const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
-        account.home.answer(serverId, `GET ${grantPath}/lent?project=1`, { body: {
+        const setInstallationFull = (confirmed: boolean) => account.home.answer(serverId, `GET ${grantPath}/lent?project=1`, { body: {
             lent: null, projectSelection: { homeId, machineId, installationId, custodianAccountId,
-                installation: { ...installation, accessClass: 'full' }, workspaceRef: null, hasProject: false },
+                installation: { ...installation, accessClass: confirmed ? 'full' : 'restricted' },
+                workspaceRef: null, hasProject: false },
         } });
+        setInstallationFull(false);
         account.home.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{
             resourceId, encryptionMode: 'plain', recipientEnvelope: null,
             entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId,
@@ -457,12 +462,21 @@ describe('Provider Account source visibility Action', () => {
             storedContent: { t: 'plain', v: { v: 1, name: 'Different key', kind: 'apiKey', value: 'fixture-key' } },
         }] } });
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
-        const { prepareUiSessionModelTransitionProvider } = await import('@/sync/api/externalActionAccountTransport');
+        const { prepareUiSessionModelTransitionProvider, prepareUiSessionRunWorkKeyHandoff } = await import('@/sync/api/externalActionAccountTransport');
         const captured = await captureLazyActionAccountContext(serverId);
         try {
-            const refused = await prepareUiSessionModelTransitionProvider({ account: captured, machineId, sessionId,
+            const prepare = () => prepareUiSessionModelTransitionProvider({ account: captured, machineId, sessionId,
                 connectionId: 'pc_a', modelId: 'model-a',
             });
+            await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'provider_machine_unavailable', effectAttempted: false });
+            expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
+            const prepareRun = () => prepareUiSessionRunWorkKeyHandoff({ account: captured, machineId, sessionId,
+                request: { intent: 'agent', instructions: 'Review the current changes' },
+            });
+            await expect(prepareRun()).rejects.toMatchObject({ errorCode: 'admission_unavailable', effectAttempted: false });
+            setInstallationFull(true);
+            await expect(prepareRun()).resolves.toBeDefined();
+            const refused = await prepare();
             expect(refused).toMatchObject({ ok: false, errorCode: 'saved_secret_material_identity_mismatch', effectAttempted: false });
             const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
             const { t } = await import('@/text');
