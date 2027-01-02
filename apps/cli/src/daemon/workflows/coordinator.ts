@@ -173,6 +173,7 @@ import {
   isWorkflowJsonObject,
   WorkflowInputResolutionError,
   type MaterializedWorkflowStepInput,
+  type WorkflowMetricReadingReference,
   type WorkflowHomeViewCheckContext,
   type WorkflowJsonValue,
   type WorkflowValueResolutionRuntime,
@@ -3814,9 +3815,17 @@ async function executeBlock(
   }
 }
 
+function workflowMetricReadingReference(condition: WorkflowSeriesCondition): WorkflowMetricReadingReference {
+  return {
+    producer: condition.series.producer,
+    path: usesAddressedMetricReading(condition) ? [WORKFLOW_READING_RESULT_FIELD_V1, 'value']
+      : [...condition.series.path, 'periods', 'last', 'value'],
+  };
+}
+
 type WorkflowAlertNotice = Readonly<{
   copy?: WorkflowMetricPendingNotice['copy'];
-  comparison?: Readonly<{ producer: WorkflowAuthoredResultReference['producer']; path: WorkflowAuthoredResultReference['path']; value: number }>;
+  comparison?: Readonly<WorkflowMetricReadingReference & { value: number }>;
   notice?: WorkflowPrivateNotice;
   missingUpdates?: true;
   pendingMessage?: string;
@@ -4177,9 +4186,7 @@ async function executeBlockBody(
         const curve = pointPeriodEnd === undefined ? undefined : buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit);
         alertNotice = { copy: noticeCopy, notice: { kind: recovery ? 'recovery' : 'crossing', curve: pending?.curve ?? curve },
           ...(noticeValue !== undefined
-            ? { comparison: { producer: condition.series.producer, value: noticeValue,
-                path: usesAddressedMetricReading(condition) ? [WORKFLOW_READING_RESULT_FIELD_V1, 'value']
-                  : [...condition.series.path, 'periods', 'last', 'value'] } } : {}) };
+            ? { comparison: { ...workflowMetricReadingReference(condition), value: noticeValue } } : {}) };
         if (pending && deliveredAlert?.state.reaction) {
           const { observationKey, state } = deliveredAlert;
           const reaction = deliveredAlert.state.reaction;
@@ -6990,6 +6997,11 @@ async function executeStepBlock(
   // The step's visible number in this frame's definition (a nested workflow numbers its own), the one
   // the editor heading and the Run map show; titles read it, never the persisted sibling slot.
   const stepOrdinal = workflowBlockOrdinalV1(workflowDefinitionInvocationBlocksV1(context.definition), step.id);
+  const reaction = step.metricReaction;
+  const notice = metricReactionCrossing && reaction && 'notifyBlockId' in reaction
+    ? frame.blocks.find(block => block.id === reaction.notifyBlockId) : undefined;
+  const metricReactionReading = notice?.kind === 'action' && notice.onlyWhen && isWorkflowSeriesCondition(notice.onlyWhen)
+    ? workflowMetricReadingReference(notice.onlyWhen) : undefined;
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: step.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) });
   const candidateKey = workflowInvocationKey({ runId: context.runId, blockId: step.id, scope, attempt: 0 });
   const existing = current;
@@ -7000,13 +7012,16 @@ async function executeStepBlock(
       assertWorkflowAbortSignal(context);
       if (!resolved.review?.decision) throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
       const originalMaterialized = resolved.input ? undefined : await materializeWorkflowStepInput({ document: step.document,
-        automationCause: context.automationCause, metricReactionCrossing,
+        automationCause: context.automationCause, metricReactionCrossing, metricReactionReading,
         ...(context.sourceKey === '$root' ? { homeViewCheck: context.deps.homeViewCheck } : {}),
         references: [...step.input, ...supplementalInputValues.map((value) => ({ kind: 'literal' as const, value }))],
         runtime: createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
           undefined, context.deps.serverId) });
-      const original: WorkflowAuthoredInputV1 = { document: step.document,
-        input: resolved.input ? [...resolved.input.input] : [...originalMaterialized!.values] };
+      const original: WorkflowAuthoredInputV1 = {
+        document: originalMaterialized?.metricReadingDocument ?? (step.metricReaction ? resolved.input?.document : undefined)
+          ?? step.document,
+        input: resolved.input ? [...resolved.input.input] : [...originalMaterialized!.values],
+      };
       const input: WorkflowAuthoredInputV1 = { ...original, document: { ...original.document,
         text: `${original.document.text}\n\nGenerate the required result for this step and return it as the exact terminal output. Do not publish a draft during this input. The workflow will continue automatically when the result is valid.` } };
       await context.deps.store.admitReplacement({ kind: 'review', prior: resolved, input,
@@ -7153,10 +7168,11 @@ async function executeStepBlock(
     }
     const inputRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
       undefined, context.deps.serverId);
-    input = step.inputMode === 'none' ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
+    const materialized: Awaited<ReturnType<typeof materializeWorkflowStepInput>> = step.inputMode === 'none'
+      ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
       automationCause: context.automationCause,
       ...(context.sourceKey === '$root' ? { homeViewCheck: context.deps.homeViewCheck } : {}),
-      ...(persistedInput || recoveryInput?.kind === 'replacement' ? {} : { metricReactionCrossing }),
+      ...(persistedInput || recoveryInput?.kind === 'replacement' ? {} : { metricReactionCrossing, metricReactionReading }),
       document,
       ...(persistedInput ? { retainedInput: persistedInput } : {}),
       imageReferences: step.imageInputs,
@@ -7177,6 +7193,9 @@ async function executeStepBlock(
         ...(step.showProvisionalResult ? { publicationOnly: true as const } : {}),
       } } : {}),
     });
+    const { metricReadingDocument, ...stepInput } = materialized;
+    input = stepInput;
+    document = metricReadingDocument ?? document;
     // Review verification renders against the comparison its Start opens in the resolved workspace.
     if (!rejoining && !step.reviewVerification && step.inputMode !== 'none'
       && executionTarget.kind === 'detached_run' && input.renderedText === undefined) {

@@ -620,6 +620,40 @@ export type MaterializedWorkflowStepInput = Readonly<{
 }>;
 
 export type WorkflowHomeViewCheckContext = WorkflowHomeViewCheckCrossingV1;
+export type WorkflowMetricReadingReference = Pick<WorkflowAuthoredResultReference, 'producer' | 'path'>;
+
+function materializeWorkflowMetricReading(
+  document: WorkflowStepComposerDocument,
+  inputs: readonly WorkflowValueReference[],
+  reading: WorkflowMetricReadingReference,
+  value: number,
+) {
+  const readingMentions = document.references.filter(mention => {
+    if (mention.kind !== MENTION_KIND_V1.workflowInput) return false;
+    const index = readWorkflowStepInputIndexV1(mention.ref);
+    const input = index === null ? undefined : inputs[index];
+    return input?.kind === 'result' && sameStrictJsonValue(input.producer, reading.producer)
+      && sameStrictJsonValue(input.path, reading.path);
+  });
+  const primary = { text: document.text, references: readingMentions };
+  const display = document.displayText === undefined ? undefined : { ...primary, text: document.displayText };
+  const indexes = new Set([...listWorkflowActionTextInputIndexesV1(primary),
+    ...(display ? listWorkflowActionTextInputIndexesV1(display) : [])]);
+  if (indexes.size === 0) return undefined;
+  const render = (source: typeof primary) => {
+    const rendered = renderWorkflowActionTextV1(source, 'plain', () => value);
+    return rendered.ok && typeof rendered.value === 'string' ? rendered.value : source.text;
+  };
+  return {
+    indexes,
+    document: {
+      ...document,
+      text: render(primary),
+      ...(display ? { displayText: render(display) } : {}),
+      references: document.references.filter(mention => !readingMentions.includes(mention)),
+    },
+  };
+}
 
 function describeWorkflowMetricCrossing(crossing: WorkflowMetricCrossingV1 | WorkflowMetricInvestigationEvidenceV1): string {
   const reading = (value: number, from: number, to: number) =>
@@ -654,7 +688,8 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   automationCause?: AutomationRunCause;
   homeViewCheck?: WorkflowHomeViewCheckContext;
   metricReactionCrossing?: WorkflowMetricInvestigationEvidenceV1;
-}>): Promise<MaterializedWorkflowStepInput> {
+  metricReactionReading?: WorkflowMetricReadingReference;
+}>): Promise<MaterializedWorkflowStepInput & Readonly<{ metricReadingDocument?: WorkflowStepComposerDocument }>> {
   const retained = params.retainedInput;
   if (retained?.renderedText !== undefined) {
     return {
@@ -666,9 +701,14 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       ...(retained.imageInputs === undefined ? {} : { imageInputs: retained.imageInputs }),
     };
   }
+  const metricValue = params.metricReactionCrossing?.value;
+  const metricReading = metricValue !== undefined && params.metricReactionReading
+    ? materializeWorkflowMetricReading(params.document, params.references, params.metricReactionReading, metricValue)
+    : undefined;
+  const document = metricReading?.document ?? params.document;
   const values: WorkflowJsonValue[] = [];
   const tokens = new Map<number, string>();
-  for (const mention of params.document.references) {
+  for (const mention of document.references) {
     if (mention.kind !== MENTION_KIND_V1.workflowInput) continue;
     const index = readWorkflowStepInputIndexV1(mention.ref);
     if (index === null) continue;
@@ -699,7 +739,8 @@ export async function materializeWorkflowStepInput(params: Readonly<{
     : params.references;
   for (const [index, reference] of references.entries()) {
     try {
-      const value = await resolveWorkflowValueReference(reference, runtime);
+      const value = metricValue !== undefined && metricReading?.indexes.has(index)
+        ? metricValue : await resolveWorkflowValueReference(reference, runtime);
       values.push(value);
       const token = tokens.get(index);
       resolvedInputs.push({ ...(token === undefined ? {} : { token }), reference, value });
@@ -716,8 +757,8 @@ export async function materializeWorkflowStepInput(params: Readonly<{
     ...(entry.reference.kind === 'result' && runtime.resolveResultSource
       ? { resultSource: await runtime.resolveResultSource(entry.reference.producer, entry.reference.path) } : {}) })))).flat();
   const crossing = params.metricReactionCrossing ?? params.homeViewCheck;
-  const authoredText = crossing === undefined ? params.document.text
-    : `${params.document.text}\n\n${describeWorkflowMetricCrossing(crossing)}`;
+  const authoredText = crossing === undefined ? document.text
+    : `${document.text}\n\n${describeWorkflowMetricCrossing(crossing)}`;
   const render = (projection = promptContext) => {
     const authored = resolvedInputs.length === 0 ? authoredText
       : `${authoredText}\n\n${renderWorkflowPromptContext(projection)}`;
@@ -802,9 +843,10 @@ export async function materializeWorkflowStepInput(params: Readonly<{
         promptContext.map(entry => ({ ...entry })), resolvedInputs.map(entry => ({ ...entry })), [...values], text, maxChars,
       ),
     } : {}),
-    displayText: params.document.displayText ?? params.document.text,
-    references: params.document.references.filter((mention) => mention.kind !== MENTION_KIND_V1.workflowInput),
-    attachments: params.document.attachments,
+    displayText: document.displayText ?? document.text,
+    ...(metricReading ? { metricReadingDocument: document } : {}),
+    references: document.references.filter((mention) => mention.kind !== MENTION_KIND_V1.workflowInput),
+    attachments: document.attachments,
     values,
     ...(imageInputs.length ? { imageInputs } : {}),
   };

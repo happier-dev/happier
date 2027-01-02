@@ -384,7 +384,14 @@ async function startSharedCheckHome(mode: 'plain' | 'e2ee') {
   };
 }
 
+const metricPromptScenarios = (['en', 'ja', 'with-amount-and-other-chip', 'without-chip'] as const).map(metricPrompt => ({
+  scenario: { name: `starts with the crossing in its ${metricPrompt} prompt`, kind: 'investigation' as const,
+    observed: [[-1, 25], [0, 42], [1, 50], [2, 25], [3, 47]] as const, checks: [] },
+  mode: 'e2ee' as const, destination: 'inbox' as const, metricPrompt,
+}));
+
 const deliveries = [
+  ...metricPromptScenarios,
   { scenario: { ...investigationScenario, name: 'runs the experiment once on a computer crossing' }, mode: 'plain', destination: 'inbox', experiment: true },
   { scenario: { ...investigationScenario, name: 'delivers two missed crossings but runs the selected Workflow for the standing one',
     observed: [[-1, 25], [0, 40], [1, 25], [2, 45], [3, 52]] }, mode: 'plain', destination: 'inbox', ownWorkflow: true },
@@ -511,10 +518,27 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     const measurements: number[] = [];
     const experiments: string[] = [];
     const link = { kind: 'data_view', artifactId: viewRef.artifactId, revision: viewRef.revision.bodyVersion } as const;
+    const metricPrompt = 'metricPrompt' in variation ? variation.metricPrompt : undefined;
+    const promptIn = metricPrompt === 'ja'
+      ? (await import('../../../../ui/sources/text/translations/features/viewChecks.ja')).viewChecks.viewChecks
+      : metricPrompt === 'en'
+        ? (await import('../../../../ui/sources/text/translations/features/viewChecks.en')).viewChecks.viewChecks : undefined;
+    const withAmount = metricPrompt === 'with-amount-and-other-chip';
+    const otherRef = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '1');
+    const otherToken = formatInlineReferenceTokenV1({ label: numberLabel, ref: otherRef });
+    const expectedPrompt = (value: string) => withAmount ? `It was €${value} per month. Compare it with ${otherToken}.`
+      : promptIn?.lookPrompt({ name: 'Daily orders', value }) ?? 'Find out what changed.';
+    const stepNumber = checkMessage.input[0]!;
+    if (stepNumber.kind !== 'result') throw new Error('Expected the checked number');
     const investigate: WorkflowStep = { kind: 'step', id: 'investigate', runWhen: 'always',
       metricReaction: { name: 'Daily orders', notifyBlockId: 'notice' },
-      document: { text: 'Investigate the order count.', references: [], attachments: [] },
-      input: [], result: { kind: 'text' } };
+      document: { text: metricPrompt ? expectedPrompt(numberToken) : 'Investigate the order count.',
+        references: withAmount ? [...checkMessage.document.references,
+          { kind: MENTION_KIND_V1.workflowInput, ref: otherRef, label: numberLabel, token: otherToken }]
+          : promptIn ? checkMessage.document.references : [],
+        attachments: [] },
+      input: withAmount ? [stepNumber, { kind: 'literal', value: 'Previous plan' }] : promptIn ? [stepNumber] : [],
+      result: { kind: 'text' } };
     const crossingInputs = { observed: 'value', allowed: 'limit', when: 'period', chart: 'view' } as const;
     const chosenWorkflow: WorkflowDefinitionV1 = {
       version: 1,
@@ -604,6 +628,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     const notify = vi.spyOn(notificationDeps, 'notificationsNotifyMe');
     let seriesUnavailable = false;
     const starts: { runId?: string; input: unknown }[] = [];
+    const metricPrompts: { text: string; displayText?: string }[] = [];
+    let retainedStepText: string | undefined;
     let followUpResult: unknown;
     const scriptOperation = ActionOperationSnapshotV1Schema.parse({ version: 1, revision: 1, operationId: 'orders-script',
       actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, state: 'accepted', scope: { accountId, machineId }, title: 'Run orders script',
@@ -748,6 +774,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
             expect(input.text.split('\n\n').find(part => part.startsWith('For '))).not.toContain('{');
           }
           starts.push({ runId, input: input.values });
+          if (metricPrompt) metricPrompts.push({ text: input.text, displayText: input.displayText });
           return { kind: 'completed', result: 'Investigated' };
         },
         action: { executor,
@@ -842,6 +869,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       alertConditionStates = root?.alertConditionStates;
       checkReading = root?.checkReading;
       noticeSettlement = [...store.records.values()].find(record => record.blockId === 'notice');
+      retainedStepText = metricPrompt ? store.list().find(row => row.blockId === 'investigate')?.input?.document.text : undefined;
       if (followUp && runId === 'mine-crossing') {
         followUpResult = store.list().find(row => row.blockId === (followUp === 'prompt' ? 'investigate' : 'follow-up'))?.result;
       }
@@ -989,6 +1017,25 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         };
         return { retainRoot, historyReads, lookThroughHistory };
       };
+      if (metricPrompt) {
+        await look('healthy', 0);
+        // Catch up across two bad periods: the live series ends at 50, while the response belongs to 42.
+        await look('first-crossing', 2);
+        await look('normal-again', 3);
+        await look('second-crossing', 4);
+        expect(starts.map(start => start.runId)).toEqual(['first-crossing', 'second-crossing']);
+        for (const [index, value] of ['42', '47'].entries()) {
+          expect(metricPrompts[index]?.text.split('\n\n')[0]).toBe(expectedPrompt(value));
+          expect(metricPrompts[index]?.displayText).toBe(expectedPrompt(value));
+          if (promptIn || withAmount) expect(starts[index]?.input).toEqual([
+            Number(value), ...(withAmount ? ['Previous plan'] : []), expect.objectContaining({ value: Number(value) }),
+          ]);
+          if (withAmount) expect(metricPrompts[index]?.text).toContain('Previous plan');
+        }
+        expect(retainedStepText).toBe(expectedPrompt('47'));
+        expect(investigate.document.text).toBe(expectedPrompt(numberToken));
+        return;
+      }
       const history = mode === 'e2ee' && credentials.encryption ? createHistory(credentials.encryption.secret) : null;
       if ('priorLook' in scenario) {
         if (!history) throw new Error('Expected encrypted Run history');
