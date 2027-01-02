@@ -969,9 +969,11 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         return isAvailableHistoryCarrier(address);
       };
       const acquire = async () => {
-        const accountLifetime = exactCarrierAddress
-          ? await captureCarrierAccount(exactCarrierAddress.serverId)
-          : captureActiveServerAccountScopeLifetime();
+        const accountLifetime = input.admittedAccountLifetime !== undefined
+          ? input.admittedAccountLifetime
+          : exactCarrierAddress
+            ? await captureCarrierAccount(exactCarrierAddress.serverId)
+            : captureActiveServerAccountScopeLifetime();
         if (!accountLifetime?.isCurrent()) {
           throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
         }

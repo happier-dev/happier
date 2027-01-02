@@ -238,6 +238,8 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     adapterId: string;
     controlSessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
+    /** Pass the original lifetime when replacing an admitted carrier. Null means its authority is unavailable. */
+    admittedAccountLifetime?: ServerAccountScopeLifetime | null;
     start?: Readonly<{
       selection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
       signal: AbortSignal;

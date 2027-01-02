@@ -1433,6 +1433,7 @@ export function createBundledRealtimeProviderRuntime(
                   adapterId: providerId,
                   controlSessionId,
                   requestedTargetSessionAddress: directMediaConversation.targetSessionAddress,
+                  admittedAccountLifetime: directMediaConversation.accountLifetime ?? null,
                   ...(retiringTranscriptDrain ? { retiringTranscriptDrain } : {}),
                 });
                 if (
@@ -1533,7 +1534,7 @@ export function createBundledRealtimeProviderRuntime(
               recordTranscriptDrop(
                 attemptId,
                 'transcript_carrier_rebind_failed',
-                'voice_transcript_carrier_rebind_failed',
+                readSafeVoiceRuntimeFailureCode(error) ?? 'voice_transcript_carrier_rebind_failed',
                 readSafeVoiceRuntimeFailureFacts(error).failureCause,
               );
             },

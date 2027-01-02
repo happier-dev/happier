@@ -5,9 +5,10 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import type { VoiceConnectionDriver } from '@/voice/runtime/connection/VoiceRealtimeConnection';
-import { waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { createXaiRealtimeProtocolAdapter } from '@happier-dev/plugins-xai/ui/voice';
 import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 
 await initializeRealAppRuntimeForTests();
@@ -20,9 +21,10 @@ function voiceFinal(id: string, text: string) {
 
 async function startDirectProvider(params: Readonly<{
     host: ReturnType<typeof import('./bundledConversationRuntimeHost').createBundledConversationRuntimeHostLease>['host'];
-    target: Readonly<{ serverId: string; sessionId: string }>;
+    target: Readonly<{ serverId: string; sessionId: string }> | null;
     registerCleanup: (cleanup: () => Promise<void>) => void;
     earlierWordsUnavailable?: boolean;
+    onTranscriptDecoded?: () => void;
 }>) {
     const { createBundledRealtimeProviderRuntime } = await import('./createBundledRealtimeProviderRuntime');
     const connections: Array<Parameters<VoiceConnectionDriver['open']>[0]> = [];
@@ -42,7 +44,11 @@ async function startDirectProvider(params: Readonly<{
                 cancelResponse: 'immediate', truncatePlayback: 'unsupported', clearInput: true,
                 stopSession: false, resumption: 'none', exactMessage: true,
             },
-            decodeControl: protocol.decodeControl,
+            decodeControl(control) {
+                const events = protocol.decodeControl(control);
+                if (events.some(event => event.type === 'transcript')) params.onTranscriptDecoded?.();
+                return events;
+            },
             encodeTurnControl: protocol.encodeTurnControl,
             async prepare(input) {
                 if (input.reason === 'reconnect') renewedAttempt = await input.renewTranscriptAttempt?.();
@@ -58,11 +64,11 @@ async function startDirectProvider(params: Readonly<{
         encodeToolResults: () => [], encodeToolContinuation: () => ({ type: 'unused' }),
         encodeContextUpdate: () => [], encodeTextTurn: () => [],
         resolveSurfaceCapabilities: () => ({
-            allowsGlobalStart: false, controlSessionScope: 'surface', requiresVoiceAgentFeature: false, bargeInEnabled: false,
+            allowsGlobalStart: params.target === null, controlSessionScope: params.target === null ? 'global' : 'surface', requiresVoiceAgentFeature: false, bargeInEnabled: false,
         }),
     });
     params.registerCleanup(dispose);
-    const start = { sessionId: params.target.sessionId, requestedTargetSessionAddress: params.target, initialContext: '' };
+    const start = { sessionId: params.target?.sessionId ?? '', requestedTargetSessionAddress: params.target, initialContext: '' };
     await adapter.start(start);
     expect(adapter.getSnapshot().status).toBe('connected');
     expect(connections).toHaveLength(1);
@@ -81,6 +87,155 @@ async function startDirectProvider(params: Readonly<{
 
 describe('direct Voice transcript on its admitted Home', () => {
     afterEach(() => vi.unstubAllGlobals());
+
+    it.each([
+        { afterClear: 'same Home', switchHome: false },
+        { afterClear: 'another Home', switchHome: true },
+    ])('settles the next final after clearing history with $afterClear', async ({ switchHome }) => {
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { sync } = await import('@/sync/sync');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+        const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { readSourceRow, withSourceTranscript } = await import('@/sync/api/session/sessionMessageInvocationApi');
+        const { runVoiceTranscriptHistoryCarrierOperation } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+        const { createBundledConversationRuntimeHostLease } = await import('./bundledConversationRuntimeHost');
+        const { log } = await import('@/log');
+
+        const { settleInitialHomeReadsForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const aAccount = 'history-a';
+        const bAccount = 'history-b';
+        const aSessions = createSessionMetadataHttpBoundary(() => ({}));
+        const bSessions = createSessionMetadataHttpBoundary(() => ({}));
+        const carrierRequests: Array<{ home: string; id: string }> = [];
+        const rows: Array<{ home: string; sessionId: string; message: ReturnType<typeof SessionMessageV1Schema.parse> }> = [];
+        const writes = new EventTarget();
+        const served = await serveAccountHomes({
+            homes: [
+                { key: 'b', accountId: bAccount, serverUrl: 'https://history-b.example.test', accountMode: 'plain' },
+                { key: 'a', accountId: aAccount, serverUrl: 'https://history-a.example.test', accountMode: 'e2ee',
+                    credentials: { token: createServedHomeAccountToken(aAccount),
+                        secret: encodeBase64(new Uint8Array(32).fill(8), 'base64url') } },
+            ],
+            route: ({ home, accountId, method, path, url, body }) => {
+                if (accountId !== (home === 'a' ? aAccount : bAccount)) return Response.json({}, { status: 401 });
+                const sessions = home === 'a' ? aSessions : bSessions;
+                if (method === 'POST' && path === '/v1/sessions') {
+                    const preparedId = body && typeof body === 'object' ? Reflect.get(body, 'preparedFinalSessionId') : null;
+                    const id = typeof preparedId === 'string' ? preparedId : `history-${home}-${carrierRequests.length + 1}`;
+                    carrierRequests.push({ home, id });
+                    return sessions.createSessionFromPost(id, { body: JSON.stringify(body) });
+                }
+                const messages = /^\/v2\/sessions\/([^/]+)\/messages(?:\/by-local-id\/(.+))?$/u.exec(path);
+                if (messages) {
+                    const sessionId = decodeURIComponent(messages[1]!);
+                    const selected = rows.filter(row => row.home === home && row.sessionId === sessionId);
+                    if (method === 'POST') {
+                        if (!body || typeof body !== 'object') throw new Error('Expected a transcript write');
+                        const message = SessionMessageV1Schema.parse({
+                            ...body, id: `row-${rows.length + 1}`, seq: selected.length + 1, createdAt: Date.now(),
+                            content: 'ciphertext' in body ? { t: 'encrypted', c: body.ciphertext } : 'content' in body ? body.content : null,
+                        });
+                        rows.push({ home, sessionId, message });
+                        writes.dispatchEvent(new Event('write'));
+                        return Response.json({ didWrite: true, message });
+                    }
+                    if (messages[2]) {
+                        const localId = decodeURIComponent(messages[2]);
+                        const row = selected.find(({ message }) => message.localId === localId);
+                        return row ? Response.json({ message: row.message }) : Response.json({}, { status: 404 });
+                    }
+                    return Response.json({ messages: selected.map(row => row.message), hasMore: false });
+                }
+                return sessions.handle(url, { method, body: JSON.stringify(body) }) ?? undefined;
+            },
+        });
+        const lease = createBundledConversationRuntimeHostLease();
+        let disposeProvider: (() => Promise<void>) | undefined;
+        const releaseCarrier = createDeferred<void>();
+        const carrierHeld = createDeferred<void>();
+        let clearing: Promise<void> | undefined;
+        try {
+            const a = { serverId: served.homes.a!.id, accountId: aAccount };
+            const b = { serverId: served.homes.b!.id, accountId: bAccount };
+            expect(getActiveServerAccountScope()).toMatchObject(a);
+            await settleInitialHomeReadsForTest();
+            storage.setState(({ settings }) => ({ settings: { ...settings, voice: {
+                ...acceptHostedVoiceProcessing(settings.voice), providerId: sdkProviderId,
+                providers: { [sdkProviderId]: { schemaVersion: 1, config: {} } },
+            } } }));
+            vi.stubGlobal('window', new EventTarget());
+            vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+            const decoded = createDeferred<void>();
+            const provider = await startDirectProvider({
+                host: lease.host, target: null, registerCleanup: dispose => { disposeProvider = dispose; },
+                onTranscriptDecoded: () => decoded.resolve(),
+            });
+            expect(carrierRequests.map(({ home }) => home)).toEqual(['a']);
+            const oldCarrier = carrierRequests[0]!.id;
+            clearing = runVoiceTranscriptHistoryCarrierOperation(async () => {
+                aSessions.replaceSession(oldCarrier);
+                sync.retireLocalSession(oldCarrier, a.serverId);
+                carrierHeld.resolve();
+                await releaseCarrier.promise;
+            });
+            await carrierHeld.promise;
+            const logStart = log.getLogs().length;
+            const words = 'The sample is ready.';
+            provider.deliver('after-clear', words);
+            await decoded.promise;
+
+            if (switchHome) {
+                await setActiveServer({ serverId: served.homes.b!.profileId });
+                await switchConnectionToActiveServer();
+                expect(getActiveServerAccountScope()).toMatchObject(b);
+                lease.revoke();
+            }
+            const settled = waitForTestEvent(notify => {
+                writes.addEventListener('write', notify);
+                const unsubscribe = log.onChange(notify);
+                return () => { writes.removeEventListener('write', notify); unsubscribe(); };
+            }, () => {
+                const dropped = log.getLogs().slice(logStart).find(line => line.includes('transcript_dropped'));
+                return rows[0] ? { kind: 'saved' as const, row: rows[0] }
+                    : dropped ? { kind: 'dropped' as const, diagnostic: dropped } : undefined;
+            }, result => result !== undefined);
+            releaseCarrier.resolve();
+            const result = await settled;
+            if (switchHome) {
+                expect({ homes: carrierRequests.map(({ home }) => home), result }).toMatchObject({
+                    homes: ['a'],
+                    result: { kind: 'dropped', diagnostic: expect.stringContaining('"reason":"session_unavailable"') },
+                });
+                expect(rows).toEqual([]);
+            } else {
+                expect(carrierRequests.map(({ home }) => home)).toEqual(['a', 'a']);
+                const newCarrier = carrierRequests[1]!.id;
+                expect(newCarrier).not.toBe(oldCarrier);
+                expect(result).toMatchObject({ kind: 'saved', row: { home: 'a', sessionId: newCarrier,
+                    message: { content: { t: 'encrypted' } } } });
+                if (result?.kind !== 'saved' || !result.row.message.localId) throw new Error('Missing transcript receipt');
+                const localId = result.row.message.localId;
+                const reopened = await withSourceTranscript(
+                    { scope: a, sessionId: newCarrier, isCurrent: () => true },
+                    context => readSourceRow(context, newCarrier, localId), true);
+                expect(reopened?.raw).toMatchObject({ role: 'agent', content: { data: {
+                    message: { content: [{ type: 'text', text: words }] },
+                } } });
+            }
+        } finally {
+            releaseCarrier.resolve();
+            try {
+                await clearing;
+                await disposeProvider?.();
+            } finally {
+                lease.revoke();
+                await served.dispose();
+                storage.setState(storage.getInitialState(), true);
+            }
+        }
+    });
 
     it.each([
         { mode: 'plain', response: 'acknowledged', target: 'b' },
