@@ -24,6 +24,7 @@ import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/vo
 import { VoiceAfterCallNotificationSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { summarizeReviewedForm } from '@/voice/visual/voiceReviewedForm';
+import { describeUnconfirmedBrowserInput } from '@/voice/visual/voiceBrowserWork';
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
 
 const [, , settingsSetActionId] = SETTINGS_DECLARATION_ACTION_IDS_V1;
@@ -134,6 +135,7 @@ function readTurnStopContinuingHelpers(body: Record<string, unknown>): number | 
 /** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
   if (readReplyFailureReceipt(result)) return 'told';
+  if (describeUnconfirmedBrowserInput(result)) return 'end';
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
@@ -257,6 +259,8 @@ export function resolveSpokenActionOutcome(
   if (isHeldApprovalToolResult(entry.result)) return t('voiceSurface.approvalResultHeld');
   const memoryOff = resolveSessionMemoryOffSpokenOutcome(entry.result);
   if (memoryOff) return memoryOff;
+  const unconfirmedBrowserInput = describeUnconfirmedBrowserInput(entry.result);
+  if (unconfirmedBrowserInput) return unconfirmedBrowserInput;
   const envelope = record(entry.result);
   const errorCode = envelope?.ok === false ? envelope.errorCode ?? envelope.code : undefined;
   if (errorCode === 'human_interrupted' || errorCode === 'user_canceled') {

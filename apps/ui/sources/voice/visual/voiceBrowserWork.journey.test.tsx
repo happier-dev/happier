@@ -207,10 +207,14 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId, decisionLedger: ledger,
         playHostText: async ({ text }) => { said.push(text); return { status: 'completed' }; } });
     let delivery: string | undefined;
+    const readouts: Array<{ text: string; continueAfterReadout?: true }> = [];
     const barrier = createRealtimeToolBarrierForVoiceHandlers({ handlers,
         readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
         submitResults: async (_id, results) => { delivery = JSON.stringify(results); },
-        continueResponse: async (_id, _signal, _origin, _turn, hostText) => { asksAloud = hostText; } });
+        continueResponse: async (_id, _signal, _origin, _turn, hostText, continueAfterReadout) => {
+            asksAloud = hostText;
+            if (hostText) readouts.push({ text: hostText, continueAfterReadout });
+        } });
     let asksAloud: string | undefined;
     let effect = 0;
     let turn = 0;
@@ -239,7 +243,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         (await tools([{ t: toolName, args }]))[0]!;
     return {
         page, snapshotFields, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements, announcementSignals,
-        modelDelivery: () => delivery,
+        modelDelivery: () => delivery, readouts,
         /** What the call says in these words after the last tool call, instead of a reply the model writes. */
         asksAloud: () => asksAloud,
         shareAgain: (access: 'see' | 'use') => picker?.disclose({ key: 'draft', access })?.share(),
@@ -315,6 +319,130 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await home.reset();
     });
     afterAll(() => vi.restoreAllMocks());
+
+    it.each([
+        { engine: 'Hosted', errorCode: 'stale_navigation', status: 'stale', completion: 'uncertain' },
+        { engine: 'Hosted', errorCode: 'runtime_unavailable', status: 'failed', completion: 'uncertain' },
+        { engine: 'Hosted', errorCode: 'outcome_unknown', status: 'policy_denied', completion: 'uncertain' },
+        { engine: 'Local', errorCode: 'timed_out', status: 'timed_out', completion: 'uncertain' },
+        { engine: 'Hosted', errorCode: 'stale_navigation', status: 'stale', completion: 'stopped' },
+    ] as const)('presents the Browser result in $engine ($status, $completion)', async ({ engine, errorCode, status, completion }) => {
+        allowSpokenApproval(true);
+        const unknownInput = t('computerUse.presentation.inputUnknown');
+        const args = { actionId: 'browser.automation.tap', input: { payload: { locator: '#send' }, timeoutMs: 2_000 } };
+        machineEffect.mockImplementationOnce(async input => {
+            const request = BrowserAutomationActionRequestV1Schema.parse(input);
+            const details = BrowserAutomationActionResultV1Schema.parse({
+                v: 1, automationRequestId: request.automationRequestId, status, adapterKind: 'chromiumSidecar',
+                fidelity: 'cdp', durationMs: 0, trustedInput: true,
+                navigationGenerationBefore: request.navigationGeneration, navigationGenerationAfter: request.navigationGeneration,
+                controlEpochBefore: 0, controlEpochAfter: 0, resultSummary: { completion },
+                errorCode: errorCode === 'outcome_unknown' ? 'policy_denied' : errorCode,
+            });
+            return { ok: false, errorCode, error: errorCode, details };
+        });
+        if (engine === 'Hosted') {
+            const result = await draft.tool('action_execute', args);
+            expect(result).toMatchObject({ status: 'error', errorCode, errorDetails: { resultSummary: { completion } } });
+            expect(JSON.parse(draft.modelDelivery()!)).toMatchObject([{ errorDetails: { resultSummary: { completion } } }]);
+            if (completion === 'uncertain') expect(draft.readouts).toEqual([{ text: unknownInput, continueAfterReadout: undefined }]);
+        } else {
+            const { dispose } = beginLocalVoiceSpokenDecisionLedger();
+            onTestFinished(dispose);
+            const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
+            sendTurn.mockResolvedValueOnce({ assistantText: '', actions: [attachVoiceAgentActionEffectId({
+                t: 'action_execute', args,
+            }, 'browser-input')] }).mockResolvedValueOnce({ assistantText: 'The page timed out.' });
+            const heard: string[] = [];
+            await runVoiceAgentTurnWithTools({
+                sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Press Send', durableLocalId: 'browser-input-result',
+                voiceAgentSessions: { sendTurn }, onAssistantTurn: ({ assistantText }) => { heard.push(assistantText); },
+            });
+            expect(sendTurn).toHaveBeenCalledTimes(2);
+            expect(sendTurn.mock.calls[1]?.[1]).toContain('"completion":"uncertain"');
+            expect(heard).toEqual([unknownInput]);
+        }
+        expect(draft.work.read()).toMatchObject({
+            review: null,
+            messages: [completion === 'uncertain' ? unknownInput : t('voicePresence.browserWork.changed')],
+        });
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        onTestFinished(() => card.unmount());
+        expect(card.getTextContent()).toContain(completion === 'uncertain' ? unknownInput : t('voicePresence.browserWork.changed'));
+        expect(card.findByTestId('voice-browser-work-send')).toBeNull();
+        expect(draft.work.readRequest()).toBeNull();
+        expect(draft.sent).toEqual([]);
+        expect(machineEffect).toHaveBeenCalledTimes(1);
+        if (completion === 'stopped') {
+            await draft.personSpeaks();
+            expect(await draft.tool('action_execute', args)).toMatchObject({ status: 'success' });
+            expect(draft.work.readRequest()).toMatchObject({ status: 'open' });
+            expect(draft.sent).toEqual([]);
+        }
+    });
+
+    it('reviews the form in the named section after the page changes', async () => {
+        allowSpokenApproval(true);
+        onTestFinished(registerVoiceGlancePresentation(() => {}));
+        document.body.innerHTML = `
+            <section id="staging"><h2>Staging</h2><form action="/stage">
+                <label>Replicas <input name="replicas" value="2"></label><button>Apply</button>
+            </form></section>
+            <section id="production"><h2>Production</h2><form action="/prod">
+                <label>Replicas <input name="replicas" value="4"></label><button>Apply</button>
+            </form></section>`;
+        const staging = document.querySelector('#staging')!;
+        const production = document.querySelector('#production')!;
+        const firstForm = staging.querySelector('form')!;
+        const secondForm = production.querySelector('form')!;
+        const clicked = vi.fn();
+        const submitted = vi.fn();
+        for (const form of [firstForm, secondForm]) {
+            form.querySelector('button')!.addEventListener('click', clicked);
+            form.addEventListener('submit', event => { event.preventDefault(); submitted(); });
+        }
+        const locator = 'role=button[name="Apply"][context="Staging"]';
+        const first = await draft.tool('action_execute', { actionId: 'browser.automation.click', input: {
+            payload: { reviewedClick: { locator } }, timeoutMs: 2_000,
+        } });
+        expect(first).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created',
+            browserForm: { control: 'Apply', fields: [{ label: 'Replicas', value: '2' }] },
+        } } });
+        const artifactId = first.output.result.artifactId;
+        expect(draft.asksAloud()).toContain('Replicas: 2');
+        draft.readOut();
+        production.append(firstForm);
+        staging.append(secondForm);
+        await draft.personSpeaks();
+
+        const dispatch = machineEffect.getMockImplementation()!;
+        const refused = vi.fn();
+        machineEffect.mockImplementation(async (...args) => {
+            const request = BrowserAutomationActionRequestV1Schema.parse(args[0]);
+            if (request.actionKind !== 'click') return dispatch(...args);
+            refused(request.payload);
+            // The Machine reports that the approved draft is no longer at this locator.
+            return BrowserAutomationActionResultV1Schema.parse({
+                v: 1, automationRequestId: request.automationRequestId, status: 'failed', adapterKind: 'chromiumSidecar',
+                fidelity: 'cdp', durationMs: 0, trustedInput: true,
+                navigationGenerationBefore: request.navigationGeneration, navigationGenerationAfter: request.navigationGeneration,
+                controlEpochBefore: 0, controlEpochAfter: 0, resultSummary: {}, errorCode: 'reviewed_form_changed',
+            });
+        });
+
+        const fresh = await draft.tool('approval_request_decide', { artifactId, decision: 'approve' });
+
+        expect(refused).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reviewedClick: expect.objectContaining({ locator }) }));
+        expect(fresh).toMatchObject({ status: 'success', output: { kind: 'approval_request_created',
+            browserForm: { control: 'Apply', fields: [{ label: 'Replicas', value: '4' }] },
+        } });
+        expect(draft.work.readRequest()?.artifactId).not.toBe(artifactId);
+        expect(draft.work.read()).toMatchObject({ phase: 'review', review: { changed: true } });
+        expect(draft.asksAloud()).toContain(t('voicePresence.browserWork.changed'));
+        expect(draft.asksAloud()).toContain('Replicas: 4');
+        expect(clicked).not.toHaveBeenCalled();
+        expect(submitted).not.toHaveBeenCalled();
+    });
 
     it.each(['Hosted', 'Local'] as const)('delivers Browser row context and disabled controls to the %s model', async engine => {
         const { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');

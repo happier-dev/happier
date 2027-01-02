@@ -94,9 +94,15 @@ const NOT_A_FORM = { ok: false, errorCode: 'unsupported_action', error: 'unsuppo
     reason: 'Nothing was clicked, because this control does not send a form. For a link or any other button, use browser.automation.tap.' } } as const;
 const PAGE_CHANGED: ReadonlySet<string> = new Set(['policy_denied', 'reviewed_form_changed', 'selector_not_found']);
 
-function readPageResult(result: ActionExecuteResult) {
-    const parsed = BrowserAutomationActionResultV1Schema.safeParse(result.ok ? result.result : result.details);
-    return parsed.success ? parsed.data : undefined;
+function readPageResult(result: Readonly<Record<string, unknown>>) {
+    return BrowserAutomationActionResultV1Schema.safeParse(result.ok ? result.result : result.details).data;
+}
+
+export function describeUnconfirmedBrowserInput(result: unknown): string | undefined {
+    const envelope = readRecord(result);
+    if (envelope.ok === false && readPageResult(envelope)?.resultSummary.completion === 'uncertain') {
+        return t('computerUse.presentation.inputUnknown');
+    }
 }
 
 function readFormReview(result: ActionExecuteResult) {
@@ -612,6 +618,8 @@ export function createVoiceBrowserWork(host: Readonly<{
 }
 
 function describeFailure(result: Extract<ActionExecuteResult, { ok: false }>): readonly string[] {
+    const unconfirmed = describeUnconfirmedBrowserInput(result);
+    if (unconfirmed) return [unconfirmed];
     if (result.errorCode === 'selector_not_found' || result.errorCode === 'stale_navigation') return [t('voicePresence.browserWork.changed')];
     if (result.errorCode === 'timed_out') return [t('browserDiagnostics.host.devtools.eval.timedOut')];
     const message = resolveActionExecutionFailureMessage(result, t('common.requestFailed'), {
