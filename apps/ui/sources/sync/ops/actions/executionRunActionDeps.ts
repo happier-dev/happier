@@ -46,14 +46,14 @@ import {
 } from '@/sync/ops/sessionExecutionRuns';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { executeOriginalAccountMachineAction, type UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, readActionMachineAtHome, type UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountActionTransport } from './accountActionTransport';
 import { confirmOwnUiRefusal, reissueConfirmedActionRequest } from './executeMachineActionAtDaemon';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { isUiAccountActionForeignMachine, isUiAccountActionForeignMachineRestricted } from './accountActionDeps';
-import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import { isForeignMachineRestricted, readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { storage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -356,8 +356,16 @@ export function createUiExecutionRunActionDeps(
         if (actionId === 'execution.run.start' && !issued) return markRunStartNotIssued(result);
         return result;
     };
-    const holdsDetachedWorkKey = async (opts: NonNullable<ExecutionRunOptions>) => {
-        if (!account || !targetsForeignReviewMachine(account, null, opts)) return false;
+    /** Whose computer keeps the Run. A page that opens before the computer list reads that one row at its Home. */
+    const readDetachedRunMachine = async (opts: NonNullable<ExecutionRunOptions>) => {
+        const machineId = account && resolveExactExecutionRunMachineId(null, opts);
+        if (!account || !machineId) return null;
+        return resolveMachineForActiveServerFromState(storage.getState(), machineId, account)
+            ?? (await readActionMachineAtHome(account, machineId, opts.signal)).machine;
+    };
+    const holdsDetachedWorkKey = async (opts: NonNullable<ExecutionRunOptions>,
+        machine?: Awaited<ReturnType<typeof readDetachedRunMachine>>) => {
+        if (!account || readForeignMachineRole(machine ?? await readDetachedRunMachine(opts), account.accountId) === undefined) return false;
         const { accountMode, encryption } = await account.resolveAccountEncryption(opts.signal);
         if (accountMode !== 'e2ee') return false;
         const root = await encryption?.copyCurrentAccountContentRoot();
@@ -366,9 +374,8 @@ export function createUiExecutionRunActionDeps(
     };
     const openDetachedRun = async (actionId: DetachedRequestAction, method: string, request: object,
         opts: NonNullable<ExecutionRunOptions>) => {
-        const machineId = resolveExactExecutionRunMachineId(null, opts);
-        const restrictedGuest = account && machineId && isUiAccountActionForeignMachineRestricted(account, machineId);
-        const response = restrictedGuest || await holdsDetachedWorkKey(opts)
+        const machine = await readDetachedRunMachine(opts);
+        const response = isForeignMachineRestricted(machine, account?.accountId) || machine && await holdsDetachedWorkKey(opts, machine)
             ? await requesterRunAction(actionId, { ...request, sessionId: null }, opts)
             : await callDetachedExecutionRunRpc(method, request, opts);
         const schema = getActionSpec(actionId).outputSchema;

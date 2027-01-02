@@ -718,6 +718,16 @@ export function readExecutionRunTeamCredentialRejection(code: unknown, reason: u
     return SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({ code, reason }).data;
 }
 
+/** A continued Run's answer and a Workflow's stored step keep the reason in their cause. */
+export function readTeamCredentialRefusalCauseReason(
+    code: unknown, cause: unknown,
+): SessionTeamCredentialBindingRejectionV1 | undefined {
+    if (!cause || typeof cause !== 'object') return undefined;
+    return readExecutionRunTeamCredentialRejection(code, 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined)?.reason
+        // An open Run names whose share ended there, and that it ended in the code.
+        ?? readExecutionRunTeamCredentialRejection(code, 'errorCode' in cause ? cause.errorCode : undefined)?.reason;
+}
+
 export function presentProjectLaunchWorkspaceRefusal(code: string | undefined, cause?: ActionFailureCauseV1): string | null {
     if (code === 'outside_root' || (cause?.phase === 'project.launch' && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'outside_root')) {
         return t('session.startFailure.cause.workspace_access_denied');
@@ -727,9 +737,10 @@ export function presentProjectLaunchWorkspaceRefusal(code: string | undefined, c
 
 export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFailureInput): string | null {
     if (error.code !== 'session_team_credential_binding_rejected') return null;
-    const refusal = readExecutionRunTeamCredentialRejection(error.code, error.details?.reason)
-        ?? readExecutionRunTeamCredentialRejection(error.code, error.runtimeIssueV1?.failureCause?.providerErrorCode);
-    return refusal ? presentRunTeamCredentialRejection(refusal.reason) : null;
+    const reason = readExecutionRunTeamCredentialRejection(error.code, error.details?.reason)?.reason
+        ?? readExecutionRunTeamCredentialRejection(error.code, error.runtimeIssueV1?.failureCause?.providerErrorCode)?.reason
+        ?? readTeamCredentialRefusalCauseReason(error.code, error.failureCause);
+    return reason ? presentRunTeamCredentialRejection(reason) : null;
 }
 
 /** The Run was refused before its Agent got any input. Its report in the Session has the cause in the runtime issue only. */

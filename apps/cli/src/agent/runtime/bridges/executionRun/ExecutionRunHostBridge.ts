@@ -291,7 +291,7 @@ import { isAgentStructuredQuestionRequest, isExecutionRunWaitQuestion } from '@/
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions, type LiveQuestionAnswer } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import { POOL_WITHOUT_ACCOUNT, describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
-import { createExecutionRunCodedError, createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, markExecutionRunStartPreparationFailure, readExecutionRunErrorCode } from './errors';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, markExecutionRunStartPreparationFailure, readExecutionRunErrorCode, readTeamCredentialRefusalAnswer } from './errors';
 import { readUnfinishedExecutionRunTurnResult } from './turnResult';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -6571,7 +6571,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             runId, requestId: params.actionRequestId ?? params.actionRequestAttributionV1?.requestRef,
           });
           return { ok: false, errorCode: failure.code, error: failure.message,
-            ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) };
+            ...(failure.failureCause ? { failureCause: failure.failureCause } : {}), ...readTeamCredentialRefusalAnswer(failure) };
         }
         await this.emitLifecycleHookEvent({
           eventId: 'executionRun.messageSent',

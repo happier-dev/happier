@@ -9,7 +9,7 @@ import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/a
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { createTeamCredentialRefusalCause } from '@/agent/runtime/bridges/executionRun/errors';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 export { readProjectSetupConsentHoldV1 as readWorkflowProjectSetupConsentHold } from '@happier-dev/protocol/actions/projectActionFamily';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
@@ -464,18 +464,13 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
         ...(turn.error.runtimeIssueV1?.source === 'agent_process_exit'
           ? { uncertainPriorEffects: { activity: 'stopped' } } : {}) };
     }
-    const teamRefusal = error?.details && SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
-      code: error.code, reason: error.details.reason,
-    });
+    const cause = failureCause ?? (error ? createTeamCredentialRefusalCause(error.code, error.details?.reason) : undefined);
     return {
       kind: kind === 'needs_attention' ? 'needs_attention' : 'failed',
       code: error?.code ?? 'execution_run_input_failed',
       ...(error?.message ? { message: error.message } : {}),
       ...(error?.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}),
-      ...(failureCause ? { failureCause } : teamRefusal?.success ? { failureCause: {
-        phase: 'execution.run.start', errorClass: 'Error', errorCode: teamRefusal.data.code,
-        nativeErrorReason: teamRefusal.data.reason, httpStatus: null,
-      } satisfies ActionFailureCauseV1 } : {}),
+      ...(cause ? { failureCause: cause } : {}),
     };
   }
   if (!turn.result) {

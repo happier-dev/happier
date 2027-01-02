@@ -22,6 +22,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { actionTargetUnavailable, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1437,6 +1438,16 @@ describe('Action failure presentation', () => {
         expect(refused('access_removed')).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
         expect(refused('model_not_allowed')).toBe(t('session.startFailure.teamCredentialBinding.model_not_allowed'));
         expect(refused('team_visibility_required')).toBe(t('session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'));
+    });
+
+    it.each([
+        ['access_removed', 'session.startFailure.teamCredentialBinding.access_removed'],
+        ['disabled', 'session.startFailure.teamCredentialBinding.disabled'],
+        ['team_seat_required', 'session.startFailure.teamCredentialBinding.team_seat_required'],
+        ['preparing', 'session.startFailure.teamCredentialBinding.sharedSignInWaiting'],
+    ] as const)('says why a shared model could not be opened before a Run starts (%s)', (reason, key) => {
+        const errorCode = teamCredentialRefusalCodeV1(reason);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, error: errorCode }, t('common.error'))).toBe(t(key));
     });
 
     it('reads an error text that is itself a code as that code, never raw', () => {

@@ -26,7 +26,7 @@ import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunP
 import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
-import { EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError } from './errors';
+import { EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, readTeamCredentialRefusalAnswer } from './errors';
 import type { finishExecutionRun } from './finishExecutionRun';
 
 export type ExecutionRunResumeMaterializationHooks = Readonly<{
@@ -224,7 +224,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
         isError: true,
       });
     }
-    return { ok: false, errorCode, error: message, ...(details ? { details } : {}),
+    return { ok: false, errorCode, error: message, ...(details ? { details } : {}), ...readTeamCredentialRefusalAnswer(projected),
       resumeFailureKind: missing || errorCode === 'execution_run_protocol_unsupported' ? 'permanent' : 'indeterminate' };
   };
   let profile: ReturnType<typeof resolveExecutionRunIntentProfile>;

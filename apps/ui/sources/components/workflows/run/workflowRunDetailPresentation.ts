@@ -36,7 +36,7 @@ import type { WorkStatusPresentation } from '@/components/work/status/resolveWor
 import { workflowRunEndShowsFailedSteps, workflowRunWaitingWord } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { hasSessionUsageLimitResetElapsed, presentPoolWithoutAccount, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, presentExecutionRunTeamCredentialFailure, presentPoolWithoutAccount, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, describeQuestionAnswerRefusal, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -455,6 +455,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ?? startupRecovery?.cause
             ?? startupReason
             ?? issue.summary
+            ?? presentExecutionRunTeamCredentialFailure({ code: params.progress.reason.code, failureCause: recordedCause })
             ?? presentSessionStartupFailureCause(params.progress.reason.failureCause?.errorCode)
             ?? presentSessionStartupFailureCause(params.progress.reason.code, undefined, undefined,
                 params.progress.reason.code === 'machine_target_not_current' ? params.progress.reason.message : undefined)

@@ -1,6 +1,7 @@
 import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import type { AgentStartupFailureDetails } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -43,6 +44,7 @@ export type ExecutionRunEnsureResult =
       error: string;
       details?: ExecutionRunEnsureFailureDetails;
       resumeFailureKind: 'permanent' | 'indeterminate';
+      failureCause?: ActionFailureCauseV1;
     }>;
 
 export async function ensureExecutionRun(args: Readonly<{

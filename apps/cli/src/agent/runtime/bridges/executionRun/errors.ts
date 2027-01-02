@@ -267,11 +267,32 @@ export function readTeamCredentialRefusal(error: unknown) {
   if (code !== 'session_team_credential_binding_rejected') return undefined;
   // A refusal the daemon answered carries the reason in its closed cause.
   const cause = 'reason' in error ? undefined : readExecutionRunFailureCause(error);
+  // One the Run already projected carries it in its details.
+  const details = 'details' in error && error.details && typeof error.details === 'object' ? error.details : undefined;
   const parsed = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
     code,
-    reason: 'reason' in error ? error.reason : cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined,
+    reason: 'reason' in error ? error.reason : cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason
+      : details && 'reason' in details ? details.reason : undefined,
   });
   return parsed.success ? parsed.data : undefined;
+}
+
+/** The cause a refused shared sign-in leaves in a send's answer and in a Workflow step's stored row. */
+export function createTeamCredentialRefusalCause(code: string, reason: unknown): ActionFailureCauseV1 | undefined {
+  const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({ code, reason }).data;
+  return refusal && { phase: 'execution.run.start', errorClass: 'Error', errorCode: refusal.code,
+    nativeErrorReason: refusal.reason, httpStatus: null };
+}
+
+/** What a Run that could not reopen answers its sender when its shared sign-in was refused. */
+export function readTeamCredentialRefusalAnswer(
+  failure: ReturnType<typeof projectExecutionRunError>,
+): Readonly<{ error: string; failureCause: ActionFailureCauseV1 }> | undefined {
+  // A withdrawn direct share has its reason in the runtime issue.
+  const reason = failure.details?.reason ?? failure.runtimeIssueV1?.failureCause?.providerErrorCode;
+  const failureCause = createTeamCredentialRefusalCause(failure.code, reason);
+  return failureCause && { error: describeTeamCredentialRefusal(failure.code, { reason }) ?? failure.message,
+    failureCause: failure.failureCause ?? failureCause };
 }
 
 function readExecutionRunContextRefusalReason(error: unknown) {

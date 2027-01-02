@@ -70,7 +70,8 @@ import { describeLeveledSettingStartRefusal } from '@/components/settings/levels
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
-import { presentPoolWithoutAccount, presentExecutionRunStartupUnavailable, presentModelChangeFailureCause, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSharedPoolSignInRefusal, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isDirectSharedSignInWaitCodeV1, readTeamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { presentPoolWithoutAccount, presentExecutionRunStartupUnavailable, presentModelChangeFailureCause, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSharedPoolSignInRefusal, readExecutionRunTeamCredentialRejection, readTeamCredentialRefusalCauseReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
@@ -737,8 +738,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (moveStorage) return moveStorage;
     const stalePluginViewMessage = typeof code === 'string' ? resolvePluginSurfaceStaleReasonMessage(code) : null;
     if (stalePluginViewMessage) return stalePluginViewMessage;
-    const teamCredentialRefusal = readExecutionRunTeamCredentialRejection(code, asRecord(record.details)?.reason);
-    if (teamCredentialRefusal) return presentRunTeamCredentialRejection(teamCredentialRefusal.reason);
+    const teamCredentialReason = readExecutionRunTeamCredentialRejection(code, asRecord(record.details)?.reason)?.reason
+        ?? readTeamCredentialRefusalCauseReason(code, record.failureCause)
+        ?? readTeamCredentialRefusalCodeV1(code);
+    if (teamCredentialReason) return presentRunTeamCredentialRejection(teamCredentialReason);
+    if (isDirectSharedSignInWaitCodeV1(code)) return t('session.startFailure.teamCredentialBinding.sharedSignInWaiting');
     const teamCreationRefusal = readTeamCreationPolicyRefusalV1(code, record.details);
     if (teamCreationRefusal) return teamsCreateRefusalText(teamCreationRefusal.reason === 'managed_only'
         ? { kind: 'administered', administratorNames: [] }

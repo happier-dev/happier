@@ -7212,6 +7212,13 @@ describe('captured Account Action response decoding', () => {
         await expect(readGuestRoundRolesOnComputer({ authorization: roundAuthorization, installationPrivateKey,
             currentness: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials) }))
             .resolves.toMatchObject({ status: 'ready', overrides: { reviewer } });
+        if (lent) {
+            await answerDirectlyLentModel(secret, root.requestId, true);
+            const refused = ActionExecuteFailureSchema.parse(await launchRound(hostHeader.runId, hostHeader.reviewChoicesReceipt, expectedReviewer));
+            const { projectReviewNewRoundStart } = await import('@/components/reviews/detail/ReviewNewRoundDialog');
+            expect(projectReviewNewRoundStart(refused)).toEqual({ ok: false, message: t('session.startFailure.teamCredentialBinding.access_removed') });
+            expect(carried).toHaveBeenCalledTimes(1);
+        }
     });
 
     it('uses the plain guest’s current Reviewer Role after the computer captures a detached round', async () => {
@@ -7698,6 +7705,8 @@ describe('captured Account Action response decoding', () => {
             expect(dispatched).toMatchObject({ ok: false });
             expect(readTeamCredentialRefusalCodeV1(ActionExecuteFailureSchema.parse(dispatched).errorCode)).toBe('access_removed');
             expect(received).not.toHaveBeenCalled();
+            const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            expect(resolveActionExecutionErrorMessage(dispatched, t('common.error'))).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
             return;
         }
         if (variant === 'saved withdrawn Pool') {

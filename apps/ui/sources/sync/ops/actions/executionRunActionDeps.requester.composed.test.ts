@@ -824,6 +824,53 @@ it.each(['get', 'list', 'wait'] as const)('reopens a plain Restricted guest Run 
     expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
 });
 
+it.each([
+    { person: 'an encrypted Full guest', accountEncryptionMode: 'e2ee', accessClass: 'full', custodian: 'machine-owner' },
+    { person: 'a plain Restricted guest', accountEncryptionMode: 'plain', accessClass: 'restricted', custodian: 'machine-owner' },
+    { person: "the computer's owner", accountEncryptionMode: 'e2ee', accessClass: 'full', custodian: 'requester' },
+] as const)('opens the own Run of $person from a page that loads before the computer list', async ({ accountEncryptionMode, accessClass, custodian }) => {
+    await loadSyncSingletonForTests();
+    const secret = new Uint8Array(32).fill(23);
+    const token = createAccountTokenForTests('requester', { currentAccount: true });
+    const credentials = { token, secret: encodeBase64(secret).replace(/=+$/, '') };
+    const serverId = await homes.addHome({ name: 'Cold Run page', serverUrl: 'https://cold-run.test',
+        serverIdentityId: 'srv_cold_run', accountId: 'requester', currentAccount: true,
+        ...(accountEncryptionMode === 'e2ee' ? { accountEncryptionMode, credentials } : {}) });
+    if (accountEncryptionMode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+        ...await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: 'srv_cold_run', accountId: 'requester' }),
+        pqEnrollmentAvailable: true } });
+    const refusal = { errorCode: 'execution_run_not_found', error: 'Run not found' };
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', actionId: 'execution.run.get', tokenEpoch: 0, requesterInvocation: 'optional',
+        custodian: { accountId: custodian, displayName: 'Machine owner' },
+        sharedMachineRole: custodian === 'requester' ? 'manage' : 'use', accessClass, ...(accessClass === 'restricted' ? { sessionStart: 'scoped' as const } : {}),
+        execute(input, context) {
+            expect(input).toMatchObject({ sessionId: null, runId: 'guest-run' });
+            expect(context.authorization?.binding).toMatchObject({ accountId: 'requester', custodianAccountId: 'machine-owner' });
+            return {};
+        },
+        failure: () => refusal,
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const previousStorage = storage.getState();
+    onTestFinished(() => storage.setState(previousStorage, true));
+    storage.setState({ machines: {}, machineListByServerId: {} });
+
+    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.get',
+        { sessionId: null, runId: 'guest-run' },
+        { surface: 'ui', serverId, expectedAccountId: 'requester', executionRunTargetMachineId: 'machine' });
+
+    if (custodian === 'requester') {
+        expect(machineMethods).toEqual(['machine:execution.run.get']);
+        expect(homes.requestsFor('/v1/actions/execution.run.get')).toEqual([]);
+        return;
+    }
+    expect(result).toMatchObject({ ok: false, ...refusal });
+    expect(homes.requestsFor('/v1/actions/execution.run.get')).toHaveLength(1);
+    expect(machineMethods).toEqual([]);
+});
+
 it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the signed requester Account instead of bare Machine custody', async childActionId => {
     const serverUrl = 'https://detached-review-child.test';
     const serverId = await homes.addHome({ name: 'Detached Review child', serverUrl,

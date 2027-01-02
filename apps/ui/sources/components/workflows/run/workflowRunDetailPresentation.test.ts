@@ -1,4 +1,5 @@
 import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { describe, expect, it } from 'vitest';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -394,6 +395,47 @@ describe('managed workflow Run presentation', () => {
         const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
             structure: new Map(), projection: null })!;
         expect(formatWorkflowRunFailureCauseLine(failure)).toBe(message);
+    });
+
+    it.each(['resource_changed', 'access_removed'] as const)('says what happened to the shared model a detached step ran with (%s)', reason => {
+        const code = 'session_team_credential_binding_rejected';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: invocation.attempt,
+            logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'analyze', scope: [] },
+            execution: { kind: 'detached_run', runId: 'run-child', localInputId: 'input-child', runtimeSelection: {} },
+            // What the computer stores with the failed step.
+            reason: { code, message: 'Team credential binding refused during Session creation', failureCause: {
+                phase: 'execution.run.start', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorReason: reason } },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null })!;
+        expect(formatWorkflowRunFailureCauseLine(failure)).toBe(t(`session.startFailure.teamCredentialBinding.${reason}`));
+    });
+
+    it.each([
+        ['resource_changed', 'session_team_credential_binding_rejected', 'resource_changed', 'execution.run.start'],
+        ['access_removed', 'session_team_credential_binding_rejected', 'access_removed', 'execution.run.start'],
+        // An open Run names whose share ended beside the reason.
+        ['access_removed', 'access_removed', 'team', 'providers.team_credential.direct'],
+    ] as const)('says what happened to the shared model when a step continues its Run (%s, %s)', (reason, errorCode, nativeErrorReason, phase) => {
+        const code = 'session_team_credential_binding_rejected';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: invocation.attempt,
+            logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'analyze', scope: [] },
+            reason: { code, failureCause: { phase, errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason,
+                requestId: 'input-child:execution-run-send' } },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null })!;
+        const sentence = t(`session.startFailure.teamCredentialBinding.${reason}`);
+        expect(formatWorkflowRunFailureCauseLine(failure)).toBe(sentence);
+        // A person's own follow-up to that Run gets the same answer.
+        expect(resolveActionExecutionErrorMessage({ ok: false, errorCode: code, error: code, failureCause: progress.reason!.failureCause },
+            t('errors.failedToSendMessage'))).toBe(sentence);
     });
 
     it('says the Preset is unavailable when a Workflow Action cannot start its Run', () => {
