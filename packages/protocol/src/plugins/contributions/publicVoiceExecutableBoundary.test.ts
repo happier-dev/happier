@@ -470,7 +470,7 @@ describe('public voice executable contribution boundary', () => {
     }).success).toBe(false);
   });
 
-  it('accepts only bounded non-secret settings controls owned by the Voice provider config envelope', () => {
+  it('validates non-secret settings controls and their defaults in the Voice provider config envelope', () => {
     const contribution = {
       id: 'conversation',
       title: 'Configurable conversation',
@@ -533,18 +533,22 @@ describe('public voice executable contribution boundary', () => {
         },
       }],
     }).success).toBe(false);
+    const configFile = {
+      id: 'configFile',
+      title: 'Configuration file',
+      schema: { type: 'string' },
+      default: '/tmp/provider.json',
+      presentation: { control: 'text' },
+    } as const;
+    expect(PluginContributesV2Schema.safeParse({
+      voiceProviders: [{ ...contribution, settings: { schemaVersion: 1, fields: [configFile] } }],
+    }).success).toBe(true);
     expect(PluginContributesV2Schema.safeParse({
       voiceProviders: [{
         ...contribution,
         settings: {
           schemaVersion: 1,
-          fields: [{
-            id: 'configFile',
-            title: 'Configuration file',
-            schema: { type: 'string' },
-            default: '/tmp/provider.json',
-            presentation: { control: 'text' },
-          }],
+          fields: [{ ...configFile, schema: { ...configFile.schema, maxLength: 8 } }],
         },
       }],
     }).success).toBe(false);
