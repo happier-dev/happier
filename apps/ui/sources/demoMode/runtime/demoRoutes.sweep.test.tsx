@@ -13,7 +13,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { buildDiscussionStorageRouteHref } from '@/components/discussions/discussionRoutes';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
-import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { BUILT_IN_ROLE_IDS_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { captureNativeArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -515,8 +515,9 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'settings/agents/[agentId]/models':
             return has('settings.agents.models.header') && content.includes(t('settingsProviders.errors.genericTitle'));
         case 'settings/roles/[roleId]':
-            // The Demo Account's role catalog is the built-in roles; the page draws the one the sweep addresses.
-            return content.includes(BUILT_IN_ROLES_V1[BUILT_IN_ROLE_IDS_V1[0]].name);
+            return has('settings.roles.detail.builtInNote')
+                && has('settings.roles.detail.instructions.read')
+                && content.includes(t('roles.builtInNames.orchestrator'));
         case 'share/artifact/[lookupId]':
             // The story's signed-in link opens to its own prompt; joining it is the recipient's press.
             return has('artifact-signed-in-link-open');
