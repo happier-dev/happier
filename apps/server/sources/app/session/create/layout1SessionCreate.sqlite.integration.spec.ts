@@ -752,15 +752,21 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         expect(await db.sessionFollowEdge.count({ where: { relation: 'manager' } })).toBe(0);
     });
 
-    it("starts without the lead when people read the lead who cannot read the new Session", async () => {
+    it.each(["view", "edit"] as const)("starts without the lead when someone with %s access to the lead cannot read the new Session", async (accessLevel) => {
         const owner = await createPlainAccount("pk-shared-lead-owner");
         const guest = await createPlainAccount("pk-shared-lead-guest");
         const lead = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,
             prepared({ accountId: owner.id, tag: "shared-lead" })));
         if (lead.kind !== "created") throw new Error("Lead fixture was not created");
         await db.sessionGrant.create({ data: { principalKind: "account", sessionId: lead.session.id,
-            createdByAccountId: owner.id, accountId: guest.id, accessLevel: "edit" } });
-        for (const starter of [owner, guest]) {
+            createdByAccountId: owner.id, accountId: guest.id, accessLevel } });
+        const readGuestAccess = (sessionId: string) => inTx(tx => resolveEffectiveSessionAccess(tx, {
+            accountId: guest.id, sessionId, authentication: TEST_AUTHENTICATION,
+        }));
+        await expect(readGuestAccess(lead.session.id)).resolves.toMatchObject({
+            level: accessLevel, capabilities: { readTranscript: true },
+        });
+        for (const starter of accessLevel === "edit" ? [owner, guest] : [owner]) {
             const tag = `under-shared-lead-${starter.id}`;
             const child = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx, prepared({
                 accountId: starter.id, tag, originKind: "session", originSessionId: lead.session.id,
@@ -769,6 +775,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             if (child.kind !== "created") throw new Error(`Child was not created: ${child.kind}`);
             expect(child.session).toMatchObject({ accountId: starter.id, originSessionId: lead.session.id, workDepth: 1 });
             expect(await db.sessionGrant.count({ where: { sessionId: child.session.id } })).toBe(0);
+            if (starter === owner) await expect(readGuestAccess(child.session.id)).resolves.toBeNull();
             const rejoined = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx, prepared({
                 accountId: starter.id, tag, manager: { sessionId: lead.session.id },
             })));
