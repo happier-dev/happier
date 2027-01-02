@@ -18,6 +18,7 @@ const notFound = { status: 404, body: { error: 'community_index_not_found' } } a
 const publicationChanged = { status: 409, body: { error: 'community_index_publication_changed' } } as const;
 const forbidden = { status: 403, body: { error: 'home_governance_forbidden' } } as const;
 const accepted = { status: 200, body: { ok: true } } as const;
+const openReportStatuses = ['open', 'triaged'] as const;
 const listingOperationStatuses = {
     restrict: ['live', 'erased'],
     restore: ['restricted'],
@@ -72,6 +73,14 @@ export async function submitCommunityIndexReport(input: Readonly<{
     return { status: 201, body: saved.body } as const;
 }
 
+/** An operator decides beside the listing as it is now, so an open report follows what its publisher changes. */
+export async function publishReportedListingChangedInTx(tx: Tx, listing: Readonly<{ slug: string; publisherAccountId: string }>): Promise<void> {
+    const reported = await tx.communityIndexReport.findFirst({
+        where: { listing, status: { in: [...openReportStatuses] } }, select: { id: true },
+    });
+    if (reported) await publishHomeGovernanceChangedInTx(tx, { facet: 'communityIndex' });
+}
+
 async function readReviewedPublicationInTx(tx: Tx, listingId: string): Promise<CommunityIndexReviewedPublicationV1 | null> {
     const listing = await tx.communityIndexListing.findUnique({
         where: { id: listingId },
@@ -115,7 +124,7 @@ export async function readCommunityIndexOperatorReports(actorAccountId: string, 
         const admission = await authorizeHomeGovernanceMutationInTx(tx, { actorAccountId, request: { operation: 'view' } });
         if (admission.status === 'rejected') return forbidden;
         const rows = await tx.communityIndexReport.findMany({
-            where: { status: { in: ['open', 'triaged'] } },
+            where: { status: { in: [...openReportStatuses] } },
             orderBy: [{ status: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
             select: { id: true, kind: true, details: true, status: true, createdAt: true, listing: { select: { slug: true, title: true, status: true } } },
         });
@@ -162,7 +171,7 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
         const summary = { slug: listing.slug, reason: input.reason };
         if (input.operation === 'dismiss') {
             const result = await tx.communityIndexReport.updateMany({
-                where: { id: input.reportId, listingId: listing.id, status: { in: ['open', 'triaged'] } },
+                where: { id: input.reportId, listingId: listing.id, status: { in: [...openReportStatuses] } },
                 data: { status: 'dismissed' },
             });
             if (!result.count) return notFound;

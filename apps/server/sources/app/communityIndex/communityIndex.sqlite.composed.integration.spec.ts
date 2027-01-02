@@ -1588,8 +1588,23 @@ describe('Community Index through the server API', () => {
         await withAuthenticatedTestApp(registerRoutes, async app => {
             const path = `/v1/community-index/listings/${listing.slug}`;
             expect((await app.inject(path)).statusCode).toBe(403);
+            // An operator's open queue and preview follow what the publisher does to a reported listing.
+            const queueChange = async () => (await db.accountChange.findFirst({
+                where: { accountId: operator.id, entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 }, select: { cursor: true, hint: true },
+            })) ?? null;
+            const beforeRename = await queueChange();
+            const rename = await app.inject({ method: 'PATCH', url: path, headers: bearer(publisherToken), payload: { title: 'Renamed in review' } });
+            expect(rename.statusCode, rename.body).toBe(200);
+            const afterRename = await queueChange();
+            expect(afterRename?.hint).toEqual(buildHomeGovernanceChangeHintV1('communityIndex'));
+            expect(afterRename?.cursor).not.toBe(beforeRename?.cursor);
             const withdraw = await app.inject({ method: 'DELETE', url: path, headers: bearer(publisherToken) });
             expect(withdraw.statusCode, withdraw.body).toBe(200);
+            const afterWithdraw = await queueChange();
+            expect(afterWithdraw?.cursor).not.toBe(afterRename?.cursor);
+            // A repeated withdrawal changes nothing for the queue.
+            expect((await app.inject({ method: 'DELETE', url: path, headers: bearer(publisherToken) })).statusCode).toBe(200);
+            expect((await queueChange())?.cursor).toBe(afterWithdraw?.cursor);
             expect((await app.inject(path)).statusCode).toBe(404);
             const preview = await app.inject({ url: `${COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1}?slug=${listing.slug}`,
                 headers: bearer(publisherToken) });
@@ -1602,6 +1617,9 @@ describe('Community Index through the server API', () => {
             const dismissed = await app.inject({ method: 'POST', url: `${moderationReportsPath}/${report.id}/dismiss`,
                 headers: bearer(operatorToken), payload: { reason: 'Reviewed after withdrawal' } });
             expect(dismissed.statusCode, dismissed.body).toBe(200);
+            const afterDismiss = await queueChange();
+            expect((await app.inject({ method: 'PATCH', url: path, headers: bearer(publisherToken), payload: { title: 'After the review' } })).statusCode).toBe(200);
+            expect((await queueChange())?.cursor).toBe(afterDismiss?.cursor);
             const audit = await app.inject({ method: 'POST', url: '/v1/home/audit/list', headers: bearer(operatorToken), payload: {} });
             expect(audit.json().items).toContainEqual(expect.objectContaining({ action: 'community_index.report.dismissed',
                 summary: { slug: listing.slug, reportId: report.id, reason: 'Reviewed after withdrawal' } }));

@@ -27,6 +27,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { removeCommunityIndexListingsInTx } from './erase';
 import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
+import { publishReportedListingChangedInTx } from './moderation';
 import { listingGallerySelectionFields, readListingGalleryMediaInTx, readListingGallerySelection } from './listingGallerySelection';
 import { publishedVersionWhere, versionOrder } from './listingSummaries';
 
@@ -256,6 +257,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
             select: { id: true },
         });
         if (status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+        await publishReportedListingChangedInTx(tx, { slug, publisherAccountId: accountId });
         return saved(version);
     }, { isolationLevel: 'ReadCommitted' }).catch(error => {
         if (isPrismaErrorCode(error, 'P2002')) return occupiedVersion;
@@ -284,6 +286,7 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
             const result = await tx.communityIndexListing.updateMany({ where, data: metadata });
             if (result.count === 0) return notFound;
             await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+            await publishReportedListingChangedInTx(tx, { slug, publisherAccountId: accountId });
             return updated(slug);
         }
         const listing = await tx.communityIndexListing.findUnique({
@@ -311,6 +314,7 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
             ...(gallery.additions.length ? { media: { createMany: { data: gallery.additions } } } : {}),
         }, select: { id: true } });
         await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+        await publishReportedListingChangedInTx(tx, { slug, publisherAccountId: accountId });
         return updated(slug);
     });
 }
@@ -324,6 +328,7 @@ export async function withdrawCommunityIndexListing(accountId: string, slug: str
         });
         if (changed.count) {
             await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+            await publishReportedListingChangedInTx(tx, { slug, publisherAccountId: accountId });
             return updated(slug);
         }
         const existing = await tx.communityIndexListing.findFirst({
@@ -353,6 +358,7 @@ export async function deleteCommunityIndexListing(accountId: string, slug: strin
                 data: { status: 'withdrawn' },
             });
             if (listing.status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+            await publishReportedListingChangedInTx(tx, { slug, publisherAccountId: accountId });
         }
         return updated(slug);
     });
