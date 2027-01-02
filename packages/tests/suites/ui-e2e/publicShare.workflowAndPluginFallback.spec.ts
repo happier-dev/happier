@@ -2,8 +2,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import { expect, test, type Page } from '@playwright/test';
 import { sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
+import {
+    artifactPublicCopyIdentityV1,
+    artifactPublicCopyWriterInputV1,
+    readArtifactPublicCopyKindV1,
+} from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
+import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
@@ -58,13 +64,15 @@ test.afterAll(async () => {
 
 async function verifyIssuedArtifact(
     page: Page,
-    header: { kind: string; title: string },
+    title: string,
+    buildHeader: (artifactId: string, revision: Readonly<{ headerVersion: number; bodyVersion: number }>) => Readonly<Record<string, unknown>>,
     body: string,
     assertViewer: () => Promise<void>,
 ) {
     const { auth } = await createPqEnrolledTestAccount(home.baseUrl, homeId);
     const headers = { ...compatibility, Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
-    const dataKey = randomBytes(32);
+    const sourceKey = randomBytes(32);
+    const copyKey = randomBytes(32);
     const fragmentSecret = randomBytes(32).toString('base64url');
     try {
         const request = (path: string, method = 'GET', payload?: unknown) => fetchJson<unknown>(`${home.baseUrl}${path}`, {
@@ -84,19 +92,41 @@ async function verifyIssuedArtifact(
                 accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(auth.accountSigningSeed)),
             },
         });
-        const id = randomUUID();
+        const create = async (
+            artifact: { artifactId: string; header: Readonly<Record<string, unknown>>; body: string; idScope?: ArtifactIdScopeV1 },
+            dataKey: Uint8Array,
+        ) => {
+            const envelope = await sealAccountRecipientDataKey({ recipient, purpose: 'artifact', dataKey, randomBytes });
+            const seal = async (value: unknown) => Buffer.from(await sealSessionDataKeyBundleV0(value, dataKey)).toString('base64');
+            const created = await request('/v1/artifacts', 'POST', {
+                id: artifact.artifactId,
+                idScope: artifact.idScope,
+                kind: deriveArtifactStoredKindV1(artifact.header),
+                header: await seal(artifact.header),
+                body: await seal({ body: artifact.body }),
+                dataEncryptionKey: envelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+            });
+            expect(created.status).toBe(200);
+        };
+        const artifactId = randomUUID();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const source = {
+            artifactId, header: buildHeader(artifactId, revision), body, revision,
+            ownerAccountId: accountId, encryptionMode: 'e2ee' as const, dataKey: sourceKey,
+        };
+        await create(source, sourceKey);
+        const copyKind = readArtifactPublicCopyKindV1(source);
+        if (!copyKind) throw new Error('Expected the anonymous link to require a frozen copy');
+        const copy = artifactPublicCopyWriterInputV1(source, copyKind, artifactPublicCopyIdentityV1(source, copyKind), undefined);
+        await create(copy, copyKey);
+
         const lookupId = randomUUID();
-        const dataKeyEnvelope = await sealAccountRecipientDataKey({ recipient, purpose: 'artifact', dataKey, randomBytes });
-        const seal = async (value: unknown) => Buffer.from(await sealSessionDataKeyBundleV0(value, dataKey)).toString('base64');
-        const created = await request('/v1/artifacts', 'POST', {
-            id, kind: deriveArtifactStoredKindV1(header), header: await seal(header), body: await seal({ body }),
-            dataEncryptionKey: dataKeyEnvelope.encryptedDataKey,
-            expectedOwnerContentPublicKeyFingerprint: dataKeyEnvelope.recipientContentPublicKeyFingerprint,
-        });
-        expect(created.status).toBe(200);
         const issued = await request('/v1/public-shares', 'POST', {
-            subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1', commentMode: 'off',
-            encryptedDataKey: sealPublicShareDataKeyV1({ dataKey, secret: fragmentSecret, randomBytes }),
+            subject: { kind: 'artifact', id: copy.artifactId },
+            workflowSourceArtifactId: artifactId,
+            lookupId, keyDerivation: 'fragment_v1', commentMode: 'off',
+            encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: copyKey, secret: fragmentSecret, randomBytes }),
         });
         expect(issued.status).toBe(200);
         const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(issued.data);
@@ -119,7 +149,7 @@ async function verifyIssuedArtifact(
         ]);
         expect(revoked.status()).toBe(404);
         await expect(page.getByText(/link is no longer available/iu)).toBeVisible();
-        await expect(page.getByRole('heading', { name: header.title, exact: true })).toHaveCount(0);
+        await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const sanitized = new Error(message.replaceAll(fragmentSecret, '[redacted]'));
@@ -128,7 +158,8 @@ async function verifyIssuedArtifact(
         }
         throw sanitized;
     } finally {
-        dataKey.fill(0);
+        copyKey.fill(0);
+        sourceKey.fill(0);
         auth.accountSigningSeed.fill(0);
         auth.accountMachineKey.fill(0);
     }
@@ -150,7 +181,10 @@ test('preserves selected Workflow step across viewer modes on a Home-issued encr
         ] },
     });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await verifyIssuedArtifact(page, { kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, title }, JSON.stringify(workflow), async () => {
+    const workflowHeader = (definitionId: string, revision: Readonly<{ headerVersion: number; bodyVersion: number }>) => ({
+        kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, definitionId, revision, metadata: { title },
+    });
+    await verifyIssuedArtifact(page, title, workflowHeader, JSON.stringify(workflow), async () => {
         await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
         const view = page.getByTestId('workflow-preview');
         await view.getByRole('button', { name: /write the announcement/iu }).click();
@@ -176,7 +210,8 @@ test('preserves selected Workflow step across viewer modes on a Home-issued encr
 test('shows inert plugin fallback on a Home-issued encrypted link and refuses the withdrawn link', async ({ page }) => {
     const title = 'Shared plugin artifact';
     const text = 'Inert fallback from an unrecognized plugin';
-    await verifyIssuedArtifact(page, { kind: 'plugin_ui', title }, text, async () => {
+    const pluginHeader = () => ({ kind: 'plugin_ui', title, mime: 'text/plain' });
+    await verifyIssuedArtifact(page, title, pluginHeader, text, async () => {
         await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
         await expect(page.getByText(text, { exact: true })).toBeVisible();
     });
