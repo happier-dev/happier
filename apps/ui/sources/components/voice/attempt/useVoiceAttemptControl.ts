@@ -1120,7 +1120,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const statusLabel = elsewhereReason ?? statusOverride
         ?? (surfaceState === 'error' ? publicPresentation.failureMessage : null) ?? t(statusPresentation.labelKey);
     const statusWord = presentedEnded ? t('voicePresence.ended') : failureStatusWord ?? (
-        control.statusCell === 'working' || control.statusCell === 'needs_you'
+        control.statusCell === 'needs_you' || (control.statusCell === 'working' && surfaceState !== 'speaking')
             ? t(`workStatus.buckets.${control.statusCell}`)
             : statusOverride ?? t(statusPresentation.wordKey ?? statusPresentation.labelKey)
     );

@@ -2168,7 +2168,7 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     { permissionCount: 1, thinking: false, cell: 'needs_you' },
     { permissionCount: 0, thinking: true, cell: 'working' },
   ] as const)(
-    'keeps the call phase accessible alongside the shared $cell word',
+    'reports playback while the carrier has $cell activity',
     async ({ permissionCount, thinking, cell }) => {
       const { setVoiceSessionSnapshot } =
         await import('@/voice/session/voiceSessionStore');
@@ -2213,7 +2213,7 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
         );
         expect(hook.getCurrent().statusCell).toBe(cell);
         expect(hook.getCurrent().statusWord).toBe(
-          t(`workStatus.buckets.${cell}`),
+          cell === 'working' ? t('voiceAssistant.speaking') : t('workStatus.buckets.needs_you'),
         );
         expect(hook.getCurrent().statusLabel).toBe(
           t('voiceAssistant.speaking'),
@@ -2230,7 +2230,7 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
           }),
         );
         expect(hook.getCurrent().statusWord).toBe(
-          t(`workStatus.buckets.${cell}`),
+          cell === 'working' ? t('voicePresence.muted') : t('workStatus.buckets.needs_you'),
         );
         expect(hook.getCurrent().statusLabel).toBe(t('voicePresence.muted'));
       } finally {
