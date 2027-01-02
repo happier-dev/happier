@@ -97,18 +97,13 @@ export async function startWorkflowSharedMachineServer(input: WorkflowSharedMach
                 await shareMachine(machine, accountId, level);
             },
             /** The computer's owner shares one of their Sessions there with the guest. */
-            shareSession: async (machineId: string, accessLevel: 'view' | 'edit') => {
+            shareSession: async (sessionId: string, machineId: string, accessLevel: 'view' | 'edit') => {
                 const machine = server.machines.find(item => item.id === machineId);
                 if (!machine) throw new Error('unknown_shared_workflow_machine');
-                const { id: sessionId } = await db.session.create({ data: { accountId: server.accountId, tag: randomUUID(),
-                    encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
-                    ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }), agentState: null } });
-                await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { homeId: server.homeId,
+                await db.session.update({ where: { id: sessionId, accountId: server.accountId }, data: { runtimeMachineTarget: { homeId: server.homeId,
                     accountId: server.accountId, sessionId, machineId, installationId: machine.installationId } } });
-                await db.accessKey.create({ data: { accountId: server.accountId, machineId, sessionId, data: 'opaque' } });
                 await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, accountId: guest.id, accessLevel,
                     createdByAccountId: server.accountId } });
-                return sessionId;
             },
             /** A whole daemon announces this once its own parts are up; a test that assembles only some of them says it here. */
             announceMessageDelivery: async (machineId: string) => {
@@ -117,7 +112,13 @@ export async function startWorkflowSharedMachineServer(input: WorkflowSharedMach
                         requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2, 3] },
                         sessionMessageReply: { protocolVersions: [1] } } } });
             },
-            countSessionMessages: (sessionId: string) => db.sessionPendingMessage.count({ where: { sessionId } }),
+            countSessionMessages: async (sessionId: string) => {
+                const where = { sessionId, messageRole: 'user' };
+                const [pending, transcript] = await db.$transaction([
+                    db.sessionPendingMessage.count({ where }), db.sessionMessage.count({ where }),
+                ]);
+                return pending + transcript;
+            },
             revokeGuest: (machineId: string) => inTx(tx => removeMachineAccessGrantInTx(tx, {
                 actorAccountId: server.accountId, machineId, principal: { kind: 'account', accountId: guest.id },
             })),

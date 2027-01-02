@@ -126,7 +126,7 @@ interface SharedServer {
     revokeGuest(machineId: string): Promise<unknown>;
     shareMachine(machineId: string, accountId: string, level: 'view' | 'admin'): Promise<void>;
     setReceiver(machineId: string, receive: (request: ExternalActionDaemonDispatchRequest, signal?: AbortSignal) => Promise<unknown>): void;
-    shareSession(machineId: string, accessLevel: 'view' | 'edit'): Promise<string>;
+    shareSession(sessionId: string, machineId: string, accessLevel: 'view' | 'edit'): Promise<void>;
     announceMessageDelivery(machineId: string): Promise<void>;
     countSessionMessages(sessionId: string): Promise<number>;
     readEffects(): Promise<{ runs: Array<{ id: string; accountId: string; state: string; errorCode: string | null }>;
@@ -1030,10 +1030,34 @@ it.each([['Can steer', 'edit'], ['Can view', 'view']] as const)(
     const { home, serverId } = await prepareDaemonHome(f);
     const attribution = { serverId, accountId: f.server.guest.accountId,
         machineId: f.machine.id, installationId: f.machine.installationId };
-    const sessionId = await f.server.shareSession(f.machine.id, level);
+    const { sessionId, publisher } = await runWithServerHttpBaseUrl(f.server.baseUrl, async () => {
+        const owner = await ApiClient.create({ token: f.server.token, encryption: null });
+        owner.setLocalMachineId(f.machine.id);
+        const session = await owner.getOrCreateSession({
+            tag: randomUUID(),
+            metadata: createTestMetadata({ machineId: f.machine.id, path: f.directory, permissionMode: 'default',
+                runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+            state: null,
+        });
+        if (!session) throw new Error('shared_session_unavailable');
+        await f.server.shareSession(session.id, f.machine.id, level);
+        // Keep the owner's Session connected so the guest can queue input on the existing runner.
+        const publisher = await owner.sessionSyncClient(session, {
+            initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+                sessionId: session.id, agentRuntimeApplicability: 'supported',
+            })],
+            durableMutationDeliveryInitiallyActive: false,
+        });
+        cleanups.push(() => publisher.close());
+        expect(await publisher.claimCurrentSessionPublisherAuthorityForStartup()).toEqual({ status: 'claimed' });
+        await publisher.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
+        await publisher.activateDurableMutationDelivery();
+        return { sessionId: session.id, publisher };
+    });
+    const message = 'From the guest Workflow';
     const definition = { version: 1, inputs: [], defaults: f.definition.defaults, blocks: [{ kind: 'action', id: 'send',
         actionId: 'session.message.send', input: { sessionId: { kind: 'literal', value: sessionId },
-            message: { kind: 'literal', value: 'From the guest Workflow' } } }] } satisfies WorkflowDefinitionV1;
+            message: { kind: 'literal', value: message } } }] } satisfies WorkflowDefinitionV1;
     const actions = createCliWorkflowTriggerActions({ credentials: f.credentials, serverHttpBaseUrl: f.server.baseUrl,
         resolveWorkflow: async () => ({ definition }),
         workflowRequesterCustody: {
@@ -1104,6 +1128,24 @@ it.each([['Can steer', 'edit'], ['Can view', 'view']] as const)(
         ] as const) {
             const before = await f.server.countSessionMessages(sessionId);
             await fire();
+            if (level === 'edit') {
+                await expect.poll(() => f.server.countSessionMessages(sessionId), { timeout: 20_000 }).toBe(before + 1);
+                const input = await publisher.materializeNextPendingMessageSafely();
+                expect(input).toMatchObject({ type: 'materialized',
+                    content: { t: 'plain', v: { role: 'user', content: { text: message } } } });
+                if (input.type !== 'materialized') throw new Error('shared_session_input_unavailable');
+                // The native provider is the boundary here. Publish acceptance through the real Session client.
+                publisher.markPendingProviderInputDispatched([input.localId]);
+                const turnId = randomUUID();
+                const acceptedAtMs = Date.now();
+                await publisher.enqueueSessionTurnMutation({ v: 1, sessionId, mutationId: randomUUID(), observedAt: acceptedAtMs,
+                    agentId: 'claude', action: 'begin', turnId, startingInputId: input.localId, initiator: 'user', workDepth: 0 });
+                await publisher.observeProviderInputSettlement({ kind: 'accepted', localId: input.localId,
+                    userMessageSeq: input.seq, providerTurnId: turnId, providerDeliveryKind: 'newTurn', acceptedAtMs });
+                await expect.poll(() => publisher.getCommittedUserMessageSeq(input.localId), { timeout: 20_000 }).toBeGreaterThan(0);
+                await publisher.enqueueSessionTurnMutation({ v: 1, sessionId, mutationId: randomUUID(), observedAt: Date.now(),
+                    agentId: 'claude', action: 'complete', turnId });
+            }
             const fired = async () => (await f.server.readEffects()).runs.filter(run => !seen.has(run.id));
             await expect.poll(async () => (await fired()).map(run => ['succeeded', 'failed', 'interrupted'].includes(run.state)),
                 { timeout: 20_000 }).toEqual([true]);
