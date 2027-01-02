@@ -103,6 +103,8 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
+import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
+import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { join, resolve } from 'node:path';
@@ -2176,8 +2178,9 @@ describe('production daemon detached Workflow admission', () => {
         }
         return configured as import('@/plugins/runtime/types').PluginDaemonModuleNamespace;
       } }] });
+    const poolRef = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'codex-pool' };
     const pool = { v: 2 as const, bindingsByServiceId: {
-      'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId: 'codex-pool' },
+      'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId: poolRef.groupId },
     } };
     const role = ResolvedRoleV1Schema.parse({ roleId: 'reviewer', name: 'Reviewer', instructions: [],
       engine: { agentTargetKey: 'happier.agent.claude/claude' }, runsAs: { kind: 'background_run', intent: 'review' },
@@ -2315,10 +2318,19 @@ describe('production daemon detached Workflow admission', () => {
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
         content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: { key: 'role-overrides', value: { v: 1, overrides: {} } } }) }] } };
-      if (stoppedGuest && path === '/v4/connect/qualified/group') {
+      if (path === '/v4/connect/qualified/group') {
         expect(requestOptions?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+        expect(parseQualifiedConnectedAccountV4StructuredQueryValue(
+          QualifiedConnectedAccountGroupRefSchema, new URL(String(url)).searchParams.get('group'))).toEqual(poolRef);
         // This guest fixture names a pool with no saved account on the Home.
-        return { status: 404, data: { error: 'connect_group_not_found' } };
+        if (stoppedGuest) return { status: 404, data: { error: 'connect_group_not_found' } };
+        const connectedAccountId = 'codex-account';
+        return { status: 200, data: QualifiedConnectedAccountGroupResponseV4Schema.parse({ group: {
+          v: 1, ref: poolRef, incarnation: 'codex-pool-fixture', displayName: 'Codex pool', policy: { v: 2 },
+          activeConnectedAccountId: connectedAccountId, generation: 1, runtimeStateRevision: 1, state: { v: 1 },
+          createdAt: 1, updatedAt: 1,
+          members: [{ v: 1, connectedAccountId, state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
+        } }) };
       }
       return await readInstalledHome(url, requestOptions);
     });
