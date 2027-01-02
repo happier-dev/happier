@@ -11,6 +11,7 @@ import { ja } from './translations/ja';
 import { pl } from './translations/pl';
 import { pt } from './translations/pt';
 import { ru } from './translations/ru';
+import { tr } from './translations/tr';
 import { zhHans } from './translations/zh-Hans';
 import { zhHant } from './translations/zh-Hant';
 
@@ -40,6 +41,7 @@ const TRANSLATION_TREE_BY_LANGUAGE = {
     'zh-Hans': () => zhHans,
     'zh-Hant': () => zhHant,
     ja: () => ja,
+    tr: () => tr,
 } satisfies Record<SupportedLanguage, () => TranslationStructure>;
 
 type TranslationFunction = (params: never) => string;
