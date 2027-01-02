@@ -8,6 +8,7 @@ import { reloadConfiguration } from '@/configuration';
 import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { buildDaemonOwnedSpawnChildEnv } from '@/daemon/spawn/daemonOwnedSpawnChildEnvironment';
 import '@/diagnostics/bugReportCommandCore';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { deriveServerIdFromUrl } from '@/server/serverId';
@@ -167,6 +168,9 @@ it.each(cases)('routes a report for $name', async ({
         const headers = config?.headers;
         const authorization = headers?.Authorization ?? headers?.authorization;
         sessionRequests.push({ url, credential: label(typeof authorization === 'string' ? authorization : null) });
+        if (new URL(url).pathname.endsWith('/v1/account/encryption/currentness')) {
+          return { status: 200, data: createAccountEncryptionCurrentnessFixture(), headers: {} };
+        }
         return { status: 404, data: {}, headers: {} };
       });
 
@@ -197,7 +201,7 @@ it.each(cases)('routes a report for $name', async ({
         ...(credential !== 'none' ? [{ url: `${target}/v1/diagnostics/bug-report-snapshot`, credential }] : []),
       ]);
       if (session && credential !== 'none') {
-        expect(sessionRequests.length).toBeGreaterThan(0);
+        expect(sessionRequests).toContainEqual({ url: `${target}/v1/account/encryption/currentness`, credential });
         for (const request of sessionRequests) {
           expect(request.url).toMatch(`${target}/`);
           expect(request.credential).toBe(credential);
