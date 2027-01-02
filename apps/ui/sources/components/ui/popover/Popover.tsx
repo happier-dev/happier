@@ -1457,7 +1457,11 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 else anchorRect = await readAnchorWindowRect();
             }
             // The control that opened it is gone from the page: the popover keeps its place there, inside the window as it is now.
-            if (!anchorRect && lastAttempt && shouldPortalWeb) anchorRect = placedAnchorRectRef.current;
+            if (!anchorRect && lastAttempt && shouldPortalWeb && placedAnchorRectRef.current) {
+                anchorRect = placedAnchorRectRef.current;
+                // That place is a window rect: the column, pane and clearance below still bound the popover with it.
+                anchorWindowMeasurement = Promise.resolve(anchorRect);
+            }
 
             const measureNativePortalBoundary = async () => {
                 // IMPORTANT: Keep anchor + boundary in the same coordinate space.

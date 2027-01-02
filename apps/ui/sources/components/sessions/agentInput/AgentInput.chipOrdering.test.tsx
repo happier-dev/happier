@@ -265,4 +265,22 @@ describe('AgentInput (chip ordering)', () => {
         expect(buildRecipientMenuAction).not.toHaveBeenCalled();
     }, 90_000);
 
+    it('keeps a chip\'s panel on the same anchor when the chips are made anew', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const anchors: unknown[] = [];
+        // A form makes its chips again with every answer (the Workflow start form does).
+        const input = (label: string) => <AgentInput value="" placeholder="Message" onChangeText={() => {}} onSend={() => {}}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []} agentType="codex"
+            extraActionChips={[{ key: 'inputs', controlId: 'workflowInputs',
+                placement: { id: 'workflowInputs:inputs', title: 'Inputs', defaultPlacement: 'pinned' },
+                render: ({ chipAnchorRef }) => { anchors.push(chipAnchorRef); return React.createElement('Pressable', { ref: chipAnchorRef, testID: 'inputs', accessibilityLabel: label }); } }]} />;
+        const screen = await renderScreen(input('Inputs'));
+        const first = anchors.at(-1);
+        expect(first).toBeDefined();
+        anchors.length = 0;
+        await screen.update(input('Inputs, 1 chosen'));
+        expect(anchors.length).toBeGreaterThan(0);
+        expect(anchors.every(anchor => anchor === first)).toBe(true);
+    }, 90_000);
+
 });

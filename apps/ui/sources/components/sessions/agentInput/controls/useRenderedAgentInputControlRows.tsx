@@ -96,11 +96,13 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     secondaryTrailingControls: ReadonlyArray<React.ReactNode>;
     extraChipAnchorRefsByKey: Readonly<Record<string, React.RefObject<View | null>>>;
 }> {
+    const [extraChipAnchorRefs] = React.useState(() => new Map<string, React.RefObject<View | null>>());
     return React.useMemo(() => {
         const placementIds = [...params.resolvedControls.header, ...params.resolvedControls.primary, ...params.resolvedControls.secondary];
         const extraControlNodesById = resolveRenderedExtraActionChipNodes({
             placementIds,
             chips: params.chips,
+            anchorRefs: extraChipAnchorRefs,
             renderContext: {
                 chipStyle: params.chipStyle,
                 showLabel: params.showChipLabels,
@@ -209,6 +211,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             extraChipAnchorRefsByKey: extraControlNodesById.extraChipAnchorRefsByKey,
         };
     }, [
+        extraChipAnchorRefs,
         params.readOnly,
         params.resolvedControls,
         params.actionButtonPressedStyle,

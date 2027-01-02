@@ -156,3 +156,50 @@ it('opens a menu at its button inside a window that left the sidebar it was open
     container.remove();
   }
 });
+
+it('keeps a panel in its column when the control it opened from is gone for a moment', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const column = { x: 400, y: 0, width: 480, height: 577 };
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      if (this.dataset.testid === 'inputs-chip') return new DOMRect(CHIP.x, CHIP.y, CHIP.width, CHIP.height);
+      if (this.dataset.testid === 'composer-column') return new DOMRect(column.x, column.y, column.width, column.height);
+      return new DOMRect(0, 0, 360, 40);
+    },
+  );
+  let givenMaxWidth = 0;
+  function Harness(props: Readonly<{ chip: boolean; maxHeightCap: number }>) {
+    const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
+    const columnRef = React.useRef<React.ComponentRef<typeof View>>(null);
+    return (
+      <>
+        <View ref={columnRef} testID="composer-column" />
+        {props.chip ? <View ref={anchor} testID="inputs-chip" /> : null}
+        <Popover open anchorRef={anchor} boundaryRef={null} horizontalBoundaryRef={columnRef} placement="top"
+          maxHeightCap={props.maxHeightCap} maxWidthCap={1280} portal={{ web: true }} onRequestClose={() => {}}>
+          {({ maxWidth }) => {
+            givenMaxWidth = maxWidth;
+            return <div>Inputs</div>;
+          }}
+        </Popover>
+      </>
+    );
+  }
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+  try {
+    await act(async () => root.render(<Harness chip maxHeightCap={300} />));
+    await settle();
+    expect(givenMaxWidth).toBeGreaterThan(0);
+    expect(givenMaxWidth).toBeLessThanOrEqual(column.width);
+    // Something else of the panel changes while its chip has no node: it is placed again without one.
+    await act(async () => root.render(<Harness chip={false} maxHeightCap={200} />));
+    await settle();
+    expect(givenMaxWidth).toBeLessThanOrEqual(column.width);
+    expect(document.querySelector<HTMLElement>('[id^="popover-"]')?.style.opacity).toBe('1');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
