@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import {
     DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,
     DeploymentTargetCheckResultV1Schema,
+    type DeploymentHostedEnvironmentCreateInputV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -284,19 +285,20 @@ describe('hosted newProject operand (Fresh GitHub paste zero-Machine parity)', (
         });
     });
 
-    it('atomically creates ProjectSource and hosted Environment in one transaction, supports idempotent replay, and rolls back both on failure', async () => {
-        await withFixture(async ({ account, post }) => {
+    it('creates a hosted Environment for a Team owner and rolls back a new Team project when its deployer selection is refused', async () => {
+        await withFixture(async ({ account, other, post }) => {
+            const member = await db.account.create({ data: { encryptionMode: 'plain' } });
             const team = await db.team.create({
                 data: {
                     id: randomUUID(),
                     name: 'Engineering',
-                    memberships: { create: { accountId: account.id, role: 'owner', status: 'active' } },
+                    memberships: { create: [
+                        { accountId: account.id, role: 'owner', status: 'active' },
+                        { accountId: member.id, role: 'member', status: 'active' },
+                    ] },
                 },
             });
-
-            // Rollback case: Team-owned newProject passes createProjectSourceInTx but is refused by hosted Account-only admission.
-            // Both ProjectSource and Environment must roll back cleanly.
-            const refusedTeamCreate = await post('/v1/deployments/environments', {
+            const createPayload = {
                 serverId,
                 requestKey: randomUUID(),
                 newProject: {
@@ -311,12 +313,44 @@ describe('hosted newProject operand (Fresh GitHub paste zero-Machine parity)', (
                 deployerMode: 'managers',
                 name: 'Production',
                 definition: { from: 'repository', ref: 'main' },
-            });
-            expect(refusedTeamCreate.statusCode, refusedTeamCreate.body).toBe(403);
-            expect(refusedTeamCreate.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                intendedPlatform: { pluginId, localId: 'runtime' },
+            } satisfies DeploymentHostedEnvironmentCreateInputV1;
+
+            for (const actor of [member, other]) {
+                const refused = await post('/v1/deployments/environments', createPayload, actor);
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                expect(await db.projectSource.count()).toBe(0);
+                expect(await db.deploymentEnvironment.count()).toBe(0);
+            }
+
+            // Deployer selection is admitted after creation of the new ProjectSource, inside the same transaction.
+            const refusedDeployer = await post('/v1/deployments/environments', {
+                ...createPayload,
+                deployerMode: 'chosen',
+                deployerPrincipals: [{ kind: 'account', accountId: other.id }],
+            } satisfies DeploymentHostedEnvironmentCreateInputV1);
+            expect(refusedDeployer.statusCode, refusedDeployer.body).toBe(403);
+            expect(refusedDeployer.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
             expect(await db.projectSource.count()).toBe(0);
             expect(await db.deploymentEnvironment.count()).toBe(0);
 
+            const created = await post('/v1/deployments/environments', createPayload);
+            expect(created.statusCode, created.body).toBe(200);
+            const parsed = DeploymentEnvironmentCreateResultV1Schema.parse(created.json());
+            if (!parsed.ok) throw new Error(created.body);
+
+            expect(await db.projectSource.count()).toBe(1);
+            expect(await db.deploymentEnvironment.count()).toBe(1);
+            await expect(db.projectSource.findUniqueOrThrow({ where: { id: parsed.projectSourceId } }))
+                .resolves.toMatchObject({ owner: { kind: 'team', teamId: team.id } });
+            await expect(db.deploymentEnvironment.findUniqueOrThrow({ where: { id: parsed.environmentId } }))
+                .resolves.toMatchObject({ projectSourceId: parsed.projectSourceId, controllerMachineId: null });
+        });
+    });
+
+    it('atomically creates an Account ProjectSource and hosted Environment and supports idempotent replay', async () => {
+        await withFixture(async ({ account, post }) => {
             // Success case: Account-owned reviewed newProject creates both ProjectSource + Environment atomically
             const createPayload = {
                 serverId,
