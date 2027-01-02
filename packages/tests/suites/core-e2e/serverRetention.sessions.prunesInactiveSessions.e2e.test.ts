@@ -1,3 +1,4 @@
+import { ServerRetentionPolicyV2Schema } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
@@ -101,14 +102,13 @@ describe('core e2e: server retention session pruning', () => {
       },
     });
 
-    const features = await fetchJson<any>(`${server.baseUrl}/v1/features`);
-    expect(features.status).toBe(200);
-    expect(features.data?.capabilities?.server?.retention).toMatchObject({
-      enabled: true,
-      sessions: {
-        mode: 'delete_inactive',
-        inactivityDays: 1,
-      },
+    const response = await fetchJson<unknown>(`${server.baseUrl}/v2/retention-policy`);
+    expect(response.status).toBe(200);
+    const policy = ServerRetentionPolicyV2Schema.parse(response.data);
+    expect(policy.enabled).toBe(true);
+    expect(policy.domains).toContainEqual({
+      id: 'sessions',
+      policy: { mode: 'delete_inactive', inactivityDays: 1 },
     });
 
     const auth = await createTestAuth(server.baseUrl);
