@@ -66,6 +66,7 @@ export default {
           title: 'Read it, change a line, start.',
           text: 'The plan arrives in the conversation: who does which part, what comes after what, and how you’ll know that it worked.',
           points: [
+            '<span><b>See what every part goes through.</b> Build, test, review: read the steps on the card and arrange them before you start. Some run only once, before the first part or after the last.</span>',
             '<span><b>Keep it for tomorrow.</b> Save the tasks without starting anything, and start them from your phone the next morning.</span>',
             '<span><b>Only the plan, please.</b> Ask for a plan and nothing else, and that’s where it ends.</span>',
             '<span><b>Tasks when they help.</b> Always, only when you ask, or when the agent finds them useful: that is a separate choice, and it never changes who may do what.</span>',
@@ -82,7 +83,7 @@ export default {
       lede: 'Every square is a task. Full is done, half full is under way, and amber waits for you. Point at one to see its name and everything that hangs on it.',
       ...scene(picture, [
         ['The same tasks, your way', 'As a picture, a board, a list or a flow. Open one phase, and the others stay beside it.'],
-        ['Nothing made up', 'It counts what is finished. There is no guessed percentage, and no end date but the one you set.'],
+        ['Nothing made up', 'It counts what is done, and what was canceled apart from it. There is no guessed percentage, and no end date but the one you set.'],
         ['You shape it, too', 'You and the agent add, rename, move and delete phases and tasks at any time.'],
         ['No bigger than the job', 'Phases are for work that takes weeks. Five tasks are simply five tasks.'],
       ]),
@@ -93,7 +94,7 @@ export default {
       title: 'Your question comes first.',
       lede: 'A big job is a task with tasks inside, and it has a page of its own. Under the picture stands what only you can answer, with how many tasks wait for it. Beside it is everything that can start.',
       html: `${JOB_PAGE}${facts([
-        ['Start a whole phase', 'All its free tasks begin together. If a key is missing or a computer is asleep, you see that before you start and put it right there.'],
+        ['Start a whole phase', 'All its free tasks begin together, or just the ones you picked. Happier asks first only if it doesn’t know the computer, folder or agent. If one couldn’t start, you see why.'],
         ['Who is at work', 'While agents are on it, the page says how many and takes you to them. <a href="/features/agent-swarms#see-everyone">See everyone at a glance</a>.'],
         ['Open any task', 'The result stands on top, with a picture if there is one. Below it are the request, the notes and what happened so far.'],
       ])}`,
@@ -203,7 +204,7 @@ export default {
       title: 'It worked.<br>Do it again.',
       lede: 'Keep a finished phase and use it for the next shop, the next client or the next year. Its tasks are new and haven’t begun.',
       ...scene(play, [
-        ['What goes along', 'The tasks, what waits for what, how each one is tested, and which agent did which part.'],
+        ['What goes along', 'The tasks, what waits for what, how each one is tested, and which agent did which part. What waited for work outside the phase is marked, so you can look at it.'],
         ['What stays behind', 'Prices, customers, keys, notes and the names of people.'],
         ['Yours to begin with', 'You keep it for yourself, read it through, and then decide who else may use it.'],
         ['It stays as you kept it', 'Whatever happens to the old job later, the kept one doesn’t change.'],

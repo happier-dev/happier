@@ -1366,6 +1366,12 @@ an issue that carries `agent-ok`, use **Contains** on `/issue/labels`. To react
 specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
 and match `/label` to `agent-ok`.
 
+When you replace a saved plugin Event with another Event from the same
+plugin, steps keep the Event fields that match. Fields still supplied by
+another trigger keep their source. If a step needs a value that the trigger
+no longer supplies, the editor marks the step so you can choose a new value
+before you save.
+
 GitHub pull request checks events in 0.3 development builds include
 `checks.failedChecks`, a list of the failed checks' names and GitHub observation keys
 sorted by key. A rerun with a new GitHub check ID has a new key. Retained
@@ -1867,6 +1873,11 @@ siblings active.
 The Workflows page lists your Workflows as a **Table** or as **Cards**. The
 sidebar beside it and the phone page list them as rows. **Runs** lists every Run
 you started, grouped by date, project or Workflow.
+
+For a saved Workflow that starts when an issue is assigned, open **Work**.
+Choose **Today** or **This week** to see how many came in and how many are
+done. The board shows what needs you, what's working or waiting and what came
+back. Open a card to see its Task, Session or Run.
 
 A Run's history keeps the values its steps used as well as their results,
 including the values in a database filter. Everyone who can open the Run can

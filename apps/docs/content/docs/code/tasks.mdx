@@ -29,10 +29,9 @@ A Task has one of these statuses: **Backlog**, **To do**, **In progress**,
 **Ready for review**, **Done** or **Canceled**. Most of them change as the work
 goes on, and you can also set them yourself.
 
-Rules and agents don't start tasks in Backlog by themselves. Move a task to
-**To do** to make it eligible for matching Ready rules and rules for labels
-added while the task was in Backlog. An agent still takes one when you, or the
-instructions you wrote for a rule, tell it to.
+A Task stays in **Backlog** until a person starts it or moves it out of Backlog.
+Move it to **To do** to make it eligible for matching Ready rules and rules
+for labels added while it was in Backlog.
 
 On a Task's page you also find its sub-tasks, what it is **Blocked by**, and
 **Activity**: who took it, who brought it back, and what people wrote about it.
@@ -50,9 +49,9 @@ You don't have to start from an empty form:
 ## Put Tasks together in a job
 
 A job is a Task with other Tasks inside. You can sort them into phases, such as
-Prepare, Build and Check. Its page shows how many are done, a small picture of
-all its Tasks, and what matters now, for example which Tasks can start and which
-need you.
+Prepare, Build and Check. Its page shows a picture of the Tasks and counts
+**Done** and **Canceled** separately. The phase's ring fills for both. The job
+also shows which Tasks can start and which need you.
 
 Switch between three views of the same job:
 
@@ -85,9 +84,15 @@ branch** or **Choose a branch…**
 
 ### Start the work
 
-Press the start button of a phase, or of a job without phases. Every Task that
-can start gets its own Session. Tasks that couldn't start stay listed under
-**Not started** with the reason.
+Press the start button of a phase, or of a job without phases. You can also
+select several Tasks and start them together. When Happier knows the computer,
+folder and Agent it needs for each Task, it starts them without asking again.
+If a choice is needed, Happier asks first.
+
+Each Task that can start gets its own Session. Tasks that couldn't start stay
+listed under **Not started** with the reason. If a Workflow tried to start a Task,
+look at the step in its Run or in the editor after a test. It can say, for example,
+that a person needs to start a Backlog Task or that another Task must finish first.
 
 If something is missing, the page says so before you press. A computer may be
 asleep, a key may be missing, or an Agent may be signed out. Use the button
@@ -98,6 +103,14 @@ beside it, such as **Wake it** or **Use another computer**.
 **Pause new work** holds back every Task in the job that hasn't begun. Agents
 already working will finish. You can **Say why**, and **Allow new work** lifts
 the pause. People you gave only one Task of the job can still start it.
+
+### Use a phase again
+
+Choose **Use it again…** on a finished phase with completed Tasks. Read what
+goes along, then choose **Keep it** to save it in [Workflows](/extras/automations).
+When you run it, you get fresh Tasks with the waits between them. Waits for
+work outside the phase stay with the original job. The review can flag Tasks
+with those waits.
 
 ## Give a Task to an Agent
 

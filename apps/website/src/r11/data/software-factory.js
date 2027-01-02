@@ -78,7 +78,7 @@ export default {
       ...scene(fetch, [
         ['One switch', 'It covers the GitHub repositories you connected, and only issues given to you. You choose which agent takes them.'],
         ['One number', 'It counts across all your repositories together. What arrives after that waits its turn.'],
-        ['The day on one page', '12 came in today, 9 are done, and what needs you stands first. Or look at the whole week.'],
+        ['The day on one page', '12 came in today, 9 are done, and what needs you stands first. Or look at the whole week, and open any card to see the work.'],
         ['Your tracker keeps up', 'A Workflow can move the issue when a result comes back. For a big job, the lead can create one ticket for each part.'],
       ]),
     },
