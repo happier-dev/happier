@@ -32,16 +32,19 @@ export function hasWorkingWorkflowLibraryRun(summary: Pick<SummaryInput, 'recent
     return readWorkflowLibraryActiveRunState(summary) !== null;
 }
 
-/** A Run doing work takes priority over one that still waits to start. */
-export function readWorkflowLibraryActiveRunState(summary: Pick<SummaryInput, 'recent'> | undefined): 'queued' | 'running' | null {
+/** A Run doing work takes priority over one that waits for a start or review. */
+export function readWorkflowLibraryActiveRunState(summary: Pick<SummaryInput, 'recent'> | undefined): 'queued' | 'running' | 'waiting' | null {
     let queued = false;
+    let waiting = false;
     for (const run of summary?.recent ?? []) {
         if (run.state === 'queued') queued = true;
+        else if (run.attentionRequired === false && (run.state === 'waiting_for_review'
+            || (run.state === 'running' && run.invocationAttentionRequired === true))) waiting = true;
         else if (resolveWorkStatusTone({
             kind: 'workflow_run', facts: { state: run.state, workflowCustodyState: run.workflowCustodyState, word: '' },
         }).bucket === 'working') return 'running';
     }
-    return queued ? 'queued' : null;
+    return queued ? 'queued' : waiting ? 'waiting' : null;
 }
 
 /** A repository Workflow keeps only its newest settled Run, so its strip has that one bar (or none yet). */

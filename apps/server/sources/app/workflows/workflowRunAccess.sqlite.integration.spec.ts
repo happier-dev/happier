@@ -54,6 +54,7 @@ import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/pro
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { admitWorkflowRun, deleteWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, setQueuedWorkflowRunWaitInTx, resolveAssignedWorkflowRunCredentialContext, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -73,7 +74,7 @@ import { readTeamSummaryForActorInTx } from "@/app/teams/lifecycle";
 import { auth } from '@/app/auth/auth';
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
-import { createDiscussion } from '@/app/discussions/mutations';
+import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { canReadFollowSourceInTx, canReadFollowSourcesInTx } from '@/app/session/follow/followSourceAdmission';
@@ -114,7 +115,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-run-access-", initEncrypt: true, initAuth: true, initFiles: true,
-            env: { HAPPIER_WEB_LATENCY_TRACE: "1" } });
+            env: { HAPPIER_WEB_LATENCY_TRACE: "1", HAPPIER_SQL_TELEMETRY: "1" } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
@@ -1068,6 +1069,13 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const discussionId = created.value.discussion.id;
         await db.discussionGrant.create({ data: { principalKind: 'account', discussionId, accountId: viewer.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
+
+        const question = await postDiscussionMessage({ actorAccountId: owner.id, discussionId,
+            authentication: createPresentUserSessionAccessAuthentication(),
+            request: { localId: crypto.randomUUID(), content: { t: 'plain', v: { v: 1, parts: [
+                { t: 'mention', participant: { kind: 'account', accountId: viewer.id } }, ...content.parts,
+            ] } }, mentionedAccountIds: [viewer.id] } });
+        expect(question).toMatchObject({ ok: true });
 
         async function parkWait(id: string) {
             await db.automationRun.update({ where: { id }, data: { originDiscussionId: discussionId, state: 'running' } });
@@ -2153,33 +2161,81 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }
     });
 
-    it('summarizes the caller’s edit access to the last started Run outside a Discussion', async () => {
+    it('summarizes review waits for each reader across saved Workflows', async () => {
         const { owner, viewer, artifact, team, runId } = await fixture();
-        await db.automationRun.update({ where: { id: runId }, data: { state: 'waiting_for_review', startedAt: new Date() } });
+        const own = await fixture(false, undefined, 'account', viewer.id);
         const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outside = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.teamMembership.create({ data: { accountId: editor.id, teamId: team.id, role: 'member' } });
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id,
             accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id } });
-        const cases = [[owner, 'owner', true], [viewer, 'view', false], [editor, 'edit', true]] as const;
+
+        const startedAt = new Date();
+        const additional: Array<Awaited<ReturnType<typeof fixture>>> = [];
+        for (let index = 0; index < 18; index++) additional.push(await fixture(false, undefined, 'account', owner.id));
+        await db.teamMembership.createMany({ data: additional.map(({ team }) => ({
+            teamId: team.id, accountId: viewer.id, role: 'member',
+        })) });
+        await db.automationRun.updateMany({ where: { id: { in: [runId, own.runId, ...additional.map(extra => extra.runId)] } },
+            data: { state: 'waiting_for_review', startedAt } });
+        await db.workflowRunInvocation.createMany({ data: [runId, own.runId, ...additional.map(extra => extra.runId)].map(id => ({
+            id: crypto.randomUUID(), runId: id, sequence: 1n, memberOrdinal: 0n,
+            lifecycle: 'waiting_for_review', contentEnvelope: 'unopened',
+        })) });
 
         await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
-            const lastRuns = [];
-            for (const [account, access, canEdit] of cases) {
-                const exact = await getWorkflowRun({ accountId: account.id, runId });
-                expect(exact.keyCensus.access).toBe(access);
-                const selection = { sourceArtifactIds: [artifact.id], recent: 1 };
-                for (const request of [selection, { ...selection, automationIds: [] }]) {
-                    const response = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
-                        headers: { 'x-test-user-id': account.id },
-                        payload: { operation: 'summaries', request, pageByteLimit: 64_000 } });
-                    expect(response.statusCode, response.body).toBe(200);
-                    const schema = 'automationIds' in request
-                        ? WorkflowRunCombinedSummariesResultV1Schema : WorkflowRunSourceSummariesResultV1Schema;
-                    lastRuns.push({ run: schema.parse(response.json()).summaries[0]?.lastRun, canEdit });
+            const post = (accountId: string, request: Record<string, unknown>) => app.inject({ method: 'POST',
+                url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers: { 'x-test-user-id': accountId },
+                payload: { operation: 'summaries', request, pageByteLimit: 64_000 } });
+            const read = async (accountId: string, sourceArtifactIds: string[], combined: boolean) => {
+                const selection = { sourceArtifactIds, recent: 1 };
+                const response = await post(accountId, combined ? { ...selection, automationIds: [] } : selection);
+                expect(response.statusCode, response.body).toBe(200);
+                const schema = combined ? WorkflowRunCombinedSummariesResultV1Schema : WorkflowRunSourceSummariesResultV1Schema;
+                const result = schema.parse(response.json());
+                expect(result.remainingSourceArtifactIds).toEqual([]);
+                return result.summaries;
+            };
+            const firstTwo = [artifact.id, own.artifact.id];
+            const all = [...firstTwo, ...additional.map(extra => extra.artifact.id)];
+            const countStatements = async (sourceArtifactIds: string[], combined: boolean) => {
+                const params = { accountId: viewer.id, sourceArtifactIds, recent: 1, pageByteLimit: 64_000 };
+                const { summary } = await captureSqlTelemetry(() =>
+                    summarizeWorkflowRuns(combined ? { ...params, automationIds: [] } : params));
+                return summary?.sqlCount ?? 0;
+            };
+            // Warm the service before comparing steady-state SQL cost.
+            await countStatements(firstTwo, false);
+            for (const combined of [false, true]) {
+                const two = await read(viewer.id, firstTwo, combined);
+                const twenty = await read(viewer.id, all, combined);
+                const atTwo = await countStatements(firstTwo, combined);
+                const atTwenty = await countStatements(all, combined);
+                console.info('Review summary statements', { combined, two: atTwo, twenty: atTwenty });
+                expect.soft(atTwo).toBeGreaterThan(0);
+                expect.soft(atTwenty).toEqual(atTwo);
+                expect(twenty.slice(0, 2)).toEqual(two);
+                expect(twenty.slice(2).map(summary => summary.lastRun?.runId)).toEqual(additional.map(extra => extra.runId));
+                expect.soft(twenty.slice(2).map(summary => summary.needsYouCount)).toEqual(additional.map(() => 0));
+
+                const cases = [[owner, 'owner', true], [viewer, 'view', false], [editor, 'edit', true], [outside, null, false]] as const;
+                for (const [account, access, canEdit] of cases) {
+                    const [shared, personal] = account === viewer ? two : await read(account.id, firstTwo, combined);
+                    if (access === null) {
+                        await expect(getWorkflowRun({ accountId: account.id, runId })).rejects.toMatchObject({ code: 'run_not_found' });
+                        expect(shared).toMatchObject({ lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null });
+                    } else {
+                        const exact = await getWorkflowRun({ accountId: account.id, runId });
+                        expect(exact.keyCensus.access).toBe(access);
+                        expect(shared?.lastRun).toMatchObject({ runId, state: 'waiting_for_review', canEdit });
+                        expect.soft(shared).toMatchObject({ needsYouCount: Number(canEdit), needsYouRunId: canEdit ? runId : null,
+                            recent: [{ runId, attentionRequired: canEdit, invocationAttentionRequired: true }] });
+                    }
+                    expect(personal).toMatchObject(account === viewer
+                        ? { lastRun: { runId: own.runId, state: 'waiting_for_review', canEdit: true },
+                            needsYouCount: 1, needsYouRunId: own.runId }
+                        : { lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null });
                 }
-            }
-            for (const { run, canEdit } of lastRuns) {
-                expect(run).toMatchObject({ runId, state: 'waiting_for_review', canEdit });
             }
         });
     });

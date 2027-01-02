@@ -6,6 +6,7 @@ import { AutomationAccountCurrentnessWitnessV1Schema, projectAutomationAccountCu
 import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { isResourceRecipientEnvelopeOwedV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { WorkflowRunRecipientCensusInputV1, WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1, WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -190,18 +191,22 @@ async function readWorkflowSourceTeamAudienceInTx(tx: Tx, artifactId: string, te
     return audience;
 }
 
+export function workflowRunCanEdit(level: ArtifactAccess["level"] | undefined): boolean {
+    return hasResourceAccessLevelV1(level ?? null, "edit");
+}
+
 export type WorkflowRunAudiencePair = Readonly<{ sourceArtifactId: string; visibleTeamId: string }>;
 export type WorkflowRunVisibilityScope = Readonly<{
     sourceArtifactId: string;
     visibleTeamIds: readonly string[];
-    sourceAccess?: ArtifactAccess["level"];
+    canEditRun?: boolean;
 }>;
 
 /** Collection adapters consume the same source audience and live memberships as exact reads. */
 export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     authentication?: SessionAccessAuthentication;
-    includeSourceAccess?: boolean;
+    includeEditAccess?: boolean;
 } & ({ sourceArtifactIds?: readonly string[]; candidatePairs?: never; readCandidatePairsInTx?: never }
     | { candidatePairs: readonly WorkflowRunAudiencePair[]; sourceArtifactIds?: never; readCandidatePairsInTx?: never }
     | { readCandidatePairsInTx: (effectiveTeamIds: readonly string[]) => Promise<readonly WorkflowRunAudiencePair[]>;
@@ -247,11 +252,12 @@ export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Read
     const accessInput = {
         actorAccountId: input.actorAccountId, artifactIds: [...teamsBySource.keys()], authentication: input.authentication,
     };
-    const sourceGrants = input.includeSourceAccess ? await resolveArtifactAccessBatchInTx(tx, accessInput) : undefined;
+    const sourceGrants = input.includeEditAccess ? await resolveArtifactAccessBatchInTx(tx, accessInput) : undefined;
     const accessible = sourceGrants ?? await readAccessibleArtifactIdsInTx(tx, accessInput);
     return [...teamsBySource].filter(([sourceArtifactId]) => accessible.has(sourceArtifactId))
         .map(([sourceArtifactId, visibleTeamIds]) => ({
-            sourceArtifactId, visibleTeamIds: [...visibleTeamIds], sourceAccess: sourceGrants?.get(sourceArtifactId)?.level,
+            sourceArtifactId, visibleTeamIds: [...visibleTeamIds],
+            ...(sourceGrants && { canEditRun: workflowRunCanEdit(sourceGrants.get(sourceArtifactId)?.level) }),
         }));
 }
 /** Authorize references to already-selected Runs in one audience batch, with no Run rereads. */

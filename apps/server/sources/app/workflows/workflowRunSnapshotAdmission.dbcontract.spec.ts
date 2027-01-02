@@ -17,7 +17,7 @@ import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAc
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { getWorkflowPublicationAudienceInTx } from "./workflowPublicationAudience";
-import { cancelWorkflowRun, getWorkflowRun, listWorkflowRuns, resolveAutomationWorkflowAcceptedSnapshot } from "./workflowRunService";
+import { cancelWorkflowRun, getWorkflowRun, listWorkflowRuns, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns } from "./workflowRunService";
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
 
@@ -147,6 +147,28 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
             expect((await cursor())!.cursor).toBeGreaterThan(acceptedChange!.cursor);
             expect(await getWorkflowRun({ accountId: f.viewer.id, runId: request.runId })).toMatchObject({ run: { state: "cancelled" } });
         }
+    });
+
+    it("summarizes a shared review using the reader's Run edit access", async () => {
+        const { owner, viewer, team, artifact, request } = await fixture();
+        const { runId } = request;
+        await resolveAutomationWorkflowAcceptedSnapshot({ ...request, visibleTeamId: team.id });
+        await db.automationRun.update({ where: { id: runId }, data: { state: "waiting_for_review", startedAt: new Date() } });
+        await db.workflowRunInvocation.create({ data: {
+            id: randomUUID(), runId, sequence: 1n, memberOrdinal: 0n, lifecycle: "waiting_for_review", contentEnvelope: "unopened",
+        } });
+
+        const read = () => summarizeWorkflowRuns({
+            accountId: viewer.id, sourceArtifactIds: [artifact.id], recent: 1, pageByteLimit: 64_000,
+        });
+        await expect(read()).resolves.toMatchObject({ summaries: [{
+            lastRun: { runId, canEdit: false, state: "waiting_for_review" }, needsYouCount: 0, needsYouRunId: null,
+        }] });
+        await db.artifactGrant.create({ data: { principalKind: "account", artifactId: artifact.id,
+            accountId: viewer.id, accessLevel: "edit", createdByAccountId: owner.id } });
+        await expect(read()).resolves.toMatchObject({ summaries: [{
+            lastRun: { runId, canEdit: true, state: "waiting_for_review" }, needsYouCount: 1, needsYouRunId: runId,
+        }] });
     });
 
     it("finds the scheduled starter only after accepted snapshot admission", async () => {

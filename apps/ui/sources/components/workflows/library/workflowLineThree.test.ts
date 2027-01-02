@@ -1,7 +1,7 @@
 import { isValidElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { createWorkflowAutomationLastRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowAutomationLastRunSummaryFixture, createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -12,7 +12,7 @@ vi.mock('@/text', async () => {
 
 const { projectWorkflowLibraryRecords } =
   await import('./workflowLibraryCollection');
-const { buildWorkflowLibraryFields, readWorkflowLibraryLineTrigger, readWorkflowLibraryRowFacts, readWorkflowLineThree } =
+const { buildWorkflowLibraryFields, readWorkflowLibraryLineTrigger, readWorkflowLibraryRowFacts, readWorkflowLibraryStateWord, readWorkflowLineThree } =
   await import('./workflowLibraryCells');
 
 const NOW = Date.UTC(2026, 10, 20, 12, 0, 0);
@@ -68,6 +68,30 @@ function savedRow(
   });
   return row!;
 }
+it.each(['waiting_for_review', 'running'] as const)('shows a shared review as waiting for its reader when the Run is %s', (state) => {
+  const saved = savedRow({ triggers: [schedule], nextRunAt: null }, 'sharedWithYou');
+  if (!('definition' in saved)) throw new Error('Expected a saved Workflow');
+  const definition = { ...saved.definition, access: 'view' as const };
+  const waiting = createWorkflowRunRecentSummaryFixture({ runId: 'review-run', state,
+    attentionRequired: false, invocationAttentionRequired: true });
+  const readFacts = (...recent: readonly (typeof waiting)[]) => {
+    const [row] = projectWorkflowLibraryRecords({
+      definitions: { library: [], sharedWithYou: [definition] },
+      accountTriggers: [],
+      summaries: new Map([[definition.definitionId, {
+        sourceArtifactId: definition.definitionId, lastRun: null, recent, needsYouCount: 0, needsYouRunId: null,
+      }]]),
+      automationSummaries: null,
+    });
+    return readWorkflowLibraryRowFacts(row!);
+  };
+  const facts = readFacts(waiting);
+  expect(readWorkflowLibraryStateWord(facts.state)).toBe('workStatus.words.waiting');
+  expect(facts.needsYouRunId).toBeNull();
+  expect(facts.strip?.cells.at(-1)).toEqual({ kind: 'ok', runId: waiting.runId });
+  expect(readFacts(waiting, createWorkflowRunRecentSummaryFixture({ runId: 'working-run', state: 'running' })).state).toBe('running');
+});
+
 it('keeps the standalone trigger clause when its Library row is Off', () => {
   const accountTrigger = WorkflowTriggerSetV1Schema.parse({ automationId: 'standalone', revision: 1, enabled: false,
     health: 'available', target: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [

@@ -32,13 +32,16 @@ export function WorkflowWhenItRunsCard(
   const { workflowDefinitionId } = props;
   const runs = useWorkflowLibrarySummaries(workflowDefinitionId === undefined ? [] : [workflowDefinitionId]);
   const active = readWorkflowLibraryActiveRunState(workflowDefinitionId === undefined ? undefined : runs.summaries?.get(workflowDefinitionId));
+  const activity = active === 'waiting'
+    ? t('workStatus.words.waiting')
+    : active === null ? null : t(`workflows.runState.${active}`);
   return (
     // How and where it runs always follows, so the spine runs on to its mark.
     <WorkflowCardGutterRow icon="clock" spineTo="card">
       <WorkflowKindCard
         testID={`${props.testIDPrefix}-when`}
         title={t('workflows.page.sections.whenTitle')}
-        summary={joinHappierFacts(active === null ? null : t(`workflows.runState.${active}`), !props.expanded && props.off ? t('workflows.destination.off') : null, props.expanded ? null : props.summary) || undefined}
+        summary={joinHappierFacts(activity, !props.expanded && props.off ? t('workflows.destination.off') : null, props.expanded ? null : props.summary) || undefined}
         disclosure={{
           expanded: props.expanded,
           onExpandedChange: props.onExpandedChange,
