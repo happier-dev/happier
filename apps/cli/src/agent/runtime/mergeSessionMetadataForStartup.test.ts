@@ -433,17 +433,16 @@ describe('mergeSessionMetadataForStartup', () => {
         expect(merged.permissionModeUpdatedAt).toBe(100);
     });
 
-    it('does not seed canonical session-mode override metadata from next metadata when attaching', () => {
-        const nowMs = 50;
+    it('applies a newer launch Mode when attaching', () => {
+        const mode = { v: 1, updatedAt: 123, modeId: 'plan' } as const;
         const merged = mergeSessionMetadataForStartup({
-            current: {} as any,
-            next: { sessionModeOverrideV1: { v: 1, updatedAt: 123, modeId: 'plan' } } as any,
-            nowMs,
+            current: createTestMetadata({ sessionModeOverrideV1: { v: 1, updatedAt: 100, modeId: 'build' } }),
+            next: createTestMetadata({ sessionModeOverrideV1: mode }),
+            nowMs: 200,
             mode: 'attach',
         });
 
-        expect((merged as any).sessionModeOverrideV1).toBeUndefined();
-        expect((merged as any).acpSessionModeOverrideV1).toBeUndefined();
+        expect(merged).toMatchObject({ sessionModeOverrideV1: mode, acpSessionModeOverrideV1: mode });
     });
 
     it('preserves legacy-only session-mode override metadata when attaching', () => {
@@ -747,24 +746,29 @@ describe('mergeSessionMetadataForStartup', () => {
         expect((merged as any).acpConfigOptionOverridesV1).toEqual((merged as any).sessionConfigOptionOverridesV1);
     });
 
-    it('does not seed ACP config option overrides from next metadata when attaching', () => {
+    it('applies a newer launch config option when attaching', () => {
+        const configOptions = {
+            v: 1,
+            updatedAt: 20,
+            overrides: { telemetry: { updatedAt: 20, value: true } },
+        } as const;
         const merged = mergeSessionMetadataForStartup({
-            current: {} as any,
-            next: {
+            current: createTestMetadata({
                 sessionConfigOptionOverridesV1: {
                     v: 1,
-                    updatedAt: 20,
-                    overrides: {
-                        telemetry: { updatedAt: 20, value: true },
-                    },
+                    updatedAt: 10,
+                    overrides: { telemetry: { updatedAt: 10, value: false } },
                 },
-            } as any,
+            }),
+            next: createTestMetadata({ sessionConfigOptionOverridesV1: configOptions }),
             nowMs: 50,
             mode: 'attach',
-        } as any);
+        });
 
-        expect((merged as any).sessionConfigOptionOverridesV1).toBeUndefined();
-        expect((merged as any).acpConfigOptionOverridesV1).toBeUndefined();
+        expect(merged).toMatchObject({
+            sessionConfigOptionOverridesV1: configOptions,
+            acpConfigOptionOverridesV1: configOptions,
+        });
     });
 
     it('does not seed mcpSelectionV1 from next metadata when attaching', () => {

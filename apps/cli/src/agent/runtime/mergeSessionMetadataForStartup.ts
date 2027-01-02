@@ -1,4 +1,3 @@
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { applyPreviousOwnWorkEnd, applySessionLifecycle } from './identity/metadata/sessionLifecycle';
 import type { Metadata, PermissionMode } from '@/api/types';
@@ -217,25 +216,12 @@ function resolveSessionModeOverrideForStartup(opts: {
     const currentOverride = readAcpSessionModeIntentFromMetadata(opts.current);
     const nextOverride = readAcpSessionModeIntentFromMetadata(opts.next);
 
-    let modeId: string | null = null;
-    let updatedAt: number | null = null;
-
-    if (opts.mode === 'attach') {
-        // Attach safety:
-        // - Never seed override from "next" metadata (derived from local process defaults).
-        if (currentOverride) {
-            modeId = currentOverride.modeId;
-            updatedAt = currentOverride.updatedAt;
-        }
-    } else {
-        if (currentOverride) {
-            modeId = currentOverride.modeId;
-            updatedAt = currentOverride.updatedAt;
-        } else if (nextOverride) {
-            modeId = nextOverride.modeId;
-            updatedAt = nextOverride.updatedAt;
-        }
-    }
+    // Startup metadata carries a Mode only when the launch names one.
+    const latestOverride = nextOverride && (!currentOverride || nextOverride.updatedAt > currentOverride.updatedAt)
+        ? nextOverride
+        : currentOverride;
+    const modeId = latestOverride?.modeId ?? null;
+    const updatedAt = latestOverride?.updatedAt ?? null;
 
     const override = opts.override;
     if (override) {
@@ -630,15 +616,11 @@ export function mergeSessionMetadataForStartup(opts: {
         merged = clearModelIntentSessionMetadata(merged) as Metadata;
     }
 
+    // The daemon carries stamped launch choices here. Start with retained Session
+    // choices so replay keeps them on a timestamp tie.
     const acpConfigOptionUpdates = [
         ...readAcpConfigOptionUpdates(opts.current),
-        ...(mode === 'start' ? readAcpConfigOptionUpdates(opts.next)
-            // An exact Connected Account restart stamps its explicit effort with the admitted model.
-            // Other launch settings on attach are process defaults, so keep the retained Session choices.
-            : capturedModelV2?.ref.source === 'connected_account'
-                ? readAcpConfigOptionUpdates(opts.next).filter(update =>
-                    update.configId === PROVIDER_REASONING_EFFORT_OPTION_ID && update.updatedAt === capturedModelV2.updatedAt)
-                : []),
+        ...readAcpConfigOptionUpdates(opts.next),
     ];
     if (acpConfigOptionUpdates.length > 0) {
         merged = replayAcpConfigOptionUpdates(merged, acpConfigOptionUpdates);
