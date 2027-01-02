@@ -13,6 +13,9 @@ type InvalidateSyncCyclePending = Readonly<{
 
 const INVALIDATE_SYNC_CYCLE_SUCCEEDED: InvalidateSyncCycleOutcome = { ok: true };
 
+/** The command published usable data and needs to retry the unfinished work. */
+export const RETRY_INVALIDATION_IN_BACKGROUND = 'retry_in_background';
+
 export type SyncQueueWaitOutcome =
     | Readonly<{ status: 'completed' }>
     | Readonly<{ status: 'wait_budget_expired' }>
@@ -36,7 +39,7 @@ export class InvalidateSync {
     private _invalidated = false;
     private _invalidatedDouble = false;
     private _stopped = false;
-    private _command: () => Promise<void>;
+    private _command: () => Promise<void | typeof RETRY_INVALIDATION_IN_BACKGROUND>;
     private _hasStartedCommandThisCycle = false;
     private _cyclePendings: InvalidateSyncCyclePending[] = [];
     private _nextCyclePendings: InvalidateSyncCyclePending[] = [];
@@ -54,9 +57,11 @@ export class InvalidateSync {
     private _shouldRetry: (e: any, failuresCount: number) => boolean;
     /** Ends the current retry backoff early; set only while the queue sleeps between failed attempts. */
     private _endBackoff: (() => void) | null = null;
+    /** Usable data is out and only the unfinished rest waits: a new request reads at once, as on an idle queue. */
+    private _backgroundRetryWaiting = false;
 
     constructor(
-        command: () => Promise<void>,
+        command: () => Promise<void | typeof RETRY_INVALIDATION_IN_BACKGROUND>,
         opts?: {
             onError?: (e: any) => void;
             onSuccess?: () => void;
@@ -92,6 +97,8 @@ export class InvalidateSync {
             this._invalidated = true;
             this._invalidatedDouble = false;
             this._doSync();
+        } else if (this._backgroundRetryWaiting) {
+            this.cutBackoff();
         } else {
             // When paused (e.g. endpoint supervision offline or app backgrounded), multiple
             // invalidations before the first command attempt should coalesce into a single run
@@ -112,6 +119,7 @@ export class InvalidateSync {
             return;
         }
         if (this._invalidated) {
+            if (this._backgroundRetryWaiting) this.cutBackoff();
             return;
         }
         this._invalidated = true;
@@ -322,10 +330,14 @@ export class InvalidateSync {
                 await this._pause.waitUntilResumed();
             }
 
+            let backgroundRetry = false;
+            let error: unknown;
             try {
                 this._hasStartedCommandThisCycle = true;
-                await this._command();
-                return;
+                if (await this._command() !== RETRY_INVALIDATION_IN_BACKGROUND) return;
+                backgroundRetry = true;
+                this._notifyCyclePendings(INVALIDATE_SYNC_CYCLE_SUCCEEDED);
+                this._notifyQueuePendings();
             } catch (e) {
                 // Retry replaces a cancelled read inside this same queue owner.
                 // Keep its waiters and failure budget; no backoff is warranted.
@@ -338,43 +350,50 @@ export class InvalidateSync {
                 // Bootstrap observes a settled attempt; ordinary refresh callers
                 // still wait for this cycle's retry recovery.
                 this._notifyCyclePendings({ ok: false, error: e }, true);
-                failuresCount += 1;
+                error = e;
+            }
 
-                if (!this._shouldRetry(e, failuresCount)) {
-                    throw e;
-                }
+            failuresCount += 1;
+            const maxFailureCount = this._backoff.maxFailureCount === 'infinite'
+                ? Number.POSITIVE_INFINITY
+                : Math.max(1, Math.trunc(this._backoff.maxFailureCount));
+            if (!backgroundRetry && (!this._shouldRetry(error, failuresCount) || failuresCount >= maxFailureCount)) {
+                throw error;
+            }
+            if (failuresCount >= maxFailureCount) return;
 
-                const maxFailureCount = this._backoff.maxFailureCount === 'infinite'
-                    ? Number.POSITIVE_INFINITY
-                    : Math.max(1, Math.trunc(this._backoff.maxFailureCount));
-                if (failuresCount >= maxFailureCount) {
-                    throw e;
-                }
+            // Pause-aware: do not schedule retry timers while paused.
+            if (this._pause) {
+                await this._pause.waitUntilResumed();
+            }
 
-                // Pause-aware: do not schedule retry timers while paused.
-                if (this._pause) {
-                    await this._pause.waitUntilResumed();
-                }
-
-                const minDelayMs = this._backoff.minDelayMs;
-                const maxDelayMs = this._backoff.maxDelayMs;
-                const nextDelayMs = linearBackoffDelay(failuresCount, minDelayMs, Math.max(minDelayMs, maxDelayMs), Math.min(50, maxFailureCount));
+            const minDelayMs = this._backoff.minDelayMs;
+            const maxDelayMs = this._backoff.maxDelayMs;
+            const nextDelayMs = linearBackoffDelay(failuresCount, minDelayMs, Math.max(minDelayMs, maxDelayMs), Math.min(50, maxFailureCount));
+            if (!backgroundRetry) {
                 const retryInfo = { failuresCount, nextDelayMs, nextRetryAt: Date.now() + nextDelayMs };
-                this._onRetryFailure?.(e, retryInfo);
+                this._onRetryFailure?.(error, retryInfo);
                 this._onRetry?.(retryInfo);
-                let timer: ReturnType<typeof setTimeout> | null = null;
-                const cut = await new Promise<boolean>((resolve) => {
-                    timer = setTimeout(() => resolve(false), nextDelayMs);
-                    this._endBackoff = () => resolve(true);
-                });
-                this._endBackoff = null;
-                if (timer) clearTimeout(timer);
-                if (cut) {
-                    // The user's attempt starts after every invalidation made so far, so it is
-                    // also the next cycle they asked for: no trailing second read follows it.
-                    this._invalidatedDouble = false;
-                    this._promoteNextCyclePendings();
-                }
+            }
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            // A request made during the last read starts the next one without the delay.
+            if (backgroundRetry && (this._invalidatedDouble || this._nextCyclePendings.length > 0)) {
+                this._invalidatedDouble = false;
+                this._promoteNextCyclePendings();
+                continue;
+            }
+            this._backgroundRetryWaiting = backgroundRetry;
+            const cut = await new Promise<boolean>((resolve) => {
+                timer = setTimeout(() => resolve(false), nextDelayMs);
+                this._endBackoff = () => resolve(true);
+            });
+            this._endBackoff = null;
+            this._backgroundRetryWaiting = false;
+            if (timer) clearTimeout(timer);
+            if (cut || backgroundRetry) {
+                // The next read serves the invalidations made after the last read began.
+                this._invalidatedDouble = false;
+                this._promoteNextCyclePendings();
             }
         }
     };

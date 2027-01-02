@@ -14,7 +14,15 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 
-class RecoveryHistoryResponseUnavailableError extends AccountEncryptionMaterialUnavailableError {}
+class RecoveryHistoryResponseUnavailableError extends AccountEncryptionMaterialUnavailableError {
+    readonly kind = 'network' as const;
+}
+
+export function assertRecoveryHistoryResponseAvailable(status: number): void {
+    if (status >= 500 || status === 429) {
+        throw new RecoveryHistoryResponseUnavailableError('Account recovery history could not be read');
+    }
+}
 
 export async function isTemporaryRecoveryHistoryReadFailure(error: unknown): Promise<boolean> {
     if (error instanceof RecoveryHistoryResponseUnavailableError) return true;
@@ -67,9 +75,7 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
             body: JSON.stringify({ homeId: input.homeId, accountId: input.accountId, locator: input.recovery?.locator }),
         }, { retry: 'none' }, async response => {
             if (!input.isCurrent() || signal?.aborted) return null;
-            if (response.status >= 500 || response.status === 429) {
-                throw new RecoveryHistoryResponseUnavailableError('Account recovery history could not be read');
-            }
+            assertRecoveryHistoryResponseAvailable(response.status);
             if (!response.ok) return null;
             const parsed = AccountRecoveryHistoryReadResponseV1Schema.safeParse(await response.json());
             if (!parsed.success) return null;

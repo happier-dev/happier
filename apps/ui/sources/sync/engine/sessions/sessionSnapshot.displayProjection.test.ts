@@ -455,7 +455,7 @@ it('keeps current and retained Sessions listed during a recovery history failure
 
 it.each([
     ['quick', '503'], ['ordinary', '503'], ['quick', 'disconnected'], ['ordinary', 'disconnected'],
-    ['quick', 'scope-unavailable'],
+    ['quick', 'scope-unavailable'], ['ordinary', 'warm-503'],
 ] as const)('publishes readable Sessions on the %s page when predecessor key history is %s', async (page, outage) => {
     const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
     const accountId = 'session-key-history-account';
@@ -467,10 +467,11 @@ it.each([
     const credentials = { token: 'session-key-history-token', rotatedContent: {
         contentRoot: encodeBase64(contentRoot), recoveryLocator: rotated.recoveryLocator,
     } };
-    let historyAvailable = false;
+    const warm = outage === 'warm-503';
+    let historyAvailable = warm;
     const requests: string[] = [];
     const scopeError = outage === 'scope-unavailable' ? new ServerScopedTransportUnavailableError() : undefined;
-    const encryption = Encryption.createForRotatedAccount({
+    const createEncryption = () => Encryption.createForRotatedAccount({
         contentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint,
         readContentRoot: async () => contentRoot.slice(),
         readHistory: createScopedRecoveryHistoryReader({
@@ -486,6 +487,7 @@ it.each([
             isCurrent: () => true,
         }),
     });
+    let encryption = createEncryption();
     const worker = createFakeCryptoWorker();
     const openings = vi.spyOn(worker, 'decryptDataKeyEnvelopeV1');
     encryption.configureNativeCryptoWorker({
@@ -510,16 +512,25 @@ it.each([
         { id: 'shared', title: 'Current shared title', key: sharedKey, envelope: sharedEnvelope },
         { id: 'duplicate', title: 'Same key, different title', key: ownKey, envelope: ownEnvelope },
         { id: 'older', title: 'Earlier title', key: olderKey, envelope: olderEnvelope },
+        ...(warm ? [
+            { id: 'hidden', title: 'Carrier', key: olderKey, envelope: olderEnvelope },
+            { id: 'deleted', title: 'Deleted', key: olderKey, envelope: olderEnvelope },
+            { id: 'unseen', title: 'Unseen', key: olderKey, envelope: olderEnvelope },
+        ] : []),
     ];
     await encoder.initializeSessions(new Map(fixtures.map(row => [row.id, row.key])), { serverId });
     const records = await Promise.all(fixtures.map(async row => {
         const { id, title } = row;
-        const isOwner = id === 'own' || id === 'duplicate';
+        const isOwner = id === 'own' || id === 'duplicate' || warm;
+        const rowMaterial = warm && !['own', 'shared', 'duplicate'].includes(id)
+            ? { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(previousSecret) }
+            : material;
         const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: title, updatedAt: 3 } });
-        const ownerMetadata = isOwner ? SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: id, path: '/workspace', host: 'host' } }) : undefined;
+        const ownerMetadata = isOwner ? SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: id, path: '/workspace', host: 'host' },
+            ...(id === 'hidden' ? { system: { systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } } } : {}) }) : undefined;
         const sessionEncryption = encoder.getSessionEncryption(id)!;
         const crypto = createSessionDisplayCrypto({ sessionMode: 'e2ee', accountMode: 'e2ee', credentials, sessionEncryption,
-            accountOwnerContent: { material, writePolicy } });
+            accountOwnerContent: { material: rowMaterial, writePolicy } });
         const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
         const { ownerMetadata: _owner, ...base } = createPlainSessionCurrentProjectionRecordFixture({
             id, metadataVersion: 3, active: false,
@@ -528,7 +539,7 @@ it.each([
             viewer: isOwner ? createSessionOwnerViewerFixture(createSessionFixture({ id })) : createSessionViewerFixture(),
             metadata: await sessionEncryption.encryptRaw(sharedMetadata), agentState: null,
             ...(ownerMetadata ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
-                writePolicy, material, ownerMetadata, randomBytes: tweetnacl.randomBytes,
+                writePolicy, material: rowMaterial, ownerMetadata, randomBytes: tweetnacl.randomBytes,
             }) } : {
                 effectiveAccess: { v: 1 as const, level: 'view' as const, sources: [],
                     capabilities: createSessionAccessFixture('view').capabilities },
@@ -541,7 +552,7 @@ it.each([
         };
     }));
     const rows = records.map(createCompactSessionListRowFixture);
-    const ordinaryWire = V2SessionListResponseSchema.parse({ sessions: rows });
+    let ordinaryRows = warm ? rows.filter(row => row.id !== 'unseen') : rows;
     const queryWire = SessionListQueryResponseV1Schema.parse({
         sessions: rows, nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
     });
@@ -559,13 +570,14 @@ it.each([
         request: async (path, init) => {
             const pathname = new URL(path, 'https://session-key-history.test').pathname;
             requests.push(pathname);
-            if (pathname === '/v2/sessions') return Response.json(ordinaryWire);
+            if (pathname === '/v2/sessions') return Response.json(V2SessionListResponseSchema.parse({ sessions: ordinaryRows }));
             if (pathname === '/v2/sessions/query') return Response.json(queryWire);
             if (pathname === '/v2/sessions/read-batch') {
                 const { sessionIds } = JSON.parse(String(init.body)) as { sessionIds: string[] };
                 return Response.json(SessionReadBatchResponseV1Schema.parse({
                     results: records.filter(record => sessionIds.includes(record.id))
-                        .map(session => ({ sessionId: session.id, detail: { status: 200, body: { session } } })),
+                        .map(session => ({ sessionId: session.id, detail: { status: 200, body: { session: warm && !historyAvailable
+                            ? { ...session, metadataVersion: 4, displayProjectionV1: undefined } : session } } })),
                 }));
             }
             throw new Error('Unexpected Session page request ' + path);
@@ -579,8 +591,35 @@ it.each([
     const envelopeIds = new Map([[ownEnvelope, 'own'], [sharedEnvelope, 'shared'], [olderEnvelope, 'older']]);
     const openedEnvelopes = () => openings.mock.calls.flatMap(([request]) =>
         request.items.map(item => envelopeIds.get(item.envelopeBase64) ?? 'unexpected')).sort();
-    const release = retainVisibleSessionListSurfaces(fixtures.map(({ id }) => ({ serverId, sessionId: id })));
+    const release = retainVisibleSessionListSurfaces(warm ? [] : fixtures.map(({ id }) => ({ serverId, sessionId: id })));
     try {
+        if (warm) {
+            await reload();
+            expect(isUserFacingSession(readRow('older')!)).toBe(true);
+            expect(readRow('hidden')?.metadata?.hiddenSystemSession).toBe(true);
+            expect(isUserFacingSession(readRow('deleted')!)).toBe(true);
+
+            encryption.retireAccountMaterial();
+            encryption = createEncryption();
+            sessionDataKeys.clear();
+            sessionDataKeyEnvelopes.clear();
+            historyAvailable = false;
+            ordinaryRows = rows.filter(row => row.id !== 'deleted')
+                .map(row => ({ ...row, metadataVersion: 4, displayProjectionV1: undefined }));
+            const requestOffset = requests.length;
+            await reload();
+
+            const listed = storage.getState().sessionListIndexByServerId[serverId]
+                ?.flatMap(item => item.type === 'session' ? [item.sessionId] : []);
+            expect(listed).toContain('older');
+            expect(listed).not.toContain('deleted');
+            expect(listed).not.toContain('hidden');
+            expect(listed).not.toContain('unseen');
+            expect(readRow('older')?.metadata?.name).toBe('older');
+            expect(readRow('hidden')?.metadata?.hiddenSystemSession).toBe(true);
+            expect(requests.slice(requestOffset).filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+            return;
+        }
         if (scopeError) {
             await expect(reload()).rejects.toBe(scopeError);
             expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);

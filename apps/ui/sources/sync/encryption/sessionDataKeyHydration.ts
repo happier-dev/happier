@@ -248,12 +248,17 @@ async function decryptBatch(params: Readonly<{
     encryption: SessionDataKeyHydrationEncryption;
     envelopes: readonly string[];
     scope: EncryptionScopeInput;
-    allowUnavailableRecoveryHistory?: boolean;
+    onRecoveryHistoryUnavailable?: (index: number, error: unknown) => void;
 }>): Promise<Array<Uint8Array | null>> {
     return params.encryption.decryptEncryptionKeys(params.envelopes, { ...params.scope, dataKeyPurpose: 'session',
         // An App linked without the content root can't open this Session; the others stay readable.
-        onUnavailable: (_index, error, source) => error instanceof PairingContentRelinkRequiredError
-            || (params.allowUnavailableRecoveryHistory === true && source === 'recovery-history') });
+        onUnavailable: (index, error, source) => {
+            if (source !== 'recovery-history' || !params.onRecoveryHistoryUnavailable) {
+                return error instanceof PairingContentRelinkRequiredError;
+            }
+            params.onRecoveryHistoryUnavailable(index, error);
+            return true;
+        } });
 }
 
 export async function hydrateSessionDataKeys(params: Readonly<{
@@ -265,7 +270,7 @@ export async function hydrateSessionDataKeys(params: Readonly<{
     opened?: Readonly<{ keys: ReadonlyMap<string, Uint8Array>; envelopes: ReadonlyMap<string, string> }>;
     scope?: EncryptionScopeInput;
     isInteractiveSession?: (id: string) => boolean;
-    allowUnavailableRecoveryHistory?: boolean;
+    onRecoveryHistoryUnavailable?: (sessionId: string, error: unknown) => void;
     capturedScope?: EncryptionGenerationScope | null;
     shouldContinue?: () => boolean;
 }>): Promise<SessionDataKeyHydrationResult> {
@@ -285,11 +290,13 @@ export async function hydrateSessionDataKeys(params: Readonly<{
     const decryptedBySessionId = new Map<string, Uint8Array | null>();
     const open = async (entries: typeof decryptEntries, batchScope: EncryptionScopeInput) => {
         if (entries.length === 0) return;
+        const onRecoveryHistoryUnavailable = params.onRecoveryHistoryUnavailable;
         const keys = await decryptBatch({
             encryption: params.encryption,
             envelopes: entries.map(entry => entry.envelope!),
             scope: batchScope,
-            allowUnavailableRecoveryHistory: params.allowUnavailableRecoveryHistory,
+            onRecoveryHistoryUnavailable: onRecoveryHistoryUnavailable
+                ? (index, error) => onRecoveryHistoryUnavailable(entries[index]!.sessionId, error) : undefined,
         });
         entries.forEach((entry, index) => decryptedBySessionId.set(entry.sessionId, keys[index] ?? null));
     };

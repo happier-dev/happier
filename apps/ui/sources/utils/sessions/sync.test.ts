@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { InvalidateSync } from './sync';
+import { InvalidateSync, RETRY_INVALIDATION_IN_BACKGROUND } from './sync';
 import { PauseController } from '@/utils/timing/pauseController';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
@@ -361,6 +361,33 @@ describe('InvalidateSync user-initiated retry', () => {
                 expect(command).toHaveBeenCalledTimes(1);
                 expect(sync.cutBackoff()).toBe(true);
                 await vi.advanceTimersByTimeAsync(0);
+                expect(command).toHaveBeenCalledTimes(2);
+                sync.stop();
+            } finally {
+                randomSpy.mockRestore();
+            }
+        });
+    });
+});
+
+describe('InvalidateSync background retry', () => {
+    it('reads at once for a new request and releases it, while automatic retries keep their delay', async () => {
+        await withFakeTimers(async () => {
+            const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+            try {
+                const command = vi.fn(async () => RETRY_INVALIDATION_IN_BACKGROUND as typeof RETRY_INVALIDATION_IN_BACKGROUND);
+                const sync = new InvalidateSync(command, { backoff: { minDelayMs: 30_000, maxDelayMs: 30_000, maxFailureCount: 'infinite' } });
+                await sync.invalidateAndAwait();
+                await vi.advanceTimersByTimeAsync(10_000);
+                expect(command).toHaveBeenCalledTimes(1);
+
+                let released = false;
+                void sync.invalidateAndAwait().then(() => { released = true; });
+                await vi.advanceTimersByTimeAsync(0);
+                expect(command).toHaveBeenCalledTimes(2);
+                expect(released).toBe(true);
+
+                await vi.advanceTimersByTimeAsync(10_000);
                 expect(command).toHaveBeenCalledTimes(2);
                 sync.stop();
             } finally {

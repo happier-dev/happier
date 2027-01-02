@@ -218,6 +218,8 @@ export type SessionListFetchResult = Readonly<{
     membershipUnavailableReason?: SessionListQueryResponseV1['membershipUnavailableReason'];
     /** Client selection could not decide at least one hydrated summary's membership. */
     selectionUnavailable?: boolean;
+    /** Current rows left unopened by a temporary recovery-history read failure. */
+    recoveryHistoryFailures?: ReadonlyMap<string, unknown>;
 }>;
 type CurrentSessionListRenderableLookup = (sessionId: string) => SessionListRenderableSession | null | undefined;
 type HydratedSessionApplyBatcherStats = Readonly<{
@@ -384,6 +386,7 @@ export function buildRenderableFromRowAndCache(
     admissionScope?: SessionListDocumentAdmissionScopes,
     ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>,
     precomputedAdmission?: SessionListDocumentAdmission,
+    recoveryHistoryUnavailable = false,
 ): SessionListRenderableSession {
     const admittedE2ee = row.encryptionMode === 'plain'
         && (currentRenderable?.encryptionMode === 'e2ee' || existingSession?.encryptionMode === 'e2ee');
@@ -457,7 +460,7 @@ export function buildRenderableFromRowAndCache(
             buildLockedHydratedSessionFromRow(row, 'e2ee', undefined, currentRenderable?.serverId ?? existingSession?.serverId, 'encrypted_content_unavailable'),
         );
     }
-    if (ownerMetadataRead?.kind === 'unavailable') {
+    if (ownerMetadataRead?.kind === 'unavailable' && !recoveryHistoryUnavailable) {
         const lockedSession = buildSessionOwnerMetadataUnavailableShell(buildLockedHydratedSessionFromRow(
             row,
             row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
@@ -473,7 +476,7 @@ export function buildRenderableFromRowAndCache(
             ),
         );
     }
-    if (row.encryptionMode === 'plain') {
+    if (row.encryptionMode === 'plain' && !recoveryHistoryUnavailable) {
         const hydratedSession = buildPlainHydratedSessionFromRow(
             row,
             credentials,
@@ -503,16 +506,16 @@ export function buildRenderableFromRowAndCache(
     const undecidedSession: SessionListRenderableSource = {
         ...buildHydratedSessionFromRowState({
             row,
-            encryptionMode: 'e2ee',
+            encryptionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
             metadata: null,
             agentState: null,
-            encryptedContentAvailability: knownContentAvailability,
+            encryptedContentAvailability: recoveryHistoryUnavailable ? projectionSource?.encryptedContentAvailability ?? undefined : knownContentAvailability,
             ownerMetadataView: projectSessionLayout1LockedOwnerVisibility(ownerMetadataRead),
             ownerMetadataProjection: ownerMetadataRead?.kind === 'owner' ? ownerMetadataRead : null,
         }) as Session,
         // The Home-qualified applied row may retain the store's safe title even with no metadata.
         // Carry only that memory projection; buildHydratedSessionFromRowState stripped wire input.
-        lockedDisplayTitle: currentRenderable?.lockedDisplayTitle,
+        lockedDisplayTitle: recoveryHistoryUnavailable ? projectionSource?.lockedDisplayTitle : currentRenderable?.lockedDisplayTitle,
         metadataUndecided: true,
         // Exact offscreen reads omit shared content too. Keep its existing admission
         // with the retained display, so a later compact refresh can reuse it.
@@ -1647,9 +1650,13 @@ async function fetchAndApplySessionsWithOwnerContent(
     let source: 'v2' | 'v1' = 'v2';
     let accountCurrentness: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity | undefined = params.accountCurrentness;
     ownerContentReader.setCurrentness(accountCurrentness);
-    // Keep an unreadable owner row in the list. The next list read can retry history.
-    const onOwnerHistoryUnavailable = async (error: unknown) => {
-        if (!(error instanceof AccountEncryptionMaterialUnavailableError) && !await isTemporaryRecoveryHistoryReadFailure(error)) throw error;
+    const recoveryHistoryFailures = new Map<string, unknown>();
+    const recordRecoveryHistoryFailure = (sessionId: string, error: unknown) => {
+        recoveryHistoryFailures.set(sessionId, error);
+    };
+    const onOwnerHistoryUnavailable = async (id: string, error: unknown) => {
+        if (await isTemporaryRecoveryHistoryReadFailure(error)) recordRecoveryHistoryFailure(id, error);
+        else if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
         return null;
     };
     const prepareRetainedOwnerMetadata = async (rows: Iterable<SessionListRow>) => {
@@ -1657,12 +1664,14 @@ async function fetchAndApplySessionsWithOwnerContent(
         const reads = [];
         for (const row of rows) {
             if (row.metadataLayoutVersion !== 1 || row.ownerMetadata?.t !== 'encrypted'
+                || recoveryHistoryFailures.has(row.id)
                 || !isSessionCurrent(row.id) || readSessionAccessRole(row, { allowLegacy: true }) !== 'owner') continue;
             const previous = params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
                 ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION];
             if (previous?.canReuse?.({ credentials, accountCurrentness, accountMode: accountCurrentness?.mode,
                 ownerMetadataEnvelope: row.ownerMetadata })) continue;
-            reads.push(ownerContentReader.prepareAccountOwnerMetadata(row.ownerMetadata.c).catch(onOwnerHistoryUnavailable));
+            reads.push(ownerContentReader.prepareAccountOwnerMetadata(row.ownerMetadata.c)
+                .catch(error => onOwnerHistoryUnavailable(row.id, error)));
         }
         await Promise.all(reads);
     };
@@ -1683,29 +1692,38 @@ async function fetchAndApplySessionsWithOwnerContent(
     const fullReadObservationCursors = new Map<string, number>();
     const currentProjectionReadIds = new Set<string>();
     const failedFullSessionReads = new Map<string, import('./sessionById').SessionByIdPrefetchedRead>();
-    const buildFetchResult = (): SessionListFetchResult => ({
-        prefetchedFullSessionReads: new Map([
-            ...failedFullSessionReads,
-            ...[...fullRows].map(([id, row]) => [id,
-                {
-                    detail: { status: 200 as const, body: { session: row, observationCursor: fullReadObservationCursors.get(id) } },
-                    ...(currentProjectionReadIds.has(id) ? { accessProjectionVersion: 1 as const } : {}),
-                }] as const),
-        ]),
-        sessionIds: sessions.map((session) => session.id).filter(isSessionCurrent),
-        isSessionCurrent,
-        nextCursor: nextCursorForMore,
-        hasNext: hasNextForMore,
-        attentionNextCursor,
-        attentionHasNext,
-        current: shouldContinue(),
-        source,
-        // An identity has no Account/Settings cursors and cannot seed an exact
-        // operation. Only an explicitly supplied witness may leave as one.
-        ...(params.accountCurrentness ? { accountCurrentness: params.accountCurrentness } : {}),
-        metadataUpgradeRequiredCount,
-        membershipUnavailableReason,
-    });
+    const buildFetchResult = (): SessionListFetchResult => {
+        for (const id of recoveryHistoryFailures.keys()) {
+            if (!isSessionCurrent(id)) recoveryHistoryFailures.delete(id);
+        }
+        return {
+            prefetchedFullSessionReads: new Map([
+                ...failedFullSessionReads,
+                ...[...fullRows].filter(([id]) => !recoveryHistoryFailures.has(id)).map(([id, row]) => [id,
+                    {
+                        detail: { status: 200 as const, body: { session: row, observationCursor: fullReadObservationCursors.get(id) } },
+                        ...(currentProjectionReadIds.has(id) ? { accessProjectionVersion: 1 as const } : {}),
+                    }] as const),
+            ]),
+            sessionIds: sessions.map((session) => session.id).filter(isSessionCurrent),
+            isSessionCurrent,
+            nextCursor: nextCursorForMore,
+            hasNext: hasNextForMore,
+            attentionNextCursor,
+            attentionHasNext,
+            current: shouldContinue(),
+            source,
+            // An identity has no Account/Settings cursors and cannot seed an exact
+            // operation. Only an explicitly supplied witness may leave as one.
+            ...(params.accountCurrentness ? { accountCurrentness: params.accountCurrentness } : {}),
+            metadataUpgradeRequiredCount,
+            membershipUnavailableReason,
+            ...(recoveryHistoryFailures.size > 0 ? {
+                recoveryHistoryFailures,
+                selectionUnavailable: true,
+            } : {}),
+        };
+    };
     const appendRows = (rows: V2SessionListResponse['sessions']): void => {
         for (const row of rows) {
             if (seenSessionIds.has(row.id)) continue;
@@ -2018,7 +2036,8 @@ async function fetchAndApplySessionsWithOwnerContent(
         const staged = pageDisplayBases?.get(row.id);
         if (staged && staged.previous === previous) return staged.renderable;
         const renderable = buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
-            params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader, readRowAdmission(row));
+            params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader, readRowAdmission(row),
+            recoveryHistoryFailures.has(row.id));
         pageDisplayBases?.set(row.id, { renderable, previous });
         return renderable;
     };
@@ -2167,10 +2186,10 @@ async function fetchAndApplySessionsWithOwnerContent(
             : undefined;
         if (owner?.ok === false && owner.reason === 'invalid_ciphertext' && projection.owner?.t === 'encrypted'
             && ownerContentReader.canReadHistory()) {
-            owner = await ownerContentReader.openAccountOwnerDisplayFromHistory(projection.owner).catch(onOwnerHistoryUnavailable)
-                ?? owner;
+            owner = await ownerContentReader.openAccountOwnerDisplayFromHistory(projection.owner)
+                .catch(error => onOwnerHistoryUnavailable(row.id, error)) ?? owner;
             if (!isDataKeyHydrationCurrent()) return buildFetchResult();
-            if (!isSessionCurrent(row.id)) continue;
+            if (!isSessionCurrent(row.id) || recoveryHistoryFailures.has(row.id)) continue;
             previous = readPrevious();
             if (!isCurrentDisplay(previous)) continue;
         }
@@ -2229,7 +2248,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     }
     for (const { row, projection, descriptor, readPrevious, isCurrentDisplay, owner, openedOwner } of demandedInlineDisplays) {
         if (!isDataKeyHydrationCurrent()) return buildFetchResult();
-        if (!isSessionCurrent(row.id) || !isCurrentDisplay(readPrevious())) continue;
+        if (!isSessionCurrent(row.id) || recoveryHistoryFailures.has(row.id) || !isCurrentDisplay(readPrevious())) continue;
         const crypto = createSessionDisplayCrypto({ sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
             accountMode: accountCurrentness?.mode, credentials, sessionEncryption: encryption?.getSessionEncryption(row.id) });
         const shared = await crypto.openSharedDisplay(projection.shared);
@@ -2362,7 +2381,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     for (const row of [...ownerVisibilityDemand, ...displayDemand]) {
         const visibilityRow = ownerVisibilityRows.get(row.id)
             ?? (row.encryptionMode !== 'plain' && !hasDisplayDemand(row.id) ? fullRows.get(row.id) : undefined);
-        if (!visibilityRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
+        if (!visibilityRow || recoveryHistoryFailures.has(row.id) || !isSessionCurrent(row.id) || !shouldContinue()) continue;
         const previous = readCurrentDisplay(row.id);
         if (previous && !classifySessionTupleApplyCurrentness(previous, visibilityRow).metadataCurrent) continue;
         const opened = buildRenderableFromRowAndCache(visibilityRow, credentials, accountCurrentness,
@@ -2398,6 +2417,13 @@ async function fetchAndApplySessionsWithOwnerContent(
             && (session.encryptionMode === 'plain' || hasDisplayDemand(session.id)))));
     if (!hydratedKeys) return buildFetchResult();
     const { missingEncryptedDataKeySessionIds, hydrationStates } = hydratedKeys;
+    if (recoveryHistoryFailures.size > 0) {
+        const unavailablePatches = [...recoveryHistoryFailures.keys()].flatMap(id => {
+            const patch = buildFailedHydrationUnavailableRenderablePatch({ id, documents: 'omitted' }, readCurrentDisplay(id));
+            return patch ? [patch] : [];
+        });
+        applySessionListRenderablePatches?.(unavailablePatches);
+    }
 
     async function hydrateDataKeyRows(
         rows: readonly SessionListRow[],
@@ -2450,7 +2476,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 ...(sessionDataKeyEnvelopes ? { opened: { keys: sessionDataKeys, envelopes: sessionDataKeyEnvelopes } } : {}),
                 scope: currentDataKeyOnly ? { ...dataKeyHydrationScope, currentDataKeyOnly } : dataKeyHydrationScope,
                 isInteractiveSession: hasInteractiveRowDemand,
-                allowUnavailableRecoveryHistory: true,
+                onRecoveryHistoryUnavailable: recordRecoveryHistoryFailure,
                 capturedScope: capturedEncryptionGeneration,
                 shouldContinue: isDataKeyHydrationCurrent,
             }),
@@ -2549,7 +2575,7 @@ async function fetchAndApplySessionsWithOwnerContent(
 
     if (displayDemand.length > 0) {
         const displaySessions = await runTasksWithLimit(displayDemand.map(row => async () => {
-            if (!shouldContinue() || !isSessionCurrent(row.id)) return null;
+            if (!shouldContinue() || !isSessionCurrent(row.id) || recoveryHistoryFailures.has(row.id)) return null;
             if (row.encryptionMode !== 'plain' && !hasDisplayDemand(row.id)) return null;
             const fullRow = fullRows.get(row.id);
             if (!fullRow) return null;
@@ -2598,7 +2624,8 @@ async function fetchAndApplySessionsWithOwnerContent(
                 const previous = sameDocumentAdmission(current?.[SESSION_LIST_DOCUMENT_ADMISSION],
                     opened?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? documentAdmission(row, admissionScope)) ? current : undefined;
                 if (!opened) return previous ?? buildRenderableFromRowAndCache(row, credentials, accountCurrentness,
-                    undefined, params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader);
+                    undefined, params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader,
+                    undefined, recoveryHistoryFailures.has(row.id));
                 if (!previous) return buildSessionListRenderableFromSession(opened);
                 const patch = buildHydratedSessionRenderablePatch(opened, previous);
                 return patch ? applySessionListRenderablePatch(previous, patch.patch) : previous;
@@ -2608,7 +2635,8 @@ async function fetchAndApplySessionsWithOwnerContent(
 
     if (shouldApplyRenderables) {
         const rowsNeedingHydration = hydrationPriority.rows.filter((row) =>
-                isSessionCurrent(row.id) && (!inlineDisplayOnly || fullRows.has(row.id)) && needsWarmHydration({
+                isSessionCurrent(row.id) && !recoveryHistoryFailures.has(row.id)
+                && (!inlineDisplayOnly || fullRows.has(row.id)) && needsWarmHydration({
                     row,
                     cachedEntry: cachedSessionListEntries[row.id],
                     existingSession: params.getExistingSession?.(row.id),
@@ -3084,7 +3112,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 .map((row) => async () => {
                     const fullRow = fullRows.get(row.id);
                     const cachedEntry = cachedSessionListEntries[row.id];
-                    if (!fullRow) return null;
+                    if (!fullRow || recoveryHistoryFailures.has(row.id)) return null;
                     const session = await decryptSessionRow(
                     fullRow,
                     credentials,

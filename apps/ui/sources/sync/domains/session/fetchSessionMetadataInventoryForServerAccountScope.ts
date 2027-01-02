@@ -237,7 +237,8 @@ async function fetchSessionMetadataInventoryWithAuthority(params: Readonly<{
                 sessionListHydrationConcurrencyLimit: tuning.sessionListHydrationConcurrencyLimit,
                 log: { log: () => {} },
             });
-            hasUnansweredRead ||= [...result.prefetchedFullSessionReads?.values() ?? []].some(isUnansweredSessionRead);
+            hasUnansweredRead ||= Boolean(result.recoveryHistoryFailures?.size)
+                || [...result.prefetchedFullSessionReads?.values() ?? []].some(isUnansweredSessionRead);
             if (shouldContinue()) {
                 for (const sessionId of pageSessionIds) inventorySessionIds.add(sessionId);
                 const publishedRows = storage.getState().applyServerScopedSessionListRows(

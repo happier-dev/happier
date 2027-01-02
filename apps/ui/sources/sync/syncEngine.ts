@@ -133,7 +133,7 @@ import {
     type PendingMessage,
 } from './domains/state/storageTypes';
 import { MetadataSchema, type AgentState, type Metadata } from '@happier-dev/session-core/state';
-import { InvalidateSync, SupersededOperationError } from '@/utils/sessions/sync';
+import { InvalidateSync, RETRY_INVALIDATION_IN_BACKGROUND, SupersededOperationError } from '@/utils/sessions/sync';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -2155,10 +2155,10 @@ class Sync {
             const shouldRetry = shouldRetrySyncInvalidation;
             this.sessionsSync = new InvalidateSync(async () => {
                 const existing = this.fetchSessionsInFlight;
-                if (existing?.isCurrent()) {
-                    await existing.promise;
-                }
-                await this.fetchSessions();
+                const existingResult = existing?.isCurrent() ? await existing.promise : undefined;
+                const result = existingResult?.recoveryHistoryFailures?.size ? existingResult : await this.fetchSessions();
+                // Readable rows have already been published, even when some still need history.
+                if (result?.recoveryHistoryFailures?.size) return RETRY_INVALIDATION_IN_BACKGROUND;
             }, { onError, onSuccess, onRetry, pause, backoff, shouldRetry });
             this.settingsSync = new InvalidateSync(this.syncSettings, {
                 onError: onSettingsError,
@@ -9241,6 +9241,11 @@ class Sync {
             prioritizeSessionIds,
         });
         if (!snapshot) throw new SupersededOperationError();
+        for (const id of requiredHydrationSessionIds) {
+            if (snapshot.isSessionCurrent?.(id) !== false && snapshot.recoveryHistoryFailures?.has(id)) {
+                throw snapshot.recoveryHistoryFailures.get(id);
+            }
+        }
     }
 
     private publishActiveSessionListObservation = (
@@ -9556,6 +9561,7 @@ class Sync {
         };
         const missingRequiredHydrationSessionIds = settledRequiredHydrationSessionIds.filter(
             sessionId => result.isSessionCurrent?.(sessionId) !== false
+                && !result.recoveryHistoryFailures?.has(sessionId)
                 && !hasCurrentRequiredSession(sessionId),
         );
         const failedFullSessionReads = result.prefetchedFullSessionReads
@@ -9576,16 +9582,17 @@ class Sync {
         });
         this.ordinarySessionListFrontier = frontier;
         onFrontierCommitted();
-        if (!isAppend && isOrdinarySessionListFrontierExhausted(frontier)) {
+        const complete = !result.recoveryHistoryFailures?.size;
+        if (complete && !isAppend && isOrdinarySessionListFrontierExhausted(frontier)) {
             this.publishActiveSessionListObservation('ready', Date.now(), activeServerId ?? undefined);
         }
         // A foreground list or catch-up can finish while the launch curtain
         // is still up. The migration has its own Account-scoped lifetime.
-        if (!isAppend) {
+        if (complete && !isAppend) {
             const upgrades = this.refreshSessionMetadataUpgrades(options?.discoverMetadataUpgrades, result.prefetchedFullSessionReads);
             if (options?.discoverMetadataUpgrades && isLaunchUsable()) await upgrades;
             else fireAndForget(upgrades, { tag: 'Sync.list.metadataUpgradeDiscovery' });
-        } else if (!this.embedSessionScope) {
+        } else if (complete && !this.embedSessionScope) {
             await ensureSessionDisplayProjectionsForRead({ serverId: activeServerId, credentials,
                 request: sessionRequest, prefetched: result.prefetchedFullSessionReads,
                 processingConcurrencyLimit: this.syncTuning.resumeConcurrencyLimit, isCurrent: shouldContinue });
@@ -9939,8 +9946,10 @@ class Sync {
             applySessions: () => {},
             log,
         });
-        await ensureSessionDisplayProjectionsForRead({ serverId, credentials, request: sessionRequest,
-            prefetched: result.prefetchedFullSessionReads, signal: page.signal, isCurrent: shouldContinue });
+        if (!result.recoveryHistoryFailures?.size) {
+            await ensureSessionDisplayProjectionsForRead({ serverId, credentials, request: sessionRequest,
+                prefetched: result.prefetchedFullSessionReads, signal: page.signal, isCurrent: shouldContinue });
+        }
         const { prefetchedFullSessionReads: _consumedFullReads, ...publishedResult } = result;
         return publishedResult;
     }

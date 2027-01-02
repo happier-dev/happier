@@ -7,6 +7,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 
 import { HappyError } from '@/utils/errors/errors';
 import type { ServerFetch } from '@/sync/http/client';
+import { assertRecoveryHistoryResponseAvailable, isTemporaryRecoveryHistoryReadFailure } from '@/sync/encryption/readScopedRecoveryHistory';
 
 type RecoveryHistoryInput = Readonly<{
     request: ServerFetch;
@@ -33,8 +34,15 @@ async function withAdmittedRecoveryHistory<T>(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ homeId, accountId, locator: encodeBase64(locator, 'base64url') }),
-    }, { retry: 'none' });
-    assertCurrent();
+    }, { retry: 'none' }).then(response => {
+        assertCurrent();
+        assertRecoveryHistoryResponseAvailable(response.status);
+        return response;
+    }).catch(async (error: unknown) => {
+        if (!await isTemporaryRecoveryHistoryReadFailure(error)) throw error;
+        assertCurrent();
+        throw new HappyError('Account recovery history could not be read', true, { kind: 'network', cause: error });
+    });
     if (!response.ok) throw unavailable();
 
     const received = await response.json().catch(() => null);

@@ -746,9 +746,9 @@ export class Encryption {
         try {
             const root = await this.readRotatedContentRoot();
             if (!root || cancellation.signal.aborted || !isReaderCurrent()) return null;
-            const key = await readSecretbox(cancellation.signal).catch((error: unknown) => {
+            const key = await readSecretbox(cancellation.signal).catch(async (error: unknown) => {
                 if (cancellation.signal.aborted || !isReaderCurrent()) return null;
-                if (error instanceof AccountEncryptionMaterialUnavailableError) throw error;
+                if (error instanceof AccountEncryptionMaterialUnavailableError || await isTemporaryRecoveryHistoryReadFailure(error)) throw error;
                 throw new AccountEncryptionMaterialUnavailableError('Account recovery history could not be read');
             });
             if (!key) return null;
