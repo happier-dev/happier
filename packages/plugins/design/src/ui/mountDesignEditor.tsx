@@ -4950,6 +4950,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         message: code === 'version_mismatch' ? say('plugins.design.ui.theCheckoutChangedBeforeThis', 'The checkout changed before this edit was saved.') : errorMessage(error, fallback),
       };
       repo.failure = checkoutFailure;
+      // The notice says how to go on now: saving the same draft again can't.
+      if (restoredCheckoutDraft()) input.onStatus('');
       for (const [entry, disposition] of repo.pendingEdits) {
         if (entry.pendingOnly) repo.pendingEdits.delete(entry);
         else if (disposition !== 'draft') recordCheckoutDraftEdit(entry);

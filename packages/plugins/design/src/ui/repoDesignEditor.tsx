@@ -13,6 +13,7 @@ import { DesignWorkV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '.
 import { DesignForm } from './DesignForm.js';
 import { designCheckoutOfflineMessage, isDesignCheckoutOffline, readableDesignMessage } from './designMessages.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
+import { DesignIcon } from './editor/designIcons.js';
 import { say } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
 
@@ -260,29 +261,32 @@ export function RepoDesignEditorNotice(props: Readonly<{
   const reason = isDesignCheckoutOffline(props.failure?.cause) ? designCheckoutOfflineMessage(props.machineName)
     : readableDesignMessage(presentation?.reason) ?? props.failure?.message;
   const nextStep = readableDesignMessage(presentation?.nextStep ?? undefined);
-  if (props.failure) return <aside className="dce-repo-notice">
+  if (props.failure) return <aside className="dce-repo-notice caution over">
+    <DesignIcon name="warn" size={18} />
     <div role="alert">
       <strong>{reason}</strong>
       {nextStep && nextStep !== reason ? <p>{nextStep}</p> : null}
+      {props.hasDraft ? <p>{say('plugins.design.ui.yourDraftIsStillHere', 'Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.')}</p> : null}
       {presentation?.technicalDetails.length ? <details>
         <summary>{say('plugins.design.ui.technicalDetails', 'Technical details')}</summary>
         <dl>{presentation.technicalDetails.map(line => <div key={line.key}>
           <dt>{line.label}</dt><dd>{line.value}</dd>
         </div>)}</dl>
       </details> : null}
-      {props.hasDraft ? <p>{say('plugins.design.ui.yourDraftIsStillHere', 'Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.')}</p> : null}
     </div>
     <div className="dce-repo-notice-actions">
       {props.onCopy ? <button className="dce-btn secondary" type="button" disabled={props.copying || props.refreshing} onClick={props.onCopy}>
         {props.copying ? say('plugins.design.ui.savingCopy', 'Saving copy…') : say('plugins.design.ui.saveCopyToHappierHome', 'Save copy to Happier Home')}
       </button> : null}
-      <button className="dce-btn ghost" type="button" disabled={props.refreshing || props.copying} onClick={props.onRefresh}>
+      <button className="dce-btn primary" type="button" disabled={props.refreshing || props.copying} onClick={props.onRefresh}>
+        <DesignIcon name="refresh" />
         {props.refreshing ? say('plugins.design.ui.refreshing', 'Refreshing…') : say('plugins.design.ui.refresh', 'Refresh')}
       </button>
     </div>
   </aside>;
   if (!props.diagnostics?.length) return null;
-  return <aside className="dce-repo-notice">
+  return <aside className="dce-repo-notice caution">
+    <DesignIcon name="warn" size={18} />
     <div role="alert">
       <strong>{say('plugins.design.ui.unsupportedMarkupInThisWork', 'Unsupported markup in this design')}</strong>
       <p>{say('plugins.design.ui.editingAnAffectedFrameMay', 'Editing an affected frame may replace markup omitted from the preview.')}</p>

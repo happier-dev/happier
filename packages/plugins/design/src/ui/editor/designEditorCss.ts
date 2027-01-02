@@ -100,7 +100,23 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-repo-notice ul{max-height:120px;overflow:auto;padding-inline-start:20px;overflow-wrap:anywhere;user-select:text}
 .dce-repo-notice input{display:block;width:100%;margin-top:4px;padding:5px 8px;color:inherit;background:var(--dce-field);border:1px solid var(--dce-border);border-radius:var(--dce-control-r);font:inherit}
 .dce-repo-notice-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dce-touch .dce-repo-notice{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 72px) 12px auto;z-index:3;max-height:45%;overflow:auto;border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
+.dce-touch .dce-repo-notice{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 72px) 12px auto;z-index:6;max-height:45%;overflow:auto;border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
+/* a notice that asks for a decision (lab design-studio-v2-1204 · repo conflict): a floating card with an amber edge, above the
+   selection and its size (.dce-ov) and under menus and sheets */
+.dce-repo-notice.caution,.dce-touch .dce-repo-notice.caution{align-items:center;gap:8px 12px;margin:12px;padding:10px 10px 10px 14px;border:0;border-radius:12px;background:var(--dce-float);box-shadow:inset 3px 0 0 var(--happier-plugin-color-attention,#C77700),var(--dce-rim)}
+.dce-repo-notice.caution>svg{flex:none;align-self:flex-start;color:var(--happier-plugin-color-attention,#C77700)}
+.dce-repo-notice.caution>[role=alert]{flex:1 1 300px;min-width:0;overflow-wrap:anywhere}
+.dce-repo-notice.caution .dce-repo-notice-actions{margin-left:auto}
+.dce-repo-notice.caution summary{width:max-content;max-width:100%;color:var(--dce-text2);cursor:pointer}
+.dce-touch .dce-repo-notice.caution{align-items:start;margin:0}
+.dce-touch .dce-repo-notice.caution>[role=alert]{flex-basis:calc(100% - 40px)}
+.dce-touch .dce-repo-notice.caution .dce-repo-notice-actions{flex:1 0 100%}
+.dce-touch .dce-repo-notice.caution .dce-btn{flex:1 1 auto;height:auto;min-height:40px;justify-content:center;white-space:normal;text-align:center}
+.dce-touch .dce-repo-notice.caution summary{padding:6px 0}
+@supports (anchor-name:--a){
+.dce-studio .dce-canvas{anchor-name:--dce-canvas}
+.dce-studio:has(.dce-canvas) .dce-repo-notice.over{position:absolute;z-index:6;inset:calc(anchor(--dce-canvas top) + 14px) calc(anchor(--dce-canvas right) + 16px) auto calc(anchor(--dce-canvas left) + 16px);margin:0;max-height:45%;overflow:auto}
+}
 .dce-touch[data-main-page] .dce-ttop{position:relative;inset:auto;flex:none;padding:12px calc(12px + var(--dce-ttop-end,0px)) 12px 12px;border-bottom:1px solid var(--dce-divider)}
 /* a repo-backed Work's checkout (lab design-studio-v2-1204 7 · Repo-backed): the folder beside the title, the
    acknowledged save and Commit… in the band; on a phone the title's second line and a strip under the header */
@@ -113,7 +129,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-checkout-status{display:inline-flex;align-items:center;gap:5px;margin-right:4px;color:var(--dce-text2);font-size:var(--dce-meta-size);white-space:nowrap}
 .dce-checkout-status code{color:var(--dce-text);font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
 .dce-checkout-status[data-state=unsaved]{color:var(--dce-text);font-weight:var(--dce-semi)}
-.dce-checkout-strip{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 68px) 12px auto;z-index:3;display:flex;align-items:center;gap:8px;pointer-events:none}
+.dce-checkout-strip{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 68px) 12px auto;z-index:6;display:flex;align-items:center;gap:8px;pointer-events:none}
 .dce-checkout-strip > *{pointer-events:auto}
 .dce-checkout-strip .sp{flex:1}
 .dce-checkout-strip .dce-checkout-identity,.dce-checkout-strip .dce-checkout-status,.dce-checkout-strip .dce-btn{height:32px;margin:0;padding:0 12px;border-radius:16px;background:var(--dce-float);box-shadow:var(--dce-rim)}

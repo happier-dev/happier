@@ -2523,6 +2523,10 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     await expect(readFile(liveFrame, 'utf8')).resolves.toBe(external);
     expect(layerOrder()).toEqual(['headline', 'extra', 'subtitle']);
     expect(button(studio.root, 'Save copy to Happier Home').disabled).toBe(false);
+    // The notice now says how to go on, so the save it replaces is no longer offered beside it.
+    expect([...studio.root.querySelectorAll('button')].filter(node => !node.hidden && node.textContent?.trim() === 'Save draft')).toEqual([]);
+    const words = studio.root.querySelector('.dce-repo-notice [role=alert]')!;
+    expect(words.lastElementChild?.tagName, 'technical details come after what to do').toBe('DETAILS');
     return;
   }
   expect(repoHeadline(studio.root).textContent).toBe('External edit');
