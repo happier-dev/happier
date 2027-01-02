@@ -74,7 +74,8 @@ describe('managed native failure Details', () => {
             diagnostic: { reason: 'daemon_rpc_refused', errorCode: 'RPC_FORBIDDEN' } };
         expect(describeManagedActionFailureDiagnostic('action_outcome_unknown', details)).toContain('RPC_FORBIDDEN');
         expect(describeManagedActionFailureDiagnostic('action_outcome_unknown', { ...details,
-            diagnostic: { ...details.diagnostic, privateText: 'secret' } })).toBe('action_outcome_unknown');
+            diagnostic: { ...details.diagnostic, privateText: 'secret' } }))
+            .toBe('action_outcome_unknown · daemon_rpc_refused · RPC_FORBIDDEN');
     });
     it('shows the failed contributed Action and sanitized schema issue paths in operation Details', () => {
         const issues = [{ code: 'required' as const, path: ['resource', 'containerId'],
