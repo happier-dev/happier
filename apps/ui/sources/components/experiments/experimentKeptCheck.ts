@@ -3,7 +3,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 
 import { findHomeCheckLookSet } from '@/components/workflows/checks/homeCheckLook';
 import { readScriptCheck } from '@/components/workflows/checks/scriptCheck';
-import { isCheckOn, readCheckImproveInvestigation, readCheckedViewId, readViewChecks, type CheckSchedule, type CheckSide, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
+import { isCheckLooking, readCheckImproveInvestigation, readCheckedViewId, readViewChecks, type CheckSchedule, type CheckSide, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
 import { readExperimentAskedNumber } from './experimentStartInputs';
@@ -71,7 +71,7 @@ export function findExperimentKeptCheck(sets: readonly WorkflowTriggerSetV1[], k
 function readCheck(sets: readonly WorkflowTriggerSetV1[], set: WorkflowTriggerSetV1, kept: Parameters<typeof findExperimentKeptCheck>[1]): ExperimentKeptCheck | null {
     // A stopped check can leave its set behind, with nothing that looks.
     if (set.triggers.length === 0) return null;
-    const base = { automationId: set.automationId, name: set.name ?? null, on: isCheckOn(set) };
+    const base = { automationId: set.automationId, name: set.name ?? null, on: isCheckLooking(set) };
     const script = readScriptCheck(set);
     if (script) {
         const { workspace, expectedReading } = script.source;
@@ -94,7 +94,7 @@ function describeViewCheck(sets: readonly WorkflowTriggerSetV1[], record: ViewCh
     const value = record.kind === 'window' ? record.value : null;
     if (value && value.side !== worse) return null;
     const next = readNext(sets, record);
-    return { automationId: record.set.automationId, name: record.set.name ?? null, on: isCheckOn(record.set), triggerId: record.triggerId, artifactId,
+    return { automationId: record.set.automationId, name: record.set.name ?? null, on: isCheckLooking(record.set), triggerId: record.triggerId, artifactId,
         rule: value?.limit == null ? null : { side: value.side, limit: value.limit }, when: value?.when ?? null, next: next && readTries(next.inputs) };
 }
 

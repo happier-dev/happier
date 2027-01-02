@@ -58,7 +58,7 @@ import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
 import { checkMessageWith, defaultCheckTexts, HOME_CHANNEL, useCheckEdit, withHomeChannel, type WindowCheckRecord } from './useCheckEdit';
 import { useHomeCheckLook, type HomeCheckLook } from './homeCheckLook';
 import { useOpenedHomeCheck } from './useHomeCheck';
-import { CHECK_LOOK_STEP_ID, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
+import { CHECK_LOOK_STEP_ID, isCheckLooking, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
     suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type CheckStart, type QualifiedCheckSource, type ViewCheckRecord } from './viewCheck';
 
 type ViewCheckSelection = Readonly<MetricCheckIdentity & { accountLifetime: ServerAccountScopeLifetime }>;
@@ -204,7 +204,7 @@ function CheckList(props: ViewCheckSheetProps & CustomModalInjectedProps & Reado
         const title = record.kind === 'window' && record.value.limit !== null
             ? checkSentenceText(name, record.value.side, record.value.limit) : record.kind === 'sealed' ? name : describeAccountWorkflowLibraryRecord(set).name;
         const subtitle = joinHappierFacts(record.kind === 'other' ? t('viewChecks.otherCheck')
-            : formatTriggerSummary(set.triggers[0]!), record.kind === 'sealed' || (record.kind === 'window' && record.looker === 'home') ? t('viewChecks.homeLooks') : null, isCheckOn(set) ? null : t('viewChecks.paused'));
+            : formatTriggerSummary(set.triggers[0]!), record.kind === 'sealed' || (record.kind === 'window' && record.looker === 'home') ? t('viewChecks.homeLooks') : null, isCheckLooking(set) ? null : t('viewChecks.paused'));
         return <Item key={set.automationId} testID={`view-check.record.${set.automationId}`} title={title} subtitle={subtitle}
             leftElement={<CheckBellGlyph />} onPress={() => {
                 if (record.kind !== 'other') { props.onChoose(set.automationId); return; }

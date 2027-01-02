@@ -111,6 +111,8 @@ type TellMeProps = Readonly<{
     waits?: boolean;
     /** Beside the button, where nothing else offers the way back. */
     bringsBack?: boolean;
+    /** It stands among what the Agent wrote, and reads like it. */
+    inConversation?: boolean;
 }>;
 
 /** Under what an experiment kept: the check that tells when it gets worse again, or the offer to start one. */
@@ -121,14 +123,14 @@ export function ExperimentTellMe(props: TellMeProps) {
 }
 
 /** In the conversation, which knows the pull request of its own Project. */
-export function ExperimentConversationTellMe(props: Omit<TellMeProps, 'site' | 'waits' | 'bringsBack' | 'inputs'>) {
+export function ExperimentConversationTellMe(props: Omit<TellMeProps, 'site' | 'waits' | 'bringsBack' | 'inConversation' | 'inputs'>) {
     const { run, experiment, accountLifetime } = props;
     const site = useExperimentGoBack({ runId: run.id, visitors: experiment?.visitors, ended: true, accountLifetime, canChange: true });
     const waits = useSessionProjectScmSummarySelection(run.origin.originSessionId ?? null, accountLifetime.scope.serverId, isPullRequestOpen);
-    return <ExperimentTellMe {...props} site={site} waits={waits} bringsBack />;
+    return <ExperimentTellMe {...props} site={site} waits={waits} bringsBack inConversation />;
 }
 
-function NumberTellMe({ run, view, experiment, accountLifetime, inputs, waits }: TellMeProps) {
+function NumberTellMe({ run, view, experiment, accountLifetime, inputs, waits, inConversation }: TellMeProps) {
     const worse = view.measure.lowerIsBetter ? 'above' : 'below';
     const reading = experiment?.baselineReadings[0]?.reading;
     const asked = reading && 'measure' in reading ? { measure: reading.measure, subject: reading.subject, unit: reading.unit } : readExperimentAskedNumber(inputs);
@@ -148,7 +150,7 @@ function NumberTellMe({ run, view, experiment, accountLifetime, inputs, waits }:
     const [opening, setOpening] = React.useState(false);
     if (check) return <CheckRow check={check} accountLifetime={accountLifetime} format={view.measure.formatSpelled} />;
     if (waits || began === undefined || status === 'loading') return null;
-    return <Offer words={t(view.measure.isTime && view.measure.lowerIsBetter ? 'experiments.tellMe.slower' : 'experiments.tellMe.worse')} opening={opening} onPress={() => {
+    return <Offer inConversation={inConversation} words={t(view.measure.isTime && view.measure.lowerIsBetter ? 'experiments.tellMe.slower' : 'experiments.tellMe.worse')} opening={opening} onPress={() => {
         setOpening(true);
         fireAndForget(openExperimentCheck(run, view, accountLifetime).finally(() => setOpening(false)), { tag: 'ExperimentTellMe.open' });
     }} />;
@@ -167,7 +169,7 @@ function useBeganWithView(run: WorkflowRunSummaryV1, inputs: Inputs | undefined)
     return known !== undefined ? known : read?.runId === run.id ? read.artifactId : undefined;
 }
 
-function VisitorTellMe({ run, view, accountLifetime, site, version, bringsBack }: TellMeProps & Readonly<{ version: DeploymentVersionView }>) {
+function VisitorTellMe({ run, view, accountLifetime, site, version, bringsBack, inConversation }: TellMeProps & Readonly<{ version: DeploymentVersionView }>) {
     const readBegin = React.useCallback(async () => {
         const opened = await readRun(run.id);
         return (subject: CheckVisitorSubject | undefined) => readCheckStart(run, view, opened, subject);
@@ -180,15 +182,15 @@ function VisitorTellMe({ run, view, accountLifetime, site, version, bringsBack }
         return on && <CheckRow check={on} accountLifetime={accountLifetime} />;
     }
     const back = bringsBack ? site.goBack : undefined;
-    return <Offer words={t('experiments.tellMe.visitors')} onPress={goal.onOpen} note={back?.note}
+    return <Offer inConversation={inConversation} words={t('experiments.tellMe.visitors')} onPress={goal.onOpen} note={back?.note}
         beside={back?.onPress ? <RoundButton testID="experiment-tell-me-back" size="normal" display="secondary" title={t('experimentVisitors.kept.bringBack')} onPress={back.onPress} /> : null} />;
 }
 
 /** The App's own words and the way to start, as plain as what stands around them. */
-function Offer({ words, onPress, opening, beside, note }: Readonly<{ words: string; onPress: () => void; opening?: boolean; beside?: React.ReactNode; note?: React.ReactNode }>) {
+function Offer({ words, onPress, opening, beside, note, inConversation }: Pick<TellMeProps, 'inConversation'> & Readonly<{ words: string; onPress: () => void; opening?: boolean; beside?: React.ReactNode; note?: React.ReactNode }>) {
     const { theme } = useUnistyles();
     return <View testID="experiment-tell-me" style={styles.offer}>
-        <Text variant="body" style={styles.words}>{words}</Text>
+        <Text variant={inConversation ? 'reading' : 'body'} style={styles.words}>{words}</Text>
         <View style={styles.buttons}>
             <RoundButton testID="experiment-tell-me-start" size="normal" title={t('viewChecks.start')} loading={opening} onPress={onPress}
                 leading={<Icon name="bell" size={ICON_SIZE.xs} color={theme.colors.button.primary.tint} />} />
@@ -206,17 +208,17 @@ function CheckRow({ check, accountLifetime, format = formatCheckNumber }: Readon
     const title = !rule ? t('viewChecks.on')
         : rule.side === 'above' ? capitalizeExperimentWords(`${t('experiments.comparators.gt')} ${format(rule.limit)}`)
             : t('viewChecks.limitMark', { side: rule.side, limit: format(rule.limit) });
-    const looks = check.on ? when && checkLooksText(when, false, null) : t('viewChecks.paused');
+    const looks = when && checkLooksText(when, false, null);
     const then = next ? t('experiments.tellMe.next', next) : t('experiments.tellMe.tells');
     return <View testID="experiment-tell-me-check" style={[styles.row, phone ? styles.rowPhone : null]}>
         <View style={[styles.what, phone ? null : styles.grow]}>
             <Icon name="bell" size={ICON_SIZE.md} color={theme.colors.text.primary} />
             <View style={styles.lines}>
                 <Text variant="body" emphasis="medium">{title}</Text>
-                <Text variant="body" style={styles.quiet}>{[looks && `${looks}.`, then].filter(Boolean).join(' ')}</Text>
+                <Text variant="body" style={styles.quiet}>{check.on ? [looks && `${looks}.`, then].filter(Boolean).join(' ') : t('viewChecks.paused')}</Text>
             </View>
         </View>
-        {triggerId === null ? null : <RoundButton testID="experiment-tell-me-change" size="normal" display="secondary" title={t('common.change')}
+        {triggerId === null ? null : <RoundButton testID="experiment-tell-me-change" size="normal" display="ghost" title={t('common.change')}
             onPress={() => fireAndForget(openMonitoringMetricCheck({ automationId: check.automationId, triggerId, name, ...(artifactId === null ? {} : { destination: { kind: 'data_view', artifactId } }) }, accountLifetime), { tag: 'ExperimentTellMe.change' })} />}
     </View>;
 }

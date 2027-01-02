@@ -31,7 +31,7 @@ import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNo
 import { isFollowedEvent, readEventCheck } from './eventCheck';
 import { deleteUnusedCheckCompanion, findHomeCheckLookCompanion, prepareHomeCheckLookRemoval } from './homeCheckLook';
 import { buildNumberCheckHref } from './numberCheckRoute';
-import { CHECK_LOOK_STEP_ID, readCheckImproveInvestigation, readCheckedViewId, readViewChecks } from './viewCheck';
+import { CHECK_LOOK_STEP_ID, readCheckImproveInvestigation, readCheckedViewId, readViewChecks, readPausedUntil } from './viewCheck';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
 export type MetricCheckStopResult =
@@ -136,10 +136,10 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                 blockId: CHECK_LOOK_STEP_ID, agentId: null, automationId: companion.set.automationId,
                 homeOccurrence: { triggerId: companion.triggerId, sourceSelectorId: companion.sourceSelectorId, source: companion.source },
             } : looksInto;
-            const deadline = trigger.kind === 'schedule' ? trigger.pausedUntil : undefined;
+            const pausedUntil = readPausedUntil(trigger, now);
             const state = set.turnOffPending ? UNAVAILABLE
                 : !set.enabled || !trigger.enabled ? { kind: 'stopped' } as const
-                    : deadline !== undefined && deadline > now ? { kind: 'paused', until: deadline } as const : UNAVAILABLE;
+                    : pausedUntil !== null ? { kind: 'paused', until: pausedUntil } as const : UNAVAILABLE;
             rows.push({
                 automationId: set.automationId, triggerId: trigger.id,
                 key: JSON.stringify([set.automationId, trigger.id]), name: readStoredHostedViewTitle(set.name) ?? null,

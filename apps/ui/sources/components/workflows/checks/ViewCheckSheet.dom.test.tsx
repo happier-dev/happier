@@ -904,7 +904,7 @@ it('offers to look at what an experiment kept, shows that check with the next ex
 it('only tells when that was chosen, and reads so from the check', async () => {
     const orders = await restoreOrders([60, 62, 61]);
     await restoreOrdersAgent(captureActiveServerAccountScopeLifetime()!);
-    const { app } = await openKeptOrders(ORDERS_CROSSING);
+    const { app, lifetime } = await openKeptOrders(ORDERS_CROSSING);
     await app.press('experiment-tell-me-start');
     await app.until(() => app.find('view-check.then:improve')?.getAttribute('aria-checked') === 'true');
     await app.press('view-check.then:tell');
@@ -913,6 +913,13 @@ it('only tells when that was chosen, and reads so from the check', async () => {
     orders.answerSet([...automations.rows.keys()][0]!);
     await app.until(() => app.find('experiment-tell-me-check'));
     expect(app.find('experiment-tell-me-check')?.textContent).toContain('Then it tells you.');
+
+    // Paused until a day, it stays switched on and looks at nothing.
+    const [id, saved] = [...automations.rows][0]!;
+    automations.rows.set(id, AutomationDefinitionDetailSchema.parse({ ...saved, updatedAt: saved.updatedAt + 1, triggers: saved.triggers.map(trigger => ({ ...trigger, pausedUntil: Date.now() + DAY })) }));
+    await act(async () => { await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime }); });
+    await app.until(() => app.find('experiment-tell-me-check')?.textContent?.includes('Paused'));
+    expect(app.find('experiment-tell-me-check')?.textContent).not.toContain('tells you');
 });
 
 it('asks which number to look at where the experiment began with none, and fills its limit in', async () => {

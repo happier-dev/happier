@@ -435,6 +435,15 @@ export function buildDiscussionListCheckWrite(source: DiscussionListCheckSource,
 
 export const isCheckOn = (set: WorkflowTriggerSetV1) => set.enabled && set.triggers.some(trigger => trigger.enabled);
 
+/** The day a schedule goes on, while it is paused until one; null while it isn't. */
+export function readPausedUntil(trigger: WorkflowTriggerSetV1['triggers'][number], now = Date.now()): number | null {
+    const until = trigger.kind === 'schedule' ? trigger.pausedUntil : undefined;
+    return until !== undefined && until > now ? until : null;
+}
+
+/** Whether it looks now. One that is paused until a day stays switched on, so what it saves doesn't ask this. */
+export const isCheckLooking = (set: WorkflowTriggerSetV1) => set.enabled && set.triggers.some(trigger => trigger.enabled && readPausedUntil(trigger) === null);
+
 function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSource | 'other' | null {
     if (set.target?.kind !== 'inline') return null;
     for (const block of set.target.definition.blocks) {
