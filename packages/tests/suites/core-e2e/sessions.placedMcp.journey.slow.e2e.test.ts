@@ -96,7 +96,8 @@ it('L12 placed Session and Run use their own MCP registrations, readable native 
     const id = randomUUID();
     const contribution = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };
     const content = { v: 1 as const, name: 'MCP journey', launch: { provider: contribution, schemaVersion: 1, name: 'MCP journey',
-      choices: { runtime: 'docker', configuration: { kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE ?? 'node:22-bookworm' } } } };
+      // The Claude stand-in's native launcher executes Node inside the guest.
+      choices: { runtime: 'docker', configuration: { kind: 'image', image: 'node:22-bookworm' } } } };
     const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census.recipients,
       homeId: home.serverId, actor: { accountId: owner.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(account.credentials) },
       randomBytes: length => new Uint8Array(randomBytes(length)) });
