@@ -8,6 +8,7 @@ import { claimedPendingInputOriginal } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { MaterializeNextPendingOptions } from '@/api/session/sessionClientPort';
 import { readSessionInputCausalPermissionAuthorityV1, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { ForegroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -494,7 +495,7 @@ describe('Session Follow prompt composition through the canonical owner', () => 
     const home = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
       observePendingSessionFollow: async request => {
         if (exit === 'Stop during preparation' && !ending && request?.inputLocalIds?.includes('opener')) {
-          signal.abort();
+          signal.abort(new ForegroundInputStop(true));
           signal = new AbortController();
           endFailedAttempt();
         }
