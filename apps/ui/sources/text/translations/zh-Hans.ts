@@ -11365,7 +11365,7 @@ export const zhHans: TranslationStructure = {
         "此会话通过公开链接共享。您可以查看内容，但无法发送消息或批准权限。",
 
       publicLink: "公开链接",
-      publicLinkDescription: "任何持有链接的人都可以查看此会话，无需账户。",
+      publicLinkDescription: "任何持有链接的人都可以阅读整个对话，包括智能体运行的命令以及它读取或更改的文件。无需账户。",
       createPublicLink: "创建公开链接",
       regeneratePublicLink: "重新生成公开链接",
 

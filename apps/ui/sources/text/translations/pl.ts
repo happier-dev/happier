@@ -11526,7 +11526,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         "Ta sesja jest udostępniona przez link publiczny. Możesz przeglądać wiadomości i wyniki narzędzi, ale nie możesz wchodzić w interakcję ani zatwierdzać uprawnień.",
 
       publicLink: "Link publiczny",
-      publicLinkDescription: "Każdy, kto ma link, może wyświetlać tę sesję bez konta.",
+      publicLinkDescription: "Każdy, kto ma link, może przeczytać całą rozmowę, łącznie z poleceniami wykonanymi przez agenta oraz plikami, które odczytał lub zmienił. Konto nie jest potrzebne.",
       createPublicLink: "Utwórz link publiczny",
       regeneratePublicLink: "Wygeneruj nowy link publiczny",
 

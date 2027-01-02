@@ -11530,7 +11530,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         "Cette session est partagée via un lien public. Tu peux voir les messages et les sorties d’outils, mais tu ne peux pas interagir ni approuver de permissions.",
 
       publicLink: "Lien public",
-      publicLinkDescription: "Toute personne disposant du lien peut voir cette session sans compte.",
+      publicLinkDescription: "Toute personne disposant du lien peut lire toute la conversation, y compris les commandes exécutées par l’agent et les fichiers qu’il a lus ou modifiés. Aucun compte n’est nécessaire.",
       createPublicLink: "Créer un lien public",
       regeneratePublicLink: "Régénérer le lien public",
 

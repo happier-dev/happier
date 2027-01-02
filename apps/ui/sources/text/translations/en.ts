@@ -12444,7 +12444,7 @@ const enSession = {
       'This session is shared via a public link. You can view messages and tool outputs, but you can’t interact or approve permissions.',
 
     publicLink: 'Public link',
-    publicLinkDescription: "Anyone with the link can view this Session, without an account.",
+    publicLinkDescription: "Anyone with the link can read the whole conversation, including the commands the Agent ran and the files it read or changed. No account needed.",
     createPublicLink: 'Create public link',
     regeneratePublicLink: 'Regenerate public link',
 

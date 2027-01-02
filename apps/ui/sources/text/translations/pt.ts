@@ -11786,7 +11786,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         "Esta sessão é compartilhada por link público. Você pode ver mensagens e saídas das ferramentas, mas não pode interagir nem aprovar permissões.",
 
       publicLink: "Link público",
-      publicLinkDescription: "Qualquer pessoa com o link pode ver esta sessão sem uma conta.",
+      publicLinkDescription: "Qualquer pessoa com o link pode ler toda a conversa, incluindo os comandos que o agente executou e os ficheiros que leu ou alterou. Não é necessária uma conta.",
       createPublicLink: "Criar link público",
       regeneratePublicLink: "Regenerar link público",
 

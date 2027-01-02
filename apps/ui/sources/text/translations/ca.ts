@@ -11060,7 +11060,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             publicReadOnlyBody: 'Aquesta sessió es comparteix mitjançant un enllaç públic. Pots veure missatges i sortides d’eines, però no pots interactuar ni aprovar permisos.',
 
             publicLink: 'Enllaç públic',
-            publicLinkDescription: "Qualsevol persona amb l’enllaç pot veure aquesta sessió sense un compte.",
+            publicLinkDescription: "Qualsevol persona amb l’enllaç pot llegir tota la conversa, incloses les ordres que ha executat l’agent i els fitxers que ha llegit o canviat. No cal cap compte.",
             createPublicLink: 'Crea un enllaç públic',
             regeneratePublicLink: "Regenera l'enllaç públic",
 

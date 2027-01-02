@@ -11922,7 +11922,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         "Questa sessione è condivisa tramite un link pubblico. Puoi vedere messaggi e output degli strumenti, ma non puoi interagire né approvare permessi.",
 
       publicLink: "Link pubblico",
-      publicLinkDescription: "Chiunque abbia il link può vedere questa sessione senza un account.",
+      publicLinkDescription: "Chiunque abbia il link può leggere l’intera conversazione, compresi i comandi eseguiti dall’agente e i file che ha letto o modificato. Non serve un account.",
       createPublicLink: "Crea link pubblico",
       regeneratePublicLink: "Rigenera link pubblico",
 

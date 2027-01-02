@@ -11995,7 +11995,7 @@ localTailscale: {
         "このセッションは公開リンクで共有されています。メッセージとツール出力は閲覧できますが、操作や権限承認はできません。",
 
       publicLink: "公開リンク",
-      publicLinkDescription: "リンクを持つ人は、アカウントなしでこのセッションを閲覧できます。",
+      publicLinkDescription: "リンクを持つ人は誰でも、エージェントが実行したコマンドや、読み取りまたは変更したファイルを含む会話全体を読めます。アカウントは不要です。",
       createPublicLink: "公開リンクを作成",
       regeneratePublicLink: "公開リンクを再生成",
 

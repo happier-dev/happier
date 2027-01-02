@@ -8703,7 +8703,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             questionAnswerReadOnly: "只有可以指揮此工作階段的人才能回答。",
             openingSession: "正在開啟…",
             shareNotFound: "此連結已失效",
-            publicLinkDescription: "任何持有連結的人都可以檢視此工作階段，無需帳戶。",
+            publicLinkDescription: "任何持有連結的人都可以閱讀整段對話，包括代理程式執行的命令以及它讀取或變更的檔案。無需帳戶。",
             shareNotFoundBody: "它已過期，或擁有者已停止分享。請擁有者重新分享。",
             shareNotCheckedBody: ({ home }: { home: string }) => `此連結尚未檢查。${home} 恢復後請再試一次。`,
         },

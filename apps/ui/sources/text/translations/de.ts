@@ -11743,7 +11743,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             publicReadOnlyBody: 'Diese Session ist über einen öffentlichen Link geteilt. Du kannst Nachrichten und Tool-Ausgaben sehen, aber nicht mitmachen oder Berechtigungen freigeben.',
 
             publicLink: 'Öffentlicher Link',
-            publicLinkDescription: "Alle mit dem Link können diese Session ohne Konto ansehen.",
+            publicLinkDescription: "Alle mit dem Link können die ganze Unterhaltung lesen, auch die Befehle, die der Agent ausgeführt hat, und die Dateien, die er gelesen oder geändert hat. Ein Konto ist nicht nötig.",
             createPublicLink: 'Öffentlichen Link erstellen',
             regeneratePublicLink: 'Öffentlichen Link neu erzeugen',
 
