@@ -323,7 +323,6 @@ it('keeps held policy while Home is unreachable and refuses an unavailable cold 
 
 it('publishes a changed approval profile into the retained requester Account before the next admission', async () => {
   const { createProjectSessionRuntimeFixture } = await import('@/daemon/testkit/projectSessionRuntimeFixture');
-  const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
   let revision = 1;
   let deliveredCursor = 0;
   let profileReads = 0;
@@ -336,7 +335,7 @@ it('publishes a changed approval profile into the retained requester Account bef
       name: 'Deploy review', actions: { 'deployments.deploy': { approvalRequiredSurfaces: revision === 1 ? ['agent'] : [] } },
       ...(revision === 2 ? { approvalWaivedSurfaces: { 'deployments.deploy': ['agent'] } } : {}),
     } }) }) });
-  const fixture = await createProjectSessionRuntimeFixture({ credentials, readAdditionalHttpResponse: async (url, request) => {
+  const fixture = await createProjectSessionRuntimeFixture({ readAdditionalHttpResponse: async (url, request) => {
     const parsed = new URL(url);
     if (parsed.pathname === '/v2/changes') {
       deliveredCursor = changes.length;
@@ -354,6 +353,7 @@ it('publishes a changed approval profile into the retained requester Account bef
     if (parsed.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [{ ...row(), body: undefined }]) };
     return undefined;
   } });
+  const credentials = fixture.bootstrap.credentials;
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, request) => {
     expect(new URL(String(url)).origin).toBe(fixture.bootstrap.serverHttpBaseUrl);
     expect(request?.headers?.Authorization === `Bearer ${credentials.token}`).toBe(true);
