@@ -199,6 +199,11 @@ if [ "$1" = "api" ]; then
   fi
   case "$*" in
     *uploads.github.com*releases/77/assets*)
+      if [ "\${HAPPIER_TEST_FAIL_ALL_UPLOADS_TRANSIENTLY:-0}" = "1" ]; then
+        echo "error connecting to api.uploads.github.com" >&2
+        echo "check your internet connection or https://githubstatus.com" >&2
+        exit 1
+      fi
       count=0
       if [ -n "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-}\${HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER:-}\${HAPPIER_TEST_TRANSIENT_UPLOADS:-}" ]; then
         while ! mkdir ${JSON.stringify(uploadCounter + '.lock')} 2>/dev/null; do sleep 0.01; done
@@ -1110,7 +1115,7 @@ test('rolling promotion keeps repeated GitHub upload connection retries bounded'
       env: {
         ...process.env,
         PATH: `${testFixture.bin}:${process.env.PATH ?? ''}`,
-        HAPPIER_TEST_TRANSIENT_UPLOADS: '99',
+        HAPPIER_TEST_FAIL_ALL_UPLOADS_TRANSIENTLY: '1',
         HAPPIER_PIPELINE_GH_ROLLING_UPLOAD_RETRY_DELAY_MS: '0',
       },
       encoding: 'utf8',
@@ -1119,7 +1124,7 @@ test('rolling promotion keeps repeated GitHub upload connection retries bounded'
     assert.equal(
       result.status,
       75,
-      'exhausted upload connectivity retries must request a fresh-runner retry without masking other failures',
+      String(result.stderr),
     );
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
