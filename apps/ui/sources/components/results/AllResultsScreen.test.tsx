@@ -416,6 +416,27 @@ describe('/projects/results', () => {
         expect(page.findHostByTestId('results:pending')).toBeNull();
     });
 
+    it('keeps the list ready when an updated document cannot be opened', async () => {
+        const first = document(1, 'Changing return');
+        fixture.inventory = [first, document(2, 'Other return')];
+        const page = await openPage({ serverId: serverId(), sessionId });
+        expect(page.findHostByTestId(row(1))).not.toBeNull();
+        expect(page.findHostByTestId(row(2))).not.toBeNull();
+        expect(page.findHostByTestId('results:pending')).toBeNull();
+
+        const socket = fixture.network.socketBoundaries.find(boundary => boundary.socket.onAny.mock.calls.length > 0);
+        expect(socket).toBeDefined();
+        await act(async () => {
+            socket!.trigger('update', { id: 'document-update', seq: 1, createdAt: updatedAt + 1,
+                body: { t: 'update-artifact', artifactId: first.id,
+                    header: { version: first.headerVersion + 1, value: 'unreadable-header' } } });
+        });
+        await vi.waitFor(() => expect(storage.getState().artifacts[first.id]?.availability)
+            .toMatchObject({ kind: 'locked', reason: 'invalid_stored_content' }));
+        expect(page.findHostByTestId(row(2))).not.toBeNull();
+        expect(page.findHostByTestId('results:pending')).toBeNull();
+    });
+
     it('shows the empty state after a successful read', async () => {
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.findHostByTestId('results:empty')).not.toBeNull());

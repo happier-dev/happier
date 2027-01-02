@@ -346,7 +346,8 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
       changedRevisions.push(id);
     }
     unreadyCount += Number(inventoryUnready(artifacts[id])) - Number(inventoryUnready(state.artifacts[id]));
-    if (browserLoaded && browserUnready(artifacts[id])) browserLoaded = false;
+    // A row already in the browser can become unreadable without changing whether its inventory was read.
+    if (browserLoaded && !state.artifactBrowserArtifacts[id] && browserUnready(artifact)) browserLoaded = false;
   }
   // Relationship removals share this synchronous publication. Retire each
   // touched bucket only after its complete changed-id batch has applied.
