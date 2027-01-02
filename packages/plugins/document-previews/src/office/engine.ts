@@ -571,6 +571,7 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
     const artifact = source.kind === 'artifact' ? { source, marker } : undefined;
     let newest: ClassifiedReview & { time: number } | undefined;
     let kept: OfficeChange | undefined;
+    let keptWord: OfficeChange | null | undefined;
     for (const entry of entries) {
         signal.throwIfAborted();
         if (!entry.isDirectory() || entry.name.startsWith('staged-')) continue;
@@ -595,12 +596,16 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
             if (!missingChange(error) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             if (!kept) {
                 const settled = await readKeptChange(path);
-                if (settled && sameOfficeFile(settled.source, source) && (source.kind === 'artifact' && settled.after.revision === source.revision
-                    || observedSha256 && openedDeckEdition({ kept: settled }, observedSha256).previousPictureMayRemain)) kept = settled;
+                if (!settled || !sameOfficeFile(settled.source, source)) continue;
+                if (copyPointer(settled, observedSha256)) {
+                    // Identical After bytes can point to different Before documents.
+                    keptWord = keptWord === undefined ? settled : null;
+                } else if (source.kind === 'artifact' && settled.after.revision === source.revision
+                    || observedSha256 && openedDeckEdition({ kept: settled }, observedSha256).previousPictureMayRemain) kept = settled;
             }
         }
     }
-    return { change: newest?.change, state: newest?.state, kept };
+    return { change: newest?.change, state: newest?.state, kept: kept ?? keptWord ?? undefined };
 }
 
 export async function inspectOffice(input: OfficeInspectInput, context: PluginInvocationContext): Promise<OfficeInspectResult> {

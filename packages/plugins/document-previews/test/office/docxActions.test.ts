@@ -205,6 +205,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         reopen: (source: NonNullable<Parameters<typeof inspect>[0]>['source'], observedSha256: string) =>
             kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, { requesterAccount, surface: 'ui' }),
         opened: () => opened, reopenReview, copyPair,
+        replaceFromOutside(bytes: Uint8Array) { opened = bytes; },
         keptDirectory: join(root, 'office', digest(Buffer.from(requesterAccount.accountId))) };
 }
 
@@ -317,6 +318,7 @@ test('inspects neighboring root paragraphs and edits the selected duplicate thro
     } });
     expect(await file.follow(applied.change.changeId, { kind: 'undo' })).toMatchObject({ kind: 'undone' });
     expect(digest(file.opened())).toBe(digest(file.original));
+    expect(await file.reopenReview(digest(file.opened()))).toEqual({ kind: 'no_review' });
     const reapplied = await file.edit();
     if (reapplied.kind !== 'edited') throw new Error('Expected the second edited Word change');
     const kept = file.opened();
@@ -330,16 +332,51 @@ test('inspects neighboring root paragraphs and edits the selected duplicate thro
     expect(await file.inspect({ ...file.address, sha256: digest(kept), place: { ...file.address.place, text: replacement } }))
         .toMatchObject({ paragraphs: [{ paragraph: 0, text: originalText }, { paragraph: 1, text: replacement }, { paragraph: 2, text: '' }] });
     const id = reapplied.change.changeId;
-    expect(await file.reopenReview(digest(kept), id)).toEqual({ kind: 'no_review',
+    const reopened = await file.reopenReview(digest(kept));
+    expect(reopened).toEqual({ kind: 'no_review',
         trackedCopy: { changeId: id, afterSha256: digest(kept), hadPriorRevisions: true },
     });
-    const pair = await file.copyPair(id, digest(kept));
+    expect(await file.reopenReview(digest(kept), id)).toEqual(reopened);
+    if (reopened.kind !== 'no_review' || !reopened.trackedCopy) throw new Error('Expected the kept copy option');
+    const pair = await file.copyPair(reopened.trackedCopy.changeId, reopened.trackedCopy.afterSha256);
     if (pair.kind !== 'docx_copy_pair') throw new Error('Expected the retained exact Word pair');
     expect(digest(Buffer.from(pair.beforeBase64, 'base64'))).toBe(digest(file.original));
     expect(digest(Buffer.from(pair.afterBase64, 'base64'))).toBe(digest(kept));
     await expect(file.copyPair(id, digest(kept), { accountId: 'other-account' })).rejects.toMatchObject({ code: 'office_change_not_found' });
     await expect(file.copyPair(id, digest(kept), requesterAccount, true)).rejects.toMatchObject({ code: 'access_denied' });
     await expect(file.copyPair(id, digest(file.original))).rejects.toMatchObject({ code: 'STALE_TARGET' });
+
+    file.replaceFromOutside(await readFile(new URL('./fixtures/word-native-section-loss.docx', import.meta.url)));
+    expect(await file.reopenReview(digest(file.opened()))).toEqual({ kind: 'no_review' });
+}, 30_000);
+
+test('reopens the second kept Word change with its own Before', async ({ onTestFinished }) => {
+    const file = await fixture(onTestFinished, false);
+    const first = await file.edit();
+    if (first.kind !== 'edited') throw new Error('Expected the first edited Word change');
+    const beforeSecond = file.opened();
+    await expect(file.follow(first.change.changeId, { kind: 'keep' })).resolves.toEqual({ kind: 'kept' });
+
+    const second = await file.edit({ ...file.address, sha256: digest(beforeSecond),
+        place: { ...file.address.place, paragraph: 0 } });
+    if (second.kind !== 'edited') throw new Error('Expected the second edited Word change');
+    const afterSecond = file.opened();
+    const afterSha256 = digest(afterSecond);
+    expect(await file.reopenReview(afterSha256)).toMatchObject({
+        kind: 'review', state: 'prepared', change: { changeId: second.change.changeId },
+    });
+    await expect(file.follow(second.change.changeId, { kind: 'keep' })).resolves.toEqual({ kind: 'kept' });
+
+    const reopened = await file.reopenReview(afterSha256);
+    expect(reopened).toMatchObject({
+        kind: 'no_review', trackedCopy: { changeId: second.change.changeId, afterSha256 },
+    });
+    if (reopened.kind !== 'no_review' || !reopened.trackedCopy) throw new Error('Expected the second kept copy option');
+    await expect(file.copyPair(reopened.trackedCopy.changeId, reopened.trackedCopy.afterSha256)).resolves.toEqual({
+        kind: 'docx_copy_pair',
+        beforeBase64: Buffer.from(beforeSecond).toString('base64'),
+        afterBase64: Buffer.from(afterSecond).toString('base64'),
+    });
 }, 30_000);
 
 test('requires a selected Workspace Word review when two unresolved changes saved identical bytes', async ({ onTestFinished }) => {

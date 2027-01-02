@@ -1,5 +1,5 @@
 import { act, createElement } from 'react';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initWasm, openPresentation } from '@betteroffice/pptx';
@@ -960,6 +960,83 @@ it('opens a kept Workspace Word change and reads its pair only to produce a sepa
     expect(xml).toContain('<w:ins ');
     expect(xml).toContain('Change author');
     expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1', sha256: afterSha256 });
+});
+
+it('shows only the copy option and the older marks warning after reopening kept Workspace Word', async ({ onTestFinished }) => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const data = await mkdtemp(join(tmpdir(), 'office-page-kept-word-'));
+    onTestFinished(() => rm(data, { force: true, recursive: true }));
+    const person = { requesterAccount: { accountId: 'word-requester' }, surface: 'ui' } as const;
+    const wordFile = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx' } as const;
+    const before = await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url));
+    const parts = unzipSync(before);
+    const documentPart = 'word/document.xml';
+    parts[documentPart] = strToU8(strFromU8(parts[documentPart]!).replace('>before<', '>after<'));
+    const after = zipSync(parts);
+    page.setBytes(after);
+    const runtime = new URL('./wasm/', import.meta.resolve('docxodus/core'));
+    const makeTrackedCopy = createTrackedCopy(runtime,
+        () => import(/* @vite-ignore */ new URL('_framework/dotnet.js', runtime).href) as Promise<RuntimeLoader>);
+
+    // Begin with an Agent's saved, unanswered change on disk. Keep and reopening go through the real Actions.
+    const directory = join(data, computeSha256HexDigest(strToU8(person.requesterAccount.accountId)), changeId);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'before.docx'), before);
+    await writeFile(join(directory, 'change.json'), JSON.stringify({
+        changeId, source: wordFile.source,
+        before: { sha256: computeSha256HexDigest(before) }, after: { sha256: computeSha256HexDigest(after) },
+        changes: [{ place: { format: 'docx', paragraph: 0, text: 'Trial sentence before.' },
+            label: 'Paragraph 1', before: 'Trial sentence before.', after: 'Trial sentence after.' }],
+        consequences: [], notices: ['tracked_marks_present'],
+    }));
+    const kit = await createPluginTestkit({ manifest, module: { activate }, services: {
+        fs: { async getPluginDataDirectory() { return data; } },
+        worktreeEnvironment: { async admitCheckout() { return { async readFiles() { return [after]; } }; } },
+    } as Parameters<typeof createPluginTestkit>[0]['services'] });
+    onTestFinished(() => kit.dispose());
+    page.action.mockImplementation((ref, input) => kit.invokeAction(typeof ref === 'string' ? ref : ref.localId, input, person));
+    const setHead = vi.fn<NonNullable<RenderContext['hostApi']['setHead']>>(async () => {});
+    const context: RenderContext = {
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'happier.document-previews', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, setHead, async onHeadPress() { return { dispose() {} }; },
+            readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    };
+    const container = document.body.appendChild(document.createElement('div'));
+    const control = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+    const open = async () => {
+        const root = createRoot(container);
+        mounted.push(root);
+        await act(async () => root.render(officeSurface({ file: wordFile, loadAdapter: page.loadAdapter, makeTrackedCopy })(context)));
+        return root;
+    };
+
+    const first = await open();
+    await settle(() => expect(control('office-change-keep')).not.toBeNull());
+    expect(page.mark).toHaveBeenLastCalledWith([expect.objectContaining({ kind: 'change' })]);
+    await settle(() => expect(setHead.mock.lastCall?.[0]?.menu).toContainEqual(
+        expect.objectContaining({ id: 'word-copy' }),
+    ));
+    await act(async () => { control('office-change-keep')!.click(); });
+    await settle(() => expect(control('office-change-card')).toBeNull());
+    await act(async () => { first.unmount(); });
+    mounted.splice(mounted.indexOf(first), 1);
+
+    setHead.mockClear();
+    page.action.mockClear();
+    page.mark.mockClear();
+    await open();
+    await settle(() => expect(setHead.mock.lastCall?.[0]?.menu).toEqual([expect.objectContaining({
+        id: 'word-copy', label: 'Copy with tracked changes', detail: expect.stringMatching(/Accept All.*Reject All/u),
+    })]));
+    expect(page.action).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        source: wordFile.source, observedSha256: computeSha256HexDigest(after),
+    }, expect.anything());
+    for (const id of ['office-change-card', 'office-change-keep', 'office-change-undo', 'office-change-place']) {
+        expect(control(id)).toBeNull();
+    }
+    expect(page.mark.mock.calls.flatMap(([marks]) => marks)).toEqual([]);
 });
 
 it.each([false, true])('uses only mounted Artifact History refs for tracked copy with the computer off (wrong before edition %s)', async wrongBefore => {
