@@ -146,12 +146,6 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
     // While it goes on, only what was found is there, in words: the tester has moved on by the time it reports, and the picture of its moment is in the recording.
     const filling = React.useMemo((): AppMapItem[] => found.map(({ update: { discovery: { page } } }, index) => ({ page: { ...page, order: page.order ?? index + 1 }, joined: false, picture: null })), [found]);
 
-    const partOf = React.useCallback((name: string) => {
-        const crop = found.find(({ update }) => update.discovery.page.name === name)?.update.discovery.picture?.crop;
-        const size = live.measuredOn;
-        return crop && size ? { x: crop.x / size.width, y: crop.y / size.height, width: crop.width / size.width, height: crop.height / size.height } : null;
-    }, [found, live.measuredOn]);
-
     const openPicture = useEventCallback((name: string) => {
         const feature = proposal.features.find(({ page }) => page.name === name);
         if (!feature) return;
@@ -188,9 +182,9 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
 
     let page: React.ReactNode;
     if (phase.making) {
-        page = <AppMapMaking appName={appName} agentName={props.nameOf(found.at(-1)?.tester.reviewerId ?? '')} address={live.address} items={filling} partOf={partOf} ended={!running} stop={props.stop}
+        page = <AppMapMaking appName={appName} agentName={props.nameOf(found.at(-1)?.tester.reviewerId ?? '')} address={live.address} items={filling} ended={!running} stop={props.stop}
             onDone={from => setPhase({ making: false, from })}
-            renderScreen={onPageRect => <BrowserStreamedTarget runtime={live.runtime} agentName={props.nameOf(found.at(-1)?.tester.reviewerId ?? '')} testID="app-map:live" onPageRectChange={onPageRect} />} />;
+            screen={<BrowserStreamedTarget runtime={live.runtime} agentName={props.nameOf(found.at(-1)?.tester.reviewerId ?? '')} testID="app-map:live" />} />;
     } else if (outcome) {
         page = outcome;
     } else if (items.length === 0 && found.length === 0) {
