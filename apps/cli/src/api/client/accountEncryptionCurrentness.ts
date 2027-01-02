@@ -216,7 +216,7 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
       params.signal?.throwIfAborted();
       const key = `${serverBaseUrl}\0${hashCurrentnessToken(params.token)}\0${params.allowCredentialRecovery === false ? '0' : '1'}`;
       let entry = inFlightCurrentnessReads.get(key);
-      if (!entry) {
+      if (!entry || entry.controller.signal.aborted) {
         const controller = new AbortController();
         const promise = fetchAccountEncryptionCurrentnessFromServerUncoalesced({
           token: params.token,
