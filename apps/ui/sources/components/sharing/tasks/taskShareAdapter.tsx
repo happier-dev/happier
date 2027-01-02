@@ -37,7 +37,7 @@ type TaskShareTechnicalField =
   | 'id' | 'version'
   | 'done' | 'readiness' // The current state, hold and blockers are shown below.
   | 'takeReceipt' | 'labelChange' | 'planWorker' // Replay, change tracking and worker checkout data.
-  | 'ownerAccountId' | 'sharedByName' | 'access' | 'canChooseSavedLead' // Grant identity, viewer relationship and permissions.
+  | 'ownerAccountId' | 'sharedByName' | 'access' | 'canChooseSavedLead' | 'startedByRequester' // Grant identity, viewer relationship and permissions.
   | 'labelColors' // Display metadata for labels.
   | 'start' | 'lifecycle' | 'creationIntent' | 'trackerCopyAttempt' | 'startWorkspaceRefId' // The answer to one start, and what only the owner gets.
   | 'savedLeadSessionId' | 'parentId' | 'completedBy'; // The common recipient projection omits these.
