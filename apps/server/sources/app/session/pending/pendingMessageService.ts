@@ -6869,18 +6869,25 @@ export async function discardPendingMessage(params: {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
-                select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, inputAdmissionReceipt: true },
+                select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true,
+                    inputAdmissionReceipt: true, replyProgress: true },
             });
             if (!existing) return { ok: false, error: "not-found" } as const;
             if (readPreparedFirstInputReceipt(existing.inputAdmissionReceipt)) return { ok: false, error: 'delivery-settlement-conflict' } as const;
-            // A refused resume cannot retire custody already claimed by a runner.
-            if (reason === 'resume_failed' && isOrdinaryPendingMutationFenced(existing)) {
+            const reply = reason === 'session_input_cancelled'
+                ? SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress).data
+                : undefined;
+            const workflow = reply?.workflow;
+            const retiresWorkflowInput = workflow?.purpose === 'invocation' && localId === deriveWorkflowSessionInputLocalIdV2(workflow);
+            if (retiresWorkflowInput && isPendingDeliveryRetainedResolutionV1(existing)) {
+                return { ok: false, error: 'not-found' } as const;
+            }
+            // Workflow settlement and refused resume can only retire input still held by Home.
+            if ((reason === 'resume_failed' || retiresWorkflowInput) && isOrdinaryPendingMutationFenced(existing)
+                || retiresWorkflowInput && (reply?.acceptedTurnId || isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason))) {
                 return { ok: false, error: 'delivery-settlement-conflict' } as const;
             }
-            // Explicit discard is a durable user cancellation, so the delivery
-            // status transition protocol owns the decision below: delivering
-            // and external-handoff custody may be discarded, while archived
-            // uncertainty identities stay reserved by the reason guard above.
+            // The delivery transition below also serves explicit discard, which can dismiss claimed input.
             const target = { status: "discarded", reason } as const;
             if (readPendingDeliveryStatus(existing).status === "discarded" || !canTransitionPendingDeliveryStatus(existing, target)) {
                 const session = await tx.session.findUnique({

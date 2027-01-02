@@ -2016,7 +2016,7 @@ describe('a guest Workflow step on a restricted computer', () => {
     ['plain', 'running'], ['plain', 'restarted'], ['e2ee', 'running'], ['e2ee', 'restarted'],
     ['plain', 'stop during second wait'], ['e2ee', 'stop during second wait'], ['plain', 'native reader'], ['plain', 'quota probe'], ['e2ee', 'quota probe'],
     ['plain', 'native reader after second wait'],
-    ['e2ee', 'stop queued later input'], ['e2ee', 'stop accepted later input'],
+    ['e2ee', 'stop queued later input'], ['e2ee', 'stop accepted later input'], ['e2ee', 'stop uncertain later input'],
     ['e2ee', 'stop before input is stored'], ['e2ee', 'stop before input is stored on a signed-in computer'],
     ['e2ee', 'stop with the first input waiting'],
     ['plain', 'refused before acceptance'], ['e2ee', 'refused before acceptance'],
@@ -2025,6 +2025,9 @@ describe('a guest Workflow step on a restricted computer', () => {
     ['plain', 'unreadable input receipt'],
     ['plain', 'person stops the turn'], ['e2ee', 'person stops the turn'],
     ['plain', 'Stop, restart, and Try again'],
+    ['plain', 'retire a refused Workflow step'],
+    ['plain', 'retire a queued Workflow step on Stop'],
+    ['plain', 'keep an accepted Workflow step'],
     ['plain', 'the computer is lost'], ['plain', 'agent withdraws its question'],
     ['plain', 'person stops a question wait'], ['plain', 'Agent stops a question wait'],
   ] as const)('follows single-account %s resets using the held Session start (%s)', async (mode, phase) => {
@@ -2089,7 +2092,7 @@ describe('a guest Workflow step on a restricted computer', () => {
         ? await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })
         : token;
       const workflow = { purpose: 'invocation' as const, runId: randomUUID(), invocationRecordId: randomUUID() };
-      const stopLaterInput = phase === 'stop queued later input' || phase === 'stop accepted later input';
+      const stopLaterInput = phase === 'stop queued later input' || phase === 'stop accepted later input' || phase === 'stop uncertain later input';
       const restartsAfterSecondWait = phase === 'native reader after second wait';
       const usesNativeReader = phase === 'native reader' || restartsAfterSecondWait;
       // The later task uses the Session Start retained from the first task.
@@ -2316,7 +2319,9 @@ describe('a guest Workflow step on a restricted computer', () => {
         }
         return;
       }
-      if (phase !== 'Stop, restart, and Try again') {
+      const retiresWorkflowInput = phase === 'retire a refused Workflow step'
+        || phase === 'retire a queued Workflow step on Stop' || phase === 'keep an accepted Workflow step';
+      if (phase !== 'Stop, restart, and Try again' && !retiresWorkflowInput) {
         const originalAdmission = await enqueueOriginalInput();
         expect(originalAdmission, JSON.stringify({ originalAdmission, requests })).toMatchObject({ status: 'accepted', localId: originalId });
       }
@@ -2368,8 +2373,16 @@ describe('a guest Workflow step on a restricted computer', () => {
       };
       if (stopLaterInput) {
         const accepted = phase === 'stop accepted later input';
+        const uncertain = phase === 'stop uncertain later input';
         const turnId = randomUUID();
         if (accepted) await accept(originalId, turnId);
+        if (uncertain) {
+          expect(await materializeNextPendingMessage({ ...provider, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId: originalId } });
+          expect(await blockPendingDelivery({ ...provider, localId: originalId, reason: 'delivery_outcome_uncertain' }))
+            .toMatchObject({ ok: true, didUpdate: true });
+        }
         const { session: retained, signed } = await openRestrictedQuotaContinuationSession({ sessionId, token });
         if (retained.material.mode === 'e2ee') retained.material.dataEncryptionKey.fill(0);
         const url = `/v2/sessions/${sessionId}/pending/${encodeURIComponent(originalId)}/discard`;
@@ -2384,12 +2397,139 @@ describe('a guest Workflow step on a restricted computer', () => {
           expect(response.statusCode, response.body).toBe(404);
           expect(response.json()).toEqual({ error: 'not-found' });
           expect(await db.sessionMessage.findUnique({ where })).toMatchObject({ acceptedTurnId: turnId });
+        } else if (uncertain) {
+          expect(response.statusCode, response.body).toBe(409);
+          expect(response.json()).toEqual({ error: 'delivery-settlement-conflict' });
+          expect(await db.sessionPendingMessage.findUniqueOrThrow({ where })).toMatchObject({
+            status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
+          });
         } else {
           expect(response.statusCode, response.body).toBe(200);
           expect(await db.sessionPendingMessage.findUnique({ where })).toMatchObject({
             status: 'discarded', discardedReason: payload.reason,
           });
         }
+        return;
+      }
+      if (retiresWorkflowInput) {
+        const runId = workflow.runId;
+        const project = { ...workspace, machineId };
+        const target = { runId, definition, inputs: {}, executionTarget: { kind: 'session' }, authorization } as const;
+        const { home, reopen, accountEncryption } = await createPersistedWorkflow(false, definition, {
+          runId, accountId: guest.id, workspace: project,
+        });
+        const control = new AbortController();
+        const issue = {
+          v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+          code: 'session_model_transition_apply_failed', occurredAt: Date.now(),
+        } as const satisfies Parameters<typeof blockPendingDelivery>[0]['runtimeIssueV1'];
+        const stopsQueued = phase === 'retire a queued Workflow step on Stop';
+        const failsAfterAcceptance = phase === 'keep an accepted Workflow step';
+        let firstId: string | undefined;
+        const answer = async (localId: string, text: string) => {
+          const turnId = randomUUID();
+          const accepted = await accept(localId, turnId);
+          const replyId = randomUUID();
+          expect(await createSessionMessage({ ...provider, localId: replyId, messageRole: 'agent', inputAdmission: 'transcriptOnly',
+            content: body({ role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } },
+              meta: { runtimeTurnId: turnId, [WORKFLOW_ANSWER_META_KEY_V1]: accepted.turnFacts.workflowInvocation } }),
+          })).toMatchObject({ ok: true });
+          const reply = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: replyId } } });
+          await applyTurn(turnId, { action: 'complete', transcriptAnchors: { startUserMessageSeq: accepted.seq,
+            userMessageSeqs: [accepted.seq], startSeqInclusive: accepted.seq,
+            endSeqInclusive: reply.seq, finalAssistantMessageSeq: reply.seq } });
+        };
+        const run = async (attempt: number) => {
+          const executeStep = createWorkflowSessionStepExecutor({
+            credentials,
+            prepareConversation: async () => ({ kind: 'workflow_session_conversation',
+              existing: { ...project, sessionId, agentTarget } }),
+            materializeConversation: async () => ({ sessionId, machineAdmissionTransport }),
+            sessionInput: {
+              enqueue: enqueueWorkflowSessionInput,
+              observe: async request => {
+                if (request.snapshotAtMs !== undefined) return observeWorkflowSessionInputResult(request);
+                if (attempt > 0) {
+                  await answer(request.localId, 'second answer');
+                } else if (firstId === undefined) {
+                  firstId = request.localId;
+                  await answer(request.localId, 'first answer');
+                } else if (stopsQueued) {
+                  expect(await db.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId, localId: request.localId } },
+                  })).toMatchObject({ status: 'queued' });
+                  control.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+                } else if (failsAfterAcceptance) {
+                  const turnId = randomUUID();
+                  await accept(request.localId, turnId);
+                  await applyTurn(turnId, { action: 'fail', issue });
+                } else {
+                  expect(await materializeNextPendingMessage({ ...provider, deliveryState: 'provider',
+                    deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+                    .toMatchObject({ ok: true, didMaterialize: true, message: { localId: request.localId } });
+                  expect(await blockPendingDelivery({ ...provider, localId: request.localId,
+                    reason: 'provider_rejected_before_acceptance', runtimeIssueV1: issue }))
+                    .toMatchObject({ ok: true, didUpdate: true });
+                }
+                return observeWorkflowSessionInputResult({ ...request, snapshotAtMs: Date.now() });
+              },
+            },
+          });
+          return createTestWorkflowCoordinator({ store: await reopen(attempt), rootInvocationRecordId: rootRecordId,
+            resolveWorkspace: async () => ({ ok: true, workspace: project, publishWithAdmission: true }), executeStep })
+            .run({ ...target, ...(attempt === 0 ? { signal: control.signal } : {}) });
+        };
+        const result = await run(0);
+        if (!stopsQueued) expect(result).toMatchObject({ state: 'interrupted', reason: issue.code });
+        const admittedIds = () => machineEnqueues.map(({ request }) => request.localId);
+        expect(admittedIds()).toHaveLength(2);
+        const secondId = admittedIds()[1];
+        const where = { sessionId_localId: { sessionId, localId: secondId } };
+        if (failsAfterAcceptance) {
+          expect(await db.sessionMessage.findUniqueOrThrow({ where })).toMatchObject({ acceptedTurnKind: 'newTurn' });
+          return;
+        }
+
+        const guestToken = await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const headers = { authorization: `Bearer ${guestToken}` };
+        const basePath = `/v2/sessions/${sessionId}/pending`;
+        const pending = await app.inject({ method: 'GET', url: `${basePath}?includeDiscarded=true`, headers });
+        expect(pending.statusCode, pending.body).toBe(200);
+        expect(pending.json().pending).toContainEqual(expect.objectContaining({
+          localId: secondId, status: 'discarded', recovery: { canSendAsNew: false, restoreBlocked: true },
+        }));
+        const personId = randomUUID();
+        const enqueued = await app.inject({ method: 'POST', url: basePath, headers,
+          payload: { localId: personId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+            content: body({ role: 'user', content: { type: 'text', text: 'My next message' } }) } });
+        expect(enqueued.statusCode, enqueued.body).toBe(200);
+        await answer(personId, 'personal answer');
+        if (stopsQueued) return;
+
+        await home.execute({ operation: 'transition', runId, parentAttempt: 0,
+          expectedRevision: home.run().revision, state: 'interrupted', checkpointEnvelope: home.checkpointEnvelope()! });
+        const step = home.rows().find(({ index }) => index.lifecycle === 'failed' && index.parentRecordId !== null);
+        if (!step) throw new Error('Expected the refused second step');
+        const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default' } as const;
+        const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => guest.id, storage: home,
+          definitions: { get: async () => { throw new Error('Retry must use the accepted definition'); } },
+          resolveEncryption: async () => accountEncryption,
+          observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: true }) });
+        const { invocation } = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+          actionId: 'workflow.run.invocations.get', input: { runId, invocationId: step.index.id }, context,
+        }));
+        const retry = invocation.recoveryAvailability?.retry;
+        if (retry?.kind !== 'available') throw new Error(`Expected Try again on the refused step: ${JSON.stringify(invocation.recoveryAvailability)}`);
+        await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context, input: {
+          runId, expectedRevision: home.run().revision, invocation: { recordId: step.index.id }, causalInvocationIds: retry.causalInvocationIds,
+          conversation: 'same_conversation', input: { kind: 'original' },
+        } })).resolves.toMatchObject({ disposition: 'accepted' });
+        await home.execute({ operation: 'transition', runId, parentAttempt: 1,
+          expectedRevision: home.run().revision, state: 'running', checkpointEnvelope: home.checkpointEnvelope()! });
+        await expect(run(1)).resolves.toMatchObject({ state: 'succeeded' });
+        expect(admittedIds()).toHaveLength(3);
+        expect(new Set(admittedIds()).size).toBe(3);
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where })).toMatchObject({ status: 'discarded' });
         return;
       }
       if (phase === 'Stop, restart, and Try again') {

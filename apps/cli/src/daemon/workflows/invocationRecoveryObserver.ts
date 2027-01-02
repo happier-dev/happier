@@ -50,6 +50,7 @@ import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/sessio
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildInactiveSessionResumeSnapshot } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
+import { retireWorkflowSessionInput } from './retireWorkflowSessionInput';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { stopDaemonSession } from '@/daemon/controlClient';
 import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
@@ -1327,6 +1328,16 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           ended: (code, message) => ({ kind: 'failed', code, ...(message !== undefined ? { message } : {}) }),
           unavailable: code => ({ kind: 'unresolved', code }),
         });
+      const finish = async (localId: string, result: WorkflowInvocationRecoveryObservation): Promise<WorkflowInvocationRecoveryObservation> => {
+        if (!input.observationOnly && input.run && input.index
+          && (result.kind === 'failed' || result.kind === 'cancelled' || result.kind === 'needs_attention')
+          && localId === deriveWorkflowSessionInputLocalIdV2({
+            purpose: 'invocation', runId: input.run.id, invocationRecordId: input.index.id,
+          })) {
+          await retireWorkflowSessionInput({ credentials: params.credentials, sessionId, localId, readPending: true });
+        }
+        return result;
+      };
       const settleCurrent = async (localId: string, result: WorkflowSessionInputObservation,
         carryObservation = false, stopRequested = stopping): Promise<WorkflowInvocationRecoveryObservation> => {
         let homeOrigin = false;
@@ -1337,7 +1348,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               : stopping ? await readExact(localId, input.run?.state === 'cancelled' ? { observeReply: false } : {})
               : await observeReply(localId, sessionInput, clock);
             if (!stopping && !homeOrigin && !settled.ok && settled.code === 'session_reply_timeout') {
-              return { kind: 'failed', code: 'workflow_step_timeout' };
+              return finish(localId, { kind: 'failed', code: 'workflow_step_timeout' });
             }
             if (!settled.ok || settled.sessionId !== sessionId || settled.localId !== localId) {
               throw new Error('session_input_terminal_observation_unavailable');
@@ -1345,7 +1356,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             const result = classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome);
             if (result.kind === 'pending') {
               if (!stopping && !homeOrigin && clock.expired()) {
-                return { kind: 'failed', code: 'workflow_step_timeout' };
+                return finish(localId, { kind: 'failed', code: 'workflow_step_timeout' });
               }
               throw new Error('session_input_terminal_observation_unavailable');
             }
@@ -1373,12 +1384,13 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           }
         }
         switch (result.kind) {
-          case 'completed':
-          case 'failed': return localId === execution.localInputId ? result : { ...result, observedSessionInputLocalId: localId };
+          case 'completed': return localId === execution.localInputId ? result : { ...result, observedSessionInputLocalId: localId };
+          case 'failed': return finish(localId, localId === execution.localInputId ? result : { ...result, observedSessionInputLocalId: localId });
           case 'needs_attention':
             // The exact input is terminal even when no result can be recovered.
             // Cancel ends that result obligation; preserve its missing-result
             // evidence while retiring physical custody through the stopped arm.
+            await finish(localId, result);
             return input.run?.state === 'cancelled' && !input.observationOnly
               ? { ...result, kind: 'stopped' } : result;
           case 'pending':
@@ -1386,7 +1398,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               return { kind: 'unresolved', code: 'session_input_pending', ...completion };
             }
             break;
-          case 'cancelled': return { ...result, code: stopRequested ? 'session_input_cancelled' : result.code ?? 'session_input_cancelled' };
+          case 'cancelled': return finish(localId, { ...result, code: stopRequested ? 'session_input_cancelled' : result.code ?? 'session_input_cancelled' });
         }
         let cancelled: Awaited<ReturnType<typeof cancelSession>>;
         try {

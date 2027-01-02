@@ -87,16 +87,13 @@ stopPressedStepRunner?: (sessionId: string) => Promise<StopSessionResult>,
     });
     return params.credentials.pressedWorkflowRun ? await stopPressedSession() : { kind: 'pending_retired' };
   } catch (error) {
-    if (!isAxiosError(error) || error.response?.status !== 404) throw error;
-    const responseData: unknown = error.response.data;
-    if (!responseData || typeof responseData !== 'object'
-      || !('error' in responseData) || typeof responseData.error !== 'string') {
-      throw error;
+    const code = readAxiosResponseErrorCode(error);
+    // A provider may now own the input. Confirm Stop through the exact-turn owner.
+    if (code !== 'delivery-settlement-conflict') {
+      if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+      if (code === 'session-not-found') return { kind: 'turn_cancel_unavailable', code };
+      if (code !== 'not-found') throw error;
     }
-    // The server deliberately collapses absence and denied submit authority.
-    // Neither is evidence that this exact input has stopped.
-    if (responseData.error === 'session-not-found') return { kind: 'turn_cancel_unavailable', code: responseData.error };
-    if (responseData.error !== 'not-found') throw error;
   }
 
   if (params.credentials.pressedWorkflowRun) return await stopPressedSession();

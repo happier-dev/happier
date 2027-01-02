@@ -26,7 +26,8 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
-import { discardPendingQueueV2Messages, readPendingQueueV2DeliveryStatusByLocalIdFromServer, withdrawPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
+import { retireWorkflowSessionInput } from './retireWorkflowSessionInput';
+import { readPendingQueueV2DeliveryStatusByLocalIdFromServer, withdrawPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
 import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snapshot';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
@@ -1011,6 +1012,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const originInput = params.conversationBinding?.kind === 'origin_session'
       || params.execution.conversation?.kind === 'origin_session'
       || (isPreparedWorkflowSessionConversation(params.preparedStep) && params.preparedStep.inputPath === 'origin_session');
+    const retireInput = (sessionId: string, localId: string) =>
+      retireWorkflowSessionInput({ credentials: deps.credentials, sessionId, localId });
     const requestedPermissionCeiling = params.execution.permissionMode;
     let originStopRequested = false;
     const observeOriginInput = async (sessionId: string, localId: string, signal: AbortSignal | undefined) => {
@@ -1126,8 +1129,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${input.token}` }) })).outcome;
       if (outcome === 'removed') return false;
       const delivery = await readPendingQueueV2DeliveryStatusByLocalIdFromServer(input);
-      if (enrolled && delivery?.status === 'queued') {
-        await discardPendingQueueV2Messages({ ...input, localIds: [input.localId], reason: 'session_input_cancelled' });
+      if (enrolled && delivery?.status === 'queued' && await retireInput(input.sessionId, input.localId)) {
         return false;
       }
       if (delivery && delivery.status !== 'discarded') return true;
@@ -1188,7 +1190,15 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           ? observed : projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }
     };
-    const settleObservedInput = (
+    const settleEndedInput = async (sessionId: string, localId: string, result: WorkflowStepExecutionResult,
+      observingHome = false): Promise<WorkflowStepExecutionResult> => {
+      if (!originInput && !observingHome
+        && (result.kind === 'failed' || result.kind === 'cancelled' || result.kind === 'needs_attention')) {
+        await retireInput(sessionId, localId);
+      }
+      return result;
+    };
+    const settleObservedInput = async (
       sessionId: string,
       localId: string,
       result: Parameters<typeof classifyWorkflowSessionInputResult>[0],
@@ -1197,8 +1207,10 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     ): Promise<WorkflowStepExecutionResult> => {
       const initial = classifyWorkflowSessionInputResult(result, replyOutcome);
       const readContinuation = deps.readInputContinuation;
-      if (!readContinuation || observingHome) return projectObservedInput(sessionId, localId, initial);
-      return followWorkflowSessionInputContinuation<WorkflowStepExecutionResult>({
+      if (!readContinuation || observingHome) {
+        return settleEndedInput(sessionId, localId, await projectObservedInput(sessionId, localId, initial), observingHome);
+      }
+      const resultAfterContinuation = await followWorkflowSessionInputContinuation<WorkflowStepExecutionResult>({
         sessionId, localId, initial, signal: params.signal, readDeadlineMs: () => clock?.readExpiresAt(),
         readContinuation: async request => {
           try {
@@ -1233,6 +1245,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           ? settleBeforeAdmissionAfterAbort()
           : await settleAcceptedInputAfterAbort(sessionId, stoppedLocalId, originInput && stoppedLocalId === localId, localId),
       });
+      return settleEndedInput(sessionId, localId, resultAfterContinuation);
     };
     const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;
     const stopHomeOriginAfterAbort = async (sessionId: string, localId: string): Promise<WorkflowStepExecutionResult> => {
@@ -1320,7 +1333,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (!observed.ok) return observed.code === 'cancelled'
         ? observingHomeOrigin ? await stopHomeOriginAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
           : await settleAcceptedInputAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
-        : { kind: 'needs_attention', code: observed.code };
+        : await settleEndedInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId,
+          { kind: 'needs_attention', code: observed.code }, observingHomeOrigin);
       return settleObservedInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId,
         observed.result, 'replyOutcome' in observed ? observed.replyOutcome : undefined, observingHomeOrigin);
     }
@@ -1590,7 +1604,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       }
       if (!observed.ok) return observed.code === 'cancelled'
         ? await settleAcceptedInputAfterAbort(conversation.sessionId, localId)
-        : { kind: 'needs_attention', code: observed.code };
+        : await settleEndedInput(conversation.sessionId, localId, { kind: 'needs_attention', code: observed.code });
       return settleObservedInput(conversation.sessionId, localId, observed.result, observed.replyOutcome);
     }
     await params.beforeInputAdmission(text);
@@ -1699,7 +1713,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     }
     if (params.signal?.aborted) return await settleAcceptedInputAfterAbort(conversation.sessionId, admission.localId);
     if (admission.status === 'held') {
-      return { kind: 'needs_attention', code: admission.failureCause?.errorCode ?? admission.code };
+      return settleEndedInput(conversation.sessionId, admission.localId,
+        { kind: 'needs_attention', code: admission.failureCause?.errorCode ?? admission.code });
     }
     const deadlineMs = params.invocation.observationDeadline?.kind === 'at'
       ? Date.parse(params.invocation.observationDeadline.expiresAt)
@@ -1716,7 +1731,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     });
     if (!observed.ok) return observed.code === 'cancelled'
       ? await settleAcceptedInputAfterAbort(conversation.sessionId, admission.localId)
-      : { kind: 'needs_attention', code: observed.code };
+      : await settleEndedInput(conversation.sessionId, admission.localId, { kind: 'needs_attention', code: observed.code });
     return settleObservedInput(conversation.sessionId, admission.localId, observed.result, observed.replyOutcome);
   };
   return async params => await execute(params);
