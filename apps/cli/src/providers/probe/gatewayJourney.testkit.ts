@@ -349,7 +349,7 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
       const committed: Body[] = [];
       const transcriptWriter = vi.spyOn(base.session, 'enqueueAgentMessageCommitted').mockImplementation(async (_provider, body) => {
         // Hold the real transcript transport boundary after native settlement.
-        // Cancellation publication must not wait for the partial answer's ACK.
+        // Native cancellation is immediate. The durable turn must retain the partial answer.
         if (body.type === 'message') await writeReleased;
         committed.push(body);
         return { persisted: true, delivered: true, committedSequence: body.type === 'message' ? 42 : 43 };
@@ -393,9 +393,9 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
               await vi.waitFor(() => expect(events.some(event => event.kind === 'turn-cancelled')).toBe(true));
               await assertStreamClosed();
               await vi.waitFor(() => expect(committed.filter(body => body.type === 'turn_cancelled')).toHaveLength(1));
-              await vi.waitFor(() => expect(base.session.enqueueSessionTurnMutation).toHaveBeenCalledWith(
+              expect(base.session.enqueueSessionTurnMutation).not.toHaveBeenCalledWith(
                 expect.objectContaining({ action: 'cancel' }),
-              ));
+              );
               expect(committed.some(body => body.type === 'message')).toBe(false);
             } finally {
               holdWrites = false;
@@ -414,9 +414,15 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
       }
       expect(committed.filter(body => body.type === 'turn_cancelled')).toHaveLength(1);
       expect(committed).toContainEqual(expect.objectContaining({ type: 'message', message: 'unfinished prefix' }));
-      expect(base.session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
-        action: 'append_transcript_anchors', transcriptAnchors: expect.objectContaining({ finalAssistantMessageSeq: 42 }),
-      }));
+      const durableMutations = vi.mocked(base.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation);
+      const cancellations = durableMutations.filter(mutation => mutation.action === 'cancel');
+      expect(cancellations).toHaveLength(1);
+      const cancellation = cancellations[0];
+      if (!cancellation) throw new Error('Expected the durable Stop');
+      const anchorIndex = durableMutations.findIndex(mutation => mutation.action === 'append_transcript_anchors'
+        && mutation.turnId === cancellation.turnId && mutation.transcriptAnchors.finalAssistantMessageSeq === 42);
+      expect(anchorIndex).toBeGreaterThanOrEqual(0);
+      expect(anchorIndex).toBeLessThan(durableMutations.indexOf(cancellation));
       await projection;
     },
     async send(text: string) {
