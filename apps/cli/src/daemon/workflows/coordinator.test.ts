@@ -1760,7 +1760,7 @@ describe('workflow coordinator', () => {
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async (params) => {
         if (params.observationOnly) return { kind: 'needs_attention', code: 'exact_input_absent' };
-        await params.beforeInputAdmission();
+        await params.beforeInputAdmission('Frozen Session input');
         effects += 1;
         return { kind: 'completed', result: 'must not release' };
       },
@@ -1768,7 +1768,7 @@ describe('workflow coordinator', () => {
     const run = { runId: 'lost-admitting', definition: definition([step('work')]), inputs: {}, executionTarget, authorization };
     await expect(coordinator.run(run)).rejects.toBe(lost);
     const admitting = [...durable.records.values()][0]!;
-    expect(admitting.lifecycle).toBe('admitting');
+    expect(admitting).toMatchObject({ lifecycle: 'admitting', input: { renderedText: 'Frozen Session input' } });
     loseResponse = false;
     await expect(coordinator.run(run)).resolves.toEqual({ state: 'interrupted', reason: 'exact_input_absent' });
     expect(effects).toBe(0);
