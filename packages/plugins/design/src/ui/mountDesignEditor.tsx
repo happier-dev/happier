@@ -1997,6 +1997,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   const proposalId = (ref: DesignProposalReviewItem['ref']) => `${ref.discussion.discussionId}:${ref.messageId}`;
+  function pendingAskFor(id: string) {
+    for (let asked = continuation; asked; asked = asked.replaces) {
+      if (asked.pending && proposalId(asked.ref) === id) return asked.pending;
+    }
+  }
+
   function commentDraftDevice() {
     return !input.frozenPreview && draftDevice && (artifact || linkReviewDemand.openLinkReview)
       ? { request: draftDevice, key: designFeedbackDraftKey(artifact?.ref ?? { serverId: input.serverId, checkoutId: recordId }) }
@@ -2022,9 +2028,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       target = { ...proposal.target, ...designCanvasNodeRef(saved.work, saved.artifact, proposal.target) };
     }
-    if (continuation?.pending && pluginJsonValuesEqual(continuation.ref, proposal.ref)) {
-      return { accepted: false, handoff: continuation.pending };
-    }
+    const pending = pendingAskFor(proposal.id);
+    if (pending) return { accepted: false, handoff: pending };
     const destination = resumed?.destination ?? (proposal.producerSessionId
       ? { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId } : undefined);
     const previousContinuation = continuation;
@@ -3804,7 +3809,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignCanvasEditor
           initialProposalId={initialProposal ? proposalId(initialProposal) : undefined}
-          pendingAsk={continuation?.pending ? { proposalId: proposalId(continuation.ref), handoff: continuation.pending } : undefined}
+          pendingAskFor={pendingAskFor}
           continuedProposal={continuation?.adjustment ? { from: proposalId(continuation.ref), to: proposalId(continuation.adjustment) } : undefined}
           work={displayWork}
           useLinkedPhotoHotlinks={!input.frozenPreview}

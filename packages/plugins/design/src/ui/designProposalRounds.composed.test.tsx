@@ -1639,6 +1639,101 @@ it.each(['edit', 'clear'] as const)('restores a sibling approval when the curren
     expect(field(restored)?.value).toBe(edit === 'edit' ? 'New words for this proposal.' : '');
 });
 
+async function openTwoProposalAsks() {
+    const otherSession = { ...session, sessionId: 'other-maker' };
+    let producer = session.sessionId;
+    const home = await createDesignMixFixture({
+        otherSession, proposalSessionId: session.sessionId, requireHandoffApproval: 'child',
+        proposalRootSource: () => ({ sourceSessionId: producer, sourceInputId: `original-${producer}` }),
+        proposalReplySource: () => ({ sourceSessionId: session.sessionId, sourceInputId: 'older-ask' }),
+        sessionSendReceipt: write => ({ status: 'accepted', localId: write.sessionId === session.sessionId ? 'older-ask' : 'newer-ask' }),
+    });
+    onTestFinished(home.dispose);
+    async function propose(text: string) {
+        const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change(text), target: target() } as Invocation) as {
+            firstMessage: { messageRef: ProposalRef };
+        };
+        return result.firstMessage.messageRef;
+    }
+    const older = await propose('Older idea');
+    producer = otherSession.sessionId;
+    const newer = await propose('Newer idea');
+    const deviceState = deviceDraftHost();
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    let notify!: (event: MountedAction) => void;
+    const openSideChat = vi.fn<PluginUiHostApi['openSideChat']>(async () => {});
+    const decisions = new Map<string, PromiseWithResolvers<void>>();
+    const waitForHandoffApproval = vi.fn(async (receipt: { artifactId: string }, signal: AbortSignal) => {
+        let decision = decisions.get(receipt.artifactId);
+        if (!decision) {
+            decision = Promise.withResolvers<void>();
+            decisions.set(receipt.artifactId, decision);
+        }
+        await Promise.race([decision.promise, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))]);
+        return home.readHandoffApproval(receipt.artifactId);
+    });
+    const executeAction = homeActions(home);
+    async function open(parent = older) {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction, opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: parent, refinement: true, waitForHandoffApproval,
+            editorOptions: { initialSelection: { frameId, layerId: 'copy' } },
+            hostApi: { openSideChat, publishCurrentUiContext: publish, deviceState,
+                watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+        }); });
+        return view;
+    }
+    const view = await open();
+    await view.askAgain('For the older idea');
+    await view.press('Agent proposed a change · Review');
+    await view.askAgain('For the newer idea');
+    expect(decisions.size).toBe(2);
+    const [olderReceipt, newerReceipt] = [...decisions.keys()] as [string, string];
+
+    async function settle(artifactId: string, decision: 'approve' | 'reject' = 'approve') {
+        await act(async () => {
+            expect(await home.decideHandoff(decision, artifactId)).toMatchObject({
+                ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' },
+            });
+            decisions.get(artifactId)!.resolve();
+        });
+    }
+    const closeReview = () => act(async () => view.element.querySelector<HTMLButtonElement>('[aria-label="Close review"]')!.click());
+    return { view, home, older, newer, olderReceipt, newerReceipt, open, settle, closeReview, openSideChat, publish,
+        handoffs: () => executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1),
+        notify: (event: MountedAction) => notify(event) };
+}
+
+it.each(['newer', 'older'] as const)('shows the remaining proposal approval after the %s request settles, including after reopening', async first => {
+    const asks = await openTwoProposalAsks();
+    const olderWaits = first === 'newer';
+    const remaining = olderWaits ? asks.older : asks.newer;
+    const receipt = olderWaits ? asks.olderReceipt : asks.newerReceipt;
+    await asks.settle(olderWaits ? asks.newerReceipt : asks.olderReceipt);
+    if (olderWaits) {
+        await asks.closeReview();
+        await act(async () => {
+            const chip = asks.view.chip();
+            expect(chip).not.toBeNull();
+            chip!.click();
+        });
+        expect(asks.view.review()).toContain('Why Older idea');
+    }
+    expect(asks.view.review()).toContain('Waiting for approval');
+    if (!asks.view.button('Send')) await asks.view.press('Ask for another change');
+    expect(asks.view.button('Send')?.disabled).toBe(true);
+    expect(asks.handoffs()).toHaveLength(2);
+
+    await asks.view.close();
+    const reopened = await asks.open(remaining);
+    expect(reopened.review()).toContain('Waiting for approval');
+    await asks.settle(receipt, 'reject');
+    expect(reopened.review()).toContain('Approval was declined.');
+    expect(asks.handoffs()).toHaveLength(2);
+});
+
 it.each([['First', 'Second', 'the Ask'], ['Second', 'First', 'the Ask'], ['First', 'Second', 'more words in its Side Chat']] as const)(
     'follows the newest Ask when replies arrive in the order %s, %s, the second after %s', async (firstReply, secondReply, after) => {
         const inputIds = { First: 'first-input', Second: 'second-input' };

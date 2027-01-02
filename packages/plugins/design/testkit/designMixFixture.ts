@@ -62,13 +62,14 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, teamAccess = 'edit', firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput, requireHandoffApproval = false, mayDecide, afterCanvasAccepted }: {
+export async function createDesignMixFixture({ team = false, teamAccess = 'edit', firstVariant = pinned('first'), targetSession = session, otherSession, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput, requireHandoffApproval = false, mayDecide, afterCanvasAccepted }: {
     team?: boolean;
     mayDecide?: () => boolean;
     afterCanvasAccepted?: () => Promise<void>;
     teamAccess?: 'comment' | 'edit';
     designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
+    otherSession?: ActionSessionAddressV1;
     proposalSessionId?: string;
     /** Pictures a Work can use. A Work that lists one is stored as a Design package. */
     pictures?: readonly DesignPackageAssetV1[];
@@ -168,13 +169,13 @@ export async function createDesignMixFixture({ team = false, teamAccess = 'edit'
     const threads = new Map<string, { discussion: Thread; messages: ThreadMessage[] }>();
     const artifactReads: string[] = [];
     const messageWrites: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0][] = [];
-    const sessionTargetsV1 = { actionId: ACTION_INVOKE_ACTION_ID_V1, field: 'sessionId', targets: [targetSession], selector: false };
+    const sessionTargetsV1 = { actionId: ACTION_INVOKE_ACTION_ID_V1, field: 'sessionId', targets: [targetSession, ...(otherSession ? [otherSession] : [])], selector: false };
     const signal = new AbortController().signal;
     const approvalContext = { serverId, serverIdentityId: serverId, expectedAccountId: accountScope.accountId, runtimeAccountId: accountScope.accountId,
         sessionTargetsV1, defaultSessionId: 'ambient-session', surface: 'ui', authority: 'account_automation' } as const;
     const { resolveCurrentPluginMaterializationRef } = createPluginActionCallerMaterializationFixture(DESIGN_PLUGIN_ID);
-    let handoffApproval: ApprovalRequest | null = null;
-    const handoffApprovalId = 'design-handoff-approval';
+    const handoffApprovals = new Map<string, ApprovalRequest>();
+    let handoffApprovalId = '';
     const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
         readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
@@ -186,20 +187,22 @@ export async function createDesignMixFixture({ team = false, teamAccess = 'edit'
             },
         }),
         approvalsCreate: async ({ request }) => {
-            handoffApproval = ApprovalRequestV2Schema.parse(request);
+            handoffApprovalId = `design-handoff-approval-${handoffApprovals.size + 1}`;
+            handoffApprovals.set(handoffApprovalId, ApprovalRequestV2Schema.parse(request));
             return { artifactId: handoffApprovalId };
         },
-        approvalsGet: async ({ artifactId }) => artifactId === handoffApprovalId ? handoffApproval : null,
-        approvalsUpdate: async ({ request }) => {
-            handoffApproval = ApprovalRequestV2Schema.parse(request);
+        approvalsGet: async ({ artifactId }) => handoffApprovals.get(artifactId) ?? null,
+        approvalsUpdate: async ({ artifactId, request }) => {
+            handoffApprovals.set(artifactId, ApprovalRequestV2Schema.parse(request));
             return { ok: true };
         },
         isApprovalExecutionOriginCurrent: async () => true,
         async resolveSessionReference({ context, sessionId }) {
-            if (context.serverId !== session.serverId || sessionId !== targetSession.sessionId || (context.runtimeAccountId ?? context.expectedAccountId) !== accountScope.accountId) {
+            const address = [targetSession, otherSession].find(candidate => candidate?.sessionId === sessionId);
+            if (!address || context.serverId !== address.serverId || (context.runtimeAccountId ?? context.expectedAccountId) !== accountScope.accountId) {
                 return { kind: 'none' };
             }
-            return { kind: 'unique', address: targetSession };
+            return { kind: 'unique', address };
         },
         async sessionSendMessage(write) {
             const refusal = sessionSendRefusal?.();
@@ -376,11 +379,11 @@ export async function createDesignMixFixture({ team = false, teamAccess = 'edit'
             caller?: Pick<NonNullable<Parameters<typeof kit.invokeAction>[2]>, 'surface' | 'sessionId'>) =>
             kit.invokeAction(action, input, { accountScope, sessionTargetsV1, ...caller }),
         executeNative: actions.execute, selection: currentSelection, rows, titles, revisions, advance, storedBodyAt, decideProposal, inaccessible, proposals, messageWrites, artifactReads, dispose: () => kit.dispose(),
-        decideHandoff: (decision: 'approve' | 'reject') => executor.execute('approval.request.decide', {
-            artifactId: handoffApprovalId, decision,
+        decideHandoff: (decision: 'approve' | 'reject', artifactId = handoffApprovalId) => executor.execute('approval.request.decide', {
+            artifactId, decision,
         }, { ...approvalContext, serverIdentityId: serverId, authority: 'present_user' }),
         readHandoffApproval: (artifactId: string) => {
-            expect(artifactId).toBe(handoffApprovalId);
+            const handoffApproval = handoffApprovals.get(artifactId);
             const settled = handoffApproval?.status === 'executed' || handoffApproval?.status === 'rejected';
             const result = handoffApproval?.status === 'rejected'
                 ? { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' }
