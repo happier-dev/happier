@@ -12,7 +12,6 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { refreshActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { logger } from '@/ui/logger';
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createRunnerDaemonPluginServicesHost } from './runnerDaemonPluginServicesHost';
@@ -101,7 +100,6 @@ async function fixture(authorizedPurposes: readonly string[] = purposes, selecti
             composerContent: unavailable.composerContent, backgroundServices: unavailable.backgroundServices, deploymentSource: unavailable.deploymentSource },
     });
     return { accounts: runnerServices.connectedAccounts, directAccounts: connectedAccounts, requests, signal: controller.signal,
-        refreshPurposeCatalog: () => refreshActiveConnectedAccountCatalog({ credentials, key: 'purposes', readMode: 'admitted' }, true),
         async dispose() { controller.abort(); lease?.dispose(); await host.dispose(); } };
 }
 
@@ -191,12 +189,11 @@ describe('runner qualified-purpose cold preparation through the real binding own
                 expect(results.every(result => result.status === 'rejected')).toBe(true);
                 for (const result of results) if (result.status === 'rejected') expect(result.reason).toMatchObject({ code: 'plugin_connected_account_settings_unavailable' });
             }
-            // A published refusal remains authoritative until the catalog owner republishes.
-            failing = false;
+            // An unreachable Home is reobserved on demand. A second outage still refuses.
             if (variant === 'failed') {
                 await expect(f.accounts.getBinding(purposes[0])).rejects.toMatchObject({ code: 'plugin_connected_account_settings_unavailable' });
-                expect(await f.refreshPurposeCatalog()).toMatchObject({ status: 'ready' });
             }
+            failing = false;
             expect(await Promise.all(purposes.map(purpose => f.accounts.getBinding(purpose)))).toEqual([null, null, null, null]);
             for (const request of f.requests.filter(request => request.kind === 'plugin_connected_accounts.get_binding_v1').slice(-4)) {
                 expect(debug.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({
