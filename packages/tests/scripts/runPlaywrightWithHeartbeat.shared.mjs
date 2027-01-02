@@ -22,6 +22,8 @@ export function parseHeartbeatArgs(argv) {
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    // pnpm passes this separator on. Vitest would ignore the files named after it and run the whole suite.
+    if (arg === '--') continue;
     if (arg === '--config') {
       config = args[index + 1] ?? null;
       index += 1;

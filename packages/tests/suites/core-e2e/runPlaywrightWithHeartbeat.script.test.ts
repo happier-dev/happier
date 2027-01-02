@@ -84,6 +84,14 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
     });
   });
 
+  it('names the files that follow a separator', () => {
+    // `pnpm run test:core:fast -- file --maxWorkers=1` passes the separator on. Vitest ignores what follows it and runs every file.
+    expect(parseHeartbeatArgs(['node', 'script', '--config', 'vitest.core.fast.config.ts', '--', 'suites/a.test.ts', '--maxWorkers=1'])).toEqual({
+      config: 'vitest.core.fast.config.ts',
+      passThrough: ['suites/a.test.ts', '--maxWorkers=1'],
+    });
+  });
+
   it('uses detached child processes for playwright runs on non-Windows platforms', () => {
     expect(createPlaywrightSpawnOptions({ TEST_FLAG: '1' })).toMatchObject({
       detached: process.platform !== 'win32',
