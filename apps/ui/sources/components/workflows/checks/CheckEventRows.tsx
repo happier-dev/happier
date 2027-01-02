@@ -4,9 +4,8 @@ import { useWorkflowTriggerEventOptions } from '@/components/workflows/triggers/
 import type { WorkflowTriggerEventOption } from '@/components/workflows/triggers/workflowTriggerStarts';
 import { useOfficeComputerChoice } from '@/components/workspaces/files/file/useOfficeComputerChoice';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { t } from '@/text';
 
-import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
+import { CheckSourceRow } from './CheckSourceRows';
 import { isFollowedEvent } from './eventCheck';
 
 type EventRef = WorkflowTriggerEventOption['eventRef'];
@@ -48,13 +47,13 @@ export function CheckEventRows(props: Readonly<{
     React.useEffect(() => { onCount(shown.length); }, [onCount, shown.length]);
     return <>
         {computers.map(({ machineId }) => <ComputerEvents key={machineId} machineId={machineId} lifetime={lifetime} onEvents={onEvents} />)}
-        {shown.length > 0 ? <CheckEventGroup events={shown} onPick={props.onPick} /> : null}
+        <CheckEventItems events={shown} onPick={props.onPick} />
     </>;
 }
 
-export function CheckEventGroup({ events, onPick }: Readonly<{ events: readonly ListedEvent[]; onPick: (event: CheckedEvent) => void }>) {
-    return <CheckSourceGroup title={t('projects.deployments.monitoring.metric.pickServices')} testID="check-number.events">
+export function CheckEventItems({ events, onPick }: Readonly<{ events: readonly ListedEvent[]; onPick: (event: CheckedEvent) => void }>) {
+    return <>
         {events.map(({ service, ...event }) => <CheckSourceRow key={eventKey(event.eventRef)} testID={`check-number.event.${eventKey(event.eventRef)}`} title={event.title}
             icon="lightning" subtitle={service ?? undefined} onPress={() => onPick(event)} />)}
-    </CheckSourceGroup>;
+    </>;
 }

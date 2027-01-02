@@ -9,7 +9,8 @@ import { formatAutomationTriggerObservationWarning } from '@/components/automati
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { CheckNothingToPick } from '@/components/workflows/checks/CheckNumberPickSheet';
-import { CheckEventGroup } from '@/components/workflows/checks/CheckEventRows';
+import { CheckEventItems } from '@/components/workflows/checks/CheckEventRows';
+import { CheckServiceGroup } from '@/components/workflows/checks/CheckSourceRows';
 import { buildEventCheckWrite, readEventCheck, type EventWhen } from '@/components/workflows/checks/eventCheck';
 import { EventCheckForm } from '@/components/workflows/checks/EventCheckSheet';
 import { VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
@@ -79,7 +80,7 @@ function Window({ scene, ...modal }: Readonly<{ scene: string }> & CustomModalIn
     if (picks) return <View style={{ paddingHorizontal: gutter, paddingBottom: gutter, gap: 12 }}>
         {scene === 'event-none' ? <CheckNothingToPick query="" /> : <>
             <CompactSearchField value={scene === 'event-no-match' ? 'glaze' : ''} onChangeText={() => {}} placeholder={t(`${n}.pickSearch`)} />
-            {scene === 'event-no-match' ? <CheckNothingToPick query="glaze" /> : <CheckEventGroup events={LISTED} onPick={() => {}} />}
+            {scene === 'event-no-match' ? <CheckNothingToPick query="glaze" /> : <CheckServiceGroup shown><CheckEventItems events={LISTED} onPick={() => {}} /></CheckServiceGroup>}
         </>}
     </View>;
     const why = scene === 'event-watcher-off' ? t('workflows.triggers.activity.history.mcpWatcherOffline', { machine: 'Studio Mac' })

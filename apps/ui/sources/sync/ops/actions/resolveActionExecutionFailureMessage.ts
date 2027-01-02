@@ -1019,6 +1019,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     switch (code) {
         case 'database_connection_refused':
         case 'database_connection_unavailable':
+        case 'database_target_unavailable':
             return resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).body;
         case 'read_role_invalid':
         case 'target_mismatch':

@@ -852,7 +852,7 @@ it('tells about an event of a connected service or an MCP server, and opens that
     await app.type('check-number.search', 'incident');
     await app.until(() => !app.find(row(mail)) && app.find(row(mcp.eventRef)));
     await app.type('check-number.search', 'nowhere');
-    await app.until(() => app.find('check-number.no-match') && !app.find('check-number.events'));
+    await app.until(() => app.find('check-number.no-match') && !app.find('check-number.services'));
     await app.type('check-number.search', '');
     // A new event is set up first; leaving that saves nothing.
     await app.press(row(mail));
@@ -917,7 +917,7 @@ it('tells about an event of a connected service or an MCP server, and opens that
 it.each(['event-pick', 'event-no-match', 'event-none', 'event', 'event-saved', 'event-paused', 'event-watcher-off', 'event-gone'])('draws the %s window', async scene => {
     await restoreOrders([]);
     const app = await openApp(<ViewCheckSpecimen scene={scene} name="" />);
-    await app.until(() => ({ 'event-pick': app.find('check-number.events'), 'event-no-match': /Nothing here is called \u201c.+\u201d\./u.test(app.text()), 'event-none': app.text().includes('no saved numbers') })[scene]
+    await app.until(() => ({ 'event-pick': app.find('check-number.services'), 'event-no-match': /Nothing here is called \u201c.+\u201d\./u.test(app.text()), 'event-none': app.text().includes('no saved numbers') })[scene]
         ?? app.find('view-check.source'));
     if (scene === 'event-paused') expect(app.find('view-check.on')?.textContent).toContain('Paused');
     if (scene === 'event-watcher-off') expect(app.text()).toContain('Studio Mac');
@@ -1937,6 +1937,7 @@ it('saves the same statement binding from its plugin page and Monitoring, with t
             await app.until(() => app.find(READING));
             expect(app.text()).toContain('Database');
             expect(app.find(READING)?.textContent).toContain('How long a statement takes');
+            expect(app.find('check-number.services')?.textContent).toContain('Connected services');
             expect(reads).toEqual([]);
             await app.press(READING);
             await app.press('check-number.option.Orders');
@@ -1944,6 +1945,8 @@ it('saves the same statement binding from its plugin page and Monitoring, with t
         const retry = () => [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(button => button.textContent === 'Retry');
         await openChoice();
         await app.until(() => retry());
+        // The removed connection is named in its own words, not only as choices that didn't load.
+        expect(app.text()).toContain('This database isn’t available.');
         expect(automations.creates).toHaveLength(1);
         removed = false;
         await act(async () => retry()!.click());

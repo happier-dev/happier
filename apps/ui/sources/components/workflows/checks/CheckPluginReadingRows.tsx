@@ -18,7 +18,7 @@ import { t } from '@/text';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
 import type { PluginCheckReadingChoice } from './checkPluginReadings';
-import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
+import { CHOICE_ROW_PX, CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
 import { useCheckPluginReadingOptions, useCheckPluginReadings } from './useCheckPluginReadings';
 import type { QualifiedCheckSource } from './viewCheck';
 
@@ -26,12 +26,14 @@ const n = 'projects.deployments.monitoring.metric' as const;
 const TEST_ID = 'check-number';
 /** A name stands in the check's title and in its message. */
 const NAME_CHARACTERS = 48;
+/** A choice has no picture and stands on the edge of the search field. */
+const CHOICE_GEOMETRY = { insetStart: 0, insetEnd: 0, glyphColumn: 0, gap: 0 };
 
 type Offered = Pick<ReturnType<typeof useCheckPluginReadings>, 'projection' | 'readings'>;
 type ReadingOptions = ReturnType<typeof useCheckPluginReadingOptions>;
 type Chosen = Readonly<{ path: string; label: string; value: JsonValue }>;
 /** A number that a plugin of one computer can read, once the person says of what. */
-export type OpenedPluginReading = Readonly<{ choice: PluginCheckReadingChoice; projection: Offered['projection']; title: string; computer: string }>;
+export type OpenedPluginReading = Readonly<{ choice: PluginCheckReadingChoice; projection: Offered['projection']; title: string; plugin?: string; computer: string }>;
 export type PluginReadingSelection = Readonly<{ source: QualifiedCheckSource; name: string }>;
 
 const oneLine = (words: string) => words.replace(/\s+/gu, ' ').trim();
@@ -46,7 +48,7 @@ function ComputerReadings(props: Readonly<{ machineId: string; lifetime: ServerA
     return null;
 }
 
-/** The numbers that plugins can read, under each plugin's name. Listing them reads none of them. */
+/** The numbers that plugins can read. Listing them reads none of them. */
 export function CheckPluginReadingRows(props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     /** What the person searches for, in lower case. */
@@ -73,22 +75,21 @@ export function CheckPluginReadingRows(props: Readonly<{
         });
     }).filter(({ title, plugin, computer }) => `${title}\n${plugin ?? ''}\n${computer}`.toLocaleLowerCase().includes(wanted));
     React.useEffect(() => { onCount(shown.length); }, [onCount, shown.length]);
-    const byPlugin = new Map<string, typeof shown>();
-    for (const row of shown) byPlugin.set(row.choice.action.pluginId, [...byPlugin.get(row.choice.action.pluginId) ?? [], row]);
     return <>
         {computers.map(({ machineId }) => <ComputerReadings key={machineId} machineId={machineId} lifetime={lifetime} onReadings={onReadings} />)}
-        {[...byPlugin].map(([pluginId, rows]) => <CheckPluginReadingGroup key={pluginId} plugin={rows[0]?.plugin} readings={rows} onOpen={props.onOpen} />)}
+        <CheckPluginReadingItems readings={shown} onOpen={props.onOpen} />
     </>;
 }
 
-export function CheckPluginReadingGroup({ plugin, readings, onOpen }: Readonly<{ plugin?: string; readings: readonly OpenedPluginReading[]; onOpen: (reading: OpenedPluginReading) => void }>) {
-    return <CheckSourceGroup title={plugin} testID={`${TEST_ID}.readings`}>
+/** One number a row, with the plugin and the computer that read it. */
+export function CheckPluginReadingItems({ readings, onOpen }: Readonly<{ readings: readonly OpenedPluginReading[]; onOpen: (reading: OpenedPluginReading) => void }>) {
+    return <>
         {readings.map(reading => {
             const { action: { pluginId, localId }, machineId } = reading.choice;
-            return <CheckSourceRow key={`${machineId}/${localId}`} testID={`${TEST_ID}.reading.${pluginId}/${localId}.${machineId}`} title={reading.title} icon="chart-line"
-                subtitle={reading.computer} onPress={() => onOpen(reading)} />;
+            return <CheckSourceRow key={`${machineId}/${localId}`} testID={`${TEST_ID}.reading.${pluginId}/${localId}.${machineId}`} title={reading.title} icon="squares-four"
+                subtitle={[reading.plugin, reading.computer].filter(Boolean).join(' · ')} onPress={() => onOpen(reading)} />;
         })}
-    </CheckSourceGroup>;
+    </>;
 }
 
 /** Of what the number is read: one question after the other, each with the choices that the plugin lists for it. */
@@ -127,21 +128,21 @@ export function CheckPluginReadingChoices(props: Pick<ReadingOptions, 'state' | 
             back: { onPress: onBack, testID: `${TEST_ID}.step-back` }, footer: <ModalCardFooterActions /> });
     }, [about, onBack, question, setChrome]);
     const wanted = query.trim().toLocaleLowerCase();
+    const loading = state?.status === 'loading';
     const choices = state?.options ?? [];
     const shown = choices.map(option => ({ ...option, label: oneLine(option.label) })).filter(({ label, description }) => `${label}\n${description ?? ''}`.toLocaleLowerCase().includes(wanted));
-    if (state?.status === 'loading') return <SkeletonRows rows={3} testID={`${TEST_ID}.options-loading`} />;
     if (state?.status === 'failed') return <HappierBodyEdgeContext.Provider value><ActionInputOptionsNotice state={state} retry={props.retry} /></HappierBodyEdgeContext.Provider>;
     const more = state?.nextCursor === undefined ? null : state.errorCode && !state.loadingMore
         ? <HappierBodyEdgeContext.Provider value><ActionInputOptionsNotice state={state} retry={props.loadMore} /></HappierBodyEdgeContext.Provider>
         : <TextLinkButton testID={`${TEST_ID}.more`} size="body" label={t(state.loadingMore ? 'common.loading' : 'common.loadMore')} disabled={state.loadingMore} onPress={() => props.loadMore?.()} />;
-    if (choices.length === 0) return <>
+    if (!loading && choices.length === 0) return <>
         <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.options-empty`} kind="empty" size="line" title={t('widgetAdd.noChoices')} /></HappierBodyEdgeContext.Provider>
         {more}
     </>;
     return <>
         <CompactSearchField testID={`${TEST_ID}.step-search`} value={query} onChangeText={setQuery} placeholder={t('common.search')} />
-        {shown.length > 0 ? <CheckSourceGroup testID={`${TEST_ID}.options`}>
-            {shown.map(option => <CheckSourceRow key={JSON.stringify(option.value)} testID={`${TEST_ID}.option.${option.label}`} title={option.label} titleLines={1} icon="chart-line"
+        {loading ? <SkeletonRows rows={3} lines={1} rowHeight={CHOICE_ROW_PX} geometry={CHOICE_GEOMETRY} testID={`${TEST_ID}.options-loading`} /> : shown.length > 0 ? <CheckSourceGroup testID={`${TEST_ID}.options`}>
+            {shown.map(option => <CheckSourceRow key={JSON.stringify(option.value)} testID={`${TEST_ID}.option.${option.label}`} title={option.label} titleLines={1}
                 subtitle={option.description ?? undefined} onPress={() => props.onChoose(option)} />)}
         </CheckSourceGroup> : <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.options-no-match`} kind="empty" size="line"
             title={t(`${n}.pickNone`, { query: query.trim() })} /></HappierBodyEdgeContext.Provider>}

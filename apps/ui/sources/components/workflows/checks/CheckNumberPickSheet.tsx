@@ -18,7 +18,7 @@ import { CheckDiscussionRows } from './CheckDiscussionRows';
 import { CheckEventRows } from './CheckEventRows';
 import { CheckPluginReadingRows, CheckPluginReadingStep, type OpenedPluginReading, type PluginReadingSelection } from './CheckPluginReadingRows';
 import { CheckScriptRows } from './CheckScriptRows';
-import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
+import { CheckServiceGroup, CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
 import { useSavedReadingPlaceName } from './useSavedReadingPlaceName';
 
 const n = 'projects.deployments.monitoring.metric' as const;
@@ -104,11 +104,13 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
             {failed ? <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
                 action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} /></HappierBodyEdgeContext.Provider>
                 : views === null || loading ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
-            {onPickEvent ? <CheckEventRows lifetime={lifetime} wanted={wanted} onCount={setEvents}
-                onPick={event => { onClose(); onPickEvent(event); }} /> : null}
+            {onPickEvent || props.onPickPluginReading ? <CheckServiceGroup shown={events + pluginReadings > 0}>
+                {onPickEvent ? <CheckEventRows lifetime={lifetime} wanted={wanted} onCount={setEvents}
+                    onPick={event => { onClose(); onPickEvent(event); }} /> : null}
+                {props.onPickPluginReading ? <CheckPluginReadingRows lifetime={lifetime} wanted={wanted} onCount={setPluginReadings} onOpen={open} /> : null}
+            </CheckServiceGroup> : null}
             {onPickScript ? <CheckScriptRows lifetime={lifetime} wanted={wanted} onCount={setScripts}
                 onPick={(source, once) => { onClose(); onPickScript(source, once); }} /> : null}
-            {props.onPickPluginReading ? <CheckPluginReadingRows lifetime={lifetime} wanted={wanted} onCount={setPluginReadings} onOpen={open} /> : null}
             {onPickDiscussion ? <CheckDiscussionRows lifetime={lifetime} wanted={wanted} onCount={setDiscussions}
                 onPick={discussion => { onClose(); onPickDiscussion(discussion); }} /> : null}
         </View>
