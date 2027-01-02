@@ -164,6 +164,8 @@ export function createCliMachineResourceActionDeps(
   };
   const readServiceRequesterAccountId = (context: ActionExecutorContext) =>
     context.externalActionExecutionAuthorization?.binding.accountId
+      ?? context.requesterWorkAttributionV1?.accountId
+      ?? context.machineAdmission?.actorAccountId
       ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
   return {
     machineServiceExec: createMachineServiceExecAction({

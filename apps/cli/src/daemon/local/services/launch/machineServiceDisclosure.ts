@@ -1,15 +1,17 @@
 import type { ProjectManagedServiceHandle, WorkspaceProjectManagedServiceHandle, EnvironmentProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { InfrastructureManagedServiceHandle } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 import type { MachineResourceRpcAdmission } from '@/rpc/handlers/machineResourceRpcAdmission';
 
 /** Captured host-private reads, never serialized service or reboot operands. */
 export type MachineServiceDisclosureRequest = Readonly<{
     requesterAccountId?: string | null;
-    context?: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'machineAdmission'
-        | 'actionCaller' | 'authenticatedLocalRootCustody'>;
+    context?: Pick<RpcActionExecutorContext, 'externalActionExecutionAuthorization' | 'machineAdmission'
+        | 'actionCaller' | 'authenticatedLocalRootCustody' | 'executionRunWorkflowRunId'
+        | 'requesterSessionBootstrap' | 'verifyMachineAdmissionCurrent' | 'signal'>;
     machineAdmission?: Pick<MachineResourceRpcAdmission, 'isCustodian'>;
     canReadEnvironments?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     admitEnvironmentWatch?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
@@ -33,12 +35,23 @@ export async function isMachineServiceCustodian(target: Readonly<{ serverId: str
         return !!local && local.accountId === request.requesterAccountId
             && local.machineId === target.machineId && local.serverIdentityId === target.serverId;
     }
-    const custody = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
-    const binding = custody?.authorization.binding;
-    return custody !== null && binding !== undefined && binding.accountId === request.requesterAccountId
-        && binding.accountId === binding.custodianAccountId
-        && binding.machineId === target.machineId && binding.serverIdentityId === target.serverId
-        && await custody.isCustodyCurrent?.() === true;
+    const proof = readRetainedVerifiedExternalActionRequester(context?.externalActionExecutionAuthorization);
+    if (proof) {
+        const { binding } = proof.authorization;
+        return binding.accountId === request.requesterAccountId && binding.accountId === binding.custodianAccountId
+            && binding.machineId === target.machineId && binding.serverIdentityId === target.serverId
+            && await proof.isCurrent();
+    }
+
+    // API Runs keep the signed start without its retained proof and fall through to the local Run claim.
+    // The requester must match both the admitted actor and the custodian.
+    const { requesterAccountId } = request;
+    return !!requesterAccountId && context?.actionCaller?.kind === 'workflowRun'
+        && context.actionCaller.runId === context.executionRunWorkflowRunId
+        && context.requesterSessionBootstrap?.homeServerIdentityId === target.serverId
+        && context.machineAdmission?.machineId === target.machineId
+        && isCustodianRequesterAdmission({ accountId: requesterAccountId, machineAdmission: context.machineAdmission })
+        && !context.signal?.aborted && await context.verifyMachineAdmissionCurrent?.() === true;
 }
 
 export async function selectVisibleMachineProjectServices<T extends DisclosableProjectService>(

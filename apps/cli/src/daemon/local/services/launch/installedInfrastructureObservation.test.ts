@@ -8,10 +8,9 @@ import { readInstalledCaddyService } from './installedCaddyObservation';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, MachineServiceRowV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
-import { requesterActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineServiceControlAction } from '@/session/actions/cliActionDeps/machineServiceControl';
 import { createMachineServicesRuntime } from './machineServices';
@@ -108,21 +107,11 @@ function custodianRequest(target: { serverId: string; machineId: string }, accou
             target: { kind: 'machine', machineId },
         },
     });
-    const requester = { authorization, isCustodyCurrent: async () => current, savedSecretOperationContext: undefined };
-    const projection = {
-        accountId,
-        serverId: target.serverId,
-        accountEncryptionMode: 'plain' as const,
-        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: size => new Uint8Array(size) }),
-        isCurrent: async () => current,
-        readArtifact: async () => { throw new Error('No artifact read'); },
-        [requesterActionContext]: requester as unknown as RequesterAccountActionContext,
-    };
     const context: ActionExecutorContext = {
         surface: 'cli',
         authority: 'present_user',
         serverId: target.serverId,
-        externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: projection },
+        externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => current }),
     };
     return { requesterAccountId: accountId, context };
 }

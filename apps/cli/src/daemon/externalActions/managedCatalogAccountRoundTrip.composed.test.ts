@@ -36,7 +36,7 @@ import { registerProfileTransferRoutes } from '../../../../server/sources/app/ap
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import '@/testkit/machines/nativeSoftwareOs';
 import { getActionSpec, isActionEffectHookableV1, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import '../../../../ui/sources/dev/vitestSetup';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -85,7 +85,7 @@ import { openExternalActionRequesterAccountContextV1, openManagedControllerActio
 import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
-import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -155,6 +155,8 @@ import { createManagedProviderOperationAuthority } from '../connectedServices/pu
 import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '../connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { mintExternalActionExecutionAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { createWorkflowRunMachineTransport } from '../workflows/workflowMachineTransport';
+import { parseExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { updateSettings, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { admitDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
@@ -4445,10 +4447,12 @@ describe('managed catalog original Account transport', () => {
       adapter: { pluginId: 'fixture.native', localId: 'service' }, nativeResourceId: 'worker.service', lifecyclePurpose: 'infrastructure' as const };
     const metadata: MachineMetadataFieldReadV1 = { status: 'ready', metadataVersion: 1,
       metadata: { serviceWatchesV1: { v: 1, watches: [watch] } } };
-    const runtime = createMachineServicesRuntime({ target, readMetadata: () => metadata,
+    const runtime = createMachineServicesRuntime({ target: { ...target, serverId: homeId }, readMetadata: () => metadata,
       captureMetadataPort: () => ({ read: async () => metadata, compareAndSwap: async () => ({ status: 'unavailable' }) }) });
     const executor = createCliActionExecutorHarness({ credentials: installedCredentials, token: installedCredentials.token,
-      mode: mode === 'plain' ? 'plain' : 'dataKey', ctx: mode === 'plain' ? null : ownerMachineKey,
+      ...(mode === 'plain'
+        ? { mode: 'plain', ctx: null } as const
+        : { mode: 'e2ee', ctx: { encryptionKey: ownerMachineKey, encryptionVariant: 'dataKey' } } as const),
       sessionId: 'cli-global', serverId: target.serverId, serverHttpBaseUrl: serverUrl, serverIdentityId: homeId,
       externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
@@ -4459,7 +4463,17 @@ describe('managed catalog original Account transport', () => {
     registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) {
       handlers.set(method, handler as RpcHandler<unknown, unknown>);
     } }, { resolveHostActionExecutor: () => executor, readHostResourceAccountId: () => owner.id });
+    const sessionId = `inventory-${mode}-owner-session`;
+    if (mode === 'plain') {
+      await db.session.create({ data: { id: sessionId, tag: sessionId, accountId: owner.id, active: true, encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId: target.machineId, path: fixture.happyHomeDir }),
+        runtimeMachineTarget: { homeId, accountId: owner.id, sessionId, machineId: target.machineId, installationId } } });
+      await db.accessKey.create({ data: { accountId: owner.id, sessionId, machineId: target.machineId, data: 'plain' } });
+    }
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
+    const resolveSessionMachine = async (input: { accountId: string; sessionId: string }) =>
+      mode === 'plain' && input.accountId === owner.id && input.sessionId === sessionId ? target.machineId : null;
+    app.decorate('resolveCurrentSessionMachine', resolveSessionMachine);
     const io = new Server(createServer());
     const watchAccess = createMachineServiceWatchAccess(io, false);
     app.bindMachineServiceWatchAccess = watchAccess.bind;
@@ -4470,6 +4484,8 @@ describe('managed catalog original Account transport', () => {
     let sawInitialPage = false;
     const resourceRequesters: string[] = [];
     let admissions = 0;
+    let lastAdmittedRole: 'owner' | 'manage' | 'use' | undefined;
+    let withdrawBeforeVerification: (() => Promise<unknown>) | undefined;
     let restoreHttp = () => {};
     let captured: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     try {
@@ -4488,26 +4504,45 @@ describe('managed catalog original Account transport', () => {
             async stop() { throw new Error('Inventory must not stop a service'); },
           } } } }));
       }
+      const infrastructureLifetime = new AbortController();
+      onTestFinished(() => infrastructureLifetime.abort());
+      const running = { phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null };
+      await services.reconcileInfrastructureServices({ serverId: homeId, machineId: target.machineId, sourceId: 'native-worker' }, [{
+        identity: { kind: 'infrastructure', machineId: target.machineId, serviceId: 'native-worker', declarationRevision: 'rev-1' },
+        name: 'Native worker', signal: infrastructureLifetime.signal,
+        lifecycle: {
+          async inspect() { return running; },
+          async observe(listener) { listener(running); return { async dispose() {} }; },
+        },
+      }]);
       app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
       enableErrorHandlers(app); enableAuthentication(app);
       registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); registerAccountProfileRoute(app); machinesRoutes(app);
       registerDeploymentRoutes(app);
+      sessionRoutes(app);
       app.get('/v1/features', async () => FeaturesResponseSchema.parse({ features: {},
         capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
-      const dispatch = createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
+      const dispatch = createExternalActionDaemonDispatcher({ io, resolveSessionMachine, forwardRpc: async request => {
         const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
         const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-        expect(admitted.executionAuthorization.binding).toMatchObject({ accountId: requester.id, custodianAccountId: owner.id,
-          machineId: target.machineId, admittedMachineRole: 'manage', accountEncryptionMode: mode });
+        if (!admitted.executionAuthorization) throw new Error('Expected signed service inventory authorization');
+        const binding = admitted.executionAuthorization.binding;
+        expect(binding).toMatchObject({ custodianAccountId: owner.id,
+          machineId: target.machineId, serverIdentityId: homeId, accountEncryptionMode: mode });
+        expect(binding.accountId === owner.id || binding.accountId === requester.id).toBe(true);
+        lastAdmittedRole = binding.admittedMachineRole;
         expect(openExternalActionRequesterAccountContextV1({ authorization: admitted.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: target.machineId, installationId, serverIdentityId: homeId,
           installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })).toBeNull();
-        const codec = openManagedControllerActionCodecV1({ authorization: admitted.executionAuthorization,
-          machineId: target.machineId, installationId, serverIdentityId: homeId,
-          installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
-        expect(codec).toMatchObject({ material: { type: 'dataKey' } });
-        expect(codec).not.toHaveProperty('credentials');
+        if (admitted.envelope.v === 2) {
+          const codec = openManagedControllerActionCodecV1({ authorization: admitted.executionAuthorization,
+            machineId: target.machineId, installationId, serverIdentityId: homeId,
+            installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
+          expect(codec).toMatchObject({ material: { type: 'dataKey' } });
+          expect(codec).not.toHaveProperty('credentials');
+        }
         admissions++;
+        await withdrawBeforeVerification?.();
         const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
           executionAuthorization: admitted.executionAuthorization, currentMachineId: target.machineId,
           currentInstallationId: installationId, currentServerId: target.serverId, currentServerHttpBaseUrl: serverUrl,
@@ -4517,7 +4552,7 @@ describe('managed catalog original Account transport', () => {
           externalActionMachineRequestPrivateKey: installation.secretKey,
           verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input, installationId,
             privateKey: installation.secretKey, serverHttpBaseUrl: serverUrl }),
-          resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installedCredentials }), executor,
+          resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installedCredentials, serverApiUrl: serverUrl }), executor,
           prepareRequesterAccountContext: async () => { throw new Error('Native inventory must not acquire full requester credentials'); },
           invokeResource: async (method, params, context) => {
             expect(readRequesterAccountActionContext(context.callerInputAuthorization)).toBeNull();
@@ -4576,6 +4611,191 @@ describe('managed catalog original Account transport', () => {
       expect(disclosed).not.toContain(fixture.happyHomeDir);
       expect(resourceRequesters).toEqual([requester.id]);
       expect(admissions).toBe(2);
+
+      if (mode === 'plain') {
+        const actionId = 'machines.services.list';
+        const machineTarget = { kind: 'machine' as const, machineId: target.machineId };
+        const sessionTarget = { kind: 'session' as const, sessionId };
+        const post = (bearer: string, actionTarget: ExternalActionTargetV1 = machineTarget) => app.inject({
+          method: 'POST', url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${bearer}` },
+          payload: { v: 1, requestId: crypto.randomUUID(), target: actionTarget, input },
+        });
+        const createToken = async (accountId: string, grant = API_TOKEN_FULL_GRANT_V1) => {
+          const tokenId = crypto.randomUUID();
+          return auth.createApiToken({ accountId, tokenId, grant, label: sealPrivateLabelV1({
+            mode: 'plain', binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Service inventory',
+          }) });
+        };
+        const infrastructure = { serviceId: 'native-worker', authority: 'infrastructure' };
+        const ownerToken = await createToken(owner.id);
+        const ownerReply = await post(ownerToken.token);
+        expect.soft(ownerReply.statusCode, ownerReply.payload).toBe(200);
+        expect.soft(parseExternalActionResponseEnvelopeV1(ownerReply.json())?.execution, 'owner token').toMatchObject({ ok: true, result: { kind: 'snapshot',
+          services: expect.arrayContaining([expect.objectContaining(infrastructure), expect.objectContaining({ serviceId: `${owner.id}-service` })]) } });
+
+        const tokenForTargets = (targets: NonNullable<typeof API_TOKEN_FULL_GRANT_V1.targets>) =>
+          createToken(owner.id, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, targets }));
+        const sessionToken = await tokenForTargets({ sessions: [sessionId], machines: [] });
+        const beforeSession = admissions;
+        const sessionReply = await post(sessionToken.token, sessionTarget);
+        expect(sessionReply.statusCode, sessionReply.payload).toBe(200);
+        expect(parseExternalActionResponseEnvelopeV1(sessionReply.json())?.execution).toMatchObject({
+          ok: false, errorCode: 'target_required', effectAttempted: false,
+        });
+        expect(admissions).toBe(beforeSession + 1);
+
+        const machineToken = await tokenForTargets({ sessions: [], machines: [target.machineId] });
+        const machineReply = await post(machineToken.token);
+        expect.soft(machineReply.statusCode, machineReply.payload).toBe(200);
+        expect.soft(parseExternalActionResponseEnvelopeV1(machineReply.json())?.execution, 'Machine-limited owner token')
+          .toMatchObject({ ok: true, result: { kind: 'snapshot', services: expect.arrayContaining([expect.objectContaining(infrastructure)]) } });
+
+        const refusedScopes = admissions;
+        for (const targets of [{ sessions: [], machines: ['different-machine'] },
+          { sessions: [], machines: [], environments: ['selected-environment'] }]) {
+          const scopedToken = await tokenForTargets(targets);
+          const reply = await post(scopedToken.token);
+          expect(reply.statusCode, reply.payload).toBe(403);
+          expect(reply.json()).toMatchObject({ error: 'credential_scope_denied',
+            diagnostic: { admissionStage: 'execution_authorization', grantReason: 'target_not_granted' } });
+        }
+        expect(admissions).toBe(refusedScopes);
+
+        const definition = {
+          version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'list',
+            actionId, input: { serverId: { kind: 'literal', value: homeId },
+              machineId: { kind: 'literal', value: target.machineId } } }],
+        } satisfies Parameters<typeof materializeWorkflowAcceptedSnapshotFixture>[0]['definition'];
+        const tokenRunId = crypto.randomUUID();
+        const startWorkflow = (actionTarget: ExternalActionTargetV1) => app.inject({
+          method: 'POST', url: `/v1/actions/${WORKFLOW_RUN_START_ACTION_ID_V1}`,
+          headers: { authorization: `Bearer ${sessionToken.token}` }, payload: { v: 1, requestId: crypto.randomUUID(), target: actionTarget,
+            input: { runId: tokenRunId, source: { kind: 'inline', definition } },
+          },
+        });
+        const workflowStart = await startWorkflow(sessionTarget);
+        expect(workflowStart.statusCode, workflowStart.payload).toBe(200);
+        expect(parseExternalActionResponseEnvelopeV1(workflowStart.json())?.execution).toMatchObject({
+          ok: false, errorCode: 'target_required', effectAttempted: false,
+        });
+        expect(admissions).toBe(refusedScopes + 1);
+        const machineStart = await startWorkflow(machineTarget);
+        expect(machineStart.statusCode, machineStart.payload).toBe(403);
+        expect(machineStart.json()).toMatchObject({ error: 'credential_scope_denied',
+          diagnostic: { admissionStage: 'execution_authorization', grantReason: 'target_not_granted' } });
+        expect(admissions).toBe(refusedScopes + 1);
+        expect(await db.automationRun.findUnique({ where: { id: tokenRunId } })).toBeNull();
+
+        for (const account of [owner, requester]) {
+          const runId = crypto.randomUUID();
+          const accepted = await materializeWorkflowAcceptedSnapshotFixture({
+            effects: { readActionContract: async action => action === actionId
+              ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) : null },
+            definition,
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: target.machineId, executionTarget: { kind: 'session' },
+              workspaceTarget: { project: { machineId: target.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+              origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'read-services',
+                requester: { accountId: account.id, serverId: homeId } } }, authorization: { principal: { kind: 'host' } } },
+          });
+          const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(db, account.id);
+          if (!accountCurrentness) throw new Error('Missing Workflow requester');
+          expect(await admitWorkflowRun({ accountId: account.id, machineId: target.machineId, runId,
+            accountCurrentness, origin: { kind: 'direct' },
+            ...(account.id === owner.id ? {} : { signedStart: { runId, accountId: account.id, machineId: target.machineId,
+              installationId, custodianAccountId: owner.id, fullRequesterStart: true } }),
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+              mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId }, acceptedSnapshot: accepted,
+            })),
+          })).toMatchObject({ run: { id: runId } });
+          const claim = await claimAutomationRun({ accountId: account.id, machineId: target.machineId, scope: 'workflow',
+            leaseDurationMs: 120_000,
+            claimRequest: { machineInstallationId: installationId, nonce: crypto.randomUUID(), expiresAt: new Date(Date.now() + 120_000) },
+          });
+          expect(claim.run).toMatchObject({ id: runId, machineAdmission: {
+            actorAccountId: account.id, custodianAccountId: owner.id, machineId: target.machineId, installationId,
+          } });
+          const machineAdmission = claim.run?.machineAdmission;
+          if (!machineAdmission) throw new Error('Expected Workflow Machine admission');
+          const publisherCredentials: StoredCredentials = account.id === owner.id ? installedCredentials : {
+            token: await auth.createToken(account.id, { otherComputer: { v: 1, machineId: target.machineId } },
+              { signIn: 'new', kind: 'terminal', authority: 'account_automation' }), encryption: null,
+          };
+          const attribution = { serverId: target.serverId, accountId: account.id, machineId: target.machineId, installationId };
+          const runLifetime = new AbortController();
+          const serviceRequesters: (string | null)[] = [];
+          const transport = createWorkflowRunMachineTransport({
+            runId, credentials: publisherCredentials, machineAdmission, requesterWorkAttributionV1: attribution,
+            signal: runLifetime.signal, isCurrent: async () => !runLifetime.signal.aborted,
+            boundary: { serverId: target.serverId, serverHttpBaseUrl: serverUrl, happyHomeDir: fixture.happyHomeDir,
+              getObservedServerIdentityId: () => homeId },
+            transport: { machineId: target.machineId,
+              invoke: async () => { throw new Error('Inventory must execute through the local service owner'); },
+              machineServiceAction: request => {
+                serviceRequesters.push(request.requesterAccountId);
+                return runtime.execute(request);
+              },
+            },
+          });
+          try {
+            const requesterContext = await transport.resolveActionRequesterContext();
+            expect(requesterContext?.requesterSessionBootstrap?.homeServerIdentityId).toBe(homeId);
+            const { executor: workflow } = createCliActionExecutorHarness({ credentials: publisherCredentials, token: publisherCredentials.token,
+              mode: 'plain', ctx: null, sessionId: '', serverId: target.serverId, serverHttpBaseUrl: serverUrl, serverIdentityId: homeId,
+              externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
+              actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
+              machineActionDirectTargetTransport: transport.transport });
+            const step = await workflow.execute(actionId, input, {
+              ...buildWorkflowActionContext({ ...accepted, runId, sourceKey: '$root' }, attribution), ...requesterContext,
+              admittedHostWorkflowRequester: machineAdmission, runtimeAccountId: account.id,
+              serverId: target.serverId, actionRequestId: `${runId}/list/0`, bypassApprovals: true,
+            });
+            expect(serviceRequesters).toEqual([account.id]);
+            const snapshot = MachineServicesListResultV1Schema.parse(step.ok ? step.result : step);
+            if (snapshot.kind !== 'snapshot') throw new Error('Expected Workflow inventory snapshot');
+            if (account.id === owner.id) {
+              expect.soft(snapshot.services, 'owner Workflow step').toEqual(expect.arrayContaining([
+                expect.objectContaining(infrastructure), expect.objectContaining({ serviceId: `${owner.id}-service` }),
+              ]));
+            } else {
+              expect(snapshot.services.map(row => row.serviceId).sort()).toEqual(visibleServiceIds);
+            }
+          } finally {
+            runLifetime.abort();
+            await transport.dispose();
+          }
+        }
+
+        const guestToken = await createToken(requester.id);
+        for (const [level, role] of [['view', 'use'], ['admin', 'manage']] as const) {
+          expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId: target.machineId, actorAccountId: owner.id,
+            principal: { kind: 'account', accountId: requester.id }, level }))).toMatchObject({ kind: 'saved' });
+          const reply = await post(guestToken.token);
+          expect(reply.statusCode, reply.payload).toBe(200);
+          expect(lastAdmittedRole).toBe(role);
+          const guest = parseExternalActionResponseEnvelopeV1(reply.json())?.execution;
+          const snapshot = MachineServicesListResultV1Schema.parse(guest?.ok ? guest.result : guest);
+          if (snapshot.kind !== 'snapshot') throw new Error('Expected shared inventory snapshot');
+          expect(snapshot.services.map(row => row.serviceId).sort()).toEqual(visibleServiceIds);
+        }
+        const refusedAtHome = admissions;
+        for (const grant of [
+          { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['machines.services.detail'] } },
+          { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['other-machine'] } },
+        ]) {
+          const restricted = await createToken(owner.id, ApiTokenGrantV1Schema.parse(grant));
+          const reply = await post(restricted.token);
+          expect(reply.statusCode, reply.payload).toBe(403);
+          expect(reply.json(), reply.payload).toMatchObject({ error: 'credential_scope_denied' });
+        }
+        expect(admissions).toBe(refusedAtHome);
+
+        withdrawBeforeVerification = () => auth.revokeApiToken({ accountId: owner.id, tokenId: ownerToken.tokenId });
+        const withdrawn = await post(ownerToken.token);
+        withdrawBeforeVerification = undefined;
+        expect(admissions).toBe(refusedAtHome + 1);
+        expect(parseExternalActionResponseEnvelopeV1(withdrawn.json())?.execution, withdrawn.payload)
+          .toMatchObject({ ok: false });
+      }
 
       const releaseFor = async (label: string, shared: boolean) => {
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
