@@ -151,8 +151,9 @@ describe.each(['old Home', 'new Home'])('%s startup answers', home => {
                 const page = read({
                     availabilityCursor: 3, pluginIds, failedPluginIds: [],
                     intentReads: [
-                        { pluginId: unreadable, response: { ...response, currentDeclaration: read(response.currentDeclaration) } },
-                        { pluginId: sibling, response: read(response) },
+                        { pluginId: unreadable, response: { ...response, currentDeclaration: home === 'new Home'
+                            ? { declarationDigestSha256: 'not-a-digest', futureField: true } : response.currentDeclaration } },
+                        { pluginId: sibling, response: read({ ...response, currentDeclaration: read(response.currentDeclaration) }) },
                     ],
                 });
                 const hydrator = createActivePluginAccountAvailabilityProjectionHydrator({
@@ -175,6 +176,8 @@ describe.each(['old Home', 'new Home'])('%s startup answers', home => {
                 expect(result?.intentCensusIncomplete).toBeUndefined();
                 expect(result?.failedPluginIds).toEqual(home === 'new Home' ? [unreadable] : []);
                 expect(result?.snapshot.intentReads.map(item => item.pluginId)).toEqual(home === 'new Home' ? [sibling] : pluginIds);
+                expect(result?.snapshot.intentReads.find(item => item.pluginId === sibling)?.response.currentDeclaration)
+                    .toEqual(response.currentDeclaration);
             },
         })),
         {
