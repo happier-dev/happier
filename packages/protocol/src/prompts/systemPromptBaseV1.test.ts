@@ -41,4 +41,9 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
   it('states that relative attachment paths resolve against the session working directory', () => {
     expect(HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1).toMatch(/relative to the session working directory/i);
   });
+
+  it('tells agents not to reopen image attachments that are already included inline', () => {
+    expect(HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1).toMatch(/already included inline/i);
+    expect(HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1).toContain('view_image');
+  });
 });

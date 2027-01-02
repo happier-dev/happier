@@ -244,4 +244,102 @@ describe('turnInput', () => {
             },
         })).toEqual([{ type: 'text', text: 'see attachment' }]);
     });
+
+    it('rewrites legacy open-and-analyze instructions when all attachment entries are inlined as localImage', () => {
+        const imagePath = '.happier/uploads/messages/m1/shot.png';
+        const text = [
+            'What is wrong here?',
+            '',
+            'Attachments: open and analyze these files before answering. Relative paths are relative to the session working directory, not your home directory.',
+            '[attachments]',
+            `- ${imagePath} (shot.png, image/png, 706465 bytes)`,
+            '[/attachments]',
+        ].join('\n');
+
+        expect(buildCodexAppServerTurnInput({
+            text,
+            trustedLocalImagePaths: new Set([imagePath]),
+            metadata: {
+                happierStructuredInputV1: {
+                    attachments: [{
+                        kind: 'image',
+                        mimeType: 'image/png',
+                        localPath: imagePath,
+                        provenance: { kind: 'sessionAttachmentUpload' },
+                    }],
+                },
+            },
+        })).toEqual([
+            {
+                type: 'text',
+                text: [
+                    'What is wrong here?',
+                    '',
+                    'Attachments: the image attachment(s) are already included inline in this message; analyze them directly and do not call view_image or file-read tools on those paths.',
+                ].join('\n'),
+            },
+            { type: 'localImage', path: imagePath },
+        ]);
+    });
+
+    it('keeps legacy open-and-analyze instructions only for non-inlined files in mixed attachments', () => {
+        const imagePath = '.happier/uploads/messages/m1/shot.png';
+        const pdfPath = '.happier/uploads/messages/m1/report.pdf';
+        const text = [
+            'Attachments: open and analyze these files before answering. Relative paths are relative to the session working directory, not your home directory.',
+            '[attachments]',
+            `- ${imagePath} (shot.png, image/png, 706465 bytes)`,
+            `- ${pdfPath} (report.pdf, application/pdf, 12345 bytes)`,
+            '[/attachments]',
+        ].join('\n');
+
+        expect(buildCodexAppServerTurnInput({
+            text,
+            trustedLocalImagePaths: new Set([imagePath]),
+            metadata: {
+                happierStructuredInputV1: {
+                    attachments: [{
+                        kind: 'image',
+                        mimeType: 'image/png',
+                        localPath: imagePath,
+                        provenance: { kind: 'sessionAttachmentUpload' },
+                    }],
+                },
+            },
+        })).toEqual([
+            {
+                type: 'text',
+                text: [
+                    'Attachments: open and analyze these files before answering. Relative paths are relative to the session working directory, not your home directory.',
+                    '[attachments]',
+                    `- ${pdfPath} (report.pdf, application/pdf, 12345 bytes)`,
+                    '[/attachments]',
+                ].join('\n'),
+            },
+            { type: 'localImage', path: imagePath },
+        ]);
+    });
+
+    it('leaves legacy attachment text untouched when no image is inlined as localImage', () => {
+        const imagePath = '.happier/uploads/messages/m1/untrusted.png';
+        const text = [
+            'Attachments: open and analyze these files before answering. Relative paths are relative to the session working directory, not your home directory.',
+            '[attachments]',
+            `- ${imagePath} (untrusted.png, image/png, 100 bytes)`,
+            '[/attachments]',
+        ].join('\n');
+
+        expect(buildCodexAppServerTurnInput({
+            text,
+            metadata: {
+                happierStructuredInputV1: {
+                    attachments: [{
+                        kind: 'image',
+                        mimeType: 'image/png',
+                        localPath: imagePath,
+                    }],
+                },
+            },
+        })).toEqual([{ type: 'text', text }]);
+    });
 });
