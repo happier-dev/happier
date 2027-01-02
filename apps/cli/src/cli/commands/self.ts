@@ -470,6 +470,7 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
   // it comes back once the payload is promoted (R15). A daemon that does not come back is named and
   // never fails the promotion.
   let quiescedServiceRestart: ServiceDaemonsRestartAfterUpdate | undefined;
+  let beforeActivate: (() => Promise<void>) | undefined;
   if (componentId === 'happier-cli' && process.platform === 'win32') {
     const [{ assertWindowsCliUpdateIsOutsideManagedProcessTree, quiesceInstalledCliWindowsPayloadOwners },
       { planServiceDaemonsRestartAfterUpdate }, { evaluateCurrentDaemonOwner }] = await Promise.all([
@@ -484,10 +485,7 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
       includeOtherServices: true,
       processEnv: process.env,
     });
-    await quiesceInstalledCliWindowsPayloadOwners({
-      channel,
-      processEnv: process.env,
-    });
+    beforeActivate = () => quiesceInstalledCliWindowsPayloadOwners({ channel, processEnv: process.env });
   }
 
   // Promotion moves this running payload. Load the follow-up while its modules
@@ -506,6 +504,7 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     // The official installers run this for the channel the user asked them to install, and that
     // choice is what makes a channel the default `happier` command (install.sh / install.ps1).
     selectAsDefaultReleaseChannel: true,
+    ...(beforeActivate ? { beforeActivate } : {}),
   });
 
   if (quiescedServiceRestart?.restart) {

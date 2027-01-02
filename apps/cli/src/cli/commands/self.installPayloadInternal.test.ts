@@ -7,13 +7,21 @@ const {
   installVersionedPayloadMock,
   quiesceInstalledCliWindowsPayloadOwnersMock,
 } = vi.hoisted(() => ({
-  installVersionedPayloadMock: vi.fn(async () => ({
+  installVersionedPayloadMock: vi.fn(async (_options: { beforeActivate?: () => Promise<void> }) => ({
     currentVersionId: '1.2.3' as string,
     previousVersionId: null as string | null,
     hadLegacyCurrentInstallWithoutVersionMarkers: false,
   })),
   quiesceInstalledCliWindowsPayloadOwnersMock: vi.fn<(params: unknown) => Promise<void>>(async () => undefined),
 }));
+vi.mock('@/cli/runtime/update/restartServiceDaemonAfterUpdate', () => ({
+  planServiceDaemonsRestartAfterUpdate: async () => ({ restart: null }),
+}));
+
+vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', () => ({
+  evaluateCurrentDaemonOwner: async () => null,
+}));
+
 const { maybeRunVersionGatedRuntimeMigrationMock } = vi.hoisted(() => ({
   maybeRunVersionGatedRuntimeMigrationMock: vi.fn<(params: unknown) => Promise<boolean>>(async () => false),
 }));
@@ -32,18 +40,27 @@ vi.mock('./self/maybeRunVersionGatedRuntimeMigration', () => ({
 
 vi.mock('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners')>(),
+  assertWindowsCliUpdateIsOutsideManagedProcessTree: async () => {},
   quiesceInstalledCliWindowsPayloadOwners: (params: unknown) => quiesceInstalledCliWindowsPayloadOwnersMock(params),
 }));
 
 describe('happier self __install-payload', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    installVersionedPayloadMock.mockClear();
     maybeRunVersionGatedRuntimeMigrationMock.mockReset();
     quiesceInstalledCliWindowsPayloadOwnersMock.mockReset();
   });
 
   it('promotes an extracted first-party payload through the shared runtime installer', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    installVersionedPayloadMock.mockImplementationOnce(async ({ beforeActivate }) => {
+      expect(quiesceInstalledCliWindowsPayloadOwnersMock.mock.calls.length).toBe(0);
+      await beforeActivate?.();
+      return { currentVersionId: '1.2.3', previousVersionId: null, hadLegacyCurrentInstallWithoutVersionMarkers: false };
+    });
 
     try {
       await handleSelfCliCommand({
@@ -60,19 +77,14 @@ describe('happier self __install-payload', () => {
         processEnv: process.env,
         versionId: '1.2.3',
         selectAsDefaultReleaseChannel: true,
+        beforeActivate: expect.any(Function),
       });
-      if (process.platform === 'win32') {
-        expect(quiesceInstalledCliWindowsPayloadOwnersMock).toHaveBeenCalledWith({
-          channel: 'stable',
-          processEnv: process.env,
-        });
-        expect(quiesceInstalledCliWindowsPayloadOwnersMock.mock.invocationCallOrder[0]).toBeLessThan(
-          installVersionedPayloadMock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
-        );
-      } else {
-        expect(quiesceInstalledCliWindowsPayloadOwnersMock).not.toHaveBeenCalled();
-      }
+      expect(quiesceInstalledCliWindowsPayloadOwnersMock).toHaveBeenCalledWith({
+        channel: 'stable',
+        processEnv: process.env,
+      });
     } finally {
+      Object.defineProperty(process, 'platform', platform);
       logSpy.mockRestore();
     }
   });
@@ -95,6 +107,7 @@ describe('happier self __install-payload', () => {
         processEnv: process.env,
         versionId: '1.2.3-dev.4',
         selectAsDefaultReleaseChannel: true,
+        ...(process.platform === 'win32' ? { beforeActivate: expect.any(Function) } : {}),
       });
     } finally {
       logSpy.mockRestore();
@@ -169,6 +182,7 @@ describe('happier self __install-payload', () => {
         processEnv: process.env,
         versionId: '1.2.3-preview.4',
         selectAsDefaultReleaseChannel: true,
+        ...(process.platform === 'win32' ? { beforeActivate: expect.any(Function) } : {}),
       });
       expect(maybeRunVersionGatedRuntimeMigrationMock).not.toHaveBeenCalled();
     } finally {

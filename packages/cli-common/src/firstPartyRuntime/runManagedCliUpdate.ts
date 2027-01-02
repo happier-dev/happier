@@ -14,10 +14,12 @@ import { getFirstPartyComponentCatalogEntry } from './componentCatalog.js';
 import { resolveFirstPartyActivationLockTarget, resolveFirstPartyInstallLayout, type FirstPartyInstallLayout } from './installLayout.js';
 import { activateVersionedPayload, describeCliPayloadDowngrade, pruneInstalledVersions } from './installVersionedPayload.js';
 import {
+  FirstPartyPayloadDiskSpaceError,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   type PreparedFirstPartyComponentPayload,
 } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import {
+  type ActivationStateSnapshot,
   captureActivationStateForUpdate,
   discardActivationStateSnapshot,
   restoreActivationStateAfterUpdate,
@@ -67,7 +69,7 @@ export type ManagedCliUpdateParams = FirstPartyAcquisitionOptions & Readonly<{
   onRecordFailure?: (error: unknown) => void;
   /** Called once the attempt holds its locks, before it downloads anything. */
   onAdmitted?: () => void;
-  /** Runs under the install lock right before activation (Windows `self update` stops the payload's processes). */
+  /** Runs under the install lock after staging and before changing the current payload (Windows stops its owners). */
   beforeActivate?: () => Promise<void>;
   /** The release acquisition (download + minisign verification + unpack). */
   preparePayload?: (params: FirstPartyAcquisitionOptions & Readonly<{
@@ -372,19 +374,15 @@ async function activateAndProve(input: Readonly<{
     return { outcome: 'succeeded', previousVersion: currentVersionId, targetVersion, restarted: restart !== null, changed: false, hadLegacyCurrentInstallWithoutVersionMarkers: false };
   }
 
-  const snapshot = await captureActivationStateForUpdate({
-    componentId: COMPONENT_ID,
-    channel: params.channel,
-    processEnv: params.processEnv,
-  });
-  const previousVersion = snapshot.payload.currentVersionId ?? (snapshot.payload.currentPointerWasDirectory ? installedVersion : null);
+  let snapshot: ActivationStateSnapshot | undefined;
 
   /**
    * Recovery first, report second: restore every captured piece, restart the previous binary and
    * prove it, and only then record the outcome — `rolledBack` only when that previous daemon is
    * proven (or none was running), `failed` naming whatever could not be recovered.
    */
-  const rollBack = async (failure: unknown): Promise<ManagedCliUpdateResult> => {
+  const rollBack = async (failure: unknown, snapshot: ActivationStateSnapshot): Promise<ManagedCliUpdateResult> => {
+    const previousVersion = snapshot.payload.currentVersionId ?? (snapshot.payload.currentPointerWasDirectory ? installedVersion : null);
     const reason = `Happier CLI ${targetVersion} did not start on this machine (${describeError(failure)})`;
     const restoreError = await restoreActivationStateAfterUpdate(snapshot).then(() => null, (error: unknown) => error);
     if (!previousVersion) {
@@ -414,7 +412,6 @@ async function activateAndProve(input: Readonly<{
 
   let hadLegacyCurrentInstallWithoutVersionMarkers = false;
   try {
-    await params.beforeActivate?.();
     ({ hadLegacyCurrentInstallWithoutVersionMarkers } = await activateVersionedPayload({
       componentId: COMPONENT_ID,
       versionId: targetVersion,
@@ -424,20 +421,32 @@ async function activateAndProve(input: Readonly<{
       channel: params.channel,
       processEnv: params.processEnv,
       onProgress: params.onProgress,
+      beforeActivate: async () => {
+        snapshot = await captureActivationStateForUpdate({
+          componentId: COMPONENT_ID, channel: params.channel, processEnv: params.processEnv,
+        });
+        await params.beforeActivate?.();
+      },
     }));
   } catch (error) {
-    return await rollBack(error);
+    if (snapshot) return await rollBack(error, snapshot);
+    if (!(error instanceof FirstPartyPayloadDiskSpaceError)) throw error;
+    const message = error.message;
+    await record({ targetVersion, outcome: 'failed', message });
+    return { outcome: 'failed', previousVersion: currentVersionId ?? installedVersion, targetVersion, message };
   }
+  if (!snapshot) throw new Error('Missing CLI activation snapshot after payload promotion');
 
   if (restart) {
     await record({ targetVersion, outcome: 'pendingReconnect', message: null });
     try {
       await restart({ expectedVersion: targetVersion, phase: 'activated' });
     } catch (error) {
-      return await rollBack(error);
+      return await rollBack(error, snapshot);
     }
   }
 
+  const previousVersion = snapshot.payload.currentVersionId ?? (snapshot.payload.currentPointerWasDirectory ? installedVersion : null);
   await discardActivationStateSnapshot(snapshot);
   await discardLegacyPointerDirectories();
   // Committed and proven: pruning old versions is best-effort and never turns this into a failure.

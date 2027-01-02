@@ -4,6 +4,7 @@ import { chmod, mkdir, rename, rm, stat } from 'node:fs/promises';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import type { FirstPartyComponentId } from './componentCatalog.js';
+import { wrapFirstPartyReleaseSourceError } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import { replaceRuntimePayloadTree } from './copyRuntimePayloadTree.js';
 import { writeEmbeddedPublicReleaseRingMarker } from './embeddedPublicReleaseRingMarker.js';
 import { resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath } from './installLayout.js';
@@ -55,6 +56,7 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
   stagedPayloadPath: string;
   stagedPayloadAlreadyFiltered?: boolean;
   replaceIncompleteVersion?: boolean;
+  beforeActivate?: () => Promise<void>;
   retainReplacedPointerDirectories?: boolean;
   channel?: PublicReleaseRingId;
   releaseRing?: PublicReleaseRingId;
@@ -116,7 +118,15 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
         await writeEmbeddedPublicReleaseRingMarker({ payloadRoot: versionPath, releaseRing: layout.channel });
       }
     },
+  }).catch(async (error) => {
+    throw await wrapFirstPartyReleaseSourceError({
+      error,
+      writeDirectory: layout.versionsDir,
+      keepsInstalledVersion: currentPayloadExists || currentVersionId !== null,
+    });
   });
+
+  await params.beforeActivate?.();
 
   let nextPreviousVersionId = previousVersionId;
   try {

@@ -300,6 +300,7 @@ async function isIncompleteMutagenVersion(
 }
 
 type VersionedPayloadActivationParams = FirstPartyAcquisitionOptions & Readonly<{
+  beforeActivate?: () => Promise<void>;
   desktopBundleId?: string;
   componentId: FirstPartyComponentId;
   versionId: string;
@@ -360,6 +361,7 @@ export async function activateVersionedPayload(
     versionId: params.versionId,
     stagedPayloadPath: params.payloadRoot,
     stagedPayloadAlreadyFiltered: params.payloadRootAlreadyFiltered === true,
+    beforeActivate: params.beforeActivate,
     replaceIncompleteVersion,
     retainReplacedPointerDirectories: params.retainReplacedPointerDirectories,
     channel: params.channel,

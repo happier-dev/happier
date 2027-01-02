@@ -1,4 +1,11 @@
+import { statfs } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, statfs: vi.fn(actual.statfs) };
+});
 
 const {
     fetchGitHubReleaseByTagMock,
@@ -33,6 +40,48 @@ import { prepareFirstPartyComponentPayloadFromGitHubRelease, resolveFirstPartyCo
 describe('prepareFirstPartyComponentPayloadFromGitHubRelease', () => {
     afterEach(() => {
         vi.clearAllMocks();
+    });
+
+    it.each([
+        { folder: 'download', error: new Error('archive write failed', { cause: Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }), canReadDisk: true },
+        { folder: 'extract', error: new Error('tar: No space left on device'), canReadDisk: true },
+        { folder: 'extract', error: new Error('tar: No space left on device'), canReadDisk: false },
+    ])('explains a full disk at $folder (stat available: $canReadDisk)', async ({ folder, error, canReadDisk }) => {
+        fetchGitHubReleaseByTagMock.mockResolvedValue({ assets: [] });
+        resolveReleaseAssetBundleMock.mockReturnValue({ version: '1.2.3', archive: { url: 'https://example.test/asset' } });
+        const readCapacity = vi.mocked(statfs);
+        if (canReadDisk) {
+            readCapacity.mockResolvedValue({ type: 0, bsize: 4096, blocks: 65536, bfree: 32768, bavail: 32768, files: 100, ffree: 50 });
+        } else {
+            readCapacity.mockRejectedValue(new Error('filesystem unavailable'));
+        }
+        let writtenTo: string | undefined;
+        downloadVerifiedReleaseAssetBundleMock.mockImplementation(async ({ destDir }) => {
+            if (folder === 'download') {
+                writtenTo = destDir;
+                throw error;
+            }
+            return { archivePath: '/scratch/release.tgz', archiveName: 'release.tgz' };
+        });
+        extractReleasePayloadRootFromArchiveMock.mockImplementation(async ({ extractDir }) => {
+            writtenTo = dirname(extractDir);
+            throw error;
+        });
+        try {
+            const failure = await prepareFirstPartyComponentPayloadFromGitHubRelease({
+                componentId: 'happier-server', channel: 'stable', keepsInstalledVersion: true,
+            }).catch((failure: unknown) => failure);
+            expect(writtenTo).toBeDefined();
+            expect(readCapacity).toHaveBeenCalledExactlyOnceWith(writtenTo);
+            expect(failure).toMatchObject({
+                phase: folder === 'download' ? 'resolvingRelease' : 'unpacking',
+                message: "This computer doesn't have enough free disk space to install Happier."
+                    + (canReadDisk ? ` 128 MB are free in ${writtenTo}.` : '')
+                    + ' Free up some space, then try again. The version you have keeps running.',
+            });
+        } finally {
+            readCapacity.mockReset();
+        }
     });
 
     it('resolves unauthenticated public release assets without spending the GitHub REST quota', async () => {

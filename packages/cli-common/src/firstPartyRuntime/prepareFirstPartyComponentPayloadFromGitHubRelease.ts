@@ -1,5 +1,9 @@
 import { createHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '../tempDirs/createHappierTempDir.js';
+import { statfs } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import { describeByteSize } from '@happier-dev/protocol/actions/specs/filesystemApprovalPresentation';
+import { isDiskSpaceError } from '../fs/isDiskSpaceError.js';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
@@ -98,8 +102,8 @@ export async function resolveFirstPartyComponentRelease(params: Readonly<{
     githubToken,
     userAgent,
     signal: params.signal,
-  }).catch((error) => {
-    throw wrapFirstPartyReleaseSourceError({
+  }).catch(async (error) => {
+    throw await wrapFirstPartyReleaseSourceError({
       componentId: params.componentId,
       channel: params.channel,
       stage: 'resolve release tag',
@@ -115,8 +119,8 @@ export async function resolveFirstPartyComponentRelease(params: Readonly<{
     os,
     arch,
     preferZipOnWindows: true,
-  })).catch((error) => {
-    throw wrapFirstPartyReleaseSourceError({
+  })).catch(async (error) => {
+    throw await wrapFirstPartyReleaseSourceError({
       componentId: params.componentId,
       channel: params.channel,
       stage: 'resolve release assets',
@@ -178,19 +182,21 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
       throw new FirstPartyAcquisitionError('resolvingRelease', 'compatible_release_unavailable',
         new Error(`No compatible ${params.componentId} release is available on the ${params.channel} channel. Found ${bundle.version}, need ${params.minimumVersion} or later.`));
     }
+    const downloadDir = join(scratchRoot, 'download');
     const downloaded = await downloadVerifiedReleaseAssetBundle({
       bundle,
-      destDir: join(scratchRoot, 'download'),
+      destDir: downloadDir,
       pubkeyFile: String(params.minisignPubkeyFile ?? '').trim() || DEFAULT_MINISIGN_PUBLIC_KEY,
       githubToken,
       userAgent,
       signal: params.signal,
       onProgress: report,
-    }).catch((error) => {
-      throw wrapFirstPartyReleaseSourceError({
+    }).catch(async (error) => {
+      throw await wrapFirstPartyReleaseSourceError({
         componentId: params.componentId,
         channel: params.channel,
         stage: 'download release assets',
+        writeDirectory: downloadDir,
         githubRepo,
         releaseTag,
         githubToken,
@@ -204,15 +210,18 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
       archiveName: downloaded.archiveName,
       extractDir: join(scratchRoot, 'extract'),
       signal: params.signal,
-    }).catch((error) => {
-      throw wrapFirstPartyReleaseSourceError({
+    }).catch(async (error) => {
+      throw await wrapFirstPartyReleaseSourceError({
         componentId: params.componentId,
         channel: params.channel,
         stage: 'extract release payload',
+        // The archive is unpacked in a staging directory beside 'extract'.
+        writeDirectory: scratchRoot,
         githubRepo,
         releaseTag,
         githubToken,
         error,
+        keepsInstalledVersion: params.keepsInstalledVersion,
       });
     });
 
@@ -229,20 +238,58 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
   } catch (error) {
     await removeHappierTempDirAsync(scratchRoot).catch(reportTempDirCleanupFailure);
     params.signal?.throwIfAborted();
-    throw new FirstPartyAcquisitionError(phase, readAcquisitionFailureCause(error), error);
+    throw new FirstPartyAcquisitionError(
+      phase,
+      error instanceof FirstPartyPayloadDiskSpaceError ? 'ENOSPC' : readAcquisitionFailureCause(error),
+      error,
+    );
   }
 }
 
-function wrapFirstPartyReleaseSourceError(params: Readonly<{
+type PayloadWriteFailure = Readonly<{
+  error: unknown;
+  writeDirectory?: string;
+  keepsInstalledVersion?: boolean;
+}>;
+
+type ReleaseSourceFailure = PayloadWriteFailure & Readonly<{
   componentId: FirstPartyComponentId;
   channel: PublicReleaseRingId;
   stage: 'resolve release tag' | 'resolve release assets' | 'download release assets' | 'extract release payload';
   githubRepo: string;
   releaseTag: string;
   githubToken: string;
-  error: unknown;
-  keepsInstalledVersion?: boolean;
-}>): Error {
+}>;
+
+export class FirstPartyPayloadDiskSpaceError extends Error {
+  constructor(message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = 'FirstPartyPayloadDiskSpaceError';
+  }
+
+  withInstalledVersionKept(): FirstPartyPayloadDiskSpaceError {
+    return new FirstPartyPayloadDiskSpaceError(`${this.message} The version you have keeps running.`, this.cause);
+  }
+}
+
+export function wrapFirstPartyReleaseSourceError(params: ReleaseSourceFailure): Promise<Error>;
+export function wrapFirstPartyReleaseSourceError(params: PayloadWriteFailure): Promise<unknown>;
+export async function wrapFirstPartyReleaseSourceError(params: PayloadWriteFailure | ReleaseSourceFailure): Promise<unknown> {
+  if (params.writeDirectory !== undefined && isDiskSpaceError(params.error)) {
+    const directory = params.writeDirectory;
+    const available = await statfs(directory).catch(() => undefined);
+    const bytes = available && available.bavail * available.bsize;
+    const capacity = bytes === undefined
+      ? ''
+      : ` ${describeByteSize(bytes)} ${bytes === 1 ? 'is' : 'are'} free in ${directory}.`;
+    const failure = new FirstPartyPayloadDiskSpaceError(
+      `This computer doesn't have enough free disk space to install Happier.${capacity} Free up some space, then try again.`,
+      params.error,
+    );
+    return params.keepsInstalledVersion ? failure.withInstalledVersionKept() : failure;
+  }
+  if (!('stage' in params)) return params.error;
+
   const status = readHttpStatus(params.error);
   const rawMessage = params.error instanceof Error && params.error.message.trim()
     ? params.error.message.trim()

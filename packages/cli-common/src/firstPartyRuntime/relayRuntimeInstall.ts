@@ -1,3 +1,4 @@
+import { FirstPartyPayloadDiskSpaceError, wrapFirstPartyReleaseSourceError } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { createReadStream, existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1011,6 +1012,7 @@ async function prepareRelayRuntimePayloadForInstall(params: Readonly<{
     serverBinaryPath: string;
     serverBinaryName: string;
     disposableServerPayload?: boolean;
+    keepsInstalledVersion: boolean;
 }>): Promise<Readonly<{
     payloadRoot: string;
     cleanupPath: string | null;
@@ -1045,8 +1047,13 @@ async function prepareRelayRuntimePayloadForInstall(params: Readonly<{
             platform: params.serverBinaryName.endsWith('.exe') ? 'win32' : process.platform,
         });
     } catch (error) {
-        await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined);
-        throw error;
+        const failure = await wrapFirstPartyReleaseSourceError({
+            error,
+            writeDirectory: stagingRoot,
+            keepsInstalledVersion: params.keepsInstalledVersion,
+        });
+        await rm(stagingRoot, { recursive: true, force: true }).catch(reportTempDirCleanupFailure);
+        throw failure;
     }
 
     return {
@@ -1379,7 +1386,10 @@ async function selectNewerInterruptedUpdateCandidate(params: Readonly<{
     if (record.phase === 'committed' || !record.candidate?.state.version || !version
         || (compareSemVer(version, record.candidate.state.version) ?? 0) <= 0) return record;
 
-    const prepared = await prepareRelayRuntimePayloadForInstall(params);
+    const prepared = await prepareRelayRuntimePayloadForInstall({
+        ...params,
+        keepsInstalledVersion: false,
+    });
     let backupRoot: string | null = null;
     try {
         await assertPersonalHomeServerArtifactCapability({
@@ -1997,6 +2007,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         serverBinaryPath: params.serverBinaryPath,
         serverBinaryName,
         disposableServerPayload: params.disposableServerPayload,
+        keepsInstalledVersion: previousServiceDefinitionExisted
+            && existsSync(join(incumbentInstallRoot, 'bin', serverBinaryName)),
     });
     let previousInstallState: Awaited<ReturnType<typeof backupRelayRuntimeInstallState>> | null = null;
     let ownedRootMigration: RelayRuntimeInstallRootMigration | null = null;
@@ -2010,6 +2022,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     let personalHomeRestoreRollbackPaths: readonly string[] | undefined;
     let preserveRecoveryArtifacts = false;
     let candidateStateCommitted = false;
+    let payloadWriteDirectory: string | undefined;
     let personalHomeWasRunning = previousServiceDefinitionExisted;
     let personalHomeUpdateRecoveryRecord: PersonalHomeUpdateRecoveryRecordV1 | null = null;
     let pendingPersonalHomeUpdateRecoveryRecord: PersonalHomeUpdateRecoveryRecordV1 | null = null;
@@ -2275,10 +2288,12 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         let selectedPayloadRoot = payloadRoot;
         if (pendingPersonalHomeUpdateRecoveryRecord && personalHomeUpdateLayout && params.purpose?.kind === 'personal-home') {
             selectedPayloadRoot = join(previousInstallState.backupRoot, 'candidate');
+            payloadWriteDirectory = previousInstallState.backupRoot;
             const payload = await stagePersonalHomeUpdateCandidate({
                 payloadRoot, serverBinaryName, backupRoot: previousInstallState.backupRoot,
                 linkWebAssets: preparedPayload.cleanupPath !== null || params.disposableServerPayload === true,
             });
+            payloadWriteDirectory = undefined;
             const nextPersonalHomeUpdateRecoveryRecord = Object.freeze({
                 ...pendingPersonalHomeUpdateRecoveryRecord,
                 candidate: {
@@ -2344,6 +2359,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         await mkdir(defaults.logDir, { recursive: true });
 
         const migrationsSourceDir = join(selectedPayloadRoot, 'bin', 'prisma', 'sqlite', 'migrations');
+        payloadWriteDirectory = migrationsDir;
         await mkdir(migrationsDir, { recursive: true });
         if (existsSync(migrationsSourceDir)) {
             await copyDirectoryContents({
@@ -2351,6 +2367,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 destDir: migrationsDir,
             });
         }
+        payloadWriteDirectory = defaults.installRoot;
         await installPersistentPayload({
             sourceDir: selectedPayloadRoot,
             destDir: defaults.installRoot,
@@ -2361,6 +2378,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 || (params.purpose?.kind === 'personal-home'
                     && (preparedPayload.cleanupPath !== null || params.disposableServerPayload)),
         });
+        payloadWriteDirectory = undefined;
         await installBinaryShim({
             platform,
             sourcePath: installServerBinaryPath,
@@ -2522,6 +2540,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         };
     } catch (error) {
         if (candidateStateCommitted) throw error;
+        error = await wrapFirstPartyReleaseSourceError({ error, writeDirectory: payloadWriteDirectory });
         const candidateMayHaveAcceptedWrites = personalHomeUpdateRecoveryRecord?.phase === 'activated';
         const candidateActivationAmbiguous = personalHomeUpdateRecoveryRecord?.phase === 'prepared';
         if (candidateActivationAmbiguous && !candidateServiceActivationAttempted && personalHomeUpdateRecoveryRecord && personalHomeUpdateLayout) {
@@ -2835,6 +2854,10 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 ...(personalHomeRestorePoint ? { personalHomeRestorePointPath: personalHomeRestorePoint.backup.path } : {}),
                 ...(personalHomeRestoreRollbackPaths ? { personalHomeRestoreRollbackPaths } : {}),
             });
+        }
+        if (error instanceof FirstPartyPayloadDiskSpaceError
+            && personalHomeWasRunning && previousInstallState?.hasRestorableServerBinary) {
+            throw error.withInstalledVersionKept();
         }
         throw error;
     } finally {

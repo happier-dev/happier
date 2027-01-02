@@ -1,3 +1,4 @@
+import { isDiskSpaceError } from '../../fs/isDiskSpaceError.js';
 import { access, mkdtemp, open, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
@@ -116,7 +117,7 @@ function normalizeBootstrapReleaseChannel(raw: unknown): PublicReleaseRingId {
 
 function assertRemotePayloadCommandSucceeded(result: RemoteFirstPartyCommandResult, phase: 'staging' | 'promotion'): void {
   if (result.status === 0) return;
-  if (/No space left|\bENOSPC\b|\berrno\s*28\b/iu.test(result.stderr)) {
+  if (isDiskSpaceError(result.stderr)) {
     throw new SystemTaskExecutionError('remote_storage_full', 'The remote machine does not have enough free disk space to install Happier.');
   }
   throw new SystemTaskExecutionError('remote_command_failed',

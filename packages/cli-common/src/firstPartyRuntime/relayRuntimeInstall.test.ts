@@ -1,4 +1,4 @@
-import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readlink, rename, rm, statfs, symlink, writeFile } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { writePersonalHomeServerArtifactCapability } from './personalHome/artifa
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, copyFile: vi.fn(fs.copyFile), rename: vi.fn(fs.rename) };
+  return { ...fs, copyFile: vi.fn(fs.copyFile), rename: vi.fn(fs.rename), statfs: vi.fn(fs.statfs) };
 });
 
 describe('installOrUpdateRelayRuntimeLocal', () => {
@@ -1302,7 +1302,7 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
     }
   });
 
-  it('rolls back the previous install when a reinstall fails mid-copy', async () => {
+  it.each(['unreadable file', 'full disk'] as const)('rolls back a reinstall that fails mid-copy on a %s', async (failure) => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-'));
     const payloadRoot = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-payload-'));
     try {
@@ -1341,14 +1341,31 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
         const failingMigrationsDir = join(failingPayloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init');
         await mkdir(failingMigrationsDir, { recursive: true });
         await writeFile(join(failingMigrationsDir, 'migration.sql'), '-- init2\n', 'utf8');
-        const failingBinaryPath = join(failingPayloadRoot, 'happier-server');
+        const binaryDir = failure === 'full disk' ? join(failingPayloadRoot, 'bin') : failingPayloadRoot;
+        await mkdir(binaryDir, { recursive: true });
+        const failingBinaryPath = join(binaryDir, 'happier-server');
         await writeFile(failingBinaryPath, '#!/bin/sh\necho ok2\n', 'utf8');
+        const originalCopy = vi.mocked(copyFile).getMockImplementation()!;
+        const originalStatfs = vi.mocked(statfs).getMockImplementation()!;
+        if (failure === 'unreadable file') {
+          const unreadablePath = join(failingPayloadRoot, 'unreadable.txt');
+          await writeFile(unreadablePath, 'nope\n', 'utf8');
+          await chmod(unreadablePath, 0o000);
+        } else {
+          vi.mocked(copyFile).mockImplementation(async (source, dest, mode) => {
+            if (source === failingBinaryPath && dest === installedBinaryPath) {
+              throw new Error('server binary copy failed', {
+                cause: Object.assign(new Error('disk full'), { code: 'ENOSPC' }),
+              });
+            }
+            await originalCopy(source, dest, mode);
+          });
+          vi.mocked(statfs).mockResolvedValue({
+            type: 0, bsize: 4096, blocks: 65536, bfree: 32768, bavail: 32768, files: 100, ffree: 50,
+          });
+        }
 
-        const unreadablePath = join(failingPayloadRoot, 'unreadable.txt');
-        await writeFile(unreadablePath, 'nope\n', 'utf8');
-        await chmod(unreadablePath, 0o000);
-
-        await expect(installOrUpdateRelayRuntimeLocal({
+        const reinstall = installOrUpdateRelayRuntimeLocal({
           serverBinaryPath: failingBinaryPath,
           channel: 'preview',
           mode: 'user',
@@ -1357,7 +1374,21 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
           homeDir,
           runServiceCommands: false,
           skipHealthCheck: true,
-        })).rejects.toBeTruthy();
+        });
+        try {
+          if (failure === 'full disk') {
+            await expect(reinstall).rejects.toThrow(
+              "This computer doesn't have enough free disk space to install Happier."
+              + ` 128 MB are free in ${defaults.installRoot}.`
+              + ' Free up some space, then try again. The version you have keeps running.',
+            );
+          } else {
+            await expect(reinstall).rejects.toBeTruthy();
+          }
+        } finally {
+          vi.mocked(copyFile).mockImplementation(originalCopy);
+          vi.mocked(statfs).mockImplementation(originalStatfs);
+        }
       } finally {
         await rm(failingPayloadRoot, { recursive: true, force: true });
       }

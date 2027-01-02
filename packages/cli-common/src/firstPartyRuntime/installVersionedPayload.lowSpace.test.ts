@@ -1,15 +1,16 @@
-import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, statfs, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { installVersionedPayload } from './installVersionedPayload.js';
+import { runManagedCliUpdate } from './runManagedCliUpdate.js';
 
 // Filesystem capacity and cross-device rename are OS boundaries. Keep the real
 // installer, retention policy, native-use census, staging and activation path.
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, cp: vi.fn(actual.cp), rename: vi.fn(actual.rename) };
+  return { ...actual, cp: vi.fn(actual.cp), rename: vi.fn(actual.rename), statfs: vi.fn(actual.statfs) };
 });
 
 afterEach(() => { vi.mocked(cp).mockReset(); vi.mocked(rename).mockReset(); vi.unstubAllEnvs(); });
@@ -54,4 +55,54 @@ it.skipIf(process.platform === 'win32')('reclaims superseded versions before low
     expect(await readFile(join(home, 'cli', 'current.version'), 'utf8')).toBe('5.0.0\n');
     expect(await readFile(join(versions, '1.0.0', 'happier'))).toEqual(Buffer.alloc(1024, 49));
   } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+it.each(['install', 'self update'] as const)('reports a full destination during %s without disrupting the current CLI', async (operation) => {
+  const home = await mkdtemp(join(tmpdir(), 'happier-install-copy-full-'));
+  const versions = join(home, 'cli', 'versions');
+  const current = join(versions, '1.0.0');
+  const source = join(home, 'incoming');
+  try {
+    await mkdir(current, { recursive: true });
+    await mkdir(source);
+    await writeFile(join(current, 'happier'), 'old CLI contents');
+    await writeFile(join(home, 'cli', 'current.version'), '1.0.0\n');
+    await writeFile(join(source, 'happier'), 'new CLI contents');
+    vi.mocked(statfs).mockResolvedValue({ type: 0, bsize: 4096, blocks: 65536, bfree: 32768, bavail: 32768, files: 100, ffree: 50 });
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (from === source) throw Object.assign(new Error('cross-device payload'), { code: 'EXDEV' });
+      return await actual.rename(from, to);
+    });
+    vi.mocked(cp).mockImplementation(async (from, to, options) => {
+      if (from === source) throw Object.assign(new Error('copy failed'), { code: 'ENOSPC' });
+      return await actual.cp(from, to, options);
+    });
+    const processEnv = { ...process.env, HAPPIER_HOME_DIR: home, HAPPIER_FIRST_PARTY_INSTALL_HOME: home };
+    const message = "This computer doesn't have enough free disk space to install Happier."
+      + ` 128 MB are free in ${versions}.`
+      + ' Free up some space, then try again. The version you have keeps running.';
+    if (operation === 'install') {
+      await expect(installVersionedPayload({
+        componentId: 'happier-cli', versionId: '2.0.0', payloadRoot: source, processEnv,
+      })).rejects.toMatchObject({ message });
+    } else {
+      const beforeActivate = vi.fn(async () => {});
+      const restartServiceDaemon = vi.fn(async () => {});
+      await expect(runManagedCliUpdate({
+        channel: 'stable', processEnv, targetVersion: '2.0.0',
+        readVersion: async () => '2.0.0',
+        preparePayload: async () => ({ versionId: '2.0.0', payloadRoot: source, cleanup: async () => {} }),
+        beforeActivate, restartServiceDaemon,
+      })).resolves.toMatchObject({ outcome: 'failed', previousVersion: '1.0.0', message });
+      expect(beforeActivate).not.toHaveBeenCalled();
+      expect(restartServiceDaemon).not.toHaveBeenCalled();
+    }
+    expect(await readFile(join(home, 'cli', 'current.version'), 'utf8')).toBe('1.0.0\n');
+    expect(await readFile(join(current, 'happier'), 'utf8')).toBe('old CLI contents');
+    expect(await readdir(versions)).toEqual(['1.0.0']);
+  } finally {
+    vi.mocked(statfs).mockReset();
+    await rm(home, { recursive: true, force: true });
+  }
 });
