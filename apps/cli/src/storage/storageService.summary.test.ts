@@ -248,6 +248,8 @@ it('retains a cold watch when a concurrent reader cancels', async () => {
         controller.abort(); hold.release.resolve();
         expect(await anotherWatch).toMatchObject({ name: 'AbortError' });
         await published.promise;
+        expect((await service.summary()).measurement).toEqual({ status: 'ready', stale: true });
+        expect(await service.waitForWatchMeasurement(true, true)).toBe(true);
         expect((await service.summary()).measurement).toEqual({ status: 'ready' });
     } finally { hold.release.resolve(); await watch; await anotherWatch; hold.restore(); off(); service.dispose(); }
 });
