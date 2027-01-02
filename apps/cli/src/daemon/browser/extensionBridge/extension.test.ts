@@ -2516,6 +2516,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
   it.each([false, true])('readmits a returned tab when the departure lookup is pending: %s', async pendingDeparture => {
     const mock = createMockChrome();
+    const getTab = mock.chrome.tabs.get.getMockImplementation()!;
+    mock.chrome.tabs.get.mockImplementation(async id => ({ ...await getTab(id) }));
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     await controller.init();
@@ -2537,7 +2539,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     if (!pendingDeparture) await vi.waitFor(() => expect(controller.getAttachedTabs().has(tabId)).toBe(false));
     tab.groupId = groupId;
     mock.emitTabUpdated(tabId, { groupId });
-    departure.resolve(tab);
+    departure.resolve({ ...tab });
 
     await vi.waitFor(() => expect(controller.getAttachedTabs().get(tabId)).toMatchObject({ mine: false, groupId }));
     expect(controller.getAttachedTabs().get(tabId)).not.toBe(original);
@@ -2549,6 +2551,65 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const restarted = createExtensionController(mock.chrome);
     await restarted.init();
     expect(restarted.getAttachedTabs().get(tabId)).toMatchObject({ mine: false, groupId });
+  });
+
+  it.each([true, false])('waits for the old debugger before readmitting a returned tab: %s', async staysInGroup => {
+    const mock = createMockChrome();
+    const getTab = mock.chrome.tabs.get.getMockImplementation()!;
+    mock.chrome.tabs.get.mockImplementation(async id => ({ ...await getTab(id) }));
+    const debugging = new Set<number>();
+    mock.chrome.debugger.attach.mockImplementation(async ({ tabId }) => {
+      if (debugging.has(tabId)) throw new Error('Already attached');
+      debugging.add(tabId);
+    });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    for (const requestId of ['returning', 'anchor']) {
+      await controller.handleNativeMessage({
+        kind: 'open_tab', requestId, url: 'https://example.com', sessionId: 'return-test',
+      });
+    }
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    const original = [...controller.getAttachedTabs().values()][0]!;
+    const tab = mock.tabs.get(original.tabId)!;
+    const { groupId } = tab;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    mock.chrome.debugger.detach.mockImplementationOnce(async ({ tabId }) => {
+      started.resolve();
+      await finish.promise;
+      debugging.delete(tabId);
+    });
+    const admissions = () => mock.postedNativeMessages.filter(msg =>
+      (msg as { kind?: string }).kind === 'drag_in_authorize');
+    const move = (groupId: number) => {
+      tab.groupId = groupId;
+      mock.emitTabUpdated(tab.id, { groupId });
+    };
+
+    try {
+      move(-1);
+      expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+        kind: 'tab_commands_withdrawn', attachmentId: original.attachmentId,
+      }));
+      await started.promise;
+      move(groupId);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (!staysInGroup) move(-1);
+      const admissionsDuringDetach = admissions().length;
+      finish.resolve();
+
+      if (staysInGroup) {
+        await vi.waitFor(() => expect(controller.getAttachedTabs().get(tab.id)).toMatchObject({ mine: false, groupId }));
+        expect(controller.getAttachedTabs().get(tab.id)?.attachmentId).not.toBe(original.attachmentId);
+      } else {
+        await vi.waitFor(() => expect(controller.getAttachedTabs().has(tab.id)).toBe(false));
+        expect(tab.groupId).toBe(-1);
+      }
+      expect(admissionsDuringDetach).toBe(0);
+      expect(admissions()).toHaveLength(staysInGroup ? 1 : 0);
+    } finally { finish.resolve(); controller.disconnect(); }
   });
 
   it('readmits the only attached tab when Chrome moves it out and back into a group with an unregistered member', async () => {

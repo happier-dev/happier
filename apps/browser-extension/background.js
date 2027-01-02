@@ -1066,6 +1066,15 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  async function detachTabDebugger(tabId) {
+    await clearPointerOverlay(tabId);
+    await Promise.resolve()
+      .then(() => chromeApi.debugger.detach({ tabId }))
+      .catch(() => {
+        // Already detached.
+      });
+  }
+
   async function detachTabRecord(tabId, { reason, debuggerEnded = false, skipSync = false, skipRelease = false }) {
     const record = attachedTabs.get(tabId);
     if (!record) return;
@@ -1084,14 +1093,7 @@ export function createExtensionController(chromeApi) {
       publishTabGroups();
       syncKeepaliveAlarm();
     }
-    if (!debuggerEnded) {
-      await clearPointerOverlay(tabId);
-      await Promise.resolve()
-        .then(() => chromeApi.debugger.detach({ tabId }))
-        .catch(() => {
-          // Already detached.
-        });
-    }
+    if (!debuggerEnded && record.suspended !== 'departure') await detachTabDebugger(tabId);
 
     pointer.forget(tabId);
 
@@ -1099,6 +1101,18 @@ export function createExtensionController(chromeApi) {
       if (!skipRelease) releaseIdleNativeConnection();
       await persistDetachedTabs();
     }
+  }
+
+  async function finishTabDeparture(record) {
+    const { tabId } = record;
+    await detachTabDebugger(tabId);
+    const current = await chromeApi.tabs.get(tabId).catch(() => null);
+    if (attachedTabs.get(tabId) !== record) return;
+
+    const detachment = detachTabRecord(tabId, { reason: current ? 'group_exit' : 'tab_closed', debuggerEnded: true });
+    const returned = current?.groupId >= 0 ? findSessionGroupById(current.groupId) : undefined;
+    if (returned && !attachedTabs.has(tabId) && !tabsBeingAttached.has(tabId)) joinDraggedTab(tabId, returned, current);
+    await detachment;
   }
 
   function findTabRecordByTargetId(targetId) {
@@ -1308,7 +1322,9 @@ export function createExtensionController(chromeApi) {
             replyError('url_scheme_blocked', BLOCKED_NAVIGATION_URL_MESSAGE);
             return;
           }
-          source = attachedTabs.get(tabId);
+          const attached = attachedTabs.get(tabId);
+          if (attached?.suspended === 'departure') throw new EndedTabAttachment('group_exit');
+          source = attached;
           previousGroupId = typeof existingTab.groupId === 'number' ? existingTab.groupId : -1;
           if (source?.ownerSessionId === ownerSessionId && source.groupId === previousGroupId) {
             if (!source.mine) {
@@ -1897,6 +1913,9 @@ export function createExtensionController(chromeApi) {
         if (attachment && 'groupId' in changeInfo && attachment.groupId !== undefined && newGroupId !== attachment.groupId) {
           attachment.controller.abort(new EndedTabAttachment('group_exit'));
         }
+        const existing = attachedTabs.get(tabId);
+        // Keep Chrome's group changes with the departure until the old debugger is gone.
+        if (existing?.suspended === 'departure') return;
         // Chrome may keep the group open with tabs that Happier has never attached.
         const target = newGroupId >= 0 && !attachment
           ? findSessionGroupById(newGroupId)
@@ -1909,7 +1928,6 @@ export function createExtensionController(chromeApi) {
         }
         // A skipped tab that now shows an ordinary page joins its group like one dragged in.
         if (!('groupId' in changeInfo) && !wasSkipped) return;
-        const existing = attachedTabs.get(tabId);
         const paused = pausedTabs.get(tabId);
         if (paused && newGroupId === paused.groupId) return;
         if (paused) departPausedTab(paused, readTabEnd(tabId, 'group_exit'));
@@ -1918,7 +1936,7 @@ export function createExtensionController(chromeApi) {
         if (existing && newGroupId !== existing.groupId && !attachment) {
           if (target) {
             joinDraggedTab(tabId, target, tab, existing);
-          } else if (existing.suspended !== 'departure') {
+          } else {
             existing.suspended = 'departure';
             // End command waits while Chrome determines whether the tab moved or closed.
             try {
@@ -1928,15 +1946,7 @@ export function createExtensionController(chromeApi) {
             } catch {
               console.warn('Happier could not publish the browser tab command withdrawal to the native host.');
             }
-            void chromeApi.tabs.get(tabId).catch(() => null).then(async current => {
-              if (attachedTabs.get(tabId) !== existing || existing.suspended !== 'departure') return;
-              await detachTabRecord(tabId, { reason: current ? 'group_exit' : 'tab_closed' });
-              // A return can arrive while the old attachment still owns the tab.
-              const returned = current?.groupId >= 0
-                ? findSessionGroupById(current.groupId)
-                : undefined;
-              if (returned && !attachedTabs.has(tabId) && !tabsBeingAttached.has(tabId)) joinDraggedTab(tabId, returned, current);
-            });
+            void finishTabDeparture(existing);
           }
           return;
         }
