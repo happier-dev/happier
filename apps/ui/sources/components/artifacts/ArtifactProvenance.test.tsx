@@ -14,6 +14,7 @@ vi.mock('@/sync/sync', () => ({ sync: { hydrateSessionListRows } }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { ArtifactProvenanceLabel } from './ArtifactProvenance';
 
 afterEach(() => {
@@ -83,6 +84,24 @@ describe('ArtifactProvenanceLabel', () => {
         const listed = await renderScreen(label('line'));
         expect(listed.getTextContent()).toBe('');
         await listed.unmount();
+    });
+
+    it.each(['owner', 'view'] as const)('lets the age of an opened result grow while it stays open, for access %s', async access => {
+        storage.getState().activateProfileScope({ serverId: 'home-a', accountId: 'account-a' });
+        const screen = await renderScreen(<ArtifactProvenanceLabel presentation="chip" fallback="" access={access} serverId="home-a" testID="maker"
+            madeAt={Date.now() - 7 * 3_600_000} provenance={null} returned={{ v: 1, at: 1, by: { kind: 'session', id: 'worker' } }} />);
+        expect(screen.getTextContent()).toContain('7h ago');
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            // The App's one clock takes up the timers of this test.
+            await act(async () => { sessionListRuntimeClock.requestWake({}, Date.now() + 1); vi.advanceTimersByTime(1); });
+            // An hour later, at the next whole minute.
+            await act(async () => { vi.advanceTimersByTime(3_660_000); });
+            expect(screen.getTextContent()).toContain('8h ago');
+        } finally {
+            vi.useRealTimers();
+        }
+        await screen.unmount();
     });
 
     it('names and opens the Session for a reader who has it too', async () => {

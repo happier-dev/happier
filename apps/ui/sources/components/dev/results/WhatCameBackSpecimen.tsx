@@ -24,6 +24,7 @@ const LONG_CHECKS: ReturnedCheckV1[] = [
     { name: 'All twelve product prices, with and without the spring discount, match the price list from the first of March to the cent', outcome: 'passed' },
     { name: 'Printed on A4 paper', outcome: 'skipped' },
 ];
+const LEFT_OUT: ReturnedCheckV1[] = [{ name: 'Sent to a real address', outcome: 'skipped' }, { name: 'Printed on A4 paper', outcome: 'skipped' }];
 
 const REPORTS: readonly WorkerUpdateV1[] = [
     report('one', 'Spring sale page', 'The sale page is ready, with all twelve products and the new prices.', [page]),
@@ -59,6 +60,8 @@ export function WhatCameBackSpecimen() {
         </AppSessionTranscriptSourceProvider>)}
         {[EVERY_CHECK, FIRST_CHECKS, LONG_CHECKS].map((items, index) => <ResultChecks key={index} bodyVersion={3 - index} serverId="specimen"
             checks={{ by: index === 2 ? { kind: 'person', accountId: 'nora' } : { kind: 'agent', accountId: 'nora' }, at: 0, items }} />)}
+        <ResultChecks checks={{ by: { kind: 'agent', accountId: 'nora' }, at: 0, items: LEFT_OUT }} bodyVersion={2} cameBack serverId="specimen" />
+        <ResultChecks checks={undefined} bodyVersion={4} cameBack serverId="specimen" />
     </ScrollView>;
 }
 

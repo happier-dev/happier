@@ -3,6 +3,7 @@ import { Dimensions, Platform, Pressable, Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
@@ -23,6 +24,7 @@ import { useArtifactVersion } from './useArtifactVersion';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionDraftComposerSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { presentDocumentReviewCorrection } from './presentDocumentReviewCorrection';
 import { useDocumentChangeRequest, useDocumentReviewParts } from './review/DocumentReviewSteps';
@@ -109,6 +111,8 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean;
     /** The page draws its own title row, without a navigation bar above it. */ ownTitle?: boolean;
     returns?: Readonly<{ earlier: string; later: string }>;
+    /** What else a version's details say, or that this reader can't open them. */
+    details?: Readonly<Record<number, Partial<ArtifactRevisionProvenanceV1> | 'unreadable'>>;
     acceptance?: Readonly<Record<number, ArtifactRevisionAcceptanceV1 | null>>;
     legacyExact?: 'missing' | 'present';
     removedAtExactRead?: number;
@@ -118,16 +122,17 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     render?: (serverId: string) => React.ReactElement;
     page?: boolean;
     mime?: string;
-    otherHome?: boolean;
+    withoutFile?: boolean; otherHome?: boolean;
     /** Somebody else's Document, open to this reader for looking only. */ access?: 'view';
     /** The Tasks this person may read on that Home, or that it can't say them. */ tasks?: readonly ReadableTask[] | 'fails';
 }>) {
     const provenance = (sessionId: string, bodyVersion: number, returnedSessionId?: string) => sealArtifactPrivateRevisionMetadata({
-        mode: 'plain', artifactId: 'report', bodyVersion,
+        mode: 'plain', artifactId: input.details?.[bodyVersion] === 'unreadable' ? 'another-document' : 'report', bodyVersion,
         provenance: {
             ...(returnedSessionId ? { returned: { v: 1, at: 3_000, bodyVersion, by: { kind: 'session', id: returnedSessionId } } } : {}),
             savedBy: { kind: 'agent', accountId: 'owner', ...(input.otherHome ? {} : { sessionId }) },
-            ...(input.otherHome ? {} : { source: { sessionId, machineId: 'review-machine', path: 'report.md', sha: 'a'.repeat(64) } }),
+            ...(input.otherHome || input.withoutFile ? {} : { source: { sessionId, machineId: 'review-machine', path: 'report.md', sha: 'a'.repeat(64) } }),
+            ...(typeof input.details?.[bodyVersion] === 'object' ? input.details[bodyVersion] : {}),
         },
     });
     const retainedSource = input.returns ? await provenance(input.returns.earlier, 2, input.returns.earlier) : undefined;
@@ -311,6 +316,48 @@ describe('An Artifact opened at the version its link names', () => {
         const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3,
             acceptance: { 3: { ...acceptance, acceptedAt: 12_345 } } });
         await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId('artifact:accepted')!)).toBe(t(`sessionWork.allResults.${words}`, { version: 3 })));
+        await screen.unmount();
+    });
+
+    const checksOf2: ArtifactRevisionProvenanceV1['checks'] = { by: { kind: 'agent', accountId: 'owner', sessionId: 'maker' }, at: 2_000,
+        items: [{ name: 'Opened on a phone', outcome: 'passed' }, { name: 'Sent to a real address', outcome: 'skipped' }] };
+    const ofCameBack = (kind: 'session' | 'account', bodyVersion: number) => ({ returned: { v: 1 as const, at: 2_000, bodyVersion,
+        by: kind === 'session' ? { kind, id: 'maker' } : { kind, id: 'owner', sessionId: 'maker' } } });
+
+    it('shows only the checks of the version that is open, and says when a newer one came back without any', async () => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true,
+            returns: { earlier: 'maker', later: 'maker' }, details: { 2: { checks: checksOf2 } } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Opened on a phone'));
+        expect(screen.getTextContent(screen.findByTestId('artifact:notChecked')!)).toBe(`${t('sessionWork.cameBack.checks.notChecked')} Sent to a real address`);
+        expect(screen.findByTestId('artifact:noChecks')).toBeNull();
+
+        await screen.pressByTestIdAsync('artifact:viewLatest');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.findAllHostsByTestId('artifact:noChecks')).toHaveLength(1);
+        expect(screen.getTextContent(screen.findByTestId('artifact:noChecks')!)).toBe(t('sessionWork.cameBack.checks.none'));
+        expect(screen.getTextContent()).not.toMatch(/Opened on a phone|Sent to a real address/);
+        expect(screen.findByTestId('artifact:notChecked')).toBeNull();
+        await screen.unmount();
+    });
+
+    it.each([
+        ['a Document that never came back', {}],
+        ['a version somebody saved over the one that came back', { returns: { earlier: 'maker', later: 'maker' }, details: { 3: ofCameBack('session', 2) } }],
+        ['a version a person returned from a Session of their own', { returns: { earlier: 'maker', later: 'maker' }, details: { 3: ofCameBack('account', 3) } }],
+        ['a version whose details can’t be read', { returns: { earlier: 'maker', later: 'maker' }, details: { 3: 'unreadable' } }],
+    ] as const)('says nothing about checks on %s', async (_what, of) => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3, ...of });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.findByTestId('artifact:noChecks')).toBeNull();
+        expect(screen.findByTestId('artifact:checks')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('says nothing about checks while the version can’t be reached', async () => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', lost: true, held: true,
+            returns: { earlier: 'maker', later: 'maker' } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('sessionWork.cameBack.couldNotOpen.page'));
+        expect(screen.findByTestId('artifact:noChecks')).toBeNull();
         await screen.unmount();
     });
 
@@ -658,6 +705,31 @@ describe('What can be done with an opened result', () => {
             await disposeHome?.();
             act(() => getStorage().getState().deleteSession(maker));
         }
+    });
+
+    // A Document its agent wrote and then named in a report has no file behind it.
+    it.each([false, true])('opens the conversation it names, and the Run inside that conversation by a link of its own (without a file: %s)', async withoutFile => {
+        const { screen, serverId } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3, withoutFile,
+            returns: { earlier: maker, later: maker },
+            details: { 3: { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'execution_run', id: 'photo-run', sessionId: maker } } } } });
+        holdMaker(true);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:provenance:open')).not.toBeNull());
+        await screen.pressByTestIdAsync('artifact:provenance:open');
+        expect(navigation.push).toHaveBeenLastCalledWith(buildScopedSessionRouteHref({ sessionId: maker, serverId }));
+
+        const run = screen.findByTestId('artifact:run');
+        expect(screen.getTextContent(run!)).toBe(t('runs.openRun'));
+        await screen.pressByTestIdAsync('artifact:run');
+        expect(navigation.push).toHaveBeenLastCalledWith(buildSessionExecutionRunRouteHref({ sessionId: maker, runId: 'photo-run', serverId }));
+        await screen.unmount();
+    });
+
+    it('has no link to a Run when the conversation itself made the result', async () => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3, returns: { earlier: maker, later: maker } });
+        holdMaker(true);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:provenance:open')).not.toBeNull());
+        expect(screen.findByTestId('artifact:run')).toBeNull();
+        await screen.unmount();
     });
 
     it('closes a result shared with somebody by saying that an agent made it, not that its conversation is unavailable', async () => {

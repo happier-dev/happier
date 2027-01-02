@@ -48,5 +48,28 @@ describe('ResultChecks', () => {
     it('is not there when nothing was checked', async () => {
         const screen = await renderScreen(<ResultChecks checks={undefined} bodyVersion={1} serverId="home" />);
         expect(screen.findByTestId('artifact:checks')).toBeNull();
+        expect(screen.getTextContent()).toBe('');
+    });
+
+    const by = { kind: 'person', accountId: 'nora' } as const;
+    const skipped = { name: 'Paid with a real card', outcome: 'skipped' as const };
+
+    it('keeps what was left out together under one line, apart from what was checked', async () => {
+        const screen = await renderScreen(<ResultChecks checks={{ by, at: 1, items: [skipped, ...items] }} bodyVersion={1} cameBack serverId="home" />);
+        const leftOut = screen.getTextContent(screen.findByTestId('artifact:notChecked')!);
+        expect(leftOut).toBe(`${t('sessionWork.cameBack.checks.notChecked')} ${skipped.name}`);
+        const all = screen.getTextContent(screen.findByTestId('artifact:checks')!);
+        expect(all.endsWith(leftOut)).toBe(true);
+        expect(all).toContain(t('sessionWork.cameBack.checks.onVersion', { n: 1 }));
+        // Read on its own, without the line above it, it still says that it was left out.
+        expect(screen.findByTestId('artifact:check:0')!.props.accessibilityLabel).toBe(t('sessionWork.cameBack.checks.skipped', { name: skipped.name }));
+        expect(screen.findByTestId('artifact:noChecks')).toBeNull();
+    });
+
+    it('has no line for left-out checks when there are none, and claims no check when all were left out', async () => {
+        const checked = await renderScreen(<ResultChecks checks={{ by, at: 1, items }} bodyVersion={1} cameBack serverId="home" />);
+        expect(checked.findByTestId('artifact:notChecked')).toBeNull();
+        const none = await renderScreen(<ResultChecks checks={{ by, at: 1, items: [skipped] }} bodyVersion={1} cameBack serverId="home" />);
+        expect(none.getTextContent()).toBe(`${t('sessionWork.cameBack.checks.notChecked')} ${skipped.name}`);
     });
 });

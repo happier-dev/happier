@@ -2031,7 +2031,7 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('names the Workflow that gave a file back once its Run is known, and an agent until then', async () => {
+    it('names the Workflow that gave a file back once its Run is known and opens that Run, and an agent until then', async () => {
         const row = workspaceCopy();
         const artifact = Object.assign(row, {
             provenance: { ...row.provenance, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
@@ -2041,10 +2041,13 @@ describe('Artifact composed view reads', () => {
         try {
             const { t } = await import('@/text');
             expect(screen.getTextContent()).toContain(t('artifacts.browser.provenance.agentWork'));
+            expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
             await act(async () => { getStorage().getState().upsertWorkflowRuns([namedRun], getStorage().getState().profileScope); });
             expect(screen.getTextContent()).toContain('Nightly stock list');
             expect(screen.getTextContent()).not.toContain('docs/note.txt');
-            expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+            reviewDestinationNavigation.push.mockClear();
+            await screen.pressByTestIdAsync('artifact:provenance:open');
+            expect(reviewDestinationNavigation.push).toHaveBeenCalledWith(expect.stringMatching(/^\/workflows\/runs\/nightly(\?|$)/));
         } finally { await screen.unmount(); }
     });
 

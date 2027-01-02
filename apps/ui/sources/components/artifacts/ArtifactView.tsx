@@ -6,7 +6,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happie
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { readArtifactReviewTextV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { readReturnedItemArtifactV1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -263,6 +263,12 @@ function readReturnedMark(artifact: DecryptedArtifact) {
     return readArtifactReturnedV1(artifact.provenance);
 }
 
+/** Whether this very version is what a helper gave back: not a later one saved over it, nor a person's own. */
+function cameBackAs(artifact: DecryptedArtifact, bodyVersion: number): boolean {
+    const returned = readReturnedMark(artifact);
+    return returned !== null && returned.by.kind !== 'account' && readReturnedBodyVersionV1(returned) === bodyVersion;
+}
+
 /** A newer version exists than the one that is open. */
 type EarlierVersion = Readonly<{ latest: DecryptedArtifact; bodyVersion: number; onViewLatest: () => void }>;
 
@@ -496,7 +502,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         {!pinned ? resultActions : acceptance || earlier ? null : <View style={styles.factsUnderWork} />}
         {earlier ? null : <ArtifactResultFacts {...facts} artifact={liveArtifact ?? artifact} openThreadList={openThreadList} />}
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
-            serverId={fileSourceServerId} />}
+            cameBack={cameBackAs(artifact, openedVersion)} serverId={fileSourceServerId} />}
         <ArtifactMadeBy {...facts} task={task} />
         {steps.end}
     </>;
@@ -593,8 +599,15 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
     ];
 }
 
+/** When an agent gave it back: an opened result ends with that, also when no file stands behind it. */
+function readAgentReturnedAt(artifact: DecryptedArtifact): number | undefined {
+    const returned = readReturnedMark(artifact);
+    return returned && returned.by.kind !== 'account' ? returned.at : undefined;
+}
+
 /** Where it came from: a real source, or who shared it; nothing when it is simply the viewer's own. */
-function showsProvenanceChip(artifact: DecryptedArtifact, collaboration: DocCollaboration | null): boolean {
+function showsProvenanceChip(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, dated = false): boolean {
+    if (dated && readAgentReturnedAt(artifact) !== undefined) return true;
     // A Doc's audience line already says whose it is and who has it; the fallback chip would repeat it.
     return readArtifactProvenance(artifact) !== null || (collaboration === null && readArtifactProvenanceFallback(artifact) !== null);
 }
@@ -612,7 +625,7 @@ type ArtifactFactsProps = Readonly<{
 }>;
 
 function ArtifactProvenanceChip(props: ArtifactFactsProps & Readonly<{ dated?: boolean }>) {
-    if (!showsProvenanceChip(props.artifact, props.collaboration)) return null;
+    if (!showsProvenanceChip(props.artifact, props.collaboration, props.dated)) return null;
     const provenance = readArtifactProvenance(props.artifact);
     const header = props.artifact.rawHeader ?? props.artifact.header;
     // What an agent gave back says whose work it is, whatever kind of file it is and wherever it lay.
@@ -629,7 +642,7 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps & Readonly<{ dated?: b
             returned={returned}
             access={props.artifact.access}
             // A file that was copied says from where and when by itself.
-            madeAt={props.dated && returned !== null && returned.by.kind !== 'account' ? returned.at : undefined}
+            madeAt={props.dated ? readAgentReturnedAt(props.artifact) : undefined}
             presentation="chip"
             serverId={props.provenanceAddress.serverId}
             testID="artifact:provenance"
@@ -680,7 +693,7 @@ export function ArtifactResultFactsLine(props: Pick<ArtifactFactsProps, 'artifac
 
 /** Who made an opened result, when, and for which Task: the last thing on it (lab agents-at-work, story 2 "Look at one"). */
 function ArtifactMadeBy({ task, ...props }: ArtifactFactsProps & Readonly<{ task: React.ComponentProps<typeof ResultTaskLink>['task'] | null }>) {
-    if (!task && !showsProvenanceChip(props.artifact, props.collaboration)) return null;
+    if (!task && !showsProvenanceChip(props.artifact, props.collaboration, true)) return null;
     return <View style={stylesheet.madeBy} testID="artifact:madeBy">
         <ArtifactProvenanceChip {...props} dated />
         {task ? <ResultTaskLink task={task} /> : null}

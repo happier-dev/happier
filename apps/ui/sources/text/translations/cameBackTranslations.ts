@@ -76,7 +76,7 @@ type CameBackCopy = Readonly<{
     /** The person pressed it and it didn't open: said by the Artifact page for every document. */
     couldNotOpen: Readonly<{ page: string; picture: string; document: string; file: string; other: string }>;
     /** What the maker checked on one version, in the maker's words. It never says that somebody else looked at it. */
-    checks: Readonly<{ by: (facts: CheckedFacts) => string; onVersion: (facts: Pick<CheckedFacts, 'n'>) => string;
+    checks: Readonly<{ notChecked: string; none: string; by: (facts: CheckedFacts) => string; onVersion: (facts: Pick<CheckedFacts, 'n'>) => string;
         failed: (facts: Pick<CheckedFacts, 'name'>) => string; skipped: (facts: Pick<CheckedFacts, 'name'>) => string }>;
     /** A file an older worker only named: it opens while that computer answers. */
     onWorkersComputer: string;
@@ -106,6 +106,8 @@ export const cameBackTranslations = {
         copyWithheld: 'You can’t open this copy',
         couldNotOpen: { page: 'Couldn’t open this page', picture: 'Couldn’t open this picture', document: 'Couldn’t open this document', file: 'Couldn’t open this file', other: 'Couldn’t open this' },
         checks: {
+            notChecked: 'Not checked',
+            none: 'No check reported',
             by: ({ name, n }: CheckedFacts) => `Checked by ${name} on version ${n}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Checks on version ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Failed: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Skipped: ${name}`,
@@ -144,6 +146,8 @@ export const cameBackTranslations = {
         copyWithheld: 'Du kannst diese Kopie nicht öffnen',
         couldNotOpen: { page: 'Diese Seite ließ sich nicht öffnen', picture: 'Dieses Bild ließ sich nicht öffnen', document: 'Dieses Dokument ließ sich nicht öffnen', file: 'Diese Datei ließ sich nicht öffnen', other: 'Das ließ sich nicht öffnen' },
         checks: {
+            notChecked: 'Nicht geprüft',
+            none: 'Keine Prüfung gemeldet',
             by: ({ name, n }: CheckedFacts) => `Von ${name} an Version ${n} geprüft`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Prüfungen an Version ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Nicht bestanden: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Ausgelassen: ${name}`,
@@ -246,6 +250,8 @@ export const cameBackTranslations = {
         copyWithheld: 'No puedes abrir esta copia',
         couldNotOpen: { page: 'No se pudo abrir esta página', picture: 'No se pudo abrir esta imagen', document: 'No se pudo abrir este documento', file: 'No se pudo abrir este archivo', other: 'No se pudo abrir' },
         checks: {
+            notChecked: 'No comprobado',
+            none: 'No se informó de ninguna comprobación',
             by: ({ name, n }: CheckedFacts) => `Comprobado por ${name} en la versión ${n}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprobaciones en la versión ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Falló: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Omitido: ${name}`,
@@ -346,6 +352,8 @@ export const cameBackTranslations = {
         copyWithheld: 'Vous ne pouvez pas ouvrir cette copie',
         couldNotOpen: { page: 'Impossible d’ouvrir cette page', picture: 'Impossible d’ouvrir cette image', document: 'Impossible d’ouvrir ce document', file: 'Impossible d’ouvrir ce fichier', other: 'Impossible d’ouvrir ceci' },
         checks: {
+            notChecked: 'Non vérifié',
+            none: 'Aucune vérification signalée',
             by: ({ name, n }: CheckedFacts) => `Vérifié par ${name} sur la version ${n}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Vérifications sur la version ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Échec : ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Ignoré : ${name}`,
@@ -447,6 +455,8 @@ export const cameBackTranslations = {
         copyWithheld: 'Non puoi aprire questa copia',
         couldNotOpen: { page: 'Impossibile aprire questa pagina', picture: 'Impossibile aprire questa immagine', document: 'Impossibile aprire questo documento', file: 'Impossibile aprire questo file', other: 'Impossibile aprirlo' },
         checks: {
+            notChecked: 'Non controllato',
+            none: 'Nessun controllo segnalato',
             by: ({ name, n }: CheckedFacts) => `Controllato da ${name} sulla versione ${n}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Controlli sulla versione ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Non riuscito: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Saltato: ${name}`,
@@ -547,6 +557,8 @@ export const cameBackTranslations = {
         copyWithheld: 'Você não consegue abrir esta cópia',
         couldNotOpen: { page: 'Não foi possível abrir esta página', picture: 'Não foi possível abrir esta imagem', document: 'Não foi possível abrir este documento', file: 'Não foi possível abrir este arquivo', other: 'Não foi possível abrir' },
         checks: {
+            notChecked: 'Não verificado',
+            none: 'Nenhuma verificação comunicada',
             by: ({ name, n }: CheckedFacts) => `Verificado por ${name} na versão ${n}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Verificações na versão ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Falhou: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Ignorado: ${name}`,
@@ -648,6 +660,8 @@ export const cameBackTranslations = {
         copyWithheld: 'No pots obrir aquesta còpia',
         couldNotOpen: { page: 'No s’ha pogut obrir aquesta pàgina', picture: 'No s’ha pogut obrir aquesta imatge', document: 'No s’ha pogut obrir aquest document', file: 'No s’ha pogut obrir aquest fitxer', other: 'No s’ha pogut obrir' },
         checks: {
+            notChecked: 'No comprovat',
+            none: 'No s’ha informat de cap comprovació',
             by: ({ name, n }: CheckedFacts) => `Comprovat per ${name} a la versió ${n}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Comprovacions a la versió ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Ha fallat: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Omès: ${name}`,
@@ -749,6 +763,8 @@ export const cameBackTranslations = {
         copyWithheld: 'Nie możesz otworzyć tej kopii',
         couldNotOpen: { page: 'Nie udało się otworzyć tej strony', picture: 'Nie udało się otworzyć tego obrazu', document: 'Nie udało się otworzyć tego dokumentu', file: 'Nie udało się otworzyć tego pliku', other: 'Nie udało się tego otworzyć' },
         checks: {
+            notChecked: 'Nie sprawdzono',
+            none: 'Nie zgłoszono żadnego sprawdzenia',
             by: ({ name, n }: CheckedFacts) => `Sprawdzone przez ${name} w wersji ${n}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Sprawdzenia wersji ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Nie przeszło: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Pominięto: ${name}`,
@@ -850,6 +866,8 @@ export const cameBackTranslations = {
         copyWithheld: 'Вы не можете открыть эту копию',
         couldNotOpen: { page: 'Не удалось открыть эту страницу', picture: 'Не удалось открыть эту картинку', document: 'Не удалось открыть этот документ', file: 'Не удалось открыть этот файл', other: 'Не удалось открыть' },
         checks: {
+            notChecked: 'Не проверено',
+            none: 'О проверке не сообщалось',
             by: ({ name, n }: CheckedFacts) => `Проверка версии ${n}: ${name}`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `Проверки версии ${n}`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `Не пройдено: ${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `Пропущено: ${name}`,
@@ -951,6 +969,8 @@ export const cameBackTranslations = {
         copyWithheld: 'このコピーは開けません',
         couldNotOpen: { page: 'このページを開けませんでした', picture: 'この画像を開けませんでした', document: 'このドキュメントを開けませんでした', file: 'このファイルを開けませんでした', other: '開けませんでした' },
         checks: {
+            notChecked: '未確認',
+            none: '確認の報告はありません',
             by: ({ name, n }: CheckedFacts) => `${name}がバージョン${n}で確認`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `バージョン${n}の確認`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `不合格：${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `スキップ：${name}`,
@@ -1049,6 +1069,8 @@ export const cameBackTranslations = {
         copyWithheld: '你无法打开此副本',
         couldNotOpen: { page: '无法打开此网页', picture: '无法打开此图片', document: '无法打开此文档', file: '无法打开此文件', other: '无法打开' },
         checks: {
+            notChecked: '未检查',
+            none: '未报告任何检查',
             by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上检查`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `版本 ${n} 的检查`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `未通过：${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `已跳过：${name}`,
@@ -1147,6 +1169,8 @@ export const cameBackTranslations = {
         copyWithheld: '你無法開啟此副本',
         couldNotOpen: { page: '無法開啟此網頁', picture: '無法開啟此圖片', document: '無法開啟此文件', file: '無法開啟此檔案', other: '無法開啟' },
         checks: {
+            notChecked: '未檢查',
+            none: '未回報任何檢查',
             by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上檢查`,
             onVersion: ({ n }: Pick<CheckedFacts, 'n'>) => `版本 ${n} 的檢查`,
             failed: ({ name }: Pick<CheckedFacts, 'name'>) => `未通過：${name}`, skipped: ({ name }: Pick<CheckedFacts, 'name'>) => `已略過：${name}`,

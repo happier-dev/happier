@@ -9,10 +9,13 @@ import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { useCompactRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useReturnedRunName, useReturnedRunsRead } from '@/components/results/returnedRunName';
@@ -23,10 +26,10 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useServerScopedMachineName, useSessionDisplayNameSource, useSessionReferenceTarget, useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
@@ -43,7 +46,7 @@ export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: str
 }
 
 /** The session and machine names a provenance names, from the store's narrow display projections. */
-function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined, reader: boolean): Readonly<{ sessionId: string | null; session: string; machine: string | null; named: boolean }> {
+function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined, reader: boolean): Readonly<{ sessionId: string | null; session: string; machine: string | null; runKnown: boolean; named: boolean }> {
     const sessionId = (provenance && 'sessionId' in provenance ? provenance.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) ?? null : null);
     const source = useSessionDisplayNameSource(sessionId ?? '', serverId);
     const homeId = serverId ?? source?.serverId;
@@ -59,6 +62,8 @@ function useProvenanceNames(provenance: Provenance | null, returned: ArtifactRet
     const machine = useServerScopedMachineName(homeId, identityVisible ? provenance?.machineId : null, { loadHistorical: false });
     return {
         sessionId: deleted || unknown ? null : sessionId,
+        // A Workflow's Run opens only for somebody whose Home lets them read it, as its name does.
+        runKnown: run !== null,
         // An agent's work whose conversation isn't known: a list has nothing to say about it.
         named: retired || !identityVisible || run !== null || (source !== null && !unknown) || !returned || returned.by.kind === 'account',
         session: retired ? t('message.sessionReferenceUnavailable')
@@ -71,6 +76,22 @@ function useProvenanceNames(provenance: Provenance | null, returned: ArtifactRet
                 : t('artifacts.browser.provenance.fromFile', { name: provenance?.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance?.path ?? '' })),
         machine,
     };
+}
+
+/**
+ * Where the one the line names opens: its conversation, or an Automation's Run when its step had none.
+ */
+function makerRoute(returned: ArtifactReturnedV1 | null, { sessionId, runKnown }: Readonly<{ sessionId: string | null; runKnown: boolean }>,
+    serverId: string | null | undefined): Readonly<{ href: string; run: boolean }> | null {
+    if (sessionId !== null) return { href: buildScopedSessionRouteHref({ sessionId, serverId }), run: false };
+    return returned?.by.kind === 'workflow_run' && runKnown ? { href: createWorkflowRunRoute(returned.by.id, serverId), run: true } : null;
+}
+
+/** A Run inside a Session, at the address stored with its result: the line names the Session that asked, not the Run. */
+function runInSessionHref(returned: ArtifactReturnedV1 | null, sessionId: string | null, serverId: string | null | undefined): string | null {
+    const by = returned?.by;
+    return by?.kind === 'execution_run' && sessionId !== null && by.sessionId === sessionId
+        ? buildSessionExecutionRunRouteHref({ sessionId, runId: by.id, serverId }) : null;
 }
 
 /**
@@ -96,29 +117,36 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
     return <SourcedProvenance provenance={props.provenance} returned={props.returned ?? null} reader={isSharedReader(props.access)} madeAt={props.madeAt} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
 });
 
+/** How long ago it was handed over. It follows the clock by itself, so the line isn't drawn again for it. */
+function MadeAge({ at }: Readonly<{ at: number }>) {
+    return <>{useCompactRelativeTime(at)}</>;
+}
+
 function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; returned: ArtifactReturnedV1 | null; reader: boolean; madeAt?: number; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
     // A list has read its Runs already; an opened result reads its own.
     const alone = React.useMemo(() => [{ returned: props.returned }], [props.returned]);
     useReturnedRunsRead(alone, props.presentation === 'chip');
     const names = useProvenanceNames(props.provenance, props.returned, props.serverId, props.reader);
-    const sessionId = names.sessionId;
+    const opens = props.presentation === 'chip' ? makerRoute(props.returned, names, props.serverId) : null;
+    const runHref = runInSessionHref(props.returned, names.sessionId, props.serverId);
     const router = useRouter();
     if (props.presentation === 'line' && !names.named) return null;
-    const made = props.madeAt === undefined ? null : formatRelativeTimeShort(props.madeAt, Date.now());
     // Nobody to name and nothing to open: a plain line, not a chip.
-    if (!names.named && sessionId === null) return <Text variant="meta" style={stylesheet.quiet} testID={props.testID}>
-        {[names.session, made].filter(Boolean).join(' · ')}
+    if (!names.named && names.sessionId === null) return <Text variant="meta" style={stylesheet.quiet} testID={props.testID}>
+        {names.session}{props.madeAt === undefined ? null : <>{' · '}<MadeAge at={props.madeAt} /></>}
     </Text>;
     const source = <ProvenanceText icon="chat-circle" session={names.session} machine={names.machine}
-        presentation={props.presentation} chevron={props.presentation === 'chip' && sessionId !== null} testID={props.testID}
-        {...(props.presentation === 'chip' && sessionId ? {
-            accessibilityLabel: t('artifacts.browser.provenance.openSession', { session: names.session }),
-            onPress: () => router.push(buildScopedSessionRouteHref({ sessionId, serverId: props.serverId }) as never),
+        presentation={props.presentation} chevron={opens !== null} testID={props.testID}
+        {...(opens ? {
+            accessibilityLabel: opens.run ? `${t('runs.openRun')}: ${names.session}` : t('artifacts.browser.provenance.openSession', { session: names.session }),
+            onPress: () => router.push(opens.href as never),
         } : {})} />;
-    return made === null ? source : <>
+    return props.madeAt === undefined ? source : <>
         <Text variant="meta" style={stylesheet.quiet}>{t('sessionWork.allResults.madeBy')}</Text>
         {source}
-        <Text variant="meta" style={stylesheet.quiet}>{made}</Text>
+        <Text variant="meta" style={stylesheet.quiet}><MadeAge at={props.madeAt} /></Text>
+        {runHref === null ? null : <View><TextLinkButton testID="artifact:run" presentation="inline" size="meta" label={t('runs.openRun')}
+            onPress={() => router.push(runHref as never)} /></View>}
     </>;
 }
 
