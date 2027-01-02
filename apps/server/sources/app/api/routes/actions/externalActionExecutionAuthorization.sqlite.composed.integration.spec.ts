@@ -32716,6 +32716,92 @@ describe("external Action execution authorization", () => {
                 connectGuestSocket, managedCreation };
         }
 
+        it('keeps the App-selected lead when a plain guest starts a Restricted member', async () => {
+            const { app, fixture, guest, sessionId, ownersSession, installedBearer } = await startGuestSession();
+            try {
+                const { deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+                await db.session.update({ where: { id: sessionId }, data: { workDepth: 2 } });
+                const signIn = await db.accountSignIn.create({ data: { accountId: guest.id, kind: 'account' } });
+                await db.machine.create({ data: { id: crypto.randomUUID(), accountId: guest.id,
+                    installationId: crypto.randomUUID(), signInId: signIn.id, metadata: '{}' } });
+                const cliBearer = await auth.createToken(guest.id, undefined, {
+                    signIn: { existing: signIn.id }, kind: 'account', authority: 'present_user',
+                });
+                const appBearer = await auth.createToken(guest.id, undefined, {
+                    signIn: 'new', kind: 'account', authority: 'present_user',
+                });
+                const actionId = 'session.spawn_new';
+                const envelopeFor = (leadId: string) => ({ ...fixture.envelope, requestId: crypto.randomUUID(), input: {
+                    directory: { kind: 'path', path: '/workspace' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    manager: { sessionId: leadId },
+                } });
+                const start = (bearer: string, leadId: string, workDepth: number, envelope = envelopeFor(leadId)) => app.inject({
+                    method: 'POST',
+                    url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${bearer}` },
+                    payload: {
+                        v: 1, machineId: fixture.machine.id,
+                        envelope, startsWithoutSignIn: true,
+                        requesterSessionBirthLead: { sessionId: leadId, workDepth },
+                    },
+                });
+                for (const response of [await start(appBearer, ownersSession.id, 1), await start(cliBearer, sessionId, 1)]) {
+                    expect({ status: response.statusCode, error: response.json().error })
+                        .toEqual({ status: 403, error: 'credential_scope_denied' });
+                }
+                const encrypted = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+                await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: encrypted.id, role: 'member' } });
+                const encryptedBearer = await auth.createToken(encrypted.id, undefined, {
+                    signIn: 'new', kind: 'account', authority: 'present_user',
+                });
+                const wrongEnvelope = await start(encryptedBearer, sessionId, 1);
+                expect(wrongEnvelope.statusCode).toBe(400);
+                expect(wrongEnvelope.json()).toMatchObject({ error: 'invalid_request', code: 'invalid_envelope' });
+
+                const envelope = envelopeFor(sessionId);
+                const response = await start(appBearer, sessionId, 1, envelope);
+                expect({ status: response.statusCode, error: response.json().error }).toEqual({ status: 200, error: undefined });
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                expect(authorization.binding.sessionBirthLead).toEqual({ sessionId, workDepth: 2 });
+                const deeper = await start(appBearer, sessionId, 3);
+                expect(deeper.statusCode).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(deeper.json()).binding.sessionBirthLead)
+                    .toEqual({ sessionId, workDepth: 3 });
+
+                authorizationRequests.set(authorization.token, { target: authorization.binding.target,
+                    installationId: fixture.machine.installationId!, requestId: authorization.binding.requestId });
+                const spawnPath = EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId;
+                const spawn = { v: 1, machineId: fixture.machine.id, envelope, executionAuthorization: authorization };
+                const admitted = await app.inject({ method: 'POST', url: spawnPath, payload: spawn, headers: {
+                    authorization: `Bearer ${installedBearer}`, ...machineHeaders({
+                        authorizationToken: authorization.token, effectActionId: actionId, method: 'POST', path: spawnPath,
+                        body: spawn, privateKey: fixture.keyPair.secretKey,
+                    }),
+                } });
+                expect(admitted.statusCode, admitted.body).not.toBe(403);
+                const birth = {
+                    tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding),
+                    metadataLayoutVersion: 1, encryptionMode: 'plain', dataEncryptionKey: null,
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                    manager: { sessionId },
+                };
+                const created = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
+                    headers: { authorization: `Bearer ${installedBearer}`, ...machineHeaders({
+                        authorizationToken: authorization.token, effectActionId: actionId, method: 'POST', path: '/v1/sessions',
+                        body: birth, privateKey: fixture.keyPair.secretKey,
+                    }) } });
+                expect(created.statusCode, created.body).toBe(200);
+                const memberId = created.json().session.id;
+                expect(await db.session.findUniqueOrThrow({ where: { id: memberId },
+                    select: { accountId: true, workDepth: true } })).toEqual({ accountId: guest.id, workDepth: 2 });
+                expect(await db.sessionFollowEdge.findFirst({ where: { relation: 'manager', sourceSessionId: memberId,
+                    destinationSessionId: sessionId } })).not.toBeNull();
+            } finally {
+                await app.close();
+            }
+        });
+
         it('links only the signed plain Restricted birth’s admitted allocation and schedules deletion on archive', async () => {
             const { app, guest, guestBearer, sessionId, managedCreation } = await startGuestSession(true);
             try {

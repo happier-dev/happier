@@ -2406,7 +2406,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let spawnInput = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
         ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewMachineActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
-    const chosenBirthLead = encryptedRestrictedSpawn && foreignGuest && account.credentialAuthorityKind === 'account'
+    const chosenBirthLead = foreignSessionSpawn && custody.sessionStart === 'scoped' && foreignGuest && account.credentialAuthorityKind === 'account'
         && params.authority === 'present_user' && !params.pluginInvocation ? spawnInput?.manager : undefined;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
     let scopedSessionMessageCollect: SessionMessageCollectBirthV1 | undefined;

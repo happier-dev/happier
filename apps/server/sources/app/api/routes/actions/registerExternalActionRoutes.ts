@@ -1468,7 +1468,8 @@ export function registerExternalActionRoutes(
                 && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request);
             const requestedBirthLead = body.data.requesterSessionBirthLead;
             if (requestedBirthLead && (!freshPresentAccountSessionStart || isMachineCliSignIn(request)
-                || body.data.sessionActionSource || body.data.envelope.v !== 2 || body.data.envelope.pluginInvocation)) {
+                || body.data.sessionActionSource || body.data.envelope.pluginInvocation
+                || (body.data.envelope.v === 1 ? requesterMode?.mode !== 'plain' : requesterMode?.mode !== 'e2ee'))) {
                 return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
             }
             const workflowConfirmation = body.data.workflowRequesterConfirmation;
@@ -1773,9 +1774,11 @@ export function registerExternalActionRoutes(
                 if (scopedSessionOriginStart && (!restrictedSessionSpawnCodec || principal.accountId === admission.custodianAccountId)) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
+                const plainScopedStart = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
+                    && admission.requesterStart?.placement === 'scoped';
                 let personSessionBirthLead: ExternalActionExecutionAuthorizationBindingV1['sessionBirthLead'];
                 if (requestedBirthLead) {
-                    const lead = restrictedSessionSpawnCodec && principal.accountId !== admission.custodianAccountId
+                    const lead = (restrictedSessionSpawnCodec || plainScopedStart) && principal.accountId !== admission.custodianAccountId
                         && await db.session.findFirst({
                             where: { id: requestedBirthLead.sessionId, accountId: principal.accountId },
                             select: { id: true, workDepth: true },
@@ -1785,12 +1788,10 @@ export function registerExternalActionRoutes(
                     }
                     personSessionBirthLead = { sessionId: lead.id, workDepth: Math.max(lead.workDepth, requestedBirthLead.workDepth ?? lead.workDepth) };
                 }
-                const plainScopedMove = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
-                    && admission.requesterStart?.placement === 'scoped';
                 const movedSession = body.data.movesSessionId === undefined ? undefined
-                    : freshPresentAccountSessionStart && installationRecipient && (restrictedSessionSpawnCodec || plainScopedMove)
+                    : freshPresentAccountSessionStart && installationRecipient && (restrictedSessionSpawnCodec || plainScopedStart)
                         ? await readMovedSession(principal.accountId, body.data.movesSessionId,
-                            { machineId: receivingMachineId, installationId: installationRecipient.installationId }, plainScopedMove ? 'plain' : 'e2ee')
+                            { machineId: receivingMachineId, installationId: installationRecipient.installationId }, plainScopedStart ? 'plain' : 'e2ee')
                         : null;
                 if (movedSession === null || recapRoot && (!movedSession
                     || movedSession.fromMachineId !== recapRoot.handoffAdmission?.sourceMachineId
