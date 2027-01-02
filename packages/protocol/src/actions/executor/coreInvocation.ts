@@ -42,6 +42,8 @@ export type PreparedCoreAdmission = Readonly<{
     workflowSessionScope?: WorkflowSessionScopeV1 | null;
     /** Private parent-child admission survives preparation; never caller-authored or persisted. */
     hostInternal?: true;
+    /** Home equivalence inherited from a verified parent replay, kept on local dispatch only. */
+    sameHome?: ActionHomeEquivalence;
     approvalScope?: ActionApprovalPolicyScopeV1;
     globalEnvironmentScope?: true;
     /** An immediate read admits global-only policy against one settings snapshot. */

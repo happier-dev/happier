@@ -4349,7 +4349,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const routed = await deps.executeOrdinaryChildAction({ actionId: childId, input: childInput, context: derivedContext });
         if (routed) return rebindDerivedChildFailure(routed, parentRequestId, childRequestId);
       }
-      const result = await executeInvocation(childId, childInput, derivedContext, hostInternal, inheritedScope);
+      const sameHome = hostInternal && actionId === 'discussion.second_opinion.start' ? options?.sameHome : undefined;
+      const result = await executeInvocation(childId, childInput, derivedContext, hostInternal, inheritedScope, sameHome);
       const requestId = derivedContext.actionRequestId;
       if (actionId !== TEAM_SETUP_RUN_ACTION_ID_V1 || !hostInternal || !deps.observeDeferredActionResult
         || !requestId || !result.ok) return rebindDerivedChildFailure(result, parentRequestId, childRequestId);
@@ -6683,6 +6684,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(contextualSafety ? { safety: contextualSafety } : {}),
       ...reviewClassification,
       ...(hostInternal ? { hostInternal: true } : {}),
+      ...(options?.sameHome ? { sameHome: options.sameHome } : {}),
       ...(workflowSessionScope === undefined ? {} : { workflowSessionScope }),
       ...(approvalScope ? { approvalScope } : {}),
       ...(globalEnvironmentScope ? { globalEnvironmentScope } : {}),
@@ -8956,9 +8958,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // result is validated once at the terminal output boundary.
       const discussionActionId = isActionFamilyId(actionId, DiscussionActionIdV1Schema) ? actionId : null;
       if (discussionActionId !== null) {
+        const sameHome: ActionHomeEquivalence = options?.sameHome ?? ((left, right) => isSameHome(left, right, ctx));
         if (discussionActionId === 'discussion.second_opinion.start') {
-          return executeDiscussionSecondOpinionV1(parsed.data, deps, ctx, executeHostChild, executeSecondOpinionChild,
-            (left, right) => isSameHome(left, right, ctx));
+          return executeDiscussionSecondOpinionV1(parsed.data, deps, ctx, executeHostChild, executeSecondOpinionChild, sameHome);
         }
         if (!deps.discussionAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
@@ -8966,7 +8968,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (discussionActionId === 'discussion.create') {
           const create = (parsed.data as z.infer<(typeof DISCUSSION_ACTION_INPUT_SCHEMAS_V1)['discussion.create']>);
           if (create.anchor?.kind === 'doc'
-            && (!ctx.serverId || !isSameHome(create.anchor.doc.ref.serverId, ctx.serverId, ctx))) {
+            && (!ctx.serverId || !sameHome(create.anchor.doc.ref.serverId, ctx.serverId))) {
             return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
           }
         }
@@ -8979,7 +8981,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
           if (invite.participant.kind === 'model'
             && (!ctx.serverId || (!isDiscussionCrewParticipantLaunch(invite.participant.launch)
-              && !isSameHome(invite.participant.launch.executionTarget.serverId, ctx.serverId, ctx)))) {
+              && !sameHome(invite.participant.launch.executionTarget.serverId, ctx.serverId)))) {
             return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
           }
         }
@@ -12090,6 +12092,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     sameHome?: ActionHomeEquivalence,
     hostInternal = false,
   ): Promise<ActionExecuteResult> {
+    const homeEquivalence = sameHome ?? prepared?.sameHome;
     const operationCredentialUses: ActionOperationCredentialUseV1[] = [];
     let settlementContext = context;
     let allowedInSession: true | undefined;
@@ -12115,7 +12118,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(approvedApiTokenExecution ? { approvedApiTokenExecution } : {}),
           onAutomationAdmission: admitted => { settlementContext = admitted; },
           onSessionAllowDispatch: () => { allowedInSession = true; },
-          ...(sameHome ? { sameHome } : {}) },
+          ...(homeEquivalence ? { sameHome: homeEquivalence } : {}) },
       );
       if ('kind' in result) {
         throw new Error('Prepared Action invocation unexpectedly prepared twice');
@@ -12166,6 +12169,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     inheritedWorkflowSessionScope?: CoreOptions['workflowSessionScope'],
     onEffectDispatch?: CoreOptions['onEffectDispatch'],
     reviewRunRpcCarrier?: true,
+    sameHome?: ActionHomeEquivalence,
   ): Promise<PrivatePrepareResult> => {
     const normalizedContext = normalizeActionCallerContext(context ?? {});
     if (!normalizedContext) return settlePrepareResult(actionId, {
@@ -12272,6 +12276,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         { prepareOnly: true, hostInternal, dispatchImmediately, reviewRunRpcCarrier, workflowSessionScope: inheritedWorkflowSessionScope,
           onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
           ...preparationOptions,
+          sameHome,
           ...(discussionPreparation.policy !== undefined ? { discussionPublicationPolicy: discussionPreparation.policy } : {}) },
       ));
       return prepared.kind === 'settled'
@@ -12386,6 +12391,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         workflowSessionScope: inheritedWorkflowSessionScope,
         onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
         ...preparationOptions,
+        sameHome,
         ...(discussionPreparation.policy !== undefined && sameDiscussionAddress(parsedSemanticInput.data)
           && (ctx.actionCaller?.kind === 'session' ? normalizeId(ctx.actionCaller.sessionId)
             : ctx.surface === 'agent' ? normalizeId(ctx.defaultSessionId) : '') === originalPublisherSessionId
@@ -12421,6 +12427,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     preparationOptions?: import('./executor/types.js').ActionPrepareOptions,
     inheritedWorkflowSessionScope?: CoreOptions['workflowSessionScope'],
     onEffectDispatch?: CoreOptions['onEffectDispatch'],
+    sameHome?: ActionHomeEquivalence,
   ): Promise<PrivatePrepareResult> => {
     try {
       // Public Run aliases share semantic Review admission. The private child
@@ -12429,7 +12436,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const reviewRunRpcCarrier = reviewRun && context?.surface === 'rpc' ? true : undefined;
       const prepared = await prepareInvocationCore(reviewRun ? reviewRun.actionId : actionId,
         reviewRun ? reviewRun.input : input, context, hostInternal, dispatchImmediately, preparationOptions,
-        inheritedWorkflowSessionScope, onEffectDispatch, reviewRunRpcCarrier);
+        inheritedWorkflowSessionScope, onEffectDispatch, reviewRunRpcCarrier, sameHome);
       if (!reviewRunRpcCarrier) return prepared;
 
       // The registered RPC still returns the Execution Run Action envelope.
@@ -12455,6 +12462,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     context?: ActionExecutorContext,
     hostInternal = false,
     inheritedWorkflowSessionScope?: CoreOptions['workflowSessionScope'],
+    sameHome?: ActionHomeEquivalence,
   ): Promise<ActionExecuteResult> => {
     const reportEffectDispatch = context?.reportActionEffectDispatch;
     if (context && reportEffectDispatch) {
@@ -12477,7 +12485,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     hostInternal ||= reviewedChild !== null;
     const prepared = await prepareInvocation(actionId, input, context, hostInternal, true, undefined,
-      inheritedWorkflowSessionScope, onEffectDispatch);
+      inheritedWorkflowSessionScope, onEffectDispatch, sameHome);
     if (hostInternal && prepared.kind === 'ready' && deps.routeHostChildAction
       && actionId !== ACTION_INVOKE_ACTION_ID_V1) {
       const spec = getActionSpec(actionId);
@@ -12503,15 +12511,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return result.ok ? result : projectActionExecuteFailure(result, context?.actionRequestId ?? undefined);
   };
   const executeInvocation = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext,
-    hostInternal = false, inheritedWorkflowSessionScope?: CoreOptions['workflowSessionScope']): Promise<ActionExecuteResult> => {
+    hostInternal = false, inheritedWorkflowSessionScope?: CoreOptions['workflowSessionScope'],
+    sameHome?: ActionHomeEquivalence): Promise<ActionExecuteResult> => {
     const runActionOperation = context?.runActionOperation ?? deps.runActionOperation;
     if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && runActionOperation && !context?.operationAcceptance) {
       const { reportActionEffectDispatch, ...operationContext } = context ?? {};
       reportActionEffectDispatch?.(true);
       return runActionOperation({ actionId, input, context: operationContext, resumeRetained: true,
-        execute: () => executeNewInvocation(actionId, input, operationContext, hostInternal, inheritedWorkflowSessionScope) });
+        execute: () => executeNewInvocation(actionId, input, operationContext, hostInternal, inheritedWorkflowSessionScope, sameHome) });
     }
-    return executeNewInvocation(actionId, input, context, hostInternal, inheritedWorkflowSessionScope);
+    return executeNewInvocation(actionId, input, context, hostInternal, inheritedWorkflowSessionScope, sameHome);
   };
 
   const prepare = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext,

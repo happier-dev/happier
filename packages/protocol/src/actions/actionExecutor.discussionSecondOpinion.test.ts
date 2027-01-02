@@ -7,7 +7,7 @@ import type { ActionExecutorDeps } from './executor/types.js';
 import { DiscussionCreateResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionInviteInputV1Schema } from '../discussions/actions.js';
 import { DiscussionSecondOpinionPreviewV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1 } from '../discussions/secondOpinion.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
-import type { DiscussionSecondOpinionReviewerV1 } from '../discussions/secondOpinion.js';
+import type { DiscussionSecondOpinionReviewerV1, DiscussionSecondOpinionSourceV1 } from '../discussions/secondOpinion.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
@@ -48,6 +48,7 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
   publisherSessionId?: string; publisherDisclosure?: boolean; noReviewers?: boolean;
   discussionSourceGap?: boolean; canGrantSource?: boolean; grantLeavesGap?: boolean; createRefused?: boolean; inviteRefused?: boolean;
   reviewers?: readonly DiscussionSecondOpinionReviewerV1[];
+  source?: DiscussionSecondOpinionSourceV1;
   sourceText?: () => string;
   /** The Session the Home has bound to the reviewer's place. */
   placeSessionId?: () => string | null;
@@ -82,7 +83,7 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
   const resolveServerProfileScopeId = (identifier: string) => ['stack_qa', 'home'].includes(identifier) ? 'home' : null;
   let grantReady = !options.needsGrant, createLost = false, postLost = false, grantLost = false;
   const preview = () => DiscussionSecondOpinionPreviewV1Schema.parse({
-    source: request.source, sourceContentReady: options.sourceReady ?? true, sourceAudienceAccountIds: grantReady ? ['alice', 'bob'] : ['alice'],
+    source: options.source ?? request.source, sourceContentReady: options.sourceReady ?? true, sourceAudienceAccountIds: grantReady ? ['alice', 'bob'] : ['alice'],
     discussionAudienceAccountIds: options.discussionSourceGap ? ['alice', 'bob'] : ['alice'],
     missingDiscussionSourceAccountIds: options.discussionSourceGap && !grantReady ? ['bob'] : [],
     discussionDisclosure: options.discussionSourceGap && !grantReady ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
@@ -320,6 +321,44 @@ describe('Second opinion canonical Action composition', () => {
         .some(participant => participant.kind === 'session' && participant.sessionId === 'source')).toBe(returnsToAsker);
     }
     expect(f.approvals).toHaveLength(1);
+  });
+
+  it('posts the Agent Ask from an App that knows the same Home under its own profile', async () => {
+    const agentServerId = 'stack_main-live__id_teamwork-s3-owner';
+    const serverIdentityId = 'srv_wM2jDB4IQ7jqvK5Xh8BwngrPK0sMYHI136';
+    const source = { ...request.source, message: { ...request.source.message,
+      session: { ...request.source.message.session, serverId: agentServerId } } };
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
+      executionTarget: { serverId: agentServerId, machineId: 'colleague' }, directory: { kind: 'managed' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } }, configuration,
+    } } };
+    const f = fixture({ source, reviewer, appStartsReviewers: true, publisherSessionId: 'source',
+      deps: { sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }) } });
+    const person = { ...f.context, runtimeAccountId: 'alice', serverIdentityId, actionCaller: { kind: 'host' as const } };
+    const agent = { ...person, serverId: agentServerId, surface: 'agent' as const, authority: 'account_automation' as const,
+      bypassApprovals: false, actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'profile-opinion', defaultSessionId: 'source', defaultSessionMachineId: 'machine',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'discussion.second_opinion.start': ['agent'] } }) };
+    const input = { ...request, source, reviewers: [reviewer] };
+    const preview = await f.executor.execute('discussion.second_opinion.start', input, agent);
+    expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true, result: { status: 'preview' } });
+    if (!preview.ok) throw new Error('Expected the Agent preview');
+    const offer = DiscussionSecondOpinionStartResultV1Schema.parse(preview.result);
+    if (offer.status !== 'preview') throw new Error('Expected the Agent preview');
+    const opened = await f.executor.execute('discussion.second_opinion.start',
+      { ...input, intent: 'ask', confirmedPreview: offer.preview }, agent);
+    expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'opinion-approval-1' } });
+    expect(f.approvals[0]?.executionOriginV1).toMatchObject({ serverId: agentServerId, serverIdentityId });
+    const posted = await f.executor.execute('approval.request.decide',
+      { artifactId: 'opinion-approval-1', decision: 'approve' }, person);
+    expect(posted, JSON.stringify(posted)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(f.births.map(birth => birth.executionTarget)).toEqual([{ serverId: person.serverId, machineId: 'colleague' }]);
+    expect(f.posts).toHaveLength(1);
+    expect(f.invites.map(invite => DiscussionInviteInputV1Schema.parse(invite).participant)).toContainEqual({
+      kind: 'model', participantSlotId: reviewer.participantSlotId,
+      launch: expect.objectContaining({ executionTarget: { serverId: agentServerId, machineId: 'colleague' } }),
+    });
   });
 
   it('starts two reviewers from the App as two requests, and neither again when the Post is repeated', async () => {
