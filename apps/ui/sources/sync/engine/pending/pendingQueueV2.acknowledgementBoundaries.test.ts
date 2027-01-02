@@ -248,6 +248,10 @@ const PENDING_EXPORT_CONTRACT: Readonly<Record<string, PendingExportContract>> =
         kind: 'not-a-server-mutation',
         why: 'Reads a local Pending projection without exchanging messages with the server.',
     },
+    wasPendingLocalIdDeleted: {
+        kind: 'not-a-server-mutation',
+        why: 'Reads locally confirmed removal of the exact scoped Pending item; no server exchange.',
+    },
     resolvePendingMutationIdentity: {
         kind: 'not-a-server-mutation',
         why: 'Reads the scoped projection and durable request recipient, validating transportability '
