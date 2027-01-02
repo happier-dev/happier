@@ -14,11 +14,11 @@ export function useArtifactWorkHeight(): number {
     return covered > 0 ? most - covered : Math.max(560, most);
 }
 
-/** A hosted page keeps its own controls at its bottom edge, so on a phone it ends above the bar, without scrolling first. */
+/** A hosted page keeps its own controls at its bottom edge, so it ends inside the window, on a phone above the bar, without scrolling first. */
 export function artifactFrameHeight({ most, windowHeight, covered, top }: Readonly<{
     most: number; windowHeight: number; covered: number; top: number | null;
 }>): number {
-    return covered > 0 && top !== null ? Math.min(most, Math.max(320, Math.round(windowHeight - covered - top - 12))) : most;
+    return top !== null ? Math.min(most, Math.max(320, Math.round(windowHeight - covered - top - 12))) : most;
 }
 
 export function useArtifactFrame(most: number) {
