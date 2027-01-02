@@ -1,4 +1,4 @@
-export { automationEventFilterExplicitlySelectsPullRequestMergeV1 } from '@happier-dev/protocol/automations/event';
+export { automationEventFilterExplicitlySelectsPullRequestMergeV1 } from '../events.js';
 export { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema, databaseFindingEventSourceInstanceId } from './databaseFindings.js';
 export type { DatabaseFindingEventSourceV1 } from './databaseFindings.js';
 export type { EventContribution } from '../events.js';
