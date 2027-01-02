@@ -947,7 +947,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const resumedRange = previous === null ? resume : resumeEarlier;
         const joinsEarlier = reconcileRefusedTarget
             ? cursor !== null && overlappingRows.some(comment => !newestIds.has(comment.id))
-            : overlappingRows.some(comment => newestIds.has(comment.id));
+            : overlappingRows.some(comment => newestIds.has(comment.id))
+                || (replying !== null && cursor !== null && overlappingRows.some(comment => comment.id === replying));
         if ((previous && previous.commentVisibility !== newest.review.commentVisibility)
             || (!resumedRange && (!previous || !loaded || !joinsEarlier))) {
             return { ok: true as const, value: newest };

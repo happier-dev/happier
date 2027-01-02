@@ -3282,6 +3282,75 @@ it("keeps focus and caret in the comment composer through a tab refresh", async 
   }
 });
 
+it.each([
+  { pageSize: 2, change: "same audience" },
+  { pageSize: 20, change: "same audience" },
+  { pageSize: 2, change: "failed earlier read" },
+  { pageSize: 2, change: "narrowed audience" },
+] as const)("keeps the reply reachable on a disjoint newest page ($pageSize rows, $change)", async ({ pageSize, change }) => {
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  onTestFinished(() => { controller.abort(); panel.remove(); });
+  const makeRow = (seq: number) => ({ ...plainComment(`comment-${seq}`, `Comment ${seq}.`, seq), seq });
+  const oldest = makeRow(3);
+  const removed = { ...makeRow(4), mine: false, author: "guest" };
+  const initial = Array.from({ length: pageSize * 2 + 2 }, (_, idx) => makeRow(idx + 1))
+    .map(row => row.seq === removed.seq ? removed : row);
+  const newRows = Array.from({ length: pageSize }, (_, idx) => makeRow(pageSize * 2 + idx + 3));
+  let foregrounded = false;
+  let failEarlier = change === "failed earlier read";
+  const reads: (number | null)[] = [];
+  const fetch: typeof globalThis.fetch = async target => {
+    const raw = new URL(String(target)).searchParams.get("beforeSeq");
+    const cursor = raw === null ? null : Number(raw);
+    reads.push(cursor);
+    if (foregrounded && cursor !== null && failEarlier) {
+      failEarlier = false;
+      return new Response(null, { status: 503 });
+    }
+    const narrowed = foregrounded && change === "narrowed audience";
+    const rows = (foregrounded ? [...initial.filter(row => row.id !== removed.id), ...newRows] : initial)
+      .filter(row => cursor === null || row.seq < cursor).sort((a, b) => b.seq - a.seq);
+    const comments = rows.slice(0, pageSize);
+    return Response.json({
+      ...openReview, commentVisibility: narrowed ? "own_and_replies" : "everyone",
+      comments: comments.map(({ seq: _seq, ...comment }) => comment),
+      nextBeforeSeq: rows.length > pageSize ? comments.at(-1)!.seq : null,
+    });
+  };
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(panel.textContent).toContain(`Comment ${pageSize * 2 + 2}.`));
+  clickButton(panel, "Load earlier comments");
+  await vi.waitFor(() => expect(panel.textContent).toContain("Comment 3."));
+  clickButton(threadFor(panel, `Comment ${oldest.seq}.`), "Reply");
+  typeIn(panel, replyEditor, "An unfinished reply");
+  // Both targets were admitted before the foreground read.
+  expect(panel.textContent).toContain("Comment 4.");
+
+  foregrounded = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  if (change === "failed earlier read") {
+    await vi.waitFor(() => expect(panel.textContent).toContain("Try again"));
+    expect(panel.querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("An unfinished reply");
+    clickButton(panel, "Try again");
+  }
+
+  await vi.waitFor(() => expect(panel.textContent).toContain(`Comment ${pageSize * 3 + 2}.`));
+  expect(panel.textContent).not.toContain("Comment 4.");
+  if (change === "narrowed audience") {
+    expect(panel.textContent).not.toContain("Comment 3.");
+    expect(reads).toEqual([null, pageSize + 3, null]);
+  } else {
+    expect(threadFor(panel, `Comment ${oldest.seq}.`).querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("An unfinished reply");
+    expect(panel.textContent).toContain("Load earlier comments");
+    expect(reads).toEqual([null, pageSize + 3,
+      ...(change === "failed earlier read" ? [null, pageSize * 2 + 3] : []),
+      null, pageSize * 2 + 3, pageSize + 3,
+    ]);
+  }
+});
+
 it("keeps the earlier pin on tab return when only own comments overlap", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
