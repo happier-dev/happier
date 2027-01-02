@@ -565,23 +565,45 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
   expect(await accept(owner, 'machines.access.grant.set', grant)).toMatchObject({ kind: 'saved' });
 
   const account = await connectAccount(guest);
-  const prompt = `after-encryption-${randomUUID()}`;
-  const saved = WorkflowDefinitionCreateResultV1Schema.parse(await accept(guest, 'workflow.definition.create', {
-    definitionId: randomUUID(), metadata: { title: prompt }, definition: {
-      version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
-        kind: 'step', id: 'answer', document: document(prompt), input: [],
-        execution: { conversation: { kind: 'fresh' }, connectedServices: account.choice }, result: { kind: 'text' },
-      }],
-    },
-  }));
+  const save = async (prompt: string) => {
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await accept(guest, 'workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: prompt }, definition: {
+        version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+          kind: 'step', id: 'answer', document: document(prompt), input: [],
+          execution: { conversation: { kind: 'fresh' }, connectedServices: account.choice }, result: { kind: 'text' },
+        }],
+      },
+    }));
+    return { saved, prompt };
+  };
+  const afterSwitch = await save(`after-encryption-${randomUUID()}`);
   const { machineId } = machine.target;
   const placement = { executionRunTargetMachineId: machineId,
     externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
-  const start = (execute: Execute = (id, args, context) => guest.executeAsPerson(id, args, context)) =>
-    execute('workflow.run.start', {
-      runId: randomUUID(), executionTarget: { kind: 'session' },
+  const finish = async (execute: Execute, surface: 'App' | 'CLI', { saved, prompt }: Awaited<ReturnType<typeof save>>) => {
+    const runId = randomUUID();
+    const launched = await execute('workflow.run.start', {
+      runId, executionTarget: { kind: 'session' },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }, placement);
+    if (!launched.ok) throw new Error(`${surface} guest launch for ${prompt} refused: ${launched.errorCode}`);
+    const { run } = WorkflowRunStartResultV1Schema.parse(launched.result);
+    expect(run.id).toBe(runId);
+    const finished = await execute('workflow.run.wait', {
+      runId: run.id, timeoutSeconds: 180, conditions: ['terminal', 'attention'],
+    }, placement);
+    expect(finished).toMatchObject({ ok: true, result: { observation: 'terminal', run: { state: 'succeeded' } } });
+    const history = await execute('workflow.run.invocations.list', { runId: run.id, includeContent: true }, placement);
+    if (!history.ok) throw new Error(`${surface} could not read the Workflow answer: ${history.errorCode}`);
+    const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(history.result);
+    const step = invocationDetails?.find(row => row.progress.invocationPath.blockId === 'answer');
+    expect(step?.progress.result).toMatch(/^FAKE_CLAUDE_ECHO_[\da-f]{16}$/u);
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt)
+      && fakeClaudeEchoResponseText(text) === step?.progress.result);
+    const execution = step?.progress.execution;
+    if (execution?.kind !== 'session') throw new Error(`${surface} Workflow did not start a Session`);
+    return execution.sessionId;
+  };
   const registrationPath = resolveMachineRegistrationPath(resolveCliHomeStoragePaths(machine.homeDir).serversDir, machine.cliServerId);
   const readLocalBinding = async () => (await readStoredMachineRegistration(registrationPath))?.installationBindingByMachineId?.[machineId];
   const readHomeBinding = (): string | undefined => {
@@ -594,7 +616,8 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
   };
   expect(Boolean(readHomeBinding())).toBe(false);
   expect(Boolean(await readLocalBinding())).toBe(false);
-  expect(await start()).toMatchObject({ ok: false });
+  const beforeSwitch = await save(`before-encryption-${randomUUID()}`);
+  await guest.withPersonActionClient(execute => finish(execute, 'App', beforeSwitch));
 
   const [{ createElement }, { act }, { AuthProvider, getCurrentAuth }, { Modal, ModalProvider },
     { renderSettingsView }, { AccountEncryptionSettingsSection }, { updateEffectiveHomeViewState },
@@ -748,27 +771,7 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
     expect(approved).toMatchObject({ ok: true, result: { kind: 'saved' } });
   } finally { await reopenedOwner.close(); }
 
-  const finish = async (execute: Execute, surface: 'App' | 'CLI') => {
-    const launched = await start(execute);
-    if (!launched.ok) throw new Error(`${surface} guest launch after reconnect and approval refused: ${launched.errorCode}`);
-    const { run } = WorkflowRunStartResultV1Schema.parse(launched.result);
-    const finished = await execute('workflow.run.wait', {
-      runId: run.id, timeoutSeconds: 180, conditions: ['terminal', 'attention'],
-    }, placement);
-    expect(finished).toMatchObject({ ok: true, result: { observation: 'terminal', run: { state: 'succeeded' } } });
-    const history = await execute('workflow.run.invocations.list', { runId: run.id, includeContent: true }, placement);
-    if (!history.ok) throw new Error(`${surface} could not read the Workflow answer: ${history.errorCode}`);
-    const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(history.result);
-    const step = invocationDetails?.find(row => row.progress.invocationPath.blockId === 'answer');
-    expect(step?.progress.result).toMatch(/^FAKE_CLAUDE_ECHO_[\da-f]{16}$/u);
-    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt)
-      && fakeClaudeEchoResponseText(text) === step?.progress.result);
-    const execution = step?.progress.execution;
-    if (execution?.kind !== 'session') throw new Error(`${surface} Workflow did not start a Session`);
-    return execution.sessionId;
-  };
-
-  const sessionId = await guest.withPersonActionClient(execute => finish(execute, 'App'));
+  const sessionId = await guest.withPersonActionClient(execute => finish(execute, 'App', afterSwitch));
   if (deliveryFailure) throw deliveryFailure;
   if (availability === 'online') {
     const cli = await guest.actionsFromAccountCli();
@@ -788,7 +791,7 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
         const { bindPresentUserActionConfirmationV1 } = await import('@happier-dev/protocol/actions/executor/approvalReview');
         const confirmed = bindPresentUserActionConfirmationV1(id, args, actionContext, details.reviewDigest);
         return cli.executeReviewed(id, args, confirmed, execute);
-      }, 'CLI');
+      }, 'CLI', afterSwitch);
 
       const page = await openSession(sessionId);
       try {
