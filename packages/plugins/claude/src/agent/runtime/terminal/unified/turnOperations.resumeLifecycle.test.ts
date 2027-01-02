@@ -13,7 +13,7 @@ import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.test
 describe('Claude unified native-resume lifecycle integration', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('settles the first native prompt after retained adoption under a new Home turn identity', async () => {
+  it.each(['statusline', 'first prompt'] as const)('settles the first native prompt after retained adoption using %s identity evidence', async identityEvidence => {
     const happierSessionId = SessionIdSchema.parse('s'.repeat(135));
     const providerSessionId = 'claude-retained-turn-identity';
     const terminal = createTerminalHostFixture();
@@ -62,17 +62,24 @@ describe('Claude unified native-resume lifecycle integration', () => {
       expect(await successor.runtime.prepareTerminalPresentation()).toEqual({ kind: 'managed_terminal', handle: terminal.handle });
       const hooks = vi.mocked(successor.ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
       if (!hooks?.onSessionHook || !hooks.onStatuslineUpdate) throw new Error('replacement Claude session hooks were not started');
-      await hooks.onStatuslineUpdate({ session_id: providerSessionId });
-      expect(successor.runtime.readSessionIdentity()).toEqual({ sessionId: providerSessionId });
       expect(terminal.service.createOrAttachHost).toHaveBeenCalledTimes(1);
-      expect(successor.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
+      const provisional = successor.events.find(event => event.kind === 'turn-start');
+      if (!provisional) throw new Error('Native resume did not open its provisional turn');
+      if (identityEvidence === 'statusline') {
+        await hooks.onStatuslineUpdate({ session_id: providerSessionId });
+        expect(successor.runtime.readSessionIdentity()).toEqual({ sessionId: providerSessionId });
+        expect(successor.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
+      }
 
       await hooks.onSessionHook(providerSessionId, {
         hook_event_name: 'UserPromptSubmit', session_id: providerSessionId, prompt: 'first after handover',
       });
-      await hooks.onSessionHook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId });
       const successorTurnIds = successor.events.filter(event => event.kind === 'turn-start').map(event => event.turnId);
+      expect(successor.events.filter(event => event.kind === 'turn-cancelled')).toEqual([
+        expect.objectContaining({ turnId: provisional.turnId, reason: 'idle_native_resume' }),
+      ]);
       expect(successorTurnIds).toHaveLength(2);
+      await hooks.onSessionHook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId });
       expect(successor.events.filter(event => event.kind === 'turn-complete').map(event => event.turnId)).toEqual(successorTurnIds.slice(-1));
       expect(successorTurnIds.filter(turnId => oldTurnIds.includes(turnId))).toEqual([]);
       for (const turnId of [...oldTurnIds, ...successorTurnIds]) TurnIdSchema.parse(turnId);

@@ -1353,8 +1353,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // Only a current authenticated primary hook/statusline proves the surviving
     // Agent's ID. The host receipt proves its PTY and runner custody, not identity.
     explicitResumeIdentityEstablished = true;
-    await bindKnownProviderSessionTranscript();
+    // A concurrent prompt must not inherit the provisional turn while binding awaits I/O.
     nativeResumeTurnBarrier?.observeRetainedProviderSession();
+    await bindKnownProviderSessionTranscript();
     return true;
   }
 
@@ -2393,6 +2394,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
           const hookEventName = readNonEmptyString(payload.hook_event_name)
             ?? readNonEmptyString(payload.hookEventName)
             ?? readNonEmptyString(payload.eventName);
+          // A first native prompt may itself prove which provider is still attached.
+          const promptAwaitingRetainedIdentity = lifecycleObservation?.type === 'prompt_submitted'
+            && retainedHostAdopted
+            && !explicitResumeIdentityEstablished
+            && !isSidechainSessionHook(payload)
+            ? lifecycleObservation
+            : null;
           if (hookEventName === 'SessionEnd' && !isSidechainSessionHook(payload)) {
             reconcileProviderActivityAfterHostLoss();
           }
@@ -2434,7 +2442,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
               recordProviderActivity();
               completeForegroundTurn({ ...evidence, replyRowId: stopReplyText ? activeReply?.rowId ?? null : null });
             }
-          } else if (lifecycleObservation) {
+          } else if (lifecycleObservation && !promptAwaitingRetainedIdentity) {
             await nativeRuntime.observeTerminalLifecycle(lifecycleObservation);
           }
           // Sidechain (subagent) session hooks must never rebind the PRIMARY provider session
@@ -2446,6 +2454,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
               readPrimarySessionHookProviderSessionId(providerSessionId, payload),
             );
             if (explicitResumeIdentityFailure) return;
+          }
+          if (promptAwaitingRetainedIdentity) {
+            await nativeRuntime.observeTerminalLifecycle(promptAwaitingRetainedIdentity);
           }
           if (hookEventName === 'PreToolUse' && state.handle) {
             await (await ensureResumeChoiceStartupHandler(state.handle))?.observeSessionHook(payload);
