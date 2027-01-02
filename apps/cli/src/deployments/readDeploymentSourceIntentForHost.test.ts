@@ -320,6 +320,19 @@ it.each(['public', 'renamed', 'shallow', 'native renamed shallow', 'unpushed', '
     }
 });
 
+it('keeps the owner\u2019s own expired GitHub sign-in as the reason, without trying the repository anonymously', async () => {
+    const fetched = vi.spyOn(globalThis, 'fetch');
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.content.definition = { kind: 'repository', ref: 'main' };
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: repositorySourceRead(environment.environment.projectSourceId, 1) });
+    const expired = Object.assign(new Error('Sign in to GitHub again'), { code: 'credential_unavailable' });
+    await expect(readDeploymentSourceIntentForHost({ request: { environment, requireWorkspace: false, context: {} },
+        host: { credentials: { token: 'fixture-only', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+            machineId: 'controller', async assertAuthority() {}, async resolveRepositoryRef() { throw expired; },
+            async resolveRequesterIdentity() { throw new Error('Provider source reads do not acquire a host workspace'); } } })).rejects.toBe(expired);
+    expect(fetched).not.toHaveBeenCalled();
+});
+
 it.each([
     { status: 502, data: '<html>Bad Gateway</html>', code: 'home_unreachable' },
     { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503 }, code: 'database_transaction_timeout' },

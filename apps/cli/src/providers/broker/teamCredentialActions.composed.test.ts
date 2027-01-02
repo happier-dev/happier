@@ -260,13 +260,18 @@ describe('two-Account finite broker Action through the real generic registry and
     { requesterMode: 'plain', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'none' },
     { requesterMode: 'plain', actorKind: 'member', folder: false, relend: false, deleteGrant: 'none' },
     { requesterMode: 'e2ee', actorKind: 'member', folder: false, relend: false, deleteGrant: 'none' },
+    { requesterMode: 'e2ee', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'none', privateGithub: true },
     { requesterMode: 'plain', actorKind: 'owner', folder: true, relend: false, deleteGrant: 'none' },
     { requesterMode: 'plain', actorKind: 'owner', folder: true, relend: true, deleteGrant: 'none' },
     { requesterMode: 'plain', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'original' },
     { requesterMode: 'plain', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'recreated' },
-  ] as const)('checks a brokered Vercel project as a $requesterMode $actorKind (folder=$folder, relend=$relend, Delete grant=$deleteGrant)',
-    async ({ requesterMode, actorKind, folder, relend, deleteGrant }) => {
-    const fixture = await startTeamCredentialActionRuntimeFixture({ personalShare: false, railwayRole: null, vercelTeam: true, requesterMode });
+  ] as const)('checks a brokered Vercel project as a $requesterMode $actorKind (folder=$folder, relend=$relend, Delete grant=$deleteGrant, private GitHub=$privateGithub)',
+    async (testCase) => {
+    const { requesterMode, actorKind, folder, relend, deleteGrant } = testCase;
+    const privateGithub = 'privateGithub' in testCase;
+    const fixture = await startTeamCredentialActionRuntimeFixture({
+      personalShare: false, railwayRole: null, vercelTeam: true, requesterMode, privateGithub,
+    });
     const { shared, homeId, serverUrl } = fixture;
     if (!shared.broker) throw new Error('Missing broker Machine');
     const action = { pluginId: fixture.manifest.id, localId: 'targets-inspect-v1' };
@@ -430,6 +435,20 @@ describe('two-Account finite broker Action through the real generic registry and
         const deployInput = folder ? target : { ...target, sourceMethod: 'gitIntegration', sha: '1234567890123456789012345678901234567890' };
         const owner = (id: ActionId, input: unknown) => execute(actor.accountId, actor.machineId, actor.credentials, id, input);
         const colleague = (id: ActionId, input: unknown) => execute(shared.recipient.id, actor.machineId, fixture.recipientCredentials, id, input);
+        if (privateGithub) {
+          phase = 'Press Deploy as the encrypted member on the owner’s computer';
+          const platformRequestsBeforeDeploy = fixture.vercelProvider.requests.length;
+          const refused = (await colleague(DEPLOYMENT_DEPLOY_ACTION_ID_V1, { ...target, requestKey: crypto.randomUUID() })).result;
+          expect(refused, JSON.stringify({ refused, githubGitRequests: fixture.githubGitRequests })).toMatchObject({
+            ok: false, errorCode: 'deployment_source_unavailable', effectAttempted: false,
+            details: { requiredFact: 'repositoryReadableForDeployer', remedy: expect.stringMatching(/repository is private.*Ask that computer’s owner to deploy/) },
+          });
+          expect(fixture.githubGitRequests).toEqual([
+            { path: '/team/orders.git/info/refs?service=git-upload-pack', authorization: null },
+          ]);
+          expect(fixture.vercelProvider.requests.slice(platformRequestsBeforeDeploy)).toEqual([]);
+          return;
+        }
         const confirmAndWait = async (accountId: string, send: typeof owner, actionId: ActionId, input: unknown) => {
           const submitted = (await send(actionId, input)).result;
           expect(submitted, JSON.stringify(submitted)).toMatchObject({ ok: true, result: { ok: true } });

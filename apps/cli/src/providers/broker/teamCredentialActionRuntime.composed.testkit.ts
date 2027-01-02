@@ -44,9 +44,11 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import * as machineServices from '../../../../../packages/plugins/machine-services/src/index';
 import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
+import { executeScmSourceReadForRequester, type ExecuteScmSourceReadAction } from '@/scm/hostingProviders/resolveRefForHost';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
+import * as github from '../../../../../packages/plugins/scm-github/src/index';
 import * as vercel from '../../../../../packages/plugins/deploy-vercel/src/index';
 import { PLUGIN as VERCEL_MACHINE_PLUGIN, PLUGIN_MANIFEST as VERCEL_MACHINE } from '../../../../../packages/plugins/machine-vercel/src/manifest';
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -185,11 +187,12 @@ vi.mock('undici', async importOriginal => {
 });
 
 
-export async function startTeamCredentialActionRuntimeFixture({ personalShare, railwayRole, vercelTeam = false, requesterMode = 'plain' }: Readonly<{
+export async function startTeamCredentialActionRuntimeFixture({ personalShare, railwayRole, vercelTeam = false, requesterMode = 'plain', privateGithub = false }: Readonly<{
   personalShare: boolean;
   railwayRole: 'member' | 'owner' | null;
   vercelTeam?: boolean;
   requesterMode?: 'plain' | 'e2ee';
+  privateGithub?: boolean;
 }>) {
   const server = '../../../../server/sources/';
   const { createLightSqliteHarness, createAccountTokenForTests }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
@@ -291,7 +294,9 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     projectSourceRoutes(app);
     kvRoutes(app);
   }
+  const githubAccountArtifactId = 'github-account-runtime';
   const pluginPackages = resolve(import.meta.dirname, '../../../../../packages/plugins');
+  const githubGitRequests: { path: string; authorization: string | null }[] = [];
   let publishPortableRelease: ((credentials: StoredCredentials) => Promise<void>) | undefined;
   if (portable) {
     const { registerAccountSignInRoutes }: typeof import('../../../../server/sources/app/api/routes/auth/registerAccountSignInRoutes') =
@@ -324,28 +329,44 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     });
     registerPluginAvailabilityRoutes(app, { operations });
     const projectRoot = join(pluginPackages, `deploy-${portable.platform}`);
-    const release = await buildAuthoredAccountActionRelease({
+    const releases = [await buildAuthoredAccountActionRelease({
       manifest: portable.deployment.manifest, artifactId: 'account-runtime', accountArtifactId: crypto.randomUUID(),
       manifestExport: null, activateExport: 'activateAccount', archiveDigestCharacter: 'a',
       source: { manifest: portable.deployment.manifest, projectRoot, entryPath: join(projectRoot, 'src/accountRuntime.ts') },
-    });
+    })];
+    if (privateGithub) {
+      const githubRoot = join(pluginPackages, 'scm-github');
+      releases.push(await buildAuthoredAccountActionRelease({
+        manifest: github.manifest, artifactId: githubAccountArtifactId, accountArtifactId: crypto.randomUUID(),
+        manifestExport: null, activateExport: 'activate', archiveDigestCharacter: 'b',
+        source: { manifest: github.manifest, projectRoot: githubRoot, entryPath: join(githubRoot, 'src/accountRuntime.ts') },
+      }));
+    }
     publishPortableRelease = async credentials => {
       for (const accountId of [shared.recipient.id, shared.custodian.id]) {
-        await operations.publishRelease({ accountId, input: { facts: release.release, sourceClass: 'registryPackage' } });
-        const intent = { desiredVersion: release.release.ref.version, offlineUiHosting: 'enabled', enabled: true, writableCollections: [] };
-        await db.accountPluginIntent.upsert({ where: { accountId_pluginId: { accountId, pluginId: portable.deployment.manifest.id } },
-          update: intent, create: { accountId, pluginId: portable.deployment.manifest.id, ...intent } });
-        for (const slot of release.release.uiSlots) {
-          const artifact = release.hostedArtifacts.find(candidate => candidate.graphArtifactId === slot.artifactId);
-          if (!artifact) throw new Error('Missing compiled deployment Account artifact');
-          const { header } = artifact.archive;
-          const body = encodePluginUiArtifactArchiveBodyV1(artifact.archive.body);
-          const stored = accountId === encryptedRequester?.id
-            ? await createCredentialedAccountArtifactStore(credentials).prepareStoredEnvelope({ header, body })
-            : { header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
-              dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
-          await operations.publishUiArtifact({ accountId, input: { release: release.release.ref, slot,
-            accountArtifactId: crypto.randomUUID(), artifact: stored } });
+        for (const release of releases) {
+          await operations.publishRelease({ accountId, input: { facts: release.release, sourceClass: 'registryPackage' } });
+          const intent = { desiredVersion: release.release.ref.version, offlineUiHosting: 'enabled', enabled: true, writableCollections: [] };
+          const key = { accountId, pluginId: release.pluginId };
+          await db.accountPluginIntent.upsert({ where: { accountId_pluginId: key }, update: intent, create: { ...key, ...intent } });
+          // The daemon admits the first web slot for the GitHub Account runtime.
+          const githubAccountSlot = release.pluginId === github.manifest.id
+            ? release.release.uiSlots.find(slot => slot.artifactId === githubAccountArtifactId && slot.platform === 'web' && slot.tier === 'reactNative')
+            : undefined;
+          if (release.pluginId === github.manifest.id && !githubAccountSlot) throw new Error('Missing GitHub Account execution slot');
+          const slots = githubAccountSlot ? [githubAccountSlot] : release.release.uiSlots;
+          for (const slot of slots) {
+            const artifact = release.hostedArtifacts.find(candidate => candidate.graphArtifactId === slot.artifactId);
+            if (!artifact) throw new Error('Missing compiled Account artifact');
+            const { header } = artifact.archive;
+            const body = encodePluginUiArtifactArchiveBodyV1(artifact.archive.body);
+            const stored = accountId === encryptedRequester?.id
+              ? await createCredentialedAccountArtifactStore(credentials).prepareStoredEnvelope({ header, body })
+              : { header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
+            await operations.publishUiArtifact({ accountId, input: { release: release.release.ref, slot,
+              accountArtifactId: crypto.randomUUID(), artifact: stored } });
+          }
         }
       }
     };
@@ -358,10 +379,20 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     vercelProvider.variables.length = 0;
     railwayProvider.workspaceAvailable = true;
     const realFetch = globalThis.fetch;
-    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => String(url) === 'https://backboard.railway.com/graphql/v2'
-      ? Promise.resolve(railwayProvider.fetch(init))
-      : vercelTeam && new URL(String(url)).origin === 'https://api.vercel.com'
-        ? Promise.resolve(vercelProvider.fetch(String(url), init)) : realFetch(url, init));
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const address = new URL(String(url));
+      if (privateGithub && address.origin === 'https://github.com') {
+        githubGitRequests.push({ path: address.pathname + address.search, authorization: new Headers(init?.headers).get('authorization') });
+        return new Response('Authentication required', { status: 401 });
+      }
+      if (privateGithub && address.origin === 'https://api.github.com') {
+        githubGitRequests.push({ path: address.pathname + address.search, authorization: new Headers(init?.headers).get('authorization') });
+        return Response.json({ message: 'Not Found' }, { status: 404 });
+      }
+      if (String(url) === 'https://backboard.railway.com/graphql/v2') return railwayProvider.fetch(init);
+      if (vercelTeam && address.origin === 'https://api.vercel.com') return vercelProvider.fetch(String(url), init);
+      return realFetch(url, init);
+    });
     onTestFinished(() => { fetchBoundary.mockRestore(); });
   }
   const homeRefusals: Array<{ path: string; status: number; code: unknown; phase: unknown }> = [];
@@ -526,6 +557,8 @@ api.actions.register('options', async (input, context) => {
       instantiateCommittedModule: () => ({ activate: portable.activateMachine }) },
     ...(vercelTeam ? [{ manifest: machineServices.manifest, files: await readPortablePluginFiles(machineServices.manifest, 'machine-services'),
       instantiateCommittedModule: () => ({ activate: machineServices.activate }) }] : []),
+    ...(privateGithub ? [{ manifest: github.manifest, files: await readPortablePluginFiles(github.manifest, 'scm-github'),
+      instantiateCommittedModule: () => github }] : []),
   ] : null;
   const readAgentIsolation: HostAgentIsolationLaunchContext['read'] = () => ({
     enabled: false, status: { kind: 'disabled' }, workspaceRoots: [],
@@ -555,7 +588,8 @@ api.actions.register('options', async (input, context) => {
     const runtime = await runWithServerHttpBaseUrl(serverUrl, () => createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir, controller,
       plugins: portablePlugins ?? [{ manifest, files: { 'daemon.mjs': moduleSource } }],
       resolveContributes: async homeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
-        loadResult: await loadInstalledPlugins({ happyHomeDir: homeDir }), provenance: 'external' })),
+        loadResult: await loadInstalledPlugins({ happyHomeDir: homeDir }), provenance: privateGithub ? 'first_party' : 'external' })),
+      ...(privateGithub ? { coldStart: true } : {}),
       runtimeOptions: { connectedAccounts: purposes.owner, actionFormConnectedAccounts: purposes,
         ...(portable ? { resolveCurrentMachineId: () => machineId,
           ...(vercelTeam ? {
@@ -571,6 +605,10 @@ api.actions.register('options', async (input, context) => {
         scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } },
     }));
     onTestFinished(runtime.dispose);
+    if (privateGithub) {
+      expect(runtime.lease.registry.contributes.scmHostingProviders?.some(entry => entry.pluginId === github.manifest.id),
+        JSON.stringify(runtime.lease.registry.pluginDiagnosticsByPluginId[github.manifest.id])).toBe(true);
+    }
     return { ...runtime, purposes };
   };
   const recipient = await createRuntime(recipientCredentials, shared.machine.id, 'requester-plugin', true);
@@ -699,10 +737,12 @@ api.actions.register('options', async (input, context) => {
           finally { await requester.dispose(); }
         },
       };
-      return createCliActionExecutorFromCredentials({
+      const executeSourceReadAction: ExecuteScmSourceReadAction = (action, input, context) =>
+        executeScmSourceReadForRequester(executor, action, input, context);
+      const executor = createCliActionExecutorFromCredentials({
         credentials,
         ...(vercelTeam ? createRequesterBoundDeploymentActionDeps({
-          ...host, runtime: createOwnServerDeploymentRuntimeForHost(host),
+          ...host, executeSourceReadAction, runtime: createOwnServerDeploymentRuntimeForHost(host),
         }) : {}),
         ...(vercelTeam ? { runActionOperation: (request: Parameters<typeof actionOperations.runActionOperation>[0]) => {
           const requester = readRequesterAccountActionContext(request.context.externalActionExecutionAuthorization);
@@ -718,6 +758,7 @@ api.actions.register('options', async (input, context) => {
         executeTeamCredentialBrokerAction: executeBrokered,
         invokeContributedAction: request => invokeContributedAction(request),
       });
+      return executor;
     };
     const installedCredentials = { ...credentials, credentialProvenance: 'stored_session' } as const;
     const executor = createExecutor(installedCredentials);
@@ -815,7 +856,10 @@ api.actions.register('options', async (input, context) => {
     const source = await inTx(tx => createProjectSourceInTx(tx, owner, {
       serverId: homeId, requestKey: crypto.randomUUID(), name: 'Orders', audience: [],
       owner: { kind: 'team', teamId: shared.team.id },
-      ...(!folder ? { repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      ...(!folder ? { repository: { provider: {
+        id: privateGithub ? github.GITHUB_SCM_HOSTING_PROVIDER_ID : 'github',
+        kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+      },
         repository: { nameWithOwner: 'team/orders', cloneUrl: 'https://github.com/team/orders.git' }, protocol: 'https' } } : {}),
     }, shared.input.authentication));
     if (!source.ok) throw new Error(`Fixture Project Source refused: ${source.error}`);
@@ -840,7 +884,7 @@ api.actions.register('options', async (input, context) => {
     return environment;
   };
   return { app, serverUrl, homeId, shared, recipientCredentials, installationId, keys, manifest, recipient, custodian,
-    custodianCredentials, createSavedEnvironment, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, addOutsideMachineUser, setEnvironmentDeployerMode, removeVercelConnection, lendVercelConnectionAgain, receivedActionIds,
+    custodianCredentials, createSavedEnvironment, githubGitRequests, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, addOutsideMachineUser, setEnvironmentDeployerMode, removeVercelConnection, lendVercelConnectionAgain, receivedActionIds,
     revokeAudience: () => setAudience(null), lendAudience: () => setAudience(['brokered']),
     setWorkspaceAvailable(available: boolean) { railwayProvider.workspaceAvailable = available; },
     waitForOperation(accountId: string, machineId: string, operationId: string, signal: AbortSignal) {

@@ -472,6 +472,14 @@ export function createDeploymentOwnEnvironmentClosedToComputerRefusalV1() {
         details: { requiredFact: environmentClosedToComputerFactV1, remedy: cases.environment_project_needs_sharing.remedy } };
 }
 
+/** GitHub asked for a sign-in while another person's computer read their repository, and it can't use theirs. */
+export const deploymentPrivateRepositoryNeedsOwnerV1 = { errorCode: 'deployment_source_unavailable', requiredFact: 'repositoryReadableForDeployer' } as const;
+export function createDeploymentPrivateRepositoryRefusalV1() {
+    const { errorCode, requiredFact } = deploymentPrivateRepositoryNeedsOwnerV1;
+    return { ok: false as const, errorCode, error: errorCode, effectAttempted: false as const,
+        details: { requiredFact, remedy: cases.repository_private_needs_owner.remedy } };
+}
+
 export const DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 = 'machine_installation_replaced';
 
 const [reinstallLink, reinstallBindings, reinstallDeploy] = DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1;
@@ -539,6 +547,7 @@ const cases = {
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
     environment_project_needs_sharing: recovery('This computer belongs to somebody else and can’t open your encrypted Environment. Share the Project with its owner, then deploy again.', 'project', 'Open Project'),
     environment_deploy_needs_owner: recovery('Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this. To let you deploy, they can also choose again who may deploy here.', 'permissions', 'View permissions'),
+    repository_private_needs_owner: recovery('This repository is private, and the computer that deploys it can’t read it for you. Ask that computer’s owner to deploy.', 'source', 'Open Source details'),
     environment_variables_save_again: recovery('Happier can’t confirm that these variables belong to this Environment. Open its variables and save them once, then try again.', 'variables', 'Open Variables'),
     environment_target_link_again: recovery('Happier can’t confirm that this target belongs to this Environment. Link it again in the Environment’s settings.', 'settings', 'Open targets'),
     environment_deploy_once: recovery('Happier can’t confirm which Environment this earlier deployment belongs to. Deploy its Environment once, then use the new deployment.', 'review', 'Review deployment'),
@@ -677,8 +686,10 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (code === 'invalid_request' && (failure?.phase ?? details.phase) === 'build') return recoveries.native_build_failed;
     const sourceFile = code === 'deployment_source_unavailable' ? sourceFileRecovery(failure ?? details, failureCause?.phase) : null;
     if (sourceFile) return sourceFile;
-    if (code === 'deployment_source_unavailable' && request?.pullRequestHead) return pullRequestHeadRecovery;
     const fact = failure?.requiredFact ?? details.requiredFact;
+    if (code === deploymentPrivateRepositoryNeedsOwnerV1.errorCode && fact === deploymentPrivateRepositoryNeedsOwnerV1.requiredFact)
+        return cases.repository_private_needs_owner;
+    if (code === 'deployment_source_unavailable' && request?.pullRequestHead) return pullRequestHeadRecovery;
     if (code === 'private_scope_unenforceable' && fact === 'reachabilityPosture')
         return cases.private_network_interface_missing;
     if (code === 'private_scope_unenforceable' && (fact === 'collectorPrivatePlacementBinding' || fact === 'privateCaddyListener'

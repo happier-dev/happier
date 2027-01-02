@@ -6,7 +6,7 @@ import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError,
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { createDeploymentEnvironmentOwnerDeployRefusalV1, createDeploymentPrivateRepositoryRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -1457,6 +1457,12 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionFailureMessage({ ...failure, details }, 'fallback')).toMatch(/verschlüsselte Umgebung.*Bitte ihren Eigentümer/);
             expect(resolveActionExecutionFailureMessage(failure, 'fallback')).not.toMatch(/Eigentümer/);
         } finally { setPreferredLanguageFromSettings(previous); }
+    });
+
+    it('says who can deploy a private repository the computer cannot read for a Team member', () => {
+        const { details, ...failure } = createDeploymentPrivateRepositoryRefusalV1();
+        expect(resolveActionExecutionFailureMessage({ ...failure, details }, 'fallback')).toBe(t('deploymentRecovery.remedy.repository_private_needs_owner'));
+        expect(resolveActionExecutionFailureMessage(failure, 'fallback')).not.toMatch(/private/);
     });
 
     it('says that plugin webhooks are off on this Home when the Home answers not found for an endpoint', () => {

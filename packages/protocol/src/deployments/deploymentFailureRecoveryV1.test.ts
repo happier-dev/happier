@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDeploymentProjectRepositoryChangedRefusalV1, DEPLOYMENT_RECOVERY_SENTENCES_V1, DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
+import { createDeploymentPrivateRepositoryRefusalV1, createDeploymentProjectRepositoryChangedRefusalV1, DEPLOYMENT_RECOVERY_SENTENCES_V1, DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { readDeploymentInstallationReplacementRefusalV1 } from './deploymentFailureRecoveryV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
@@ -27,6 +27,15 @@ it('routes bare credential_unavailable refusals to connectedAccounts recovery (Q
         nextAction: { destination: 'connectedAccounts', label: 'Reconnect service account' },
     });
     expect(recovery?.remedy).toMatch(/connected account/i);
+});
+
+it('names who can deploy a private repository, and keeps the ordinary Source sentence without that fact', () => {
+    const { errorCode, details } = createDeploymentPrivateRepositoryRefusalV1();
+    const expected = { remedy: expect.stringMatching(/private.*Ask that computer’s owner to deploy/), nextAction: { destination: 'source' } };
+    expect(readDeploymentRefusalRecoveryV1(errorCode, details)).toMatchObject(expected);
+    expect(readDeploymentRefusalRecoveryV1(errorCode, details, { pullRequestHead: true })).toMatchObject(expected);
+    expect(readDeploymentRefusalRecoveryV1('deployment_failed', { failure: { code: errorCode, ...details } })).toMatchObject(expected);
+    expect(readDeploymentRefusalRecoveryV1(errorCode)?.remedy).not.toMatch(/private/);
 });
 
 it('explains that an unchecked deployment address must be checked under Environment Domains', () => {

@@ -45,7 +45,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { deploymentPrivateRepositoryNeedsOwnerV1, readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
@@ -1039,6 +1039,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     // Telemetry setup repairs its own unconfirmed key; the shared sentence is about a computer.
     const deploymentRefusal = code === 'template_domain_required' || code === 'deployment_docker_socket_access_denied' || code === 'artifact_encryption_material_unavailable' || code === 'native_build_failed'
+        || (code === deploymentPrivateRepositoryNeedsOwnerV1.errorCode && asRecord(record.details)?.requiredFact === deploymentPrivateRepositoryNeedsOwnerV1.requiredFact)
         || (code === 'installation_key_unbound' && asRecord(record.details)?.recovery !== 'telemetry_setup') ? readDeploymentRefusalRecoveryText(code, record.details) : null;
     if (deploymentRefusal) return deploymentRefusal.remedy;
     if (code === 'installation_key_mismatch' && asRecord(record.details)?.recovery === 'restart_daemon') {

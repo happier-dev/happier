@@ -18,7 +18,7 @@ import type { DeploymentTargetRepositoryAccessV1 } from '@happier-dev/protocol/p
 import type { DeploymentEnvironmentDetailV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentSourceAdmissionFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { createDeploymentPrivateRepositoryRefusalV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -391,13 +391,14 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         });
         if (!workspace) return refuseMissingCheckout();
     }
+    const accountWithheld = withRepositoryCredentials !== undefined
+        && isScmRequesterAccountWithheld(readRequesterAccountActionContext(authorization) ?? null);
     // A signed deploy reads a public repository without a requester sign-in. So does another person
     // without a hosting account they can use here.
     const readsRepositoryWithoutAccount = (repository: ProjectSourceRepositorySelectorV1, code: unknown) =>
         repository.provider.kind === 'github' && repository.protocol === 'https'
         && (code === 'scm_ref_credential_unavailable' || withRepositoryCredentials !== undefined
-            && (code === 'plugin_connected_account_native_unavailable'
-                || isScmRequesterAccountWithheld(readRequesterAccountActionContext(authorization) ?? null)));
+            && code === 'plugin_connected_account_native_unavailable' || accountWithheld);
     if (!intent) {
         if (definition.kind === 'stored') intent = structuredClone(definition);
         else if (definition.kind === 'repository') {
@@ -414,9 +415,11 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                     const branch = definition.ref.startsWith('refs/') ? definition.ref : `refs/heads/${definition.ref}`;
                     return await runWithAdmittedDaemonScmRunner(signal, () => readPublicScmRepositoryBranchHead({ cloneUrl, branch, signal }))
                         .catch(failure => {
-                            // A private repository needs the account the first refusal names. An encrypted person's account can't be read here.
-                            if (code !== 'requester_account_material_unavailable' && failure instanceof Error && 'code' in failure
-                                && failure.code === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) throw error;
+                            // A private repository needs the account the first refusal names. An encrypted person's own
+                            // can't be used on somebody else's computer, so they hear who can deploy.
+                            if (failure instanceof Error && 'code' in failure && failure.code === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) {
+                                throw accountWithheld ? createActionExecuteFailureError(createDeploymentPrivateRepositoryRefusalV1()) : error;
+                            }
                             return rethrowDeploymentSourceAcquisitionFailure(failure);
                         });
                 });

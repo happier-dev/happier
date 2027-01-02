@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
+import { createDeploymentPrivateRepositoryRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -52,6 +53,13 @@ describe('DeployOutcomeBanner', () => {
     const screen = await renderScreen(<DeployOutcomeBanner machine="another-server" controllerMachine={null}
       controller={{ outcome, pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() }} />);
     expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.computerNotShared', { machine: null }));
+  });
+
+  it('tells a Team member once who can deploy a private repository the computer cannot read for them', async () => {
+    const outcome = readDeploymentActionResult(createDeploymentPrivateRepositoryRefusalV1());
+    const screen = await renderScreen(<DeployOutcomeBanner machine="prod-box"
+      controller={{ outcome, pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() }} />);
+    expect(screen.getTextContent().split(t('deploymentRecovery.remedy.repository_private_needs_owner'))).toHaveLength(2);
   });
 
   it('uses the shared unreachable Home message when Deploy is refused before touching the Environment', async () => {
