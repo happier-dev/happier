@@ -76,6 +76,7 @@ export type BuildReplaySeededSpawnRecipeParams = Readonly<{
    * fork lifecycle admitted, not a retrieval-resolved neighbour.
    */
   lineageCutoffSeqInclusive?: number;
+  copyParentCutoffSeqInclusive?: number;
   /**
    * Released count bound. Absent means the character budget is the only content
    * bound; `null` says so explicitly.
@@ -114,6 +115,7 @@ export async function buildReplaySeededSpawnRecipe(
         : {}),
     },
     strategy,
+    copyParentCutoffSeqInclusive: params.copyParentCutoffSeqInclusive,
     // A caller-supplied count is a released contract and still binds; absent,
     // the character budget is the only bound.
     recentMessagesCount: params.recentMessagesCount ?? null,

@@ -45,6 +45,7 @@ export async function createReplayForkSession(params: Readonly<{
     requestId?: string | null;
     spawnNonce: string;
     forkPointType: 'seq' | 'latest';
+    includeCopyHistory?: boolean;
     replaySummaryRunner: ReplaySummaryRunner | null | undefined;
     summaryExecution?: Parameters<typeof resolveReplaySeedDraft>[0]['summaryExecution'];
     replayMaxSeedChars: number | undefined;
@@ -129,6 +130,7 @@ export async function createReplayForkSession(params: Readonly<{
         // The fork lifecycle already admitted this exact cutoff; persisted
         // lineage must keep naming it rather than a retrieval-resolved one.
         lineageCutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
+        ...(params.includeCopyHistory ? { copyParentCutoffSeqInclusive: params.effectiveCutoffSeqInclusive } : {}),
         requestId: params.requestId,
         extraMetadata,
         // No count bound: the fork seed is bounded by CHARACTERS. Passing the

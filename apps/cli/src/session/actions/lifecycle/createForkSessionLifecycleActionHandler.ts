@@ -2,6 +2,7 @@ import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/Sessi
 import { HttpStatusError, isAuthenticationError } from '@/api/client/httpStatusError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readStoredCredentials } from '@/persistence';
+import { isOwnServedSession } from '@/api/session/refreshOwnSessionDataKey';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveForkCutoffSeqInclusive, type SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
@@ -380,6 +381,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     requestId: forkRequestId,
                     spawnNonce: `${spawnNonce}:replay`,
                     forkPointType: forkPoint.type,
+                    includeCopyHistory: startsOnInstalledSignIn && isOwnServedSession(parentSession),
                     replaySummaryRunner: parsed.data.replaySummaryRunner,
                     summaryExecution: createRequesterReplaySummaryExecution(
                         parentSessionId, requester, startsOnInstalledSignIn, context?.signal,

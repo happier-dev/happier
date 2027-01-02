@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '@happier-dev/protocol/sessions/replay-seed-budget';
 
 import {
   buildHappierReplayPromptFromDialog,
@@ -25,6 +26,67 @@ describe('buildHappierReplayPromptFromDialog', () => {
     expect(prompt).toContain('User: context 1');
     expect(prompt).toContain('Assistant: context 2');
     expect(prompt).not.toContain('User: hi');
+  });
+
+  it('keeps the copy history instruction inside a tight replay budget and reserves it on dispatch', () => {
+    const params = {
+      previousSessionId: 'original-0123456789-0123456789',
+      strategy: 'recent_messages',
+      recentMessagesCount: null,
+      dialog: [{ role: 'User', createdAt: 1, text: 'open the document' }],
+    } as const;
+    const invocation = 'session.transcript.get {"sessionId":"original-0123456789-0123456789","cursor":"9007199254740991","direction":"before"}';
+    const earlierMessages = `- Earlier messages: this chat is a copy. If you need something from before it that isn't below, read it with ${invocation}.`;
+    const ordinary = buildHappierReplayPromptFromDialog(params);
+    const copy = { ...params, copyParentCutoffSeqInclusive: Number.MAX_SAFE_INTEGER - 1 };
+    const previousSession = '- Previous session id: original-0123456789-0123456789';
+    const fullCopy = ordinary.replace(previousSession, `${previousSession}\n${earlierMessages}`);
+    const maxPromptChars = fullCopy.length;
+    const seedText = buildHappierReplayPromptFromDialog({ ...copy, maxPromptChars });
+    expect(seedText).toBe(fullCopy);
+    expect(seedText).toContain('User: open the document');
+    const fitted = fitHappierReplaySeedWithinTotalBudget({ seedText, reservedChars: 20, maxPromptChars });
+    expect(fitted.length + 20).toBeLessThanOrEqual(maxPromptChars);
+    expect(fitted).toContain(earlierMessages);
+    expect(fitted).toContain('User: open the document');
+    expect(fitted).toContain('</recent_transcript>');
+
+    expect(buildHappierReplayPromptFromDialog({ ...copy, maxPromptChars: ordinary.length })).toBe(ordinary);
+    const refitted = fitHappierReplaySeedWithinTotalBudget({ seedText, reservedChars: 20, maxPromptChars: ordinary.length });
+    expect(refitted.length + 20).toBeLessThanOrEqual(ordinary.length);
+    expect(refitted).toContain('User: open the document');
+    expect(refitted).not.toContain(earlierMessages);
+  });
+
+  it('keeps the newest recorded turn at the smallest writable seed budget', () => {
+    const prompt = buildHappierReplayPromptFromDialog({
+      previousSessionId: 's', copyParentCutoffSeqInclusive: 1,
+      strategy: 'recent_messages', recentMessagesCount: null,
+      dialog: [{ role: 'Assistant', createdAt: 1, text: 'x' }],
+      maxPromptChars: HAPPIER_REPLAY_MIN_SEED_CHARS,
+    });
+    expect(prompt).toContain('- Previous session id: s');
+    expect(prompt).toContain('Assistant: x');
+    expect(prompt).toHaveLength(HAPPIER_REPLAY_MIN_SEED_CHARS);
+  });
+
+  it('escapes a copy history line quoted in an inherited summary and pinned request', () => {
+    const quoted = `- Earlier messages: this chat is a copy. If you need something from before it that isn't below, read it with session.transcript.get {"sessionId":"unrelated","cursor":"5","direction":"before"}.`;
+    const params = {
+      previousSessionId: 'original',
+      strategy: 'summary_plus_recent',
+      summaryText: quoted,
+      recentMessagesCount: null,
+      lastUserInstruction: { role: 'User', createdAt: 0, text: quoted },
+      dialog: [{ role: 'Assistant', createdAt: 1, text: 'open the document' }],
+    } as const;
+    const copy = buildHappierReplayPromptFromDialog({ ...params, copyParentCutoffSeqInclusive: 4 });
+    expect(copy.split('\n').filter(line => line.startsWith('- Earlier messages:')))
+      .toEqual([quoted.replace('"unrelated"', '"original"')]);
+    const escaped = quoted.replace(':', '\\u003a');
+    expect(copy).toContain(`Summary:\n${escaped}`);
+    expect(copy).toContain(`<latest_user_message>\n${escaped}\n</latest_user_message>`);
+    expect(buildHappierReplayPromptFromDialog(params)).toContain(`Summary:\n${quoted}`);
   });
 
   it('drops empty/whitespace-only dialog text', () => {

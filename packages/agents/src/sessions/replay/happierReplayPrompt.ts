@@ -7,6 +7,8 @@ import {
   HAPPIER_REPLAY_MIN_TRANSCRIPT_LINE_CHARS,
 } from '@happier-dev/protocol/sessions/replay-seed-budget';
 import type { SessionWorkStateV1 } from '@happier-dev/protocol';
+import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { SessionTranscriptGetInput } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { readTranscriptMarkdownText } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
 
 export type HappierReplayStrategy = 'recent_messages' | 'summary_plus_recent';
@@ -213,6 +215,7 @@ const WORK_STATE_ATTRIBUTED_SECTION_MARKER_SUFFIX = ', no longer live:';
 const SOURCE_AGENT_LINE_MARKER = '- Original agent:';
 const SESSION_TITLE_LINE_MARKER = '- Session title:';
 const PREVIOUS_SESSION_ID_LINE_MARKER = HAPPIER_REPLAY_SEED_FRAME.previousSessionIdPrefix;
+const COPY_HISTORY_LINE_MARKER = '- Earlier messages:';
 /**
  * The two boundary facts a returning Agent needs about its OWN context, stated
  * as facts rather than as a range this seed carries.
@@ -486,8 +489,9 @@ function escapeUntrustedHistoryText(value: string): string {
  * fit keeps whole and the body every fit trims — and the tag defang inside
  * `escapeUntrustedHistoryText` has already closed that one for every slot.
  */
-function escapeUntrustedFrameText(value: string): string {
-  return defangMarkers(escapeUntrustedHistoryText(value), RESERVED_FRAME_MARKERS);
+function escapeUntrustedFrameText(value: string, copyHistory = false): string {
+  const escaped = defangMarkers(escapeUntrustedHistoryText(value), RESERVED_FRAME_MARKERS);
+  return copyHistory ? defangMarkers(escaped, [COPY_HISTORY_LINE_MARKER]) : escaped;
 }
 
 /**
@@ -638,10 +642,11 @@ const RETRIEVAL_BUDGET_SHARE = 2;
 function buildLastUserInstructionBlock(
   item: HappierReplayDialogItem | null | undefined,
   budget: number | null,
+  copyHistory: boolean,
 ): string | null {
   const text = normalizeText((item as { text?: unknown } | null | undefined)?.text ?? null);
   if (!text) return null;
-  const escaped = escapeUntrustedFrameText(text);
+  const escaped = escapeUntrustedFrameText(text, copyHistory);
   if (budget === null) return escaped;
   return truncateToBudget(escaped, budget);
 }
@@ -1045,7 +1050,7 @@ const FOOTER_OPENING = `${SEED_CLOSING}\n\nContinue from here.`;
 
 /** A sealed seed taken apart into the four parts a refit treats differently. */
 type SealedReplaySeedParts = Readonly<{
-  /** Everything up to and including the transcript container's opening. Never cut. */
+  /** Everything up to and including the transcript container's opening. */
   frame: string;
   /** The range head and the replayed turns that can give way under budget pressure. */
   body: string;
@@ -1232,7 +1237,7 @@ function selectSealedSeedBodyWithinBudget(body: string, budget: number): SealedS
  * header, so the provider received a sentence cut mid-word, no conversation and
  * no footer — and because that fragment is non-empty the caller counted the seed
  * as delivered and retired it, blanking `seedText` and destroying the replay
- * context it never sent. The frame stays whole. Optional guidance gives way
+ * context it never sent. Structural framing stays whole. Optional guidance gives way
  * when it would displace whole transcript lines. If no whole line survives,
  * callers leave the undelivered seed unsettled for the next dispatch.
  *
@@ -1305,8 +1310,17 @@ export function fitHappierReplaySeedWithinTotalBudget(params: Readonly<{
     };
   };
 
-  const asSealed = fitAgainstFrame(sealed.frame);
-  if (!asSealed) return '';
+  let asSealed = fitAgainstFrame(sealed.frame);
+  if (!asSealed) {
+    // Keep the newest recorded turn when the live turn leaves too little room for both.
+    const lines = sealed.frame.split('\n');
+    const copyHistoryIndex = lines.findIndex((line, index) => line.startsWith(COPY_HISTORY_LINE_MARKER)
+      && lines[index - 1]?.startsWith(PREVIOUS_SESSION_ID_LINE_MARKER));
+    if (copyHistoryIndex < 0) return '';
+    lines.splice(copyHistoryIndex, 1);
+    asSealed = fitAgainstFrame(lines.join('\n'));
+    if (!asSealed) return '';
+  }
   if (asSealed.droppedTranscriptLines === 0) return asSealed.text;
 
   // Rows were deleted. A seed from this builder already lost its claim with
@@ -1331,6 +1345,8 @@ export function fitHappierReplaySeedWithinTotalBudget(params: Readonly<{
  */
 export type HappierReplayFrameParams = Readonly<{
   previousSessionId: string;
+  /** Admitted inclusive cutoff on the direct parent of an own-Session copy. */
+  copyParentCutoffSeqInclusive?: number;
   strategy: HappierReplayStrategy;
   summaryText?: string | null;
   /**
@@ -1474,6 +1490,20 @@ function resolveHappierReplayFrameLayout(
       ? escapedTitle
       : truncateToBudget(escapedTitle, Math.floor(maxPromptChars / SESSION_TITLE_BUDGET_SHARE));
 
+  const copyCutoff = params.copyParentCutoffSeqInclusive;
+  const copyHistory = !!previousSessionId && !sameSession && !sideQuestion && copyCutoff !== undefined;
+  let copyHistoryLine: string | null = null;
+  if (copyHistory) {
+    // The transcript Action's backward cursor is exclusive. The fork cutoff includes that row.
+    const input = {
+      sessionId: previousSessionId,
+      cursor: String(copyCutoff + 1),
+      direction: 'before',
+    } satisfies SessionTranscriptGetInput;
+    const invocation = JSON.stringify(input).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+    copyHistoryLine = `${COPY_HISTORY_LINE_MARKER} this chat is a copy. If you need something from before it that isn't below, read it with ${SESSION_TRANSCRIPT_GET_ACTION_ID_V1} ${invocation}.`;
+  }
+
   const buildHeaderLines = (includesSummary: boolean): string[] =>
     [
       sideQuestion
@@ -1495,6 +1525,7 @@ function resolveHappierReplayFrameLayout(
       previousSessionId && !sameSession && !sideQuestion
         ? `${PREVIOUS_SESSION_ID_LINE_MARKER} ${previousSessionId}`
         : null,
+      copyHistoryLine,
       // The two facts a returning Agent needs about its OWN context, and the two
       // no deletion can falsify: the head its conversation already covers, and
       // the lower bound this replay was run against. Deleting rows only widens
@@ -1539,6 +1570,7 @@ function resolveHappierReplayFrameLayout(
     : buildLastUserInstructionBlock(
         params.lastUserInstruction ?? null,
         maxPromptChars === null ? null : Math.floor(maxPromptChars / LAST_USER_INSTRUCTION_BUDGET_SHARE),
+        copyHistory,
       );
 
   const retrievalBudget = maxPromptChars === null ? null : Math.floor(maxPromptChars / RETRIEVAL_BUDGET_SHARE);
@@ -1629,7 +1661,7 @@ function resolveHappierReplayFrameLayout(
   // line that reads as framer scaffolding or an authored `User:` turn in the
   // target's prompt — the one thing the escaping exists to prevent.
   const effectiveSummary = strategy === 'summary_plus_recent' && summaryText
-    ? escapeUntrustedFrameText(summaryText)
+    ? escapeUntrustedFrameText(summaryText, copyHistory)
     : null;
   // The footer tells the reader how to treat the summary. Emitting that
   // instruction with no summary rendered describes a block that is not there.
@@ -1675,6 +1707,7 @@ function resolveHappierReplayFrameLayout(
   );
   const frameLeavesRoom = (): boolean =>
     maxPromptChars - (buildPrefix(null).length + buildSuffix(false).length) >= minimumTranscriptChars;
+  if (copyHistoryLine !== null && !frameLeavesRoom()) copyHistoryLine = null;
   if (!frameLeavesRoom() && workStateLines.length > 0) workStateLines = [];
   if (!frameLeavesRoom() && pinnedLines.length > 0) pinnedLines = [];
   if (!frameLeavesRoom() && retrievalLines.length > 0) retrievalLines = [];
@@ -1746,6 +1779,7 @@ export function planHappierReplayTranscriptCharBudget(params: HappierReplayFrame
 
 export function buildHappierReplayPromptFromDialog(params: Readonly<{
   previousSessionId: string;
+  copyParentCutoffSeqInclusive?: HappierReplayFrameParams['copyParentCutoffSeqInclusive'];
   dialog: readonly HappierReplayDialogItem[];
   strategy: HappierReplayStrategy;
   /**
@@ -1958,6 +1992,7 @@ export function buildHappierReplayPromptFromDialog(params: Readonly<{
   const layout = resolveHappierReplayFrameLayout(
     {
       previousSessionId: params.previousSessionId,
+      copyParentCutoffSeqInclusive: params.copyParentCutoffSeqInclusive,
       strategy: params.strategy,
       ...(params.summaryText === undefined ? {} : { summaryText: params.summaryText }),
       ...(params.sessionTitle === undefined ? {} : { sessionTitle: params.sessionTitle }),

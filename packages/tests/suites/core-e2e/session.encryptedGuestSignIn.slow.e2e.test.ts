@@ -1712,9 +1712,11 @@ it("copies an encrypted guest's Session on somebody else's computer, and the new
     const { act, start } = guestCalls(execute, shared);
     const say = async (sessionId: string, message: string, ...alsoHeard: string[]) => {
       await act('session.message.send', { sessionId, message, reply: 'none' });
-      const answer = fakeClaudeEchoResponseText(await heard(message, ...alsoHeard));
+      const providerInput = await heard(message, ...alsoHeard);
+      const answer = fakeClaudeEchoResponseText(providerInput);
       await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes(answer),
         { timeoutMs: 90_000, context: `the answer to ${message}` });
+      return providerInput;
     };
     const first = `guest-before-the-copy-${randomUUID()}`;
     const choice = { afterMinutes: 3 };
@@ -1736,7 +1738,8 @@ it("copies an encrypted guest's Session on somebody else's computer, and the new
     expect(child.sessionBefore.ownerMetadata).toMatchObject({ t: 'encrypted' });
     expect(child.metadata).toMatchObject({ forkV1: { parentSessionId: sessionId, strategy: 'replay' } });
     expect(child.metadata).not.toHaveProperty('work.sessionStartSettingsV1');
-    await say(childSessionId, `guest-in-the-copy-${randomUUID()}`, first);
+    const copiedInput = await say(childSessionId, `guest-in-the-copy-${randomUUID()}`, first);
+    expect(copiedInput).not.toContain('- Earlier messages:');
 
     // The first Session still runs.
     await say(sessionId, `guest-after-the-copy-${randomUUID()}`);

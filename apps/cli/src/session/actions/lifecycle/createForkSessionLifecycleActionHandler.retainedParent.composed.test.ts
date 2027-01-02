@@ -15,6 +15,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 
+import { buildProviderPromptWithReplaySeed } from '@/agent/runtime/replaySeed/replaySeedV1';
 import * as persistence from '@/persistence';
 import { ApiClient } from '@/api/api';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
@@ -387,7 +388,11 @@ describe('forking a Session written before two recovery-key replacements, throug
         forkV1: { parentSessionId: 'retained', parentCutoffSeqInclusive: 2 },
         forkInitialPromptV1: { v: 1, text: 'RETAINED_SELECTED_DRAFT' },
         replaySeedV1: { sourceSessionId: 'retained' } } } } });
-      const seedText = first.child?.opened?.history?.replaySeedV1?.seedText ?? '';
+      const seed = first.child?.opened?.history?.replaySeedV1;
+      const seedText = seed?.seedText ?? '';
+      expect(buildProviderPromptWithReplaySeed({
+        metadata: { replaySeedV1: seed }, userText: 'Continue the work', allowSeed: true,
+      }).providerPrompt).toContain('session.transcript.get {"sessionId":"retained","cursor":"3","direction":"before"}');
       expect(seedText).toContain('RETAINED_QUESTION');
       expect(seedText).toContain('RETAINED_ANSWER');
       expect(seedText).not.toContain('RETAINED_SELECTED_DRAFT');

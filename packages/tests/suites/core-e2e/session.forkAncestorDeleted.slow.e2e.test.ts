@@ -7,6 +7,9 @@ import { z } from 'zod';
 import * as personActionClient from '@happier-tests/ui-action-client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionForkRpcSuccessSchema } from '@happier-dev/protocol/sessions/fork';
+import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -15,7 +18,11 @@ import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitForApi } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
-const reply = z.object({ status: z.literal('replied'), outcome: z.object({ kind: z.literal('answer'), text: z.string() }) });
+const reply = z.object({
+  status: z.literal('replied'),
+  localId: z.string(),
+  outcome: z.object({ kind: z.literal('answer'), text: z.string() }),
+});
 
 it.each(['plain', 'encrypted'] as const)('resumes direct and nested OpenCode forks after deleting their parent (%s)', async mode => {
   const directory = await mkdtemp(join(tmpdir(), 'opencode-fork-ancestor-'));
@@ -73,15 +80,25 @@ it.each(['plain', 'encrypted'] as const)('resumes direct and nested OpenCode for
             pendingActivationStatus, pendingActivationFailureCode,
           })}`);
         }
-        const { text } = reply.parse(sent.data).outcome;
-        expect(text).toMatch(/^Answer to /);
+        const { localId, outcome: { text } } = reply.parse(sent.data);
         expect(text).toContain(message);
+        const ordinaryAnswer = 'Answer to ' + renderSessionInputContextPromptV1({
+          provenanceBlock: renderSessionInputContextBlockV1({
+            provenance: { v: 1, kind: 'cli' },
+            replyObligation: { sessionId, requestLocalId: localId, mode: 'wait' },
+          }),
+          transformedUserText: message,
+        });
+        return { text, message, ordinaryAnswer };
       };
-      const fork = async (sessionId: string) => {
+      const fork = async (sessionId: string, cutoff?: number) => {
         const page = await openSession(sessionId);
         try {
           return SessionForkRpcSuccessSchema.parse(await act('session.fork', {
-            sessionId, forkPoint: { type: 'latest' }, strategy: 'replay', requestId: randomUUID(),
+            sessionId,
+            forkPoint: cutoff === undefined ? { type: 'latest' } : { type: 'seq', upToSeqInclusive: cutoff },
+            strategy: 'replay',
+            requestId: randomUUID(),
           })).childSessionId;
         } finally { page.close(); }
       };
@@ -91,15 +108,50 @@ it.each(['plain', 'encrypted'] as const)('resumes direct and nested OpenCode for
           { timeoutMs: 40_000, context: 'the stopped Session is inactive' });
       };
 
-      await say(root.sessionId, 'root');
-      const middle = await fork(root.sessionId);
-      await say(middle, 'middle fork');
+      const readPointer = (text: string) => {
+        const invocation = /session\.transcript\.get (\{"sessionId":[^\n]+?\})/.exec(text);
+        if (!invocation?.[1]) throw new Error('First Agent input did not carry the parent transcript invocation');
+        return z.object({ sessionId: z.string(), cursor: z.string(), direction: z.literal('before') })
+          .parse(JSON.parse(invocation[1]));
+      };
+      const readTranscript = async (input: unknown) => SessionTranscriptGetSemanticSuccessSchema.parse(
+        await act(SESSION_TRANSCRIPT_GET_ACTION_ID_V1, input),
+      );
+      const firstRootTurn = await say(root.sessionId, 'root');
+      expect(firstRootTurn.text).toBe(firstRootTurn.ordinaryAnswer);
+      const cutRootTurn = await say(root.sessionId, 'root at the cut');
+      const rootHistory = await readTranscript({ sessionId: root.sessionId });
+      const cutoff = rootHistory.items.find(item => item.semanticRole === 'assistant' && item.text === cutRootTurn.text)?.seq;
+      if (cutoff === undefined) throw new Error('First answer did not have a transcript sequence');
+      const laterRootTurn = await say(root.sessionId, 'root after the first answer');
+      const middle = await fork(root.sessionId, cutoff);
+      const firstMiddleTurn = await say(middle, 'middle fork');
+      const rootPointer = readPointer(firstMiddleTurn.text);
+      expect(rootPointer.sessionId).toBe(root.sessionId);
+      const lastRootPage = await readTranscript({ ...rootPointer, limit: 1, roles: ['assistant'] });
+      expect(lastRootPage.items).toMatchObject([{ semanticRole: 'assistant', text: cutRootTurn.text }]);
+      const nextCursor = lastRootPage.nextCursor;
+      expect(lastRootPage.hasMore).toBe(true);
+      if (!nextCursor) throw new Error('First page omitted its continuation');
+      const firstRootPage = await readTranscript({ ...rootPointer, cursor: nextCursor, roles: ['assistant'] });
+      expect(firstRootPage.items).toMatchObject([{ semanticRole: 'assistant', text: firstRootTurn.text }]);
+      expect(firstRootPage.hasMore).toBe(false);
+      expect(firstMiddleTurn.text).not.toContain(laterRootTurn.message);
+
       const nested = await fork(middle);
-      await say(nested, 'nested fork before deletion');
+      const firstNestedTurn = await say(nested, 'nested fork before deletion');
+      const middlePointer = readPointer(firstNestedTurn.text);
+      expect(middlePointer.sessionId).toBe(middle);
       await stop(nested);
       await stop(middle);
+      await act('session.archive', { sessionId: middle });
+      expect((await readTranscript(middlePointer)).items)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ semanticRole: 'assistant', text: firstMiddleTurn.text })]));
       expect(await act('session.delete', { sessionId: middle })).toMatchObject({ success: true });
-      await say(nested, 'resumed nested fork after deleting its parent');
+      expect(await execute(SESSION_TRANSCRIPT_GET_ACTION_ID_V1, middlePointer))
+        .toMatchObject({ ok: false, errorCode: 'not_found' });
+      const resumed = await say(nested, 'resumed nested fork after deleting its parent');
+      expect(resumed.text).toBe(resumed.ordinaryAnswer);
 
       const direct = await fork(root.sessionId);
       await say(direct, 'direct fork before deletion');

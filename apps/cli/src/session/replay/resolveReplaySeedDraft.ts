@@ -135,6 +135,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
   cwd: string;
   source: ReplaySeedSource;
   strategy: HappierReplayStrategy;
+  copyParentCutoffSeqInclusive?: number;
   /**
    * The released `recentMessagesCount` wire bound, or `null` for "no count
    * bound; the character budget is the bound".
@@ -217,6 +218,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
             previousSessionId: sourceSessionId,
             continuity,
             strategy: params.strategy,
+            copyParentCutoffSeqInclusive: params.copyParentCutoffSeqInclusive,
             summaryText,
             sessionTitle,
             historyIncomplete: true,
@@ -310,6 +312,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
   const seedDraft = buildHappierReplayPromptFromDialog({
     previousSessionId: sourceSessionId,
     continuity,
+    copyParentCutoffSeqInclusive: params.copyParentCutoffSeqInclusive,
     // The framer states the boundary as a fact and, when the budget could not
     // carry the whole delta, names the exact seq range it is missing. A silent
     // truncation under a delta seed reads as "this IS everything that happened".

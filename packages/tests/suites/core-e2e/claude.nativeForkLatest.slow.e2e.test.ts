@@ -132,19 +132,19 @@ describe('an ordinary Claude Session forked at its latest point', () => {
       expect(argvs.flat()).not.toContain('--fork-session');
       const resumed = argvs.filter(argv => argv.includes('--resume')).map(argv => argv[argv.indexOf('--resume') + 1]);
       const projectsDir = join(claude.configDir, 'projects');
-      type UserRow = { type: 'user'; message?: { content?: unknown }; forkedFrom?: { sessionId: string } };
-      const conversations = new Map<string, UserRow[]>();
+      type ConversationRow = { type: 'user' | 'assistant'; message?: { content?: unknown }; forkedFrom?: { sessionId: string } };
+      const conversations = new Map<string, ConversationRow[]>();
       for (const project of await readdir(projectsDir)) {
         for (const file of await readdir(join(projectsDir, project))) {
           if (!file.endsWith('.jsonl')) continue;
           const transcript = await readFile(join(projectsDir, project, file), 'utf8');
-          const userRows = transcript.split('\n').filter(Boolean)
-            .map(line => JSON.parse(line) as UserRow | { type: string })
-            .filter((row): row is UserRow => row.type === 'user');
-          conversations.set(file.slice(0, -'.jsonl'.length), userRows);
+          const rows = transcript.split('\n').filter(Boolean)
+            .map(line => JSON.parse(line) as ConversationRow | { type: string })
+            .filter((row): row is ConversationRow => row.type === 'user' || row.type === 'assistant');
+          conversations.set(file.slice(0, -'.jsonl'.length), rows);
         }
       }
-      const hasPrompt = (row: UserRow, text: string) => JSON.stringify(row.message?.content)?.includes(text) === true;
+      const hasPrompt = (row: ConversationRow, text: string) => row.type === 'user' && JSON.stringify(row.message?.content)?.includes(text) === true;
       // Background title runs can quote the same prompt. The SDK records the source Session on copied rows.
       const childCopies = [...conversations].flatMap(([id, rows]) => {
         const source = rows.find(row => row.forkedFrom && hasPrompt(row, prompt))?.forkedFrom;
@@ -154,6 +154,8 @@ describe('an ordinary Claude Session forked at its latest point', () => {
       const childCopy = childCopies[0]!;
       expect(childCopy.id).not.toBe(childCopy.parentId);
       expect(resumed).toContain(childCopy.id);
+      expect(childCopy.rows.some(row => row.type === 'assistant' && row.forkedFrom?.sessionId === childCopy.parentId),
+        'the copied conversation already contains an earlier answer').toBe(true);
       expect(childCopy.rows.some(row => !row.forkedFrom && hasPrompt(row, childPrompt)), 'child prompt went to its own copy').toBe(true);
       const parentRows = conversations.get(childCopy.parentId) ?? [];
       expect(parentRows.some(row => hasPrompt(row, prompt)), 'the original conversation retained the parent prompt').toBe(true);
