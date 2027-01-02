@@ -1,3 +1,5 @@
+import { resolveBootCredentials } from '@/boot/resolveBootCredentials';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import React from 'react';
 import { act } from 'react-test-renderer';
@@ -6,7 +8,7 @@ import { installPublicShareViewerCommonModuleMocks } from './publicShareViewerTe
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
-import { adoptHomeProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, getActiveServerSnapshot, resetServerProfilesRuntimeForTests, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -285,4 +287,35 @@ it('asks about an owner without a name in plain words', async () => {
         expect(screen.getTextContent()).toContain('session.sharing.openSharedSession');
         expect(screen.getTextContent()).toContain('session.sharing.consentNotice(accountDisplay.unnamed)');
     } finally { await screen.unmount(); }
+});
+
+it('does not open a new tab at a Home visited through a public share without an Account', async () => {
+    const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/share/tok-1' });
+    try {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', 'https://preset-share.example.test');
+        resetServerProfilesRuntimeForTests();
+        const preset = getActiveServerSnapshot();
+        expect(preset.isSelectionExplicit).toBe(false);
+        homeAddress = 'https://guest-share.example.test';
+        const visited = await upsertServerProfile({ serverUrl: homeAddress });
+        await setActiveServerId(visited.id, { scope: 'tab' });
+        installConsentAndMessages();
+        const screen = await open();
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('public-share-accept')).not.toBeNull());
+            await screen.pressByTestIdAsync('public-share-accept');
+            await vi.waitFor(() => expect(transcript.props?.messages).toHaveLength(1));
+            expect(requests).toHaveLength(3);
+            expect(requests.every(({ authorization }) => !authorization)).toBe(true);
+        } finally { await screen.unmount(); }
+
+        browser.window.sessionStorage.clear();
+        browser.reconfigureUrl('https://app.example.test/');
+        resetServerProfilesRuntimeForTests();
+        expect(await resolveBootCredentials('web')).toBeNull();
+        expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+    } finally {
+        browser.restore();
+        vi.unstubAllEnvs();
+    }
 });

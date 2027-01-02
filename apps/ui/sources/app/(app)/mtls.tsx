@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams';
 
@@ -22,6 +23,8 @@ import { createServerFetchAtEndpoint, readHomeTransportFailure } from '@/sync/ht
 import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { getSavedHomeConnectionAddress, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayName, resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
 import { describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
@@ -212,7 +215,10 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
     const [failure, setFailure] = React.useState<CertificateFailure | null>(null);
     const destinationRouter = useRouter();
     const replaceAdmitted = useEventCallback((href: Href) => destinationRouter.replaceAdmitted(href));
-    const { continueToHome, state: homeDestination } = useExactHomeDestination({ refreshAuth: refreshFromActiveServer });
+    const { continueToHome, state: homeDestination } = useExactHomeDestination({
+        refreshAuth: refreshFromActiveServer,
+        scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
+    });
 
     React.useEffect(() => {
         let mounted = true;

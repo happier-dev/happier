@@ -1,3 +1,4 @@
+import { isPublicRouteForUnauthenticated, isWelcomeRoute } from '@/auth/routing/authRouting';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     getHomeCredentialsUnderMutationAuthority,
@@ -11,16 +12,17 @@ import {
     readWebServerUrlOverrideFromLocation,
 } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import { areServerProfileIdentifiersEquivalent, captureAcceptedHomeDescriptorSuccessor, getServerProfileById, listServerProfiles, resolveSavedServerProfileByUrl, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureAcceptedHomeDescriptorSuccessor, getServerProfileById, getTabActiveServerId, listServerProfiles, resolveSavedServerProfileByUrl, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
 import {
     getActiveServerSnapshot,
+    isActiveServerSelectionExplicit,
     setActiveServer,
 } from '@/sync/domains/server/serverRuntime';
 import { activateStackRuntimeServer, readStackRuntimeServerUrl } from '@/sync/domains/server/stackRuntimeServer';
 import { invokeDesktopHost, isDesktopHost } from '@/utils/platform/desktopHost';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
-import { initializeMobileOrganizationPolicy, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { getOrganizationPolicyFieldLock, initializeMobileOrganizationPolicy, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { parseToken } from '@/utils/auth/parseToken';
 import { withHomeMutationAuthority } from '@/sync/domains/server/homeMutationLock';
 import type { ReceivePreparedBootCredential } from './runAppBootSequence';
@@ -106,7 +108,7 @@ function bindBootCredential(target: BootHome, credentials: AuthCredentials): () 
 
 async function readBootHomeCredentials(target: BootHome, allowDesktopImport: boolean, selection?: Readonly<{
     isPending: () => boolean;
-    select: () => Promise<void>;
+    select?: () => Promise<void>;
 }>): Promise<AuthCredentials | null> {
     const isCurrent = () => selection ? selection.isPending() : isSelectedBootHome(target);
     if (!target.serverUrl || !isCurrent()) return null;
@@ -136,7 +138,9 @@ async function readBootHomeCredentials(target: BootHome, allowDesktopImport: boo
         const current = isCurrent() ? readCandidate() : undefined;
         if (current?.token === candidate.token) {
             if (kind === 'rejected') return null;
-            if (selection) {
+            // Probing an unselected Home must not admit its credential.
+            if (selection && !selection.select) return current;
+            if (selection?.select) {
                 await selection.select();
                 if (!isSelectedBootHome(target)) return null;
                 if (readCandidate() !== current) return await readBootHomeCredentials(target, false);
@@ -358,5 +362,36 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
     }
 
     const active = getActiveServerSnapshot();
-    return await readBootHomeCredentials({ ...active, receivePrepared }, canUseStackDesktopBootCredentials(active.serverUrl));
+    const credentials = await readBootHomeCredentials({ ...active, receivePrepared }, canUseStackDesktopBootCredentials(active.serverUrl));
+    if (credentials || platformOs !== 'web' || routineSelectionScope !== 'tab' || active.isSelectionExplicit) {
+        return credentials;
+    }
+
+    const segments = globalThis.window?.location?.pathname?.split('/').filter(Boolean) ?? [];
+    if (!isWelcomeRoute(segments) && isPublicRouteForUnauthenticated(segments)) return null;
+
+    const isPending = () => getActiveServerSnapshot().generation === active.generation
+        && !getTabActiveServerId()
+        && !isActiveServerSelectionExplicit()
+        && !getOrganizationPolicyFieldLock('home');
+    if (!isPending()) return null;
+
+    let candidate: (BootHome & { serverId: string }) | undefined;
+    for (const profile of listServerProfiles()) {
+        if (!isPending()) return null;
+        if (areServerProfileIdentifiersEquivalent(profile.id, active.serverId)) continue;
+        const serverUrl = profile.canonicalServerUrl ?? profile.serverUrl;
+        if (!await canAdoptBootServerCredentials(serverUrl, profile.id)) continue;
+        const home = { serverUrl, serverId: profile.id };
+        if (!await readBootHomeCredentials(home, false, { isPending })) continue;
+        if (candidate) return null;
+        candidate = home;
+    }
+    if (!candidate) return null;
+
+    const { serverId } = candidate;
+    return await readBootHomeCredentials({ ...candidate, receivePrepared }, false, {
+        isPending,
+        select: () => setActiveServer({ serverId, scope: routineSelectionScope }),
+    });
 }

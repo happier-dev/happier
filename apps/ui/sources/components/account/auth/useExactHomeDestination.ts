@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { focusExactHomeAndRefresh } from '@/sync/domains/server/focusExactHome';
+import type { ServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 
 export type ExactHomeDestinationState =
     | Readonly<{ kind: 'idle' }>
@@ -92,6 +93,7 @@ export function useExactHomeArrival(): ExactHomeArrival {
  */
 export function useExactHomeDestination(params: Readonly<{
     refreshAuth: () => Promise<void>;
+    scope?: ServerSelectionScope;
     /** Where the host lands once focus holds. Omit when focus itself is the arrival. */
     onFocused?: () => void;
 }>): ExactHomeArrival & Readonly<{
@@ -112,7 +114,9 @@ export function useExactHomeDestination(params: Readonly<{
         serverId: string,
         arrive?: () => void,
     ) => continueThrough(
-        () => focusExactHomeAndRefresh({ serverId, refreshAuth: paramsRef.current.refreshAuth }),
+        () => focusExactHomeAndRefresh({
+            serverId, scope: paramsRef.current.scope, refreshAuth: paramsRef.current.refreshAuth,
+        }),
         () => (arrive ?? paramsRef.current.onFocused)?.(),
     ), [continueThrough]);
 

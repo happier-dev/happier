@@ -6,9 +6,11 @@ import { act } from 'react-test-renderer';
 import { Linking, Platform } from 'react-native';
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installLocalStorageMock, installWebLockManagerMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
@@ -43,7 +45,8 @@ await loadSyncSingletonForTests();
 const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
 const [
     { AuthProvider, getCurrentAuth, setCurrentAuth }, { default: Route },
-    { adoptHomeProfile, setActiveServerId, getActiveServerUrl, removeServerProfile, resetServerProfilesRuntimeForTests },
+    { activateServerProfileIfSelectionImplicit, adoptHomeProfile, setActiveServerId, getActiveServerUrl,
+        getDeviceDefaultServerId, removeServerProfile, resetServerProfilesRuntimeForTests },
     { TokenStorage }, { storage }, { createDirectoryHttpFixture },
     { disconnectActiveServerConnection }, { stopAllEndpointSupervisorsForTests },
     { apiSocket }, { clearPersistence }, { resetSessionDraftRepositoryForTests },
@@ -67,6 +70,7 @@ const homes: Array<Readonly<{ id: string; serverUrl: string; serverIdentityId?: 
 
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let browser: LocalStorageMockHandle;
+let browserRuntime: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
 let restoreLocks: (() => void) | undefined;
 let home: Readonly<{ id: string; serverUrl: string }>;
 let token: string;
@@ -84,8 +88,10 @@ const teamReturn = () => '/teams/team-1/sign-in?target=' + home.id;
 
 beforeEach(async () => {
     vi.clearAllMocks();
+    browserRuntime = await installBrowserRuntimeForTests({ url: 'https://app.example.test/' });
     browser = installLocalStorageMock();
     restoreLocks = installWebLockManagerMock().restore;
+    resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     boundary.params = { code: 'mtls-code', admissionReference: undefined };
     failRecovery = false;
     confirmsAccountIsPlain = false;
@@ -131,7 +137,7 @@ beforeEach(async () => {
         canonicalServerUrl: 'https://other.example.test', endpoints: [{ kind: 'https', url: 'https://other.example.test' }],
     }, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
     homes.push(other);
-    await setActiveServerId(other.id, { scope: 'device' });
+    expect(await activateServerProfileIfSelectionImplicit(other.id)).toBe(true);
     await seedPending();
 });
 
@@ -164,6 +170,7 @@ afterEach(async () => {
         vi.restoreAllMocks();
         restoreLocks?.();
         browser.restore();
+        browserRuntime.restore();
     }
 });
 
@@ -220,6 +227,27 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
         expect(getActiveServerUrl()).toBe(home.serverUrl);
     });
+    it.each([false, true])('uses browser tab scope for a certificate sign-in (preset already signed in: %s)', async (signedIn) => {
+        const preset = homes[1]!;
+        expect(getDeviceDefaultServerId()).toBe(preset.id);
+        const presetCredentials = { token: createAccountTokenForTests('preset-account') };
+        if (signedIn) {
+            expect(await TokenStorage.setCredentialsForServerUrl(preset.serverUrl, { serverId: preset.id }, presetCredentials)).toBe(true);
+        }
+        await mountRoute();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect(getActiveServerUrl()).toBe(home.serverUrl);
+        expect(getDeviceDefaultServerId()).toBe(preset.id);
+
+        await screen?.unmount();
+        screen = undefined;
+        browserRuntime.window.sessionStorage.clear();
+        resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+        const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+        expect(await resolveBootCredentials('web')).toEqual(signedIn ? presetCredentials : { token });
+        expect(getActiveServerUrl()).toBe(signedIn ? preset.serverUrl : home.serverUrl);
+    });
+
     it.each([true, false])('honors the plain Account choice on the browser return (%s)', async accepted => {
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(accepted);
         const defaultRequest = request.getMockImplementation()!;
@@ -1314,6 +1342,7 @@ describe('MtlsCallbackScreen', () => {
 
 
     it.each(['the Home', 'another Home'] as const)('sends the saved sign-in to the kept address only while %s answers there', async answering => {
+        browserRuntime.reconfigureUrl('http://app.example.test/');
         const kept = 'http://192.168.40.23:9443';
         const target = { serverId: 'srv_home_a', serverUrl: home.serverUrl };
         await adoptHomeProfile({

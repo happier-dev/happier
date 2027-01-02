@@ -10,6 +10,7 @@ import {
     getActiveServerId,
     getActiveServerUrl,
     getDeviceDefaultServerId,
+    getTabActiveServerId,
     listServerProfiles,
     resetServerProfilesRuntimeForTests,
     resolveServerProfileScopeId,
@@ -20,6 +21,7 @@ import {
 import type { HappierWebRuntimeConfig } from '@/sync/runtime/webRuntimeConfig';
 import { scopedStorageId } from '@/utils/system/storageScope';
 import { encodeBase64 } from '@/encryption/base64';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY } from '@/utils/path/terminalConnectWebBootstrap';
 import { resolveBootCredentials } from './resolveBootCredentials';
@@ -224,6 +226,163 @@ describe('resolveBootCredentials', () => {
         runtime.locks.restore();
         runtime.storage.restore();
         vi.unstubAllGlobals();
+    });
+
+    describe('ordinary browser boot with a preset device Home', () => {
+        const credentials = { token: createAccountTokenForTests('browser-account') };
+        const otherUrl = 'https://other.example.test';
+        const presetUrl = 'https://preset.example.test';
+
+        beforeEach(() => {
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', presetUrl);
+            resetServerProfilesRuntimeForTests();
+            expect(getActiveServerSnapshot().isSelectionExplicit).toBe(false);
+        });
+
+        async function openNewTab() {
+            runtime.sessionStorage.clear();
+            resetServerProfilesRuntimeForTests();
+            stubWebRuntime('https://app.example.test/');
+            return await resolveBootCredentials('web');
+        }
+
+        it('restores the only saved sign-in in a new tab and preserves the device default', async () => {
+            const preset = getActiveServerSnapshot();
+            const other = await saveHomeCredentials(otherUrl, credentials);
+            await setActiveServerId(other.id, { scope: 'tab' });
+            const deviceStorage = new Map(runtime.storage.store);
+
+            expect(await openNewTab()).toEqual(credentials);
+            expect(getTabActiveServerId()).toBe(other.id);
+            expect(getDeviceDefaultServerId()).toBe(preset.serverId);
+            expect(runtime.storage.store).toEqual(deviceStorage);
+        });
+
+        it('keeps the signed-in preset after another Home signs in through a link', async () => {
+            const preset = getActiveServerSnapshot();
+            const presetCredentials = { token: createAccountTokenForTests('preset-account') };
+            expect(await TokenStorage.setCredentialsForServerUrl(preset.serverUrl, { serverId: preset.serverId }, presetCredentials)).toBe(true);
+            const other = await saveHomeCredentials(otherUrl, credentials);
+            stubWebRuntime(`https://app.example.test/?server=${encodeURIComponent(otherUrl)}`);
+            expect(await resolveBootCredentials('web')).toEqual(credentials);
+            expect(getActiveServerSnapshot().serverId).toBe(other.id);
+
+            const credentialReads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+            try {
+                expect(await openNewTab()).toEqual(presetCredentials);
+                expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+                expect(credentialReads).toHaveBeenCalledOnce();
+            } finally { credentialReads.mockRestore(); }
+        });
+
+        it('keeps the preset when the page is served by that Home', async () => {
+            stubWebRuntime(presetUrl);
+            const preset = getActiveServerSnapshot();
+            expect(preset.serverUrl).toBe(presetUrl);
+            expect(preset.isSelectionExplicit).toBe(true);
+            await saveHomeCredentials(otherUrl, credentials);
+
+            expect(await resolveBootCredentials('web')).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+        });
+
+        it('keeps the preset on its OAuth callback while sign-in is pending', async () => {
+            const preset = getActiveServerSnapshot();
+            const target = { serverId: preset.serverId, serverUrl: preset.serverUrl };
+            expect(await TokenStorage.setPendingExternalAuth({
+                provider: 'github', proof: 'boot-proof', returnTo: '/', ...target,
+            }, target)).toBe(true);
+            await saveHomeCredentials(otherUrl, credentials);
+            stubWebRuntime('https://app.example.test/oauth/github');
+
+            expect(await resolveBootCredentials('web')).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+        });
+
+        it('keeps the preset for a public share without a Home override', async () => {
+            const preset = getActiveServerSnapshot();
+            await saveHomeCredentials(otherUrl, credentials);
+            stubWebRuntime('https://app.example.test/share/x');
+
+            expect(await resolveBootCredentials('web')).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+        });
+
+        it('keeps a device default the person selected even when it is signed out', async () => {
+            const chosen = await upsertServerProfile({ serverUrl: 'https://chosen.example.test', source: 'manual' });
+            await setActiveServerId(chosen.id, { scope: 'device' });
+            await saveHomeCredentials(otherUrl, credentials);
+
+            expect(await openNewTab()).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(chosen.id);
+        });
+
+        it('keeps a Home fixed by organization policy', async () => {
+            const managedUrl = 'https://managed.example.test';
+            const desktopWindow = {
+                ...runtime.window,
+                location: new URL('https://app.example.test/desktop/app-window'),
+                __TAURI_INTERNALS__: { invoke: runtime.invoke },
+            };
+            vi.stubGlobal('window', desktopWindow);
+            await saveHomeCredentials(otherUrl, credentials);
+            desktopWindow.__HAPPIER_WEB_RUNTIME_CONFIG__ = {
+                organizationPolicyJson: JSON.stringify({
+                    schemaVersion: 1, organization: 'Example', home: { url: managedUrl, locked: true },
+                }),
+            };
+
+            expect(await resolveBootCredentials('web')).toBeNull();
+            expect(getActiveServerSnapshot().serverUrl).toBe(managedUrl);
+        });
+
+        it('keeps the preset when more than one other Home is signed in', async () => {
+            const preset = getActiveServerSnapshot();
+            await saveHomeCredentials(otherUrl, credentials);
+            await saveHomeCredentials('https://third.example.test', { token: createAccountTokenForTests('third-account') });
+
+            expect(await openNewTab()).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+        });
+
+        it.each(['navigate', 'reload', 'back_forward'] as const)('keeps a tab’s own choice on %s', async (navigation) => {
+            await saveHomeCredentials(otherUrl, credentials);
+            const tabHome = await upsertServerProfile({ serverUrl: 'https://tab.example.test', source: 'manual' });
+            await setActiveServerId(tabHome.id, { scope: 'tab' });
+            stubWebNavigation(navigation);
+            resetServerProfilesRuntimeForTests();
+
+            expect(await resolveBootCredentials('web')).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(tabHome.id);
+        });
+
+        it('keeps the Home explicitly addressed by ?server= even when it is signed out', async () => {
+            await saveHomeCredentials(otherUrl, credentials);
+            const addressed = await upsertServerProfile({ serverUrl: 'https://addressed.example.test', source: 'manual' });
+            stubWebRuntime(`https://app.example.test/?server=${encodeURIComponent(addressed.serverUrl)}`);
+
+            expect(await resolveBootCredentials('web')).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(addressed.id);
+        });
+
+        it('counts an expired stored sign-in the same way as an ordinary boot at that Home', async () => {
+            const preset = getActiveServerSnapshot();
+            const expired = { token: createAccountTokenForTests('expired-account', { expiresAtSeconds: 1 }) };
+            const other = await saveHomeCredentials(otherUrl, expired);
+            await setActiveServerId(other.id, { scope: 'tab' });
+            expect(await resolveBootCredentials('web')).toEqual(expired);
+            expect(await openNewTab()).toEqual(expired);
+            expect(getActiveServerSnapshot().serverId).toBe(other.id);
+
+            await saveHomeCredentials('https://third.example.test', credentials);
+            expect(await openNewTab()).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+
+            await setActiveServerId(other.id, { scope: 'tab' });
+            expect(await TokenStorage.removeCredentialsForServerUrl(otherUrl, { serverId: other.id })).toBe(true);
+            expect(await resolveBootCredentials('web')).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(other.id);
+        });
     });
 
     it('prefers server-scoped credentials when the web URL selects a saved Home', async () => {
