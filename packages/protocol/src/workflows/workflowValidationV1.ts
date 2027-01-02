@@ -1783,17 +1783,23 @@ export function validateWorkflowDefinition(
   const normalized = normalizeWorkflowIngress(input, options.context);
   if (normalized.kind === 'issues') {
     // One pass reports every issue (DESIGN-7 P3): when the only structural faults are prompts not
-    // written yet, the semantic walk still runs over the same draft with those prompts stood in,
-    // so field issues are counted now rather than surfacing after the prompts are written. The
-    // stand-in never becomes a normalized definition.
-    const standIn = withEmptyPromptsStoodIn(input, normalized.issues);
-    const reparsed = standIn === null ? null : normalizeWorkflowIngress(standIn, options.context);
-    if (reparsed === null || reparsed.kind !== 'parsed') {
-      return { valid: false, issues: [...normalized.issues, ...targetIssues], targetValidation };
+    // written yet or input defaults that cannot be read, the semantic walk still runs over the same
+    // draft with those stood in, so field issues are counted now rather than surfacing after the
+    // first repair. A wrong default hides the prompts' own issues, hence the loop; every stand-in
+    // settles its issue, so it ends. The stand-in never becomes a normalized definition.
+    const structuralIssues = [...normalized.issues];
+    let standIn = withUnreadableValuesStoodIn(input, normalized.issues);
+    while (standIn !== null) {
+      const reparsed = normalizeWorkflowIngress(standIn, options.context);
+      if (reparsed.kind === 'parsed') {
+        const structural = new Set(structuralIssues.map((entry) => entry.path));
+        const semantic = collectSemanticIssues(reparsed.definition, options).filter((entry) => !structural.has(entry.path));
+        return { valid: false, issues: [...structuralIssues, ...semantic, ...targetIssues], targetValidation };
+      }
+      structuralIssues.push(...reparsed.issues);
+      standIn = withUnreadableValuesStoodIn(standIn, reparsed.issues);
     }
-    const structural = new Set(normalized.issues.map((entry) => entry.path));
-    const semantic = collectSemanticIssues(reparsed.definition, options).filter((entry) => !structural.has(entry.path));
-    return { valid: false, issues: [...normalized.issues, ...semantic, ...targetIssues], targetValidation };
+    return { valid: false, issues: [...structuralIssues, ...targetIssues], targetValidation };
   }
 
   const definition = normalized.definition;
@@ -1854,13 +1860,17 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, options: Valida
 /** Any non-empty text satisfies the composer document schema; it is never shown or stored. */
 const EMPTY_PROMPT_STAND_IN = '.';
 
+/** An input's own default, which an editor draft can hold as text its type cannot read. */
+const INPUT_DEFAULT_PATH = /^\/inputs\/\d+\/default$/;
+
 /**
- * A copy of the ingress with each empty prompt (`…/document/text`, the only structural issue an
- * editor draft routinely carries) replaced by a stand-in, or `null` when an issue is anything else
- * (then the walk cannot see the draft as authored and only the structural issues are reported).
+ * A copy of the ingress with each empty prompt (`…/document/text`) replaced by a stand-in and each
+ * unreadable input default left out (the two structural issues an editor draft routinely carries),
+ * or `null` when an issue is anything else (then the walk cannot see the draft as authored and only
+ * the structural issues are reported).
  */
-function withEmptyPromptsStoodIn(input: unknown, issues: readonly WorkflowValidationIssue[]): unknown | null {
-  if (issues.length === 0 || !issues.every((entry) => entry.path.endsWith('/document/text'))) return null;
+function withUnreadableValuesStoodIn(input: unknown, issues: readonly WorkflowValidationIssue[]): unknown | null {
+  if (issues.length === 0 || !issues.every((entry) => entry.path.endsWith('/document/text') || INPUT_DEFAULT_PATH.test(entry.path))) return null;
   const copy: unknown = structuredClone(input);
   for (const entry of issues) {
     let node: unknown = copy;
@@ -1869,6 +1879,11 @@ function withEmptyPromptsStoodIn(input: unknown, issues: readonly WorkflowValida
       node = typeof node === 'object' && node !== null ? (node as Record<string, unknown>)[segment] : undefined;
     }
     if (typeof node !== 'object' || node === null) return null;
+    if (INPUT_DEFAULT_PATH.test(entry.path)) {
+      if (!Object.hasOwn(node, 'default')) return null;
+      delete (node as Record<string, unknown>).default;
+      continue;
+    }
     const document = node as Record<string, unknown>;
     if (typeof document.text !== 'string' || document.text.trim().length > 0) return null;
     document.text = EMPTY_PROMPT_STAND_IN;

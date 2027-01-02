@@ -276,6 +276,19 @@ describe('workflow definition normalization', () => {
     ] });
     expect(written.issues.filter((entry) => entry.severity === 'error').map((entry) => entry.path)).toEqual(['/blocks/2/input/message']);
   });
+  it('counts an unreadable input default together with an empty prompt and the condition that no longer compares', () => {
+    const result = validateWorkflowDefinition({ defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      // An editor draft stands in a default it cannot read as NaN.
+      inputs: [{ name: 'ready', valueType: 'boolean', required: false, default: Number.NaN }],
+      blocks: [
+        { kind: 'if', id: 'gate', when: { kind: 'compare', left: { kind: 'input', name: 'ready' }, operator: 'eq', right: { kind: 'literal', value: 'yes' } },
+          then: [textStep('draft', '')] },
+      ] }, { forAuthoring: true });
+    expect(result.valid).toBe(false);
+    expect(result.normalizedDefinition).toBeUndefined();
+    expect(result.issues.filter((entry) => entry.severity === 'error').map((entry) => entry.path).sort())
+      .toEqual(['/blocks/0/then/0/document/text', '/blocks/0/when', '/inputs/0/default']);
+  });
   it('retains contextual issues with an empty prompt and other structural failures without a persistable stand-in', () => {
     const contextual = {
       code: 'unsupported_persisted_attachment' as const,
