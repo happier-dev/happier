@@ -208,10 +208,22 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       if (reviewer && !changedSelection) return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid reviewer' };
       const { reviewComments } = args;
       if (!reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
-      const changedInput = reviewer && { ...changeReviewReviewersV1(ReviewStartInputSchema.parse(run.intentInput),
-        { [reviewReviewerIdForSelectionV1(0)]: reviewer }),
-        engineId: reviewer.engineId, engines: { [reviewer.engineId]: reviewer.options ?? {} } };
-      const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...reviewCustody };
+      let intentInput = run.intentInput;
+      if (reviewer) {
+        const retainedInput = ReviewStartInputSchema.parse(intentInput);
+        const changedInput = changeReviewReviewersV1(retainedInput, { [reviewReviewerIdForSelectionV1(0)]: reviewer });
+        if (!changedInput) {
+          return {
+            ok: false,
+            errorCode: 'execution_run_invalid_action_input',
+            error: reviewer.includeSessionTranscript === true && !retainedInput.sourceSession
+              ? "The reviewer can read the Session's conversation only if the Review was started with it."
+              : 'Invalid reviewer',
+          };
+        }
+        intentInput = { ...changedInput, engineId: reviewer.engineId, engines: { [reviewer.engineId]: reviewer.options ?? {} } };
+      }
+      const round = { ...run, intentInput, requesterReviewPorts: undefined, ...reviewCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
       try {
         preparedReview = await reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope, newRound.data.subject);

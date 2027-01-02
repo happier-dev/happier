@@ -15,9 +15,10 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 
-import { readRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunRecord, readRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { writeCredentialsTokenOnly, writeStoredCredentialsForServerId } from '@/persistence';
@@ -363,14 +364,15 @@ it.each(reviewProjectInstructionsJourneys)('opens local Project Review instructi
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
     });
+    const callerContext = {
+      surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionAutomationPort,
+      machineAdmission, requesterWorkAttributionV1, serverId, executionRunTargetMachineId: machineId,
+      verifyMachineAdmissionCurrent: f.bootstrap.isCurrent,
+      agentStartContext: { initiator: 'user', caller: { kind: 'host' }, baseline: { machineId, directory: projectDirectory },
+        ledSubtreeSessionIds: [], workDepthLimit: 0, roles: { [role.roleId]: role }, callerPermissionCeiling: 'read-only' },
+    } satisfies NonNullable<Parameters<typeof actions.execute>[2]>;
     const result = await actions.execute(REVIEW_NEW_ROUND_ACTION_ID_V1,
-      { runId: first.runId, target: { kind: 'detached' }, ...(retained ? {} : { fresh: true }) }, {
-        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionAutomationPort,
-        machineAdmission, requesterWorkAttributionV1, serverId, executionRunTargetMachineId: machineId,
-        verifyMachineAdmissionCurrent: f.bootstrap.isCurrent,
-        agentStartContext: { initiator: 'user', caller: { kind: 'host' }, baseline: { machineId, directory: projectDirectory },
-          ledSubtreeSessionIds: [], workDepthLimit: 0, roles: { [role.roleId]: role }, callerPermissionCeiling: 'read-only' },
-      });
+      { runId: first.runId, target: { kind: 'detached' }, ...(retained ? {} : { fresh: true }) }, callerContext);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
     if (!result.ok) throw new Error(result.error);
     const round = ReviewNativeNewRoundResultV1Schema.parse(result.result);
@@ -387,6 +389,24 @@ it.each(reviewProjectInstructionsJourneys)('opens local Project Review instructi
       expect(repairPrompt.includes(malformedReviewAnswer)).toBe(true);
       expect(repairPrompt.includes(revisedReviewInstructions)).toBe(false);
       expect(roundReads.filter(({ path }) => path === '/v1/artifacts/read')).toHaveLength(1);
+
+      const retainedRun = await readRetainedExecutionRunRecord(round.runId);
+      const retainedInput = ReviewStartInputSchema.parse(retainedRun?.state.intentInput);
+      expect(retainedInput).toMatchObject({ instructions: focus, reviewers: [{ kind: 'engine', engineId: 'codex' }] });
+      expect(retainedInput.sourceSession).toBeUndefined();
+      const savedReview = await reviewRecords.read(round.reviewRound.reviewId);
+      expect(savedReview?.rounds).toHaveLength(2);
+
+      const refused = await actions.execute(REVIEW_NEW_ROUND_ACTION_ID_V1, {
+        runId: round.runId, target: { kind: 'detached' },
+        reviewer: { kind: 'engine', engineId: 'codex', includeSessionTranscript: true },
+      }, callerContext);
+      expect(refused, JSON.stringify(refused)).toMatchObject({
+        ok: false,
+        errorCode: 'execution_run_invalid_action_input',
+        error: "The reviewer can read the Session's conversation only if the Review was started with it.",
+      });
+      expect(await reviewRecords.read(round.reviewRound.reviewId)).toEqual(savedReview);
     } else {
       await start(ownerAccountId, otherProjectDirectory);
       expect(opened).toHaveLength(5);
