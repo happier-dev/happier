@@ -1482,6 +1482,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       return Response.json({ features: { usage: { compactBatch: { enabled: true } } }, capabilities: {} });
     });
     vi.stubGlobal('fetch', fetchFeatures);
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     app.post('/v2/usage/query-batch', async (request, reply) => {
       batches++;
       const body = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
@@ -1534,6 +1535,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     let saturated = false;
     const fetchFeatures = vi.fn(async () => Response.json({ features: {}, capabilities: {} }));
     vi.stubGlobal('fetch', fetchFeatures);
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     app.post('/v2/usage/query', async () => { scalarReads += 1; return response; });
     app.post('/v2/usage/query-batch', async (request, reply) => {
       batchReads += 1;
