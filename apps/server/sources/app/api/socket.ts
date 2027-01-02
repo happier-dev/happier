@@ -403,7 +403,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         onSessionAccessChanged: sessionId => {
             retireSessionConsumptionAfterAccessChange(io.sockets.sockets.values(), sessionId);
             app.retireSessionPreviewAccess?.(sessionId);
-            app.retireRemoteMcpSessionStreamAccess?.(sessionId);
+            app.retireRemoteMcpSessionEventAccess?.(sessionId);
         },
     });
     if (typeof app.addHook === "function") {

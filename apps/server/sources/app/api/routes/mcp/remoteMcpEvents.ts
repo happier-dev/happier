@@ -566,10 +566,10 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         });
     }
 
-    function retireSessionStreamAccess(sessionId: string): void {
+    function retireSessionEventAccess(sessionId: string): void {
         for (const subscription of subscriptions.values()) {
-            const { subject, webhook } = subscription;
-            if (webhook || !subject || !("sessionId" in subject) || subject.sessionId !== sessionId) continue;
+            const { subject } = subscription;
+            if (!subject || !("sessionId" in subject) || subject.sessionId !== sessionId) continue;
             void readCurrentPrincipal(subscription).then(async principal => {
                 if (!principal) {
                     await terminate(subscription);
@@ -584,7 +584,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
 
     return {
         attach,
-        retireSessionStreamAccess,
+        retireSessionEventAccess,
         close: () => {
             stopListening();
             for (const subscription of [...subscriptions.values()]) release(subscription);

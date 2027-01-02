@@ -146,7 +146,7 @@ declare module 'fastify' {
         resolveCurrentSessionPublisher?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<CurrentSessionPublisherAuthority | null>;
         /** Set by the local service routes: a committed Session access change ends its previews for whoever lost it. */
         retireSessionPreviewAccess?: (sessionId: string) => void;
-        retireRemoteMcpSessionStreamAccess?: (sessionId: string) => void;
+        retireRemoteMcpSessionEventAccess?: (sessionId: string) => void;
         disconnectApiTokenSockets?: (tokenIds: readonly string[]) => void;
     }
     interface FastifyRequest {

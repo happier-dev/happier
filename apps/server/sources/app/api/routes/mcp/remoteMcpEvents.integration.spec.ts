@@ -822,6 +822,49 @@ describe("events a connected assistant subscribes to", () => {
         }
     });
 
+    it("ends a named webhook with a pending retry when the Session is unshared", async () => {
+        app.addHook("preClose", startSocket(app as never));
+        const collaborator = await connect();
+        const shared = await createSession(owner.accountId);
+        await db.session.update({ where: { id: shared.id }, data: { currentStorageState: "hosted" } });
+        await db.userRelationship.create({
+            data: { fromUserId: owner.accountId, toUserId: collaborator.accountId, status: "friend" },
+        });
+        const grant = {
+            actorAccountId: owner.accountId,
+            authentication,
+            sessionId: shared.id,
+            subject: { kind: "account" as const, accountId: collaborator.accountId },
+        };
+        expect(await inTx(tx => putSessionAccessGrantInTx(tx, {
+            ...grant, grant: { accessLevel: "view", canApprovePermissions: false },
+        }))).toMatchObject({ ok: true, changed: true });
+        await app.listen({ port: 0, host: "127.0.0.1" });
+        const { result } = await collaborator.subscribe("session.finished", { sessionId: shared.id });
+        expect(result?.id).toEqual(expect.any(String));
+
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        answers.push(503);
+        eventRouter.receiveMcpEventNotice({ name: "session.finished", accountId: owner.accountId, sessionId: shared.id,
+            turnId: "t1", occurredAt: Date.now(), outcome: "completed" });
+        await vi.waitFor(() => expect(deliveries.map(({ json }) => json)).toMatchObject([
+            { data: { sessionId: shared.id } },
+        ]));
+
+        expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, grant))).toMatchObject({ ok: true, changed: true });
+        await vi.waitFor(() => {
+            expect(deliveries[1]?.json).toMatchObject({ type: "terminated", error: { code: -32024 } });
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        const { body, headers } = deliveries[1]!;
+        expect(headers["x-mcp-subscription-id"]).toBe(result.id);
+        const verifier = createStandardWebhooksHmacVerifierV1({ secret, request: { headers, now: new Date() },
+            idHeader: "webhook-id", timestampHeader: "webhook-timestamp" });
+        verifier.update(Buffer.from(body));
+        expect(verifier.verify(headers["webhook-signature"])).toBe(true);
+        expect(deliveries).toHaveLength(2);
+    });
+
     it("ends subscriptions for a deleted Session and keeps all-Session subscriptions open", async () => {
         const deleted = await createSession(owner.accountId);
         const other = await createSession(owner.accountId);
