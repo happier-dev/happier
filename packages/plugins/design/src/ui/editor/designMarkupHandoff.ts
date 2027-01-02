@@ -55,15 +55,18 @@ export async function observeDesignMarkupApproval(
 }
 
 /** Follow nested receipts for the lifetime of the screen that reports them. */
-export async function followDesignHandoffApproval(handoff: DesignHandoff, { wait, host, destination, signal, report }: {
+export async function followDesignHandoffApproval(handoff: DesignHandoff, { wait, host, destination, signal, report, keepReceipt }: {
   wait?: WaitForDesignMarkupApproval;
   host: Parameters<typeof presentDesignHandoff>[0];
   destination?: ActionSessionAddressV1;
   signal: AbortSignal;
+  keepReceipt?: (receipt: Parameters<WaitForDesignMarkupApproval>[0]) => Promise<void>;
   report: (handoff: DesignHandoff, unresolved?: DesignHandoff) => void;
 }): Promise<DesignHandoff | undefined> {
   while (handoff.approvalPending) {
     const receipt = handoff.approvalPending;
+    if (keepReceipt) await keepReceipt(receipt);
+    if (signal.aborted) return;
     const result = await wait?.(receipt, signal).catch(() => undefined);
     if (signal.aborted) return;
     const observation = readDesignHandoffApproval(result, receipt.actionId, destination);

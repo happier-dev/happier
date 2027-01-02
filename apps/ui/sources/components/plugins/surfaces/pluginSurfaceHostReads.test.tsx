@@ -1243,16 +1243,18 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
 
-    it('reopens an interrupted mounted approval read and receives the exact pushed decline', async () => {
+    it.each(['declined', 'gone'] as const)('reopens an interrupted mounted approval read and receives the exact pushed %s outcome', async outcome => {
         const artifactId = 'draw-ask';
         const actionId = SESSION_INPUT_HANDOFF_ACTION_ID_V1;
         const resource = { hostRead: 'approval.result', input: { artifactId, actionId } } as const;
         const firstRead = createDeferred<void>();
         const reopenedRead = createDeferred<void>();
         let reads = 0;
+        let deleted = false;
         let request: ApprovalRequestV2;
         const { controller, lifetime, native, mountAnotherController } = await mount(http => {
             if (http.url.pathname !== `/v1/artifacts/${artifactId}`) return undefined;
+            if (deleted) return Response.json({ error: 'Artifact not found' }, { status: 404 });
             const version = request.status === 'open' ? 1 : 2;
             const artifact = createPlainArtifactHttpFixture({ id: artifactId, title: 'Send design markup', isDecrypted: true,
                 headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
@@ -1281,12 +1283,14 @@ describe('mounted native and hosted host reads', () => {
                 const read = frame.dispatch({ kind: 'request', method: 'readResource', requestId: 'reopened-draw', payload: { resource } });
                 expect(await Promise.race([reopenedRead.promise.then(() => 'reading'), read])).toBe('reading');
                 request = { ...request, status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } };
+                deleted = outcome === 'gone';
                 publishHomeAccountChange(lifetime.scope.serverId, [artifactId], { changeKinds: ['artifact'] });
                 const response = await read;
                 expect(response.payload).toMatchObject({ kind: 'result', result: { bytesBase64: expect.any(String) } });
                 const content = response.payload as { result: { bytesBase64: string } };
+                const code = outcome === 'gone' ? 'approval_not_found' : 'approval_rejected';
                 expect(JSON.parse(new TextDecoder().decode(decodeBase64(content.result.bytesBase64)))).toEqual({
-                    settled: true, result: { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' },
+                    settled: true, result: { ok: false, errorCode: code, error: code },
                 });
             } finally { frame.dispose(); }
         } finally { interrupt.abort(); native.dispose(); }

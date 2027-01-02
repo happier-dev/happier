@@ -130,6 +130,7 @@ import { applyCheckoutDraftChanges, assertCheckoutDraftRemovals, CopyToRepoForm,
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey, settleDesignProposalAskSubmission, writeDesignProposalAskSubmission, type DesignProposalAskSubmission } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
+import { sameDesignRevision } from './designDisplayedRevision.js';
 import { designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { followDesignHandoffApproval, observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
@@ -331,6 +332,7 @@ export type DesignEditorMountInput = Readonly<{
   /** Implement the saved frame, or return the revision chosen elsewhere so the editor can show it first. */
   onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>
     & Readonly<{ fromHistory?: true }>, frameId: string, onSent?: (sessionId: string) => void): Promise<ArtifactRevisionV1 | void>;
+  onResumeBuild?(revision: ArtifactRevisionV1, signal: AbortSignal): void;
   onImplementRepo?(source: DesignRepoBuildEditorSource, frameId: string): Promise<void>;
   figmaImport?: Readonly<{
     projectKey?: string;
@@ -2056,13 +2058,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         };
         nextContinuation.pending = handoff;
         render();
-        await keepReceipt(handoff.approvalPending);
-        const wait = input.waitForHandoffApproval;
         const settled = await followDesignHandoffApproval(handoff, {
-          wait: wait && (async (receipt, signal) => {
-            await keepReceipt(receipt);
-            return wait(receipt, signal);
-          }), host, destination, signal: observationSignal,
+          wait: input.waitForHandoffApproval, host, destination, signal: observationSignal, keepReceipt,
           report(next) {
             if (next.approvalPending) {
               nextContinuation.pending = next;
@@ -3710,7 +3707,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
+  let buildObservation: { revision: ArtifactRevisionV1; lifetime: AbortController } | undefined;
   function render() {
+    if (artifact && input.onResumeBuild && (!buildObservation || !sameDesignRevision(buildObservation.revision, artifact.revision))) {
+      buildObservation?.lifetime.abort();
+      const lifetime = new AbortController();
+      buildObservation = { revision: artifact.revision, lifetime };
+      input.onResumeBuild(artifact.revision, AbortSignal.any([observationSignal, lifetime.signal]));
+    }
     // An optimistic edit may still be refused. Snapshot-only changes retire orphaned keys.
     if (!writes && work === committed && work !== filledWork) {
       fillDraft.reconcile(work.parameters, filledWork && observeDesignParameterRenames(filledWork, work));

@@ -181,7 +181,7 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
     const second = pinned('second');
     const priorRunId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac';
     const accepted = new Map<string, Record<string, unknown>>();
-    const handoffs: unknown[] = [];
+    const handoffs: Parameters<typeof home.invoke>[1][] = [];
     const results = { variants: [
         { index: 0, status: 'completed', results: { variant: { variant: { ...first.ref, revision: first.revision }, frameIds: [frameId] } } },
         { index: 1, status: 'failed', reason: 'The model stopped.' },
@@ -210,7 +210,7 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
         if (id === 'session.board.get') return { layout: null };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
         if (id === DESIGN_ACTION_IDS.mixHandoff) {
-            handoffs.push(value);
+            handoffs.push(value as Parameters<typeof home.invoke>[1]);
             // Access changes after the card’s displayed revisions have been refreshed.
             if (refuseDesign) home.inaccessible.add(second.ref.artifactId);
             try {
@@ -274,17 +274,16 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
     refuseDesign = false;
     await act(async () => build()!.click());
     expect(home.messageWrites).toHaveLength(1);
-    expect(handoffs).toEqual([handoffs[0], handoffs[0]]);
+    expect(handoffs[1]).toEqual({ ...handoffs[0], idempotencyKey: expect.any(String) });
     await mount();
     expect(build()).toBeDefined();
     await act(async () => build()!.click());
-    expect(handoffs).toEqual([handoffs[0], handoffs[0], handoffs[0]]);
+    expect(handoffs).toHaveLength(3);
+    expect(handoffs[2]).toEqual({ ...handoffs[1], idempotencyKey: expect.any(String) });
     expect(home.messageWrites).toHaveLength(2);
-    const [initial, repeated] = home.messageWrites;
+    expect(new Set(home.messageWrites.map(write => write.idempotencyKey)).size).toBe(2);
+    const [initial] = home.messageWrites;
     expect(initial?.idempotencyKey).toBeTruthy();
-    expect(home.sends[1]).toEqual(home.sends[0]);
-    expect(repeated?.localId).toBe(initial?.localId);
-    expect(new Set(home.messageWrites.map(write => write.localId)).size).toBe(1);
     expect(initial?.message).toContain(reach === 'page' ? 'draft.pageEditor' : 'variant("checkout_delivery", original)');
     expect(initial?.message).toContain('deployment.version.save');
     expect(await deliveredFrame(home)).toEqual({ intent: 'visitor_test', ...visitorTest, versions: [
@@ -3163,15 +3162,21 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(panel.element.querySelector('button[aria-label="Change"]')).toBeNull();
     });
 
-    async function createApprovedBuildFixture({ visitor }: { visitor: boolean }) {
+    async function createApprovedBuildFixture({ visitor, secondResult }: { visitor: boolean; secondResult?: true }) {
         const { home, result, visitorTest, handleDeviceState } = await createVisitorBuildFixture();
+        if (secondResult) {
+            const second = pinned('second');
+            result.variants.push({ index: 1, status: 'completed', results: { variant: { variant: { ...second.ref, revision: second.revision }, frameIds: [frameId] } } });
+        }
         const approvals = ['approval-first', 'approval-retry'].map(artifactId => ({
             receipt: { kind: 'approval_request_created', artifactId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 },
-            decision: Promise.withResolvers<boolean>(),
+            decision: Promise.withResolvers<boolean | 'gone'>(),
         }));
+        const deliveries = new Map<number, Promise<unknown>>();
         const handoffs: Parameters<typeof home.invoke>[1][] = [];
         const hostApi: Parameters<typeof mountJourney>[1] = {
             async deviceState(request) { return handleDeviceState(request); },
+            async openSideChat() {},
             async readResource(reference) {
                 if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result') {
                     throw new Error('Unexpected Resource in this journey');
@@ -3185,8 +3190,14 @@ describe('Design Panel journeys from the mounted card', () => {
                     bytes: new TextEncoder().encode(JSON.stringify({ settled: true, result })),
                     contentType: 'application/json', digest: 'sha256:fixture',
                 });
+                if (approved === 'gone') return approvalResource({ ok: false, errorCode: 'approval_not_found', error: 'approval_not_found' });
                 if (!approved) return approvalResource({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
-                const sent = SessionInputHandoffResultV1Schema.parse(await home.invoke(DESIGN_ACTION_IDS.mixHandoff, handoffs[attempt]!));
+                let delivery = deliveries.get(attempt);
+                if (!delivery) {
+                    delivery = home.invoke(DESIGN_ACTION_IDS.mixHandoff, handoffs[attempt]!);
+                    deliveries.set(attempt, delivery);
+                }
+                const sent = SessionInputHandoffResultV1Schema.parse(await delivery);
                 if (sent.kind !== 'sendResult') throw new Error('The approved request must reach the Session');
                 // The native child settles with the message result, while Mix returns the outer handoff.
                 return approvalResource({ ok: true, result: sent.result });
@@ -3194,6 +3205,7 @@ describe('Design Panel journeys from the mounted card', () => {
             executeAction: (async (id: string, input: unknown) => {
                 if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: visitor ? { visitorTest } : {}, output: result });
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'ui.side_chat.list') return { status: 'ready', sessions: [], nextCursor: null };
                 if (id === DESIGN_ACTION_IDS.mixHandoff) {
                     const handoff = input as Parameters<typeof home.invoke>[1];
                     const approval = approvals[handoffs.length];
@@ -3226,6 +3238,68 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(home.messageWrites).toHaveLength(1);
         expect(panel.element.textContent).toContain('Sent to your Session.');
         await act(async () => panel.close());
+    });
+
+    it.each([
+        { entry: 'Explore', disposition: 'waiting' },
+        { entry: 'Refine', disposition: 'waiting' },
+        { entry: 'visitor', disposition: 'waiting' },
+        { entry: 'Details', disposition: 'waiting' },
+        { entry: 'Explore', disposition: 'settled' },
+        { entry: 'Explore', disposition: 'gone' },
+        { entry: 'Explore', disposition: 'storage unavailable' },
+    ] as const)('recovers $entry Build with $disposition on this device', async ({ entry, disposition }) => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: entry === 'visitor' });
+        const host: typeof hostApi = disposition === 'storage unavailable' ? {
+            ...hostApi,
+            async deviceState(request, options) {
+                if (request.key.startsWith('panelMix:')) return { status: 'unavailable', reason: 'storage_unavailable' };
+                return hostApi.deviceState!(request, options);
+            },
+        } : hostApi;
+        const card = await mountJourney(runId, host);
+        function build(element: HTMLElement) {
+            const scope = entry === 'Refine' || entry === 'Details' && element !== card.element ? '.dce-dfoot button' : 'button';
+            return [...element.querySelectorAll<HTMLButtonElement>(scope)]
+                .find(button => /^Build this(?: #\d+)?$/.test(button.textContent?.trim() ?? ''))!;
+        }
+        if (entry === 'Refine') await card.click('Refine');
+        await act(async () => build(card.element).click());
+        expect(handoffs).toHaveLength(1);
+        if (entry !== 'Details') await act(async () => card.close());
+        if (disposition === 'settled' || disposition === 'gone') {
+            await act(async () => approvals[0]!.decision.resolve(disposition === 'gone' ? 'gone' : false));
+        }
+        const first = pinned('first');
+        const page = await mountJourney(runId, host,
+            entry === 'Details' ? { artifactId: 'first', frameId, revision: first.revision, panelRunId: runId } : undefined);
+        if (entry === 'Refine') await page.click('Refine');
+        if (disposition === 'waiting') {
+            expect.soft(page.element.textContent).toContain('Waiting for approval before it is sent.');
+            await act(async () => build(page.element).click());
+            expect.soft(handoffs).toHaveLength(1);
+            await act(async () => approvals[0]!.decision.resolve(true));
+            expect.soft(home.messageWrites).toHaveLength(1);
+        }
+        if (disposition === 'settled') expect.soft(page.element.textContent).toContain('Approval was declined.');
+        if (disposition === 'gone') expect.soft(handoffs).toHaveLength(1);
+        await act(async () => build(page.element).click());
+        expect(handoffs).toHaveLength(2);
+        await act(async () => approvals[1]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(disposition === 'waiting' ? 2 : 1);
+    });
+
+    it('builds another result while the first result waits for approval', async () => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: false, secondResult: true });
+        const panel = await mountJourney(runId, hostApi);
+        await panel.click('Build this');
+        await act(async () => findVariantTab(panel.element, 2)!.click());
+        await panel.click('Build this');
+        expect(handoffs).toMatchObject([{ destination: { ref: { artifactId: 'first' } } }, { destination: { ref: { artifactId: 'second' } } }]);
+        await act(async () => approvals[1]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(1);
+        await act(async () => approvals[0]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(2);
     });
 
     it('follows the approval of a Build from the refinement editor', async () => {
@@ -3268,10 +3342,104 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(home.messageWrites).toHaveLength(1);
         expect(await deliveredFrame(home)).toMatchObject({ reach: 'page' });
         expect.soft(change()).toBeNull();
-        expect(handoffs).toEqual([handoffs[0], handoffs[0]]);
+        expect(handoffs[1]).toEqual({ ...handoffs[0], idempotencyKey: expect.any(String) });
+        expect(handoffs[1]?.idempotencyKey).not.toBe(handoffs[0]?.idempotencyKey);
         await act(async () => panel.close());
         panel = await mountJourney(runId, hostApi);
         expect(change()).toBeNull();
+    });
+
+    it.each(['Explore', 'Mix'] as const)('delivers one approved %s Build after reopening', async entry => {
+        const home = await createDesignMixFixture({ targetSession, requireHandoffApproval: 'child' });
+        onTestFinished(home.dispose);
+        const destination = pinned('destination');
+        const variants = [destination, pinned('first')].map((source, index) => ({
+            index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } },
+        }));
+        const values = new Map<string, string>();
+        const handleDeviceState = createPluginDeviceState({
+            getString: key => values.get(key),
+            set: (key, value) => { values.set(key, value); },
+            delete: key => { values.delete(key); },
+        }, [scoped.serverId, scoped.accountId, DESIGN_PLUGIN_ID], DESIGN_PANEL_CARD_ID);
+        const decided = Promise.withResolvers<void>();
+        const receipts: Extract<SessionInputHandoffResultV1, { kind: 'approvalPending' }>['result'][] = [];
+        let handoffAttempts = 0;
+        async function open() {
+            const observations: { actionId: string; artifactId: string }[] = [];
+            const page = await mountJourney(runId, {
+                async deviceState(request) { return handleDeviceState(request); },
+                async readResource(reference) {
+                    if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result') {
+                        throw new Error('Expected only the Build approval result');
+                    }
+                    const { actionId, artifactId } = reference.input;
+                    observations.push({ actionId, artifactId });
+                    await decided.promise;
+                    return { contentType: 'application/json', digest: 'receipt',
+                        bytes: new TextEncoder().encode(JSON.stringify(home.readHandoffApproval(artifactId))) };
+                },
+                async watchResource() { return { dispose() {} }; },
+                executeAction: (async (id: string, value: unknown) => {
+                    if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                    if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                    if (id === DESIGN_ACTION_IDS.mixHandoff) {
+                        handoffAttempts += 1;
+                        const result = await home.invoke(id, value as Parameters<typeof home.invoke>[1]);
+                        const handoff = SessionInputHandoffResultV1Schema.parse(result);
+                        if (handoff.kind === 'approvalPending') receipts.push(handoff.result);
+                        return result;
+                    }
+                    return home.executeNative(id, value);
+                }) as NonNullable<Parameters<typeof mountJourney>[1]['executeAction']>,
+            });
+            return { ...page, observations };
+        }
+
+        const original = await open();
+        if (entry === 'Mix') {
+            await original.click('Select parts');
+            await original.pick(['ArrowDown', ' ']);
+            await act(async () => findVariantTab(original.element, 2)!.click());
+            await original.pick(['ArrowDown', ' ']);
+            await original.click('Mix');
+        }
+        await original.click('Build this');
+        expect(original.element.textContent).toContain('Waiting for approval before it is sent.');
+        expect(receipts).toHaveLength(1);
+        const { artifactId, actionId } = receipts[0]!;
+        expect(actionId).toBe(SESSION_MESSAGE_SEND_ACTION_ID_V1);
+        expect(home.readHandoffApproval(artifactId)).toMatchObject({ settled: false });
+        expect(home.messageWrites).toHaveLength(0);
+        await act(async () => original.close());
+
+        const reopened = await open();
+        if (entry === 'Mix') await reopened.click('Mix');
+        expect.soft(reopened.element.textContent).toContain('Waiting for approval before it is sent.');
+        expect.soft(reopened.observations).toContainEqual({ actionId, artifactId });
+        const build = [...reopened.element.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Build this');
+        expect(build).toBeDefined();
+        await act(async () => build!.click());
+        expect(handoffAttempts).toBe(1);
+        expect(receipts).toHaveLength(1);
+        expect(home.messageWrites).toHaveLength(0);
+
+        await act(async () => {
+            expect(await home.decideHandoff('approve')).toMatchObject({ ok: true });
+            expect(home.messageWrites).toHaveLength(1);
+            decided.resolve();
+        });
+        expect(reopened.element.textContent).toContain('Sent to your Session.');
+        expect(handoffAttempts).toBe(1);
+        expect(home.sends).toEqual([expect.objectContaining({ session: targetSession,
+            input: expect.objectContaining({ text: DESIGN_BUILD_MESSAGE }) })]);
+        const sent = await deliveredFrame(home);
+        expect(sent.destination).toMatchObject({ ref: destination.ref, revision: destination.revision, frameId });
+        const tree = DesignFrameV1Schema.parse(sent.bundle.destination.frame).layerTree;
+        const text = Object.values(tree.nodes).flatMap(layer => layer.kind === 'text' ? [layer.text] : []);
+        expect(text).toContain(entry === 'Mix' ? 'First selected section' : 'Existing design');
     });
 
     it('retains the original Panel Mix selection across a Details launch and reopen', async () => {
@@ -6613,12 +6781,14 @@ describe('Design Panel journeys from the mounted card', () => {
         const decision = Promise.withResolvers<void>();
         const approval = { kind: 'approval_request_created', artifactId: 'send-approval', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 };
         const displayed = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
-        const page = await mountJourney(runId, {
+        const hostApi: Parameters<typeof mountJourney>[1] = {
             async deviceState(request) {
                 if (request.operation === 'update') {
                     const value = displayed.get(request.key);
                     const prior = value && typeof value === 'object' && !Array.isArray(value) ? value : request.initial;
-                    displayed.set(request.key, { ...prior, ...request.set });
+                    const next = { ...prior, ...request.set };
+                    for (const field of request.unset ?? []) delete next[field];
+                    displayed.set(request.key, next);
                 }
                 if (request.operation === 'write') displayed.set(request.key, request.value);
                 return { status: 'ready', value: displayed.get(request.key) ?? null };
@@ -6646,7 +6816,8 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (id === DESIGN_ACTION_IDS.mixHandoff || id === DESIGN_ACTION_IDS.mixApply) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
                 return native.executeNative(id, input);
             }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
-        });
+        };
+        const page = await mountJourney(runId, hostApi);
         const open = async (number: number) => {
             const tab = findVariantTab(page.element, number);
             if (!tab) throw new Error('The candidate was not published');
@@ -6686,6 +6857,15 @@ describe('Design Panel journeys from the mounted card', () => {
         expect.soft(mixButton('Back to parts').disabled).toBe(false);
         if (!applyFirst) expect.soft(mixButton('Apply to Pricing').disabled).toBe(false);
         await act(async () => pendingBuild.click());
+        expect.soft(handoffAttempts).toBe(1);
+        const reopened = await mountJourney(runId, hostApi);
+        if (applyFirst) await act(async () => findVariantTab(reopened.element, 1)!.click());
+        else await reopened.click('Mix');
+        expect.soft(reopened.element.textContent).toContain('Waiting for approval before it is sent.');
+        const reopenedBuild = [...reopened.element.querySelectorAll('button')]
+            .find(button => button.textContent?.trim() === 'Build this')!;
+        await act(async () => reopenedBuild.click());
+        await act(async () => reopened.close());
         expect.soft(handoffAttempts).toBe(1);
         await act(async () => decision.resolve());
         expect(page.element.textContent).toContain('Approval was declined.');

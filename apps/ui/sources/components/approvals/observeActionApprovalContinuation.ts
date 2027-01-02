@@ -14,6 +14,7 @@ export function observeActionApprovalContinuation(input: Readonly<{
     observer: ReturnType<typeof createActionApprovalContinuationObserver>;
     scope: ServerAccountScope;
     isCurrent(): boolean;
+    onMissing?(): void;
     fetchArtifact(artifactId: string): Promise<DecryptedArtifact | null>;
 }>): () => void {
     const read = new InvalidateSync(async () => {
@@ -22,6 +23,10 @@ export function observeActionApprovalContinuation(input: Readonly<{
         try {
             const artifact = await input.fetchArtifact(registration.artifactId);
             if (!input.isCurrent() || input.observer.getSnapshot().approval !== registration) return;
+            if (!artifact && input.onMissing) {
+                input.onMissing();
+                return;
+            }
             const invalid = Boolean(artifact?.isDecrypted !== false && artifact && typeof artifact.body === 'string'
                 && !approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body));
             input.observer.observeArtifact(artifact, invalid);
@@ -52,6 +57,7 @@ export async function waitForDeferredActionResult(input: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     onObservedSettlement?(): void;
+    onMissing?(): void;
     onApprovalPending?(registration: ActionApprovalContinuation): void;
     fetchArtifact(artifactId: string, signal: AbortSignal): Promise<DecryptedArtifact | null>;
 }> & DeferredActionApprovalBinding & (
@@ -67,7 +73,7 @@ export async function waitForDeferredActionResult(input: Readonly<{
     const observer = createActionApprovalContinuationObserver({ onExecuted: () => {} });
     const deliver = observer.subscribe(observer.deliverSettlement);
     const unobserve = observeActionApprovalContinuation({ observer, scope: lifetime.scope,
-        isCurrent: () => lifetime.isCurrent() && !cancellation.signal.aborted,
+        isCurrent: () => lifetime.isCurrent() && !cancellation.signal.aborted, onMissing: input.onMissing,
         fetchArtifact: id => input.fetchArtifact(id, cancellation.signal) });
     try {
         return await resumeActionExecutionResult({ ...input, scope: lifetime.scope, signal: cancellation.signal,

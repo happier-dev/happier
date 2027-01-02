@@ -37,7 +37,7 @@ import { designPanelEngineFor } from './designWorkIntents.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignMixPart } from './editor/designNavigation.js';
 import { designFailureWords, errorMessage, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
-import { designMixDraftSaveFailure, type DesignPanelMixDraft } from './designPanelMixDraft.js';
+import { designFrameBuildKey, designMixDraftSaveFailure, type DesignPanelMixDraft } from './designPanelMixDraft.js';
 import { DesignFeedbackSheet, type DesignFeedbackSubject } from './designFeedback.js';
 import type { DesignArtifactEditorOpened } from './mountDesignEditor.js';
 import { say } from './designText.js';
@@ -74,6 +74,9 @@ type MountInput = Readonly<{
      */
     inDetails?: Readonly<{ artifactId: string; round?: DesignImprovementRoundIdentity; onDone: (failure?: unknown) => void }>;
     onImplement: (candidate: DesignPanelCandidateSelection) => void | Promise<void>;
+    onResumeBuild?: (candidate: DesignPanelCandidateSelection, signal: AbortSignal) => void;
+    onResumeVisitorBuild?: (runId: string, visitorTest: DesignPanelVisitorTest, candidates: readonly DesignPanelCandidateSelection[],
+        signal: AbortSignal, onDelivered: () => void) => void;
     onBuildVersions?: (runId: string, visitorTest: DesignPanelVisitorTest, candidates: readonly DesignPanelCandidateSelection[]) => boolean | void | Promise<boolean | void>;
     prepareMix?: (parts: readonly DesignMixPart[], candidates: readonly DesignPanelCandidateSelection[], controls: {
         preview: (preview: DesignPanelMix | undefined, back: DesignPanelMix['onBack']) => void;
@@ -538,6 +541,32 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     const fitting = (way: DesignPanelVisitorReach | undefined) => way === 'page' && tooManyForPage ? 'release' : way;
     const chosenReach = visitorDraft?.visitorReach ?? visitorTest?.reach;
     const reach = visitorTest ? fitting(chosenReach) ?? 'release' : undefined;
+    const buildCandidate = !visitorTest && !mixPreview ? focusedRow?.selection : undefined;
+    const frameBuildKey = (candidate: DesignPanelCandidateSelection) =>
+        designFrameBuildKey(candidate.ref.artifactId, candidate.ref.revision, candidate.frameId, candidate.retainedDraft?.round);
+    const watchedBuild = buildCandidate ? frameBuildKey(buildCandidate) : undefined;
+    const watchedVisitorBuild = buildRows.length ? JSON.stringify(buildRows.map(frameBuildKey)) : undefined;
+    const resumeBuild = useEffectEvent((buildSignal: AbortSignal) => {
+        if (buildCandidate) input.onResumeBuild?.(buildCandidate, buildSignal);
+        if (visitorTest && buildRows.length) {
+            input.onResumeVisitorBuild?.(current.runId, visitorTest, buildRows, buildSignal, () => {
+                void draft?.read().then(current => {
+                    if (!buildSignal.aborted) setVisitorDraft(current);
+                });
+            });
+        }
+    });
+    useEffect(() => {
+        if (!draft || signal.aborted || (!watchedBuild && !watchedVisitorBuild)) return;
+        const visits = new AbortController();
+        const retire = () => visits.abort();
+        signal.addEventListener('abort', retire, { once: true });
+        resumeBuild(visits.signal);
+        return () => {
+            signal.removeEventListener('abort', retire);
+            retire();
+        };
+    }, [draft, signal, watchedBuild, watchedVisitorBuild]);
     const onBuildThese = visitorTest && onBuildVersions && buildRows.length ? () => {
         return runControl(async () => {
             const candidates = await Promise.all(buildRows.map(async shown => {

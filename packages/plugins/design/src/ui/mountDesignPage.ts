@@ -5,7 +5,7 @@ import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.
 import { designImplementMessage, prepareMix, prepareMixMedia } from '../actions/designMixDraft.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, computeCanonicalDomainSeparatedDigest, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, hasResourceAccessLevelV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -33,14 +33,14 @@ import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './edi
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
-import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
+import { designFrameBuildKey, designMixDraftSaveFailure, designPanelMixDraft, type DesignPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
 import { designActionFailureWords, designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, type DesignHandoff, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
-import { prepareDesignVisitorTestHandoff } from '../actions/designVisitorTest.js';
+import { prepareDesignVisitorTestHandoff, type DesignVisitorTestSelection } from '../actions/designVisitorTest.js';
 
 /** A mount may retire while an issued host read still has no receipt. */
 async function untilReadRetires<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -393,14 +393,59 @@ export async function mountDesignPage(context: RenderContext) {
         return handoff;
     }
 
-    async function reportBuildApproval(handoff: DesignHandoff, signal: AbortSignal,
-        report: (outcome: DesignHandoff) => void = outcome => showOutcome(outcome.outcome)) {
+    function reportBuild(outcome: DesignHandoff) {
+        if (outcome.approvalPending) showStatus(outcome.outcome);
+        else showOutcome(outcome.outcome);
+    }
+
+    async function followPanelBuild(draft: DesignPanelMixDraft | undefined, key: string, signal: AbortSignal, {
+        start, report = reportBuild, visitorReach,
+    }: {
+        start?: () => Promise<DesignHandoff | void>;
+        report?: (outcome: DesignHandoff) => void;
+        visitorReach?: DesignVisitorTestSelection['reach'];
+    } = {}) {
+        const previous = await draft?.readBuild(key);
+        signal.throwIfAborted();
+        const handoff = previous ? readDesignHandoff(previous.receipt) : await start?.();
+        if (!handoff) return;
+        if (!handoff.approvalPending) {
+            if (!signal.aborted) report(handoff);
+            return handoff;
+        }
+        let receipt = previous?.receipt;
+        const reach = previous ? previous.visitorReach : visitorReach;
         const settled = await followDesignHandoffApproval(handoff, {
             wait: waitForHandoffApproval, host: hostApi, destination: sessionId ? { serverId, sessionId } : undefined, signal,
-            report: (next, unresolved) => report(unresolved ? { delivered: false, outcome: designMarkupApprovalInbox(unresolved.outcome) } : next),
+            async keepReceipt(next) {
+                if (next.artifactId !== receipt?.artifactId) {
+                    await draft?.writeBuild(key, { receipt: next, ...(reach ? { visitorReach: reach } : {}) }, receipt);
+                    receipt = next;
+                }
+                if (!signal.aborted) report(readDesignHandoff(next));
+            },
+            report: (_next, unresolved) => {
+                if (unresolved) report({ delivered: false, outcome: designMarkupApprovalInbox(unresolved.outcome) });
+            },
         });
-        signal.throwIfAborted();
+        if (settled && receipt) await draft?.settleBuild(key, { receipt, visitorReach: reach }, settled.delivered);
+        if (settled && receipt && !signal.aborted) report(settled);
         return settled;
+    }
+
+    function watchPanelBuild(draft: DesignPanelMixDraft, key: string, signal: AbortSignal, onDelivered?: () => void) {
+        let observing = false;
+        function read() {
+            if (observing || signal.aborted) return;
+            observing = true;
+            void followPanelBuild(draft, key, signal).then(result => {
+                if (result?.delivered && !signal.aborted) onDelivered?.();
+            }).catch(error => {
+                if (!signal.aborted) unavailable(error);
+            }).finally(() => { observing = false; });
+        }
+        read();
+        draft.onReturn(read, signal);
     }
 
     async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string,
@@ -424,7 +469,6 @@ export async function mountDesignPage(context: RenderContext) {
             ...(displayedSelection ? { displayedSelection } : {}),
             destination,
         }, opened.breakpointProjection);
-        showOutcome(handoff.outcome);
         return handoff;
     }
 
@@ -454,15 +498,15 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     function implementPanelFrame(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>,
-        scope: Pick<DesignPanelCandidateSelection, 'original' | 'round'>,
+        scope: Pick<DesignPanelCandidateSelection, 'original' | 'round'>, draft: DesignPanelMixDraft | undefined,
         redraw?: (revision: ArtifactRevisionV1) => Promise<unknown>): NonNullable<DesignEditorMountInput['onImplement']> {
         return async (saved, frameId, onSent) => {
             const original = saved.fromHistory ? undefined : scope.original;
             const chosen = await changedPanelChoice(ref, saved.revision, { original, round: scope.round }, redraw ? 'displayed' : 'stored');
             if (!chosen) {
-                const initial = await sendToAgent(saved, frameId, original);
-                const handoff = initial && await reportBuildApproval(initial, signal);
-                if (handoff?.delivered && handoff.session && handoff.session.sessionId === sessionId) onSent?.(handoff.session.sessionId);
+                const key = designFrameBuildKey(saved.artifactId, saved.revision, frameId);
+                const handoff = await followPanelBuild(draft, key, signal, { start: () => sendToAgent(saved, frameId, original) });
+                if (!signal.aborted && handoff?.delivered && handoff.session && handoff.session.sessionId === sessionId) onSent?.(handoff.session.sessionId);
                 return;
             }
             if (!redraw) return chosen;
@@ -664,8 +708,9 @@ export async function mountDesignPage(context: RenderContext) {
                 opened,
                 async onImplementRepo(source, frameId) {
                     const prepared = await prepare(source);
-                    await sendToAgent({ artifactId: prepared.ref.artifactId, revision: prepared.revision, work: prepared.work },
+                    const handoff = await sendToAgent({ artifactId: prepared.ref.artifactId, revision: prepared.revision, work: prepared.work },
                         frameId, undefined, undefined, { kind: 'repo', ref: source.ref, revision: source.repoSaveBasis });
+                    if (handoff) showOutcome(handoff.outcome);
                 },
                 repoBuildHistory: {
                     ref: { serverId, artifactId: historyId },
@@ -925,7 +970,9 @@ export async function mountDesignPage(context: RenderContext) {
                     },
                 } : {}),
                 ...(!repoHistory && (frameId || !sessionId && !frozen && !signedInLink) ? {
-                    onImplement: implementPanelFrame(ref, panelScope, input.refinement ? undefined : redrawDetails),
+                    onImplement: implementPanelFrame(ref, panelScope, mixDraft, input.refinement ? undefined : redrawDetails),
+                    ...(mixDraft && frameId ? { onResumeBuild: (revision: ArtifactRevisionV1, buildSignal: AbortSignal) =>
+                        watchPanelBuild(mixDraft, designFrameBuildKey(artifactId, revision, frameId), buildSignal) } : {}),
                 } : {}),
                 ...(sourceId ? {
                     readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId),
@@ -1087,6 +1134,9 @@ export async function mountDesignPage(context: RenderContext) {
         editor.append(canvas);
         if (details) card.style.height = '100%';
         (details?.host ?? selected).replaceChildren(card, editor);
+        const panelRunId = details?.panelRunId
+            ?? (isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined);
+        const mixDraft = panelRunId ? panelMixDraft(id, panelRunId) : undefined;
         let closeMountedEditor: (() => void) | undefined;
         let onCloseEditor: (() => void) | undefined;
         function closePanelEditor() {
@@ -1130,7 +1180,9 @@ export async function mountDesignPage(context: RenderContext) {
                     onSavedRevision: async saved => {
                         await saveRefinedChoice(ref, saved, candidate, async () => onPanelActive?.());
                     },
-                    onImplement: implementPanelFrame(ref, candidate),
+                    onImplement: implementPanelFrame(ref, candidate, mixDraft),
+                    ...(mixDraft ? { onResumeBuild: (revision: ArtifactRevisionV1, buildSignal: AbortSignal) =>
+                        watchPanelBuild(mixDraft, designFrameBuildKey(ref.artifactId, revision, part?.frameId ?? frameId), buildSignal) } : {}),
                     async reopen(requested) {
                         const next = await readWork(ref.artifactId, requested);
                         const current = openedWork(next, next.breakpointProjection
@@ -1174,10 +1226,24 @@ export async function mountDesignPage(context: RenderContext) {
             readOptions.signal.throwIfAborted();
             return parseInvocations(bytes);
         }
-        const panelRunId = details?.panelRunId
-            ?? (isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined);
         const session = { serverId, sessionId: id };
-        const mixDraft = panelRunId ? panelMixDraft(id, panelRunId) : undefined;
+        function candidateBuildKey(candidate: DesignPanelCandidateSelection) {
+            return designFrameBuildKey(candidate.ref.artifactId, candidate.ref.revision, candidate.frameId, candidate.retainedDraft?.round);
+        }
+        function visitorBuild(runId: string, visitorTest: Omit<DesignVisitorTestSelection, 'versions'>,
+            candidates: readonly DesignPanelCandidateSelection[]) {
+            const { comparisonVersionId } = visitorTest;
+            const versions = candidates.map(({ index, round, ref: { serverId, artifactId, revision }, frameId, opened }) => {
+                const frame = opened.work.frames[frameId];
+                if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
+                const candidateNumber = round ? 1 : index + 1;
+                return { versionId: comparisonVersionId ? `design-${runId}-${candidateNumber}` : `design-${candidateNumber}`,
+                    selection: { ref: { serverId, artifactId }, revision, frameId, frameRevision: frame.frameRevision } };
+            });
+            const key = computeCanonicalDomainSeparatedDigest('design.visitor-build.approval.v1', versions.map(({ versionId, selection }) =>
+                JSON.stringify([versionId, designFrameBuildKey(selection.ref.artifactId, selection.revision, selection.frameId)])));
+            return { key, versions };
+        }
         const dispose = mountDesignPanelWidget({
             ...(mixDraft ? { mixDraft } : {}),
             ...(details ? { inDetails: { artifactId: details.artifactId, round: details.round, onDone: details.onDone } } : {}),
@@ -1218,24 +1284,29 @@ export async function mountDesignPage(context: RenderContext) {
             // Details is a multiple-instance placement: one tab per Work, so reopening a Work reuses its tab.
             }, { ...options, instanceKey: candidate.ref.artifactId }),
             async onImplement(candidate) {
-                const handoff = await sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
-                    candidate.original, candidate.retainedDraft);
-                if (handoff) await reportBuildApproval(handoff, panelSignal);
+                await followPanelBuild(mixDraft, candidateBuildKey(candidate), panelSignal, {
+                    start: () => sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
+                        candidate.original, candidate.retainedDraft),
+                });
             },
+            ...(mixDraft ? {
+                onResumeBuild(candidate, buildSignal) {
+                    watchPanelBuild(mixDraft, candidateBuildKey(candidate), buildSignal);
+                },
+                onResumeVisitorBuild(runId, visitorTest, candidates, buildSignal, onDelivered) {
+                    const { key } = visitorBuild(runId, visitorTest, candidates);
+                    watchPanelBuild(mixDraft, key, buildSignal, onDelivered);
+                },
+            } : {}),
             async onBuildVersions(runId, visitorTest, candidates) {
                 panelSignal.throwIfAborted();
-                const { comparisonVersionId } = visitorTest;
-                const versions = candidates.map(({ index, round, ref: { serverId, artifactId, revision }, frameId, opened }) => {
-                    const frame = opened.work.frames[frameId];
-                    if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
-                    const candidateNumber = round ? 1 : index + 1;
-                    return { versionId: comparisonVersionId ? `design-${runId}-${candidateNumber}` : `design-${candidateNumber}`,
-                        selection: { ref: { serverId, artifactId }, revision, frameId, frameRevision: frame.frameRevision } };
-                });
+                const { key, versions } = visitorBuild(runId, visitorTest, candidates);
                 const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
-                const handoff = await deliverToAgent(input);
-                showOutcome(handoff.outcome);
-                return Boolean((await reportBuildApproval(handoff, panelSignal))?.delivered);
+                const handoff = await followPanelBuild(mixDraft, key, panelSignal, {
+                    start: () => deliverToAgent({ ...input, idempotencyKey: globalThis.crypto.randomUUID() }),
+                    visitorReach: input.visitorTest.reach,
+                });
+                return Boolean(handoff?.delivered);
             },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {
@@ -1312,7 +1383,7 @@ export async function mountDesignPage(context: RenderContext) {
                 })));
                 let appliedRevision: ArtifactRevisionV1 | undefined;
                 let proposal: { receipt: unknown } | undefined;
-                let pendingBuild: ReturnType<typeof reportBuildApproval> | undefined;
+                let pendingBuild: ReturnType<typeof followPanelBuild> | undefined;
                 let busy = false;
                 let dismissed = false;
                 const applyLabel = say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: title });
@@ -1404,6 +1475,31 @@ export async function mountDesignPage(context: RenderContext) {
                 }
                 // One id for this Mix, so pressing Propose again after a lost answer finds the same proposal.
                 const proposalId = globalThis.crypto.randomUUID();
+                const selectionKey = ({ ref, revision, frameId }: typeof input.destination) =>
+                    designFrameBuildKey(ref.artifactId, revision, frameId);
+                const mixBuildKey = computeCanonicalDomainSeparatedDigest('design.mix-build.approval.v1', [
+                    selectionKey(input.destination),
+                    ...input.variants.map(variant => JSON.stringify([selectionKey(variant), variant.selections])),
+                ]);
+                const notify = (outcome: DesignHandoff) => {
+                    if (!dismissed) controls.notice({
+                        tone: outcome.approvalPending ? 'waiting' : outcome.delivered ? 'done' : 'failed', text: outcome.outcome,
+                    });
+                };
+                function watchBuild(start?: () => Promise<DesignHandoff | void>, admitted?: () => void) {
+                    const key = appliedRevision ? designFrameBuildKey(input.destination.ref.artifactId, appliedRevision, composed.frame.frameId) : mixBuildKey;
+                    const report = appliedRevision ? reportBuild : notify;
+                    const attempt = followPanelBuild(mixDraft, key, panelSignal, {
+                        start,
+                        report(outcome) { report(outcome); admitted?.(); },
+                    });
+                    pendingBuild = attempt;
+                    void attempt.finally(() => {
+                        if (pendingBuild === attempt) pendingBuild = undefined;
+                        if (!panelSignal.aborted) publishPreview();
+                    }).catch(() => undefined);
+                    return attempt;
+                }
                 const preview: DesignPanelMix = {
                     destination: title, parts: parts.filter(part => copied.has(designMixPartKey(part))),
                     work: designWorkWithEffectiveViewports(media?.snapshot ?? composed.work, destination.opened.breakpointProjection), frameId: composed.frame.frameId,
@@ -1418,31 +1514,27 @@ export async function mountDesignPage(context: RenderContext) {
                     onImplement() {
                         if (pendingBuild) return;
                         run(async () => {
-                            const notify = (outcome: DesignHandoff) => controls.notice({
-                                tone: outcome.approvalPending ? 'waiting' : outcome.delivered ? 'done' : 'failed', text: outcome.outcome,
-                            });
-                            let handoff: DesignHandoff | undefined;
-                            if (appliedRevision) {
-                                const saved = await controls.readPinned({ ...input.destination, revision: appliedRevision });
-                                handoff = await sendToAgent(saved, composed.frame.frameId, original);
-                            } else {
-                                handoff = await deliverToAgent({
+                            const revision = appliedRevision;
+                            let admitted!: () => void;
+                            const admission = new Promise<void>(resolve => { admitted = resolve; });
+                            const build = watchBuild(async () => {
+                                if (revision) {
+                                    const saved = await controls.readPinned({ ...input.destination, revision });
+                                    return sendToAgent(saved, composed.frame.frameId, original);
+                                }
+                                return deliverToAgent({
                                     ...input, sessionId: id, idempotencyKey: globalThis.crypto.randomUUID(),
                                 }, destination.opened.breakpointProjection);
-                                notify(handoff);
-                            }
-                            if (!handoff?.approvalPending) return;
-                            pendingBuild = reportBuildApproval(handoff, panelSignal, notify);
-                            void pendingBuild.catch(error => {
-                                if (!panelSignal.aborted) unavailable(error);
-                            }).finally(() => {
-                                pendingBuild = undefined;
-                                if (!panelSignal.aborted) publishPreview();
-                            });
+                            }, admitted);
+                            // The preview stays interactive while approval is pending.
+                            await Promise.race([admission, build]);
                         }, appliedRevision ? undefined : 'build');
                     },
                 };
                 publishPreview();
+                if (mixDraft) void watchBuild().catch(error => {
+                    if (!panelSignal.aborted) unavailable(error);
+                });
             },
         });
         if (details) panelSignal.addEventListener('abort', closePanelEditor, { once: true });
