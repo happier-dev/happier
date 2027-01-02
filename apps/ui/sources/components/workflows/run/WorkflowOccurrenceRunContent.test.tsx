@@ -38,7 +38,8 @@ import type { IModal } from '@/modal';
 import type { WorkflowEventPresentation } from '../events/useWorkflowEventPresentation';
 
 const routeParamsState = vi.hoisted(() => ({ id: 'a1', runId: 'run-1', serverId: undefined as string | undefined,
-    target: 'occurrence' as 'occurrence' | 'managed', invocationId: undefined as string | undefined }));
+    target: 'occurrence' as 'occurrence' | 'managed', invocationId: undefined as string | undefined,
+    followStep: undefined as string | undefined }));
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerReplaceSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => false));
@@ -372,6 +373,7 @@ describe('canonical Run page occurrence target', () => {
         routeParamsState.serverId = undefined;
         routeParamsState.target = 'occurrence';
         routeParamsState.invocationId = undefined;
+        routeParamsState.followStep = undefined;
         routerPushSpy.mockReset();
         routerReplaceSpy.mockReset();
         modalConfirmSpy.mockReset();
@@ -2150,13 +2152,14 @@ describe('canonical Run page occurrence target', () => {
             onTestFinished(() => { phone.mockRestore(); });
             const runHref = `/workflows/runs/${row.id}?target=occurrence&automationId=${row.automationId}`;
             const returnHref = `${runHref}&serverId=${encodeURIComponent(serverId)}`;
-            const stepHref = `${runHref}&invocationId=${leaf.id}&serverId=${encodeURIComponent(serverId)}`;
+            const stepHref = `${runHref}&invocationId=${leaf.id}&serverId=${encodeURIComponent(serverId)}&followStep=1`;
             const openHref = async (href: string) => {
                 const params = new URLSearchParams(href.split('?')[1]);
                 routeParamsState.target = params.get('target') === 'occurrence' ? 'occurrence' : 'managed';
                 routeParamsState.id = params.get('automationId') ?? '';
                 routeParamsState.serverId = params.get('serverId') ?? undefined;
                 routeParamsState.invocationId = params.get('invocationId') ?? undefined;
+                routeParamsState.followStep = params.get('followStep') ?? undefined;
                 return open(row);
             };
             const openFromMap = async (map: Awaited<ReturnType<typeof open>>) => {
