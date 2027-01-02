@@ -8,7 +8,7 @@ import type {
 } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { KnownPendingQueueState } from '../../pendingQueueState';
 import { fetchSessionSnapshotUpdateFromServer, type AppliedSessionOwnerTuple } from '../../snapshotSync';
-import type { SessionSnapshotRefreshReason } from '../../sessionSnapshotRefreshReason';
+import type { SessionSnapshotRefreshRequest } from '../../sessionSnapshotRefreshReason';
 import type { LatestTurnStatusSnapshot } from '../../sessionTurnStatusSnapshot';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { AccountEncryptionCurrentnessResponse, V2SessionByIdResponse } from '@happier-dev/protocol';
@@ -49,8 +49,7 @@ export async function syncSessionSnapshotFromServer(
         applyPendingQueueState: (state: KnownPendingQueueState) => void;
         reconcilePendingExecutionRunTarget?: (runId: string) => void;
         applyLatestTurnStatus: (status: LatestTurnStatusSnapshot, observedAt?: number) => void;
-        reason: SessionSnapshotRefreshReason;
-    }> & SessionStoredContentCryptoContext,
+    }> & SessionSnapshotRefreshRequest & SessionStoredContentCryptoContext,
 ): Promise<boolean> {
     const update = await fetchSessionSnapshotUpdateFromServer({
         token: params.token,
@@ -71,6 +70,7 @@ export async function syncSessionSnapshotFromServer(
         currentMetadata: params.currentMetadata,
         currentAgentState: params.currentAgentState,
         reason: params.reason,
+        observeTranscriptSeq: params.observeTranscriptSeq,
         waitForRateLimit: params.waitForRateLimit,
         supervisor: params.sessionConnectionSupervisor,
     });

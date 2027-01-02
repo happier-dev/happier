@@ -328,7 +328,7 @@ import {
     type SessionSyncPendingInputServerContractResult,
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { countMaterializablePendingRows, readKnownPendingQueueState, readPendingExecutionRunIds, UNKNOWN_PENDING_QUEUE_STATE, type KnownPendingQueueState, type PendingQueueState } from './pendingQueueState';
-import type { SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
+import type { SessionSnapshotRefreshReason, SessionSnapshotRefreshRequest } from './sessionSnapshotRefreshReason';
 import type {
     LocallyConsumedUserMessageConfirmation,
     MaterializeNextPendingOptions,
@@ -3818,14 +3818,14 @@ export class ApiSessionClient extends EventEmitter {
         return this.metadataAuthorityKind;
     }
 
-    private syncSessionSnapshotFromServer(opts: { reason: SessionSnapshotRefreshReason; waitForRateLimit?: AbortSignal }): Promise<boolean> {
+    private syncSessionSnapshotFromServer(opts: SessionSnapshotRefreshRequest & { waitForRateLimit?: AbortSignal }): Promise<boolean> {
         if (this.closed) return Promise.resolve(false);
         const signal = opts.waitForRateLimit && AbortSignal.any([opts.waitForRateLimit, this.sessionDetailReadAbortController.signal]);
         if (!signal && this.snapshotSyncInFlight) {
-            if (opts.reason !== 'pending-retry') return this.snapshotSyncInFlight;
-            // An existing read may have started before Home confirmed the choice and rearmed the input.
-            const readAfterClaim = () => this.syncSessionSnapshotFromServer(opts);
-            return this.snapshotSyncInFlight.then(readAfterClaim, readAfterClaim);
+            if (opts.reason !== 'pending-retry' && !opts.observeTranscriptSeq) return this.snapshotSyncInFlight;
+            // The active read can predate the committed change this caller needs to observe.
+            const readAfterCurrent = () => this.syncSessionSnapshotFromServer(opts);
+            return this.snapshotSyncInFlight.then(readAfterCurrent, readAfterCurrent);
         }
 
         const readEpoch = this.socket?.connected === true ? this.sessionConnectionEpoch : null;
@@ -3916,6 +3916,7 @@ export class ApiSessionClient extends EventEmitter {
                         this.materializationRuntime.applyLatestTurnStatus(status, observedAt);
                     },
                     reason: opts.reason,
+                    observeTranscriptSeq: opts.observeTranscriptSeq,
                 }));
             }); } catch (error) {
                 signal?.throwIfAborted();

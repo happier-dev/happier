@@ -23,6 +23,12 @@ export type SessionSnapshotRefreshReason =
   | 'session-content'
   | 'usage-query';
 
+export type SessionSnapshotRefreshRequest = Readonly<{
+  reason: SessionSnapshotRefreshReason;
+  /** Observe the transcript sequence from a detail request started for this recovery. */
+  observeTranscriptSeq?: (seq: number) => void;
+}>;
+
 const PURPOSE_BY_REASON: Record<SessionSnapshotRefreshReason, string> = {
   connect: 'session-detail:socket-connect-catchup',
   reconnect: 'session-detail:socket-reconnect-catchup',

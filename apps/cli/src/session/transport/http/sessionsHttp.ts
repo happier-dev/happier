@@ -404,6 +404,7 @@ async function getSessionByIdResponse(params: Readonly<{
   signal?: AbortSignal;
   deadlineAtMs?: number;
   accessProjectionVersion: 1 | undefined;
+  requireFreshRead?: boolean;
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
   peerWakeVersion?: 1;
   finishedPerson?: true;
@@ -426,7 +427,7 @@ async function getSessionByIdResponse(params: Readonly<{
   if (params.signal?.aborted || (deadlineRemainingMs !== null && deadlineRemainingMs <= 0)) {
     throw sessionLookupCancelled();
   }
-  if (resolvedAuthorizationHeaders || deadlineRemainingMs !== null) {
+  if (resolvedAuthorizationHeaders || deadlineRemainingMs !== null || params.requireFreshRead) {
     return await axios.get(sessionDetailUrl, {
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -487,6 +488,8 @@ type SessionByIdRequest = Readonly<{
   runAttempt?: <T>(attempt: () => Promise<T>) => Promise<T>;
   /** Existing connection cadence for the current publisher's startup detail read. */
   publisherOutagePollIntervalMs?: number;
+  /** Start this request even when a detail read from before the caller's observation is in flight. */
+  requireFreshRead?: boolean;
   /** Require the complete current projection; unsupported Homes fail rather than falling back. */
   accessProjectionVersion?: 1;
   /** Exact Home snapshot already owned by the caller's runtime/connection; never fetched here. */

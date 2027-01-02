@@ -69,6 +69,33 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
     expect(getSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('starts a new detail request for recovery even if a pre-gap read is in flight', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+    const { fetchSessionSnapshotUpdateFromServer } = await import('@/api/session/snapshotSync');
+    const { createDeferred } = await import('@/testkit/async/deferred');
+    const old = createDeferred<Awaited<ReturnType<typeof axios.get>>>();
+    const row = createSessionRecordFixture({ id: 'sess-1', encryptionMode: 'plain', metadata: '{}', seq: 11 });
+    const get = vi.spyOn(axios, 'get').mockReturnValueOnce(old.promise).mockResolvedValueOnce({
+      status: 200, data: { session: { ...row, seq: 13, latestTurnStatus: 'cancelled' } },
+    });
+    const request = { reason: 'reconnect', token: 'token-1', sessionId: 'sess-1',
+      mode: 'plain', ctx: null, accountEncryptionCurrentness: null,
+      currentMetadataVersion: -1, currentAgentStateVersion: -1 } as const;
+    const oldRead = fetchSessionSnapshotUpdateFromServer(request);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    const observeTranscriptSeq = vi.fn();
+    const reconnect = fetchSessionSnapshotUpdateFromServer({ ...request, observeTranscriptSeq });
+    try {
+      await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    } finally {
+      old.resolve({ status: 200, data: { session: row } } as Awaited<ReturnType<typeof axios.get>>);
+    }
+    await oldRead;
+    await expect(reconnect).resolves.toMatchObject({ latestTurnStatus: 'cancelled' });
+    expect(observeTranscriptSeq).toHaveBeenCalledExactlyOnceWith(13);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
   it('lets a cancelled observer leave a shared GET without cancelling the other observer', async () => {
     process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
     const { fetchSessionById } = await import('./sessionsHttp');

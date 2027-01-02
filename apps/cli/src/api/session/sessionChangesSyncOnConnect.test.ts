@@ -13,10 +13,6 @@ vi.mock('../changes', () => ({
   fetchChanges,
 }));
 
-vi.mock('@/api/connection/requestSupervision/reportRequestOutcomeToSupervisor', () => ({
-  handleRequestAuthenticationFailure: vi.fn(() => false),
-}));
-
 vi.mock('@/plugins/runtime/context/pluginAccountSettingsChangeBroker', () => ({
   publishPluginAccountSettingsWatchInvalidation,
   readPluginAccountSettingsWatchInvalidations: (changes: readonly unknown[]) => changes.flatMap((change) => {
@@ -38,6 +34,7 @@ import {
   runSessionChangesSyncOnConnect,
 } from './sessionChangesSyncOnConnect';
 import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 
 function createChangesCursorStore(initialCursor = 3): {
   readChangesCursor: (accountId: string) => Promise<number>;
@@ -386,6 +383,97 @@ describe('runSessionChangesSyncOnConnect', () => {
     expect(events).toEqual(['settings:force', 'pending', 'snapshot', 'cursor:200']);
   });
 
+  it.each([false, true])('reads through a full Account page before acknowledging the gap (own tail: %s)', async (ownTail) => {
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { changes: [], nextCursor: 203, full: true } })
+      .mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 204, full: false, changes: [
+        { cursor: 204, kind: 'session', entityId: ownTail ? 's1' : 'other', changedAt: 204 },
+      ] } });
+    const cursor = createChangesCursorStore();
+    const snapshot = vi.fn(async (request: { observeTranscriptSeq?: (seq: number) => void }) => {
+      request.observeTranscriptSeq?.(11);
+      return true;
+    });
+    const messages = vi.fn(async () => {});
+    await runSessionChangesSyncOnConnect({
+      reason: 'reconnect', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 11,
+      getAccountId: async () => 'account-1', ...cursor,
+      catchUpSessionMessages: messages, syncSessionSnapshotFromServer: snapshot, onDebug: vi.fn(),
+    });
+    expect(fetchChanges.mock.calls.map(([request]) => request.after)).toEqual([3, 203]);
+    expect(snapshot).toHaveBeenCalledTimes(ownTail ? 1 : 0);
+    expect(messages).not.toHaveBeenCalled();
+    expect(cursor.writeChangesCursor).toHaveBeenCalledExactlyOnceWith('account-1', 204);
+  });
+
+  it.each([11, 13, undefined])('uses an exact reconnect detail to recover a coalesced append (detail sequence: %s)', async (seq) => {
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 6, changes: [
+      { cursor: 4, kind: 'account', entityId: 'self', changedAt: 4, hint: { settingsVersion: 7 } },
+      { cursor: 5, kind: 'session', entityId: 's1', changedAt: 5,
+        hint: { pendingCount: 1, pendingVersion: 3, pendingExecutionRunIds: ['offline-run'] } },
+    ] } });
+    const events: string[] = [];
+    const replayed: number[] = [];
+    await runSessionChangesSyncOnConnect({
+      reason: 'reconnect', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 11,
+      getAccountId: async () => 'account-1', readChangesCursor: async () => 3,
+      writeChangesCursor: async () => { events.push('cursor'); },
+      refreshAccountSettingsForMinimumVersion: async version => { events.push(`settings:${version}`); },
+      applyPendingQueueState: state => { events.push(`pending:${state.pendingVersion}`); },
+      reconcilePendingExecutionRunTarget: runId => { events.push(`run:${runId}`); },
+      syncSessionSnapshotFromServer: async (request: { observeTranscriptSeq?: (seq: number) => void }) => {
+        events.push('detail');
+        if (seq !== undefined) request.observeTranscriptSeq?.(seq);
+        return true;
+      },
+      catchUpSessionMessages: async ({ afterSeq }) => {
+        events.push('transcript');
+        replayed.push(...[11, 12, 13].filter(messageSeq => messageSeq > afterSeq));
+      },
+      onDebug: vi.fn(),
+    });
+    expect(events).toEqual(['settings:7', 'pending:3', 'run:offline-run', 'detail',
+      ...(seq === 11 ? [] : ['transcript']), 'cursor']);
+    expect(replayed).toEqual(seq === 11 ? [] : [12, 13]);
+  });
+
+  it('resumes the same gap under the renewed sign-in after the continuation refused the old one', async () => {
+    const refusal = createAuthenticationHttpStatusError(401, 'Sign-in expired');
+    const pending = { cursor: 204, kind: 'session' as const, entityId: 's1', changedAt: 204,
+      hint: { pendingCount: 1, pendingVersion: 4 } };
+    fetchChanges.mockImplementation(async ({ token, after }: { token: string; after: number }) => {
+      if (after === 3) return { status: 'ok', response: { changes: [], nextCursor: 203, full: true } };
+      return token === 'expired' ? { status: 'error', error: refusal }
+        : { status: 'ok', response: { changes: [pending], nextCursor: 204 } };
+    });
+    const cursor = createChangesCursorStore();
+    const applyPendingQueueState = vi.fn();
+    const catchUpSessionMessages = vi.fn(async () => {});
+    const syncSessionSnapshotFromServer = vi.fn(async ({ observeTranscriptSeq }: { observeTranscriptSeq?: (seq: number) => void }) => {
+      observeTranscriptSeq?.(11);
+      return true;
+    });
+    const reconnect = (token: string) => runSessionChangesSyncOnConnect({
+      reason: 'reconnect', token, sessionId: 's1', lastObservedMessageSeq: 11,
+      getAccountId: async () => 'account-1', ...cursor,
+      catchUpSessionMessages, syncSessionSnapshotFromServer, applyPendingQueueState, onDebug: vi.fn(),
+    });
+
+    await expect(reconnect('expired')).rejects.toBe(refusal);
+    expect(applyPendingQueueState).not.toHaveBeenCalled();
+    expect(syncSessionSnapshotFromServer).not.toHaveBeenCalled();
+    expect(await cursor.readChangesCursor('account-1')).toBe(3);
+
+    await reconnect('renewed');
+
+    expect(fetchChanges.mock.calls.map(([request]) => [request.token, request.after])).toEqual([
+      ['expired', 3], ['expired', 203], ['renewed', 3], ['renewed', 203],
+    ]);
+    expect(applyPendingQueueState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pendingVersion: 4 }));
+    expect(syncSessionSnapshotFromServer).toHaveBeenCalledOnce();
+    expect(catchUpSessionMessages).not.toHaveBeenCalled();
+    expect(await cursor.readChangesCursor('account-1')).toBe(204);
+  });
+
   it.each([true, undefined])('retains the reconnect cursor until catalog recovery succeeds (full: %s)', async (full) => {
     const changesCursor = createChangesCursorStore(3);
     const changes = Array.from({ length: full ? 1 : 200 }, (_, index) => ({
@@ -395,10 +483,10 @@ describe('runSessionChangesSyncOnConnect', () => {
       changedAt: index + 4,
       hint: null,
     }));
-    fetchChanges.mockResolvedValue({
-      status: 'ok',
-      response: { changes, nextCursor: 203, ...(full ? { full } : {}) },
-    });
+    fetchChanges.mockImplementation(async ({ after }) => ({ status: 'ok', response: after === 3
+      ? { changes, nextCursor: 203, ...(full ? { full } : {}) }
+      : { changes: [], nextCursor: 203, full: false },
+    }));
     const refreshDemandedAccountCatalogs = vi.fn(async () => {});
     refreshDemandedAccountCatalogs
       .mockRejectedValueOnce(new Error('Catalog unavailable'))
@@ -420,15 +508,15 @@ describe('runSessionChangesSyncOnConnect', () => {
 
     for (const attempt of [1, 2]) {
       await runSessionChangesSyncOnConnect(params);
-      expect(catchUpSessionMessages).toHaveBeenCalledTimes(attempt);
-      expect(syncSessionSnapshotFromServer).toHaveBeenCalledTimes(attempt);
+      expect(catchUpSessionMessages).not.toHaveBeenCalled();
+      expect(syncSessionSnapshotFromServer).not.toHaveBeenCalled();
       expect(refreshDemandedAccountCatalogs).toHaveBeenCalledTimes(attempt);
-      expect(fetchChanges).toHaveBeenCalledTimes(attempt);
+      expect(fetchChanges).toHaveBeenCalledTimes(attempt * 2);
       expect(await changesCursor.readChangesCursor('account-1')).toBe(3);
     }
 
     await runSessionChangesSyncOnConnect(params);
-    expect(fetchChanges.mock.calls.map(([request]) => request.after)).toEqual([3, 3, 3]);
+    expect(fetchChanges.mock.calls.map(([request]) => request.after)).toEqual([3, 203, 3, 203, 3, 203]);
     expect(changesCursor.writeChangesCursor).toHaveBeenCalledTimes(1);
     expect(await changesCursor.readChangesCursor('account-1')).toBe(203);
   });
@@ -623,7 +711,7 @@ describe('runSessionChangesSyncOnConnect', () => {
     });
 
     expect(catchUpSessionMessages).toHaveBeenCalledWith({ afterSeq: 9 });
-    expect(syncSessionSnapshotFromServer).toHaveBeenCalledWith({ reason: 'reconnect' });
+    expect(syncSessionSnapshotFromServer).toHaveBeenCalledWith({ reason: 'reconnect', observeTranscriptSeq: expect.any(Function) });
     expect(await changesCursor.readChangesCursor('account-1')).toBe(snapshotSucceeded ? 6 : 3);
     expect(events).toEqual(['transcript', 'snapshot']);
   });

@@ -23,7 +23,7 @@ import {
     type SessionMetadataSharedEditorSnapshot,
 } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
-import { type SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
+import type { SessionSnapshotRefreshRequest } from './sessionSnapshotRefreshReason';
 import {
     readLatestTurnStatusSnapshot,
     type LatestTurnStatusSnapshot,
@@ -117,15 +117,15 @@ function canReuseAppliedSessionOwnerTuple(
 type RawSnapshotRequest = {
     token: string;
     sessionId: string;
-    reason: SessionSnapshotRefreshReason;
     sessionDetailProof?: Readonly<Record<string, string>>;
     waitForRateLimit?: AbortSignal;
     supervisor?: ManagedConnectionSupervisor | null;
-};
+} & SessionSnapshotRefreshRequest;
 
 function fetchRawSessionSnapshot(opts: RawSnapshotRequest): Promise<RawSessionSnapshot> {
     // This snapshot consumes only the shared Session state.
-    return fetchSessionByIdCompat({ ...opts, projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
+    return fetchSessionByIdCompat({ ...opts, requireFreshRead: opts.observeTranscriptSeq !== undefined,
+        projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
 }
 
 export async function readSessionWorkflowOriginBinding(opts: { token: string; sessionId: string; signal?: AbortSignal }): Promise<boolean | undefined> {
@@ -169,9 +169,10 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: RawSnapshotRequ
     latestTurnStatus?: LatestTurnStatusSnapshot;
     latestTurnStatusObservedAt?: number;
 } | null> {
-    const { token, sessionId, reason, sessionDetailProof, waitForRateLimit, supervisor } = opts;
-    const raw = await fetchRawSessionSnapshot({ token, sessionId, reason, sessionDetailProof, waitForRateLimit, supervisor });
+    const { token, sessionId, reason, sessionDetailProof, waitForRateLimit, supervisor, observeTranscriptSeq } = opts;
+    const raw = await fetchRawSessionSnapshot({ token, sessionId, reason, sessionDetailProof, waitForRateLimit, supervisor, observeTranscriptSeq });
     if (!raw) return null;
+    observeTranscriptSeq?.(raw.seq);
 
     const sessionEncryptionMode: 'e2ee' | 'plain' =
         (raw as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';

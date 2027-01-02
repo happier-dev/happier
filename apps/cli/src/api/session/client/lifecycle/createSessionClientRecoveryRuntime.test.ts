@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { encryptSessionPayload, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
+import { fetchSessionSnapshotUpdateFromServer } from '../../snapshotSync';
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import type { Update } from '@/api/types';
 import { readHostedSessionScope, runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -51,12 +53,13 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
     lastObservedSeq?: number;
     handleUpdate?: (update: Update) => void;
     accountChangesEnabled?: boolean;
+    crypto?: SessionStoredContentCryptoContext;
+    syncSnapshot?: Parameters<typeof createSessionClientRecoveryRuntime>[0]['syncSessionSnapshotFromServer'];
     authenticatedAccountId?: string;
     reconcilePendingExecutionRunTarget?: (runId: string) => Promise<void>;
   }> = {}) {
     return createSessionClientRecoveryRuntime({
-      mode: 'plain',
-      ctx: null,
+      ...(params.crypto ?? { mode: 'plain', ctx: null }),
       token: 'token',
       ...(params.authenticatedAccountId ? { authenticatedAccountId: params.authenticatedAccountId } : {}),
       sessionId: 's1',
@@ -65,7 +68,7 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
       getSessionConnectionSupervisor: () => null,
       getLastObservedMessageSeq: () => params.lastObservedSeq ?? 0,
       handleUpdate: params.handleUpdate ?? (() => {}),
-      syncSessionSnapshotFromServer: async () => true,
+      syncSessionSnapshotFromServer: params.syncSnapshot ?? (async () => true),
       applyPendingQueueState: () => {},
       reconcilePendingExecutionRunTarget: params.reconcilePendingExecutionRunTarget,
     });
@@ -288,23 +291,43 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
     expect(reconcilePendingExecutionRunTarget).toHaveBeenCalledWith('run-offline');
   });
 
-  it('recovers the exact Session transcript on scoped reconnect without Account profile or changes access', async () => {
-    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '0');
+  it('recovers only the admitted Session on an encrypted guest reconnect', async () => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');
+    const crypto = { mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'dataKey' } } as const;
+    const content = { t: 'encrypted', c: encryptSessionPayload({ ctx: crypto.ctx,
+      payload: { role: 'user', content: { type: 'text', text: 'Continue' } },
+    }) };
     axiosGetMock.mockImplementation(async (url: string) => {
       if (new URL(url).pathname === '/v1/sessions/s1/messages') {
-        return { status: 200, data: { messages: [
-          { id: 'm18', seq: 18, createdAt: 18, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Continue' } } } },
-        ] } };
+        return { status: 200, data: { messages: [{ id: 'm18', seq: 18, createdAt: 18, content }] } };
+      }
+      if (new URL(url).pathname === '/v2/sessions/s1') {
+        return { status: 200, data: { session: {
+          id: 's1', seq: 18, createdAt: 1, updatedAt: 18, active: true, activeAt: 18, encryptionMode: 'e2ee',
+          metadata: encryptSessionPayload({ ctx: crypto.ctx, payload: {} }), metadataVersion: 1,
+          agentState: null, agentStateVersion: 1, dataEncryptionKey: null, share: { accessLevel: 'edit', canApprovePermissions: false },
+        } } };
       }
       return { status: 403, data: {} };
     });
-    const updates: unknown[] = [];
-    const runtime = createRuntime({ accountChangesEnabled: false, lastObservedSeq: 17, handleUpdate: (update) => updates.push(update) });
+    const updates: Update[] = [];
+    const syncSnapshot = vi.fn<Parameters<typeof createSessionClientRecoveryRuntime>[0]['syncSessionSnapshotFromServer']>(async ({ reason }) => Boolean(await fetchSessionSnapshotUpdateFromServer({
+      ...crypto, token: 'token', sessionId: 's1', reason, metadataAuthority: 'shared_editor',
+      accountEncryptionCurrentness: null, currentMetadataVersion: -1, currentAgentStateVersion: -1,
+    })));
+    const runtime = createRuntime({ crypto, accountChangesEnabled: false, lastObservedSeq: 17, syncSnapshot,
+      handleUpdate: update => updates.push(update) });
 
     await runtime.syncChangesOnConnect({ reason: 'reconnect' });
 
-    expect(axiosGetMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/v1/sessions/s1/messages']);
+    expect(axiosGetMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/v1/sessions/s1/messages', '/v2/sessions/s1',
+    ]);
+    expect(axiosGetMock.mock.calls.map(([, opts]) => opts.headers.Authorization)).toEqual(['Bearer token', 'Bearer token']);
     expect(new URL(String(axiosGetMock.mock.calls[0][0])).searchParams.get('afterSeq')).toBe('17');
-    expect(updates).toEqual([expect.objectContaining({ body: expect.objectContaining({ sid: 's1', message: expect.objectContaining({ id: 'm18' }) }) })]);
+    await expect(syncSnapshot.mock.results[0]?.value).resolves.toBe(true);
+    expect(updates).toEqual([expect.objectContaining({ body: expect.objectContaining({
+      sid: 's1', message: expect.objectContaining({ id: 'm18', content }),
+    }) })]);
   });
 });

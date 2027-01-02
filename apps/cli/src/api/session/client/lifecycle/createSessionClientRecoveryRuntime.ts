@@ -15,7 +15,7 @@ import { fetchChangesAccountId } from '../../../changes';
 import { readAccountChangesCursor } from '@/persistence';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { KnownPendingQueueState } from '../../pendingQueueState';
-import type { SessionSnapshotRefreshReason } from '../../sessionSnapshotRefreshReason';
+import type { SessionSnapshotRefreshRequest } from '../../sessionSnapshotRefreshReason';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
 export type SessionClientRecoveryRuntime = Readonly<{
@@ -40,7 +40,7 @@ export function createSessionClientRecoveryRuntime(
         getSessionConnectionSupervisor: () => ManagedConnectionSupervisor | null;
         getLastObservedMessageSeq: () => number;
         handleUpdate: (update: Update, opts: { source: 'session-scoped' | 'user-scoped' }) => void;
-        syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<boolean>;
+        syncSessionSnapshotFromServer: (opts: SessionSnapshotRefreshRequest) => Promise<boolean>;
         applyPendingQueueState: (state: KnownPendingQueueState) => void;
         reconcilePendingExecutionRunTarget?: (runId: string) => void;
         refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;

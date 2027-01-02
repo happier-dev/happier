@@ -4,12 +4,12 @@ import { refreshCliActionAutomationsFromChangesV1 } from '../actionAutomations';
 import { resolveServerHttpBaseUrl } from '../client/serverHttpBaseUrl';
 import {
     isChangesPageFull, projectPushedChangesPageAt, readPushedAccountChangesPageV1, readSessionTranscriptChangeHintV1, readSessionWorkflowOriginChangedV1,
-    type ChangeKind, type ChangesResponse, type PushedAccountChangesPageV1,
+    type ChangeEntry, type ChangeKind, type ChangesResponse, type PushedAccountChangesPageV1,
 } from '@happier-dev/protocol/changes';
 import { serializeAxiosErrorForLog } from '../client/serializeAxiosErrorForLog';
 import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupervision/reportRequestOutcomeToSupervisor';
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
-import type { SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
+import type { SessionSnapshotRefreshReason, SessionSnapshotRefreshRequest } from './sessionSnapshotRefreshReason';
 import { readApprovalProfileCatalogInvalidation } from '@/settings/profiles/approvalProfileCatalogInvalidation';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { parsePromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -395,7 +395,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     readChangesCursor: (accountId: string) => Promise<number>;
     writeChangesCursor: (accountId: string, cursor: number, mode?: 'reset') => Promise<void>;
     catchUpSessionMessages: (request: SessionCatchUpRequest) => Promise<void>;
-    syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<boolean>;
+    syncSessionSnapshotFromServer: (opts: SessionSnapshotRefreshRequest) => Promise<boolean>;
     applyPendingQueueState?: ((state: KnownPendingQueueState) => void) | null;
     reconcilePendingExecutionRunTarget?: ((runId: string) => void) | null;
     refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
@@ -438,8 +438,32 @@ export async function runSessionChangesSyncOnConnect(params: {
         if (!('gap' in held) && !held.full) await params.writeChangesCursor(accountId, held.page.nextCursor);
         if ('gap' in held || !held.full) return;
     }
-    const result = await fetchSessionChangesPage({ token: params.token, after, limit: CHANGES_PAGE_LIMIT,
+    let result = await fetchSessionChangesPage({ token: params.token, after, limit: CHANGES_PAGE_LIMIT,
         live: params.reason === 'live', ...(held && !('gap' in held) ? { pushed: held.page } : {}) });
+    const pageFull = result.status === 'ok' && isChangesPageFull(result.response, CHANGES_PAGE_LIMIT);
+    const reconnectChanges: ChangeEntry[] = [];
+    if (params.reason === 'reconnect' && pageFull) {
+        let pageAfter = after;
+        while (result.status === 'ok') {
+            const { changes, nextCursor } = result.response;
+            const hasMore = isChangesPageFull(result.response, CHANGES_PAGE_LIMIT);
+            if (nextCursor < pageAfter || (hasMore && nextCursor === pageAfter)) {
+                result = { status: 'error', error: new Error('Reconnect changes cursor did not advance') };
+                break;
+            }
+            // Full recovery refreshes every demanded catalog. Retain the Account settings
+            // version and this Session's facts from each page for the recovery decision.
+            for (const change of changes) {
+                if ((change.kind === 'account' && change.entityId === 'self')
+                    || ((change.kind === 'session' || change.kind === 'share') && change.entityId === params.sessionId)) {
+                    reconnectChanges.push(change);
+                }
+            }
+            if (!hasMore) break;
+            pageAfter = nextCursor;
+            result = await fetchSessionChangesPage({ token: params.token, after: pageAfter, limit: CHANGES_PAGE_LIMIT, live: false });
+        }
+    }
     if (result.status === 'cursor-gone') {
         params.onSessionFollowInvalidated?.();
         let transcriptCatchUpSucceeded = true;
@@ -474,7 +498,7 @@ export async function runSessionChangesSyncOnConnect(params: {
             return;
         }
         // Without change details, retain the previous conservative recovery.
-        if (useWorkflowOriginHints) params.onSessionFollowInvalidated?.();
+        if (useWorkflowOriginHints || pageFull) params.onSessionFollowInvalidated?.();
 
         // Backwards compatibility: old servers may not support /v2/changes yet (e.g. 404).
         // On reconnect, fall back to the snapshot-based convergence path.
@@ -488,15 +512,14 @@ export async function runSessionChangesSyncOnConnect(params: {
             }
             await params.refreshAccountSettingsForMinimumVersion?.(null);
             await refreshDemandedAccountCatalogs();
+            if (pageFull) publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
             await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
         }
         return;
     }
 
-    const changes = result.response.changes;
+    const changes = pageFull && params.reason === 'reconnect' ? reconnectChanges : result.response.changes;
     const nextCursor = result.response.nextCursor;
-    // The server judges `full` on the rows it read; a page its filter shortened still reads on.
-    const pageFull = isChangesPageFull(result.response, CHANGES_PAGE_LIMIT);
     const pluginAccountSettingsInvalidations = readPluginAccountSettingsWatchInvalidations(changes);
     const accountSettingsVersions = changes
         .filter((change) => change.kind === 'account' && change.entityId === 'self')
@@ -558,6 +581,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     };
 
     let hasRelevantSessionChange = false;
+    let hasShareChange = false;
     let workflowOriginMayHaveChanged = !useWorkflowOriginHints;
     let shouldCatchUpSessionMessages = false;
     let shouldSyncSnapshotFallback = false;
@@ -573,6 +597,7 @@ export async function runSessionChangesSyncOnConnect(params: {
             }
         }
         if (change.kind === 'share') {
+            hasShareChange = true;
             shouldSyncSnapshotFallback = params.reason !== 'connect';
             continue;
         }
@@ -591,31 +616,35 @@ export async function runSessionChangesSyncOnConnect(params: {
         shouldSyncSnapshotFallback = params.reason !== 'connect';
     }
     for (const runId of pendingExecutionRunIds) params.reconcilePendingExecutionRunTarget?.(runId);
-    if (pageFull) {
+    if (pageFull && params.reason !== 'reconnect') {
         params.onSessionFollowInvalidated?.();
-        // Slow-path: too many coalesced changes. Snapshot sync gets us back to a known-good state;
-        // session transcript catch-up is only needed after reconnect.
-        if (params.reason === 'reconnect') {
-            await catchUpSessionMessages({
-                afterSeq: params.lastObservedMessageSeq,
-            });
-        }
         const snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
-        if (catalogsSucceeded && !transcriptCatchUpFailed && snapshotSucceeded) {
+        if (catalogsSucceeded && snapshotSucceeded) {
             await params.writeChangesCursor(accountId, nextCursor);
         }
         return;
     }
 
+    const transcriptRequest = { afterSeq: params.lastObservedMessageSeq };
     const reconnectNeedsSnapshot = hasRelevantSessionChange && params.reason === 'reconnect';
-    if (reconnectNeedsSnapshot || (shouldCatchUpSessionMessages && params.reason !== 'reconnect')) {
-        await catchUpSessionMessages({
-            afterSeq: params.lastObservedMessageSeq,
-        });
-    }
+    const transcriptNeededBeforeDetail = shouldCatchUpSessionMessages || hasShareChange && reconnectNeedsSnapshot;
+    if (transcriptNeededBeforeDetail) await catchUpSessionMessages(transcriptRequest);
 
-    const snapshotSucceeded = !(reconnectNeedsSnapshot || shouldSyncSnapshotFallback)
-        || await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
+    let snapshotSucceeded = true;
+    if (reconnectNeedsSnapshot) {
+        // Ordinary hints can replace one another in Home's coalesced feed. Detail supplies
+        // current Pending/turn state and the high-water mark committed alongside appends.
+        let transcriptSeq: number | undefined;
+        snapshotSucceeded = await params.syncSessionSnapshotFromServer({
+            reason: 'reconnect', observeTranscriptSeq: seq => { transcriptSeq = seq; },
+        });
+        if (!transcriptNeededBeforeDetail
+            && (!snapshotSucceeded || transcriptSeq === undefined || transcriptSeq > params.lastObservedMessageSeq)) {
+            await catchUpSessionMessages(transcriptRequest);
+        }
+    } else if (shouldSyncSnapshotFallback) {
+        snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
+    }
 
     // Follow source changes publish a change for each destination; workflow
     // delivery publishes one for its origin. Unrelated Account activity cannot
