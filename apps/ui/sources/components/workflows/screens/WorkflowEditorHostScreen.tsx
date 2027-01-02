@@ -2593,7 +2593,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const storeCopyComparisonFooter = React.useMemo(() => <ModalCardFooterActions>
         {currentStoreCopyUpdate?.state === 'needs_choice' ? <RoundButton display="secondary" title={t('workflows.save.storeUpdateKeepCopy')}
             testID="workflow-editor-store-update-comparison-keep"
-            onPress={() => setStoreCopyComparison(null)} /> : null}
+            disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
+            onPress={() => { void applyStoreCopyUpdate('copy_separate'); }} /> : null}
         <RoundButton title={t('common.update')} testID="workflow-editor-store-update-comparison-update"
             disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
             onPress={() => { void applyStoreCopyUpdate('replace'); }} />

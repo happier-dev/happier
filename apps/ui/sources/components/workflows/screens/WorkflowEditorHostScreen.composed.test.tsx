@@ -2500,9 +2500,9 @@ describe('WorkflowEditorHostScreen composition', () => {
 
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         await vi.waitFor(() => expect(registryPaths).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]), { timeout: 5000 });
-        await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
-        await settlePopoverLayout(screen);
-        await screen.pressByTestIdAsync('workflow-editor-menu-store-update-keep-separate');
+        await screen.pressByTestIdAsync('workflow-editor-store-update-compare');
+        await vi.waitFor(() => expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeDefined());
+        await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
         await vi.waitFor(() => expect(boundary.creates).toHaveLength(1));
         expect(readConfirmation()).toBeUndefined();
         expect(boundary.updates).toEqual([]);
@@ -2512,10 +2512,15 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(createdHeader.metadata.storeCopy).toMatchObject({ lineage: {
             source: { ...source, version: '2' }, baseContentHash: hashRegistryCopyContentV1(v2Definition),
         } });
-        expect(registryPaths).toEqual([
-            `POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`,
-            'GET /v1/community-index/listings/weekly-review/versions/2',
-        ]);
+        expect(registryPaths).toContain('GET /v1/community-index/listings/weekly-review/versions/2');
+        const createdId = boundary.creates[0]!.id;
+        expect(createdId).not.toBe(SAVED_TRIGGER_WORKFLOW_ID);
+        await screen.unmount();
+        const reopenedCopy = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: createdId }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.blocks).toMatchObject(v2Definition.blocks));
+        await reopenedCopy.unmount();
+        await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.blocks).toMatchObject(localDefinition.blocks));
     });
 
     it.each(['replace', 'replace edited', 'separate'] as const)('finishes a Store update that needs an Agent (%s)', async mode => {
@@ -2628,7 +2633,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(reopened.findHostByTestId('workflow-editor-store-update-notice')).toBeNull();
     });
 
-    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'offline', 'mixed'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
+    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'conflict', 'offline', 'mixed'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -2656,7 +2661,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const memberKey = '1c1777a5-05f0-49d5-ad88-a7d8fbb350ed';
         const deletedId = '9a4537d2-8a83-4c44-8da8-89cbb8fb4c53';
         const withChild = (definition: typeof v2Definition, workflowRef: string) => ({
-            ...definition, blocks: [...definition.blocks, { kind: 'workflow' as const, id: 'checklist', name: 'Checklist', workflowRef }],
+            ...definition, blocks: [...definition.blocks, { kind: 'workflow' as const, id: 'checklist', name: 'Checklist', workflowRef, input: {} }],
         });
         const deletedPrompt = { sourceRef: deletedId, key: memberKey, title: 'Release notes', markdown: 'Read the new release notes.' };
         const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
@@ -2730,6 +2735,33 @@ describe('WorkflowEditorHostScreen composition', () => {
         if (choice === 'deleted-child') {
             expect(screen.getTextContent()).toContain('Release checklist');
             expect(screen.getTextContent()).toContain(t('workflows.page.saveStatus.compareOnlyNewer'));
+            await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
+            await vi.waitFor(() => expect(boundary.creates).toHaveLength(2));
+            const created = boundary.creates.map(row => {
+                const stored = decodePlainArtifactStoredContent(row.body) as { body: string };
+                return { id: row.id, definition: WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored.body)).definition };
+            });
+            const copiedRoot = created.find(row => row.definition.blocks.some(block => block.kind === 'workflow'))!;
+            const copiedChild = created.find(row => row.id !== copiedRoot.id)!;
+            expect(copiedRoot.definition).toEqual(withChild(v2Definition, copiedChild.id));
+            expect(copiedChild.definition).toEqual(v2Definition);
+            expect(copiedChild.id).not.toBe(memberId);
+            expect(boundary.updates).toEqual([]);
+            return;
+        }
+        if (choice === 'conflict') {
+            const header = WorkflowDefinitionArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(boundary.artifact.header));
+            boundary.artifact.headerVersion = 2;
+            boundary.artifact.header = encodePlainArtifactStoredContent({ ...header,
+                revision: { ...header.revision, headerVersion: 2 },
+            });
+            await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
+            const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+            await vi.waitFor(() => expect(readAlert()?.message).toBe(formatWorkflowProblemMessage({
+                ok: false, errorCode: 'currentness_conflict', error: 'artifact_version_mismatch',
+            })));
+            expect(boundary.creates).toEqual([]);
+            expect(boundary.updates).toEqual([]);
             return;
         }
         if (choice === 'unedited') {
@@ -2740,7 +2772,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         } else if (choice === 'keep') {
             expect(boundary.creates).toHaveLength(0);
             expect(boundary.updates).toHaveLength(0);
-            await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
+            await act(async () => readCustomModal('workflow-editor-store-update-comparison-modal')!.onRequestClose?.());
             await vi.waitFor(() => expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeUndefined());
             expect(boundary.creates).toHaveLength(0);
             expect(boundary.updates).toHaveLength(0);
