@@ -860,7 +860,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   let observedQuestionCreatedAt: number | undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
   let questions: ReturnType<typeof buildAgentRequestSemanticSummary>['questions'] = [];
-  if ((nativePermissionAnswer || isQuestionAnswer) && params.deps.sessionStatusGet) {
+  if ((triggeredRequestCreatedAt !== undefined || nativePermissionAnswer || isQuestionAnswer) && params.deps.sessionStatusGet) {
     const sessionId = resolveSessionIdFromInput(params.input, params.context);
     if (sessionId) {
       try {
