@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { BIREFNET_LITE_MODEL_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
+import { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 
 vi.mock('@/packagedRuntime/installables/optionalRuntimes', () => ({
     resolveInstalledOptionalRuntime: vi.fn(async () => ({ runtimePath: '/opt/runtime' })),
     ensureOptionalRuntime: vi.fn(async () => ({ runtimePath: '/opt/runtime' })),
 }));
 
-import { createVoiceInferenceError } from '../voiceInference/voiceInferenceWorker.shared';
+import type { TerminationEvent } from '@/subprocess/supervision/types';
+import { createForkedVoiceInferenceRuntimeClient } from './worker/forkedRuntimeClient';
 import { createLocalInferenceService } from './createLocalInferenceService';
 
 describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () => {
@@ -123,21 +124,38 @@ describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () 
     });
 
     it('preserves the typed timeout when the inference worker cannot finish warming', async () => {
+        const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+        if (pack?.runtimeFamily !== 'transformers_onnx') throw new Error('Missing Vision pack fixture');
+        const termination = Promise.withResolvers<TerminationEvent>();
+        const stopChild = () => termination.resolve({ type: 'signaled', signal: 'SIGKILL' });
+        const client = createForkedVoiceInferenceRuntimeClient({
+            // The child receives the warm frame and stays alive without answering it.
+            channelFactory: async () => ({
+                pid: 4242, send: () => {}, onData: () => {},
+                waitForTermination: () => termination.promise,
+                terminate: stopChild, forceTerminate: stopChild,
+            }),
+            warmPrimeRequestTimeoutMs: 1,
+        });
         const worker = makeWorker({
             runBackgroundRemoval: async () => {
-                throw createVoiceInferenceError('runtime_timeout', 'voice_inference_worker_request_timeout');
+                await client.warmModel!({ packId: pack.packId, packDir: 'model', manifest: pack.manifest });
             },
         });
         const service = createLocalInferenceService(() => worker as never);
 
-        await expect(service.run({
-            task: 'background-removal',
-            input: { image: { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } },
-        })).rejects.toMatchObject({
-            name: 'PluginError',
-            code: 'runtime_timeout',
-            data: { code: 'runtime_timeout' },
-        });
+        try {
+            await expect(service.run({
+                task: 'background-removal',
+                input: { image: { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } },
+            })).rejects.toMatchObject({
+                name: 'PluginError',
+                code: 'runtime_timeout',
+                data: { code: 'runtime_timeout' },
+            });
+        } finally {
+            await client.stop();
+        }
     });
 
     it('settles cancellation while model status is pending', async () => {
