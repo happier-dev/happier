@@ -2737,7 +2737,7 @@ export type DeploymentsActionResultById = {
             variables: ActionDtoShape_44cae3a200f0af21[];
             failures: {
                 key: string;
-                code: 'deployment_conflict' | 'deployment_content_unavailable' | 'outcome_unknown' | 'plugin_secret_custody_unavailable' | 'provider_request_failed' | 'provider_response_invalid' | 'secret_missing' | 'secret_use_client_required';
+                code: 'deployment_conflict' | 'deployment_content_unavailable' | 'deployment_platform_key_refused' | 'outcome_unknown' | 'plugin_secret_custody_unavailable' | 'provider_request_failed' | 'provider_response_invalid' | 'secret_missing' | 'secret_use_client_required';
             }[];
             persisted: boolean;
             telemetryDestination?: undefined | {
@@ -2745,7 +2745,7 @@ export type DeploymentsActionResultById = {
                 configured: ActionDtoShape_f1918b3613bd733f[];
                 failures: {
                     type: 'logs' | 'traces';
-                    code: 'deployment_access_denied' | 'deployment_conflict' | 'outcome_unknown' | 'plugin_secret_custody_unavailable' | 'provider_request_failed' | 'provider_response_invalid' | 'secret_missing' | 'secret_use_client_required';
+                    code: 'deployment_access_denied' | 'deployment_conflict' | 'deployment_platform_key_refused' | 'outcome_unknown' | 'plugin_secret_custody_unavailable' | 'provider_request_failed' | 'provider_response_invalid' | 'secret_missing' | 'secret_use_client_required';
                 }[];
             };
         };

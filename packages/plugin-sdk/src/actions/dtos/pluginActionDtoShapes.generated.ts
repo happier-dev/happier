@@ -17719,13 +17719,6 @@ export type ActionDtoShape_3f86e4cb403fc7b2 = [
         area?: 'aside' | 'main' | undefined;
     }
 ][0];
-export type ActionDtoShape_3f94d0e6262d8182 = [
-    {
-        planTaskId: string;
-        taskId: string;
-        agent?: ActionDtoShape_db8085eb7e3c408b;
-    }
-][0];
 export type ActionDtoShape_3f9c544b7255919d = [
     undefined | ActionDtoShape_228e0a5d6eaa8240
 ][0];
@@ -56722,6 +56715,17 @@ export type ActionDtoShape_ce93bf721bd10c20 = [
 export type ActionDtoShape_ce98803e60476193 = [
     undefined | ActionDtoShape_1feef6b2e728d380
 ][0];
+export type ActionDtoShape_cea658da76c7c108 = [
+    {
+        status: 'plan_applied';
+        scope: ActionDtoShape_e1f335a6ed747447;
+        tasks: ActionDtoShape_e52a3a7b51805ce0[];
+        jobTaskId?: string | undefined;
+        phases?: ActionDtoShape_8c347ceff4a9f6a1;
+        alreadySaved?: string[] | undefined;
+        trackerCopyTasks?: ActionDtoShape_c2138018279d640e;
+    }
+][0];
 export type ActionDtoShape_cead6324d5d5e014 = [
     ActionDtoShape_b2d57571aca66cd5 | ActionDtoShape_4acc9ed434af77c4
 ][0];
@@ -62039,17 +62043,6 @@ export type ActionDtoShape_e3865b4b3a24fd6a = [
         unusedCapacity?: ActionDtoShape_aa8ef24245620554;
     }
 ][0];
-export type ActionDtoShape_e39802d50acdf7b8 = [
-    {
-        status: 'plan_applied';
-        scope: ActionDtoShape_e1f335a6ed747447;
-        tasks: ActionDtoShape_3f94d0e6262d8182[];
-        jobTaskId?: string | undefined;
-        phases?: ActionDtoShape_8c347ceff4a9f6a1;
-        alreadySaved?: string[] | undefined;
-        trackerCopyTasks?: ActionDtoShape_c2138018279d640e;
-    }
-][0];
 export type ActionDtoShape_e3ab50eae7c51dd6 = [
     {
         container: 'reviewEngineOptions';
@@ -62419,6 +62412,14 @@ export type ActionDtoShape_e525873439da46c6 = [
 ][0];
 export type ActionDtoShape_e5270d792956d5b8 = [
     ActionDtoShape_2ac83ad00e7c8b7f & Readonly<ActionDtoShape_2050c009d9206306> & Readonly<ActionDtoShape_128340f3b41c4534> & Readonly<ActionDtoShape_1dca9ce00e2c5ebe> & Readonly<ActionDtoShape_fa6acea041505cea>
+][0];
+export type ActionDtoShape_e52a3a7b51805ce0 = [
+    {
+        planTaskId: string;
+        taskId: string;
+        agent?: ActionDtoShape_db8085eb7e3c408b;
+        botId?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_e52d4aef2e27a863 = [
     undefined | {
