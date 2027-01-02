@@ -172,9 +172,10 @@ it.each([
 }, 120_000);
 
 it.each([
-  { access: 'own rented Restricted', team: false, inline: true },
-  { access: 'Team member Restricted', team: true, inline: false },
-])('dispatches Design Build on $access while refusing Account reads', async ({ team, inline }) => {
+  { access: 'own rented Restricted', team: false, inline: true, missingRequester: false },
+  { access: 'Team member Restricted', team: true, inline: false, missingRequester: false },
+  { access: 'Full without requester custody', team: false, inline: true, missingRequester: true },
+])('refuses Account reads from the Runner on $access', async ({ team, inline, missingRequester }) => {
   retainBoundaryCleanup();
   const installedAccountId = team ? 'installed' : 'requester';
   const installed = {
@@ -207,7 +208,8 @@ it.each([
     status: 'present' as const, revision: 1, values: { endpoint: 'installed-only' },
   }));
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, plugin, undefined, {
-    credentials: installed, externalActionAccountId: installedAccountId, freshRequesterCustody: true,
+    credentials: installed, externalActionAccountId: installedAccountId,
+    ...(missingRequester ? { ordinaryAccountSession: true } : { freshRequesterCustody: true }),
     ...(team ? { machineAccess: { custodianAccountId: installedAccountId, role: 'use' as const } } : {}),
     additionalPluginIds: [DESIGN_PLUGIN_ID, CHANNELS_PLUGIN_ID],
     pluginRuntimeOptions: {
@@ -221,7 +223,7 @@ it.each([
   const { attribution, homeServerIdentityId } = h.requester.bootstrap;
   if (!homeServerIdentityId) throw new Error('Missing requester Home');
   expect(attribution.accountId).toBe('requester');
-  h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId,
+  if (!missingRequester) h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId,
     start: { v: 1, token: 'signed-start', binding: { serverIdentityId: homeServerIdentityId, accountId: attribution.accountId,
       machineId: attribution.machineId, installationId: attribution.installationId, custodianAccountId: installedAccountId,
       actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
@@ -238,6 +240,15 @@ it.each([
   });
   expect(readInstalledSettings).toHaveBeenCalledTimes(1);
   readInstalledSettings.mockClear();
+  if (missingRequester) {
+    expect(await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'without-requester',
+      request: { kind: 'composerAttachment', ...accountRead } })).toMatchObject({
+      ok: false, error: { code: 'plugin_action_caller_unavailable',
+        cause: { code: 'plugin_action_caller_unavailable', stage: 'dispatch' } },
+    });
+    expect(readInstalledSettings).not.toHaveBeenCalled();
+    return;
+  }
 
   const destination = pinned('selected-design');
   const design = work(inline ? 'A selected layer' : 'Design content. '.repeat(2_000));

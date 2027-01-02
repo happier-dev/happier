@@ -29,7 +29,6 @@ export type TargetComposerAttachmentInvocationContextFactory = (
         attachment: PluginContributionIdentityV1;
         occurrenceId: string;
         scope: PluginExecutionScopeV1;
-        expectedAccountId?: string;
         /** Null is explicit withheld custody. Omission retains ordinary registry custody. */
         requesterAccount?: SavedSecretOperationContextV1 | null;
         signal: AbortSignal;
@@ -245,6 +244,10 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
      */
     declaredAttachments?: readonly ComposerAttachmentDeclaration[];
     resolveOccurrenceLifecycle(pluginId: string): OccurrenceLifecycle;
+    selectRequesterAccount?(
+        requesterAccount: SavedSecretOperationContextV1 | null | undefined,
+        expectedAccountId?: string,
+    ): SavedSecretOperationContextV1 | null | undefined;
     createInvocationContext: TargetComposerAttachmentInvocationContextFactory;
     /**
      * Composer attachments are demand-ready: a plugin that only contributes
@@ -269,6 +272,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
     prepareForSend(input: Readonly<{
         attachment: PluginContributionIdentityV1;
         request: ComposerAttachmentPrepareRequestV1;
+        withRequesterAccount?: WithAttachmentRequesterAccount;
         signal: AbortSignal;
     }>): Promise<ComposerAttachmentPrepareResultV1>;
     resolveForDispatch(input: Readonly<{
@@ -285,6 +289,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
     afterMessageAccepted(input: Readonly<{
         attachment: PluginContributionIdentityV1;
         event: ComposerAttachmentMessageAcceptedV1;
+        withRequesterAccount?: WithAttachmentRequesterAccount;
         signal: AbortSignal;
     }>): Promise<void>;
 }> {
@@ -402,7 +407,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         paramsForCall: AttachmentInvocation<TResult>,
         entry: ComposerAttachmentRegistration,
         lifecycle: OccurrenceLifecycle,
-        requesterAccount: SavedSecretOperationContextV1 | null | undefined,
+        admittedRequesterAccount: SavedSecretOperationContextV1 | null | undefined,
     ): Promise<TResult> {
         const signal = AbortSignal.any([
             paramsForCall.signal,
@@ -418,11 +423,13 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         let removeAbortListener = () => {};
         try {
             if (signal.aborted) throw abortError();
+            const requesterAccount = params.selectRequesterAccount
+                ? params.selectRequesterAccount(admittedRequesterAccount, paramsForCall.expectedAccountId)
+                : admittedRequesterAccount;
             const createdInvocation = params.createInvocationContext({
                 attachment: paramsForCall.attachment,
                 occurrenceId: entry.occurrenceId,
                 scope: paramsForCall.scope,
-                ...(paramsForCall.expectedAccountId ? { expectedAccountId: paramsForCall.expectedAccountId } : {}),
                 ...(requesterAccount === undefined ? {} : { requesterAccount }),
                 signal,
                 isCurrent: () => !signal.aborted && isEntryCurrent(entry, lifecycle),
@@ -578,6 +585,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 attachment: input.attachment,
                 phase: 'prepareForSend',
                 scope: { kind: 'session', sessionId: request.data.sessionId },
+                withRequesterAccount: input.withRequesterAccount,
                 signal: input.signal,
                 operation: async (runtime, context) => {
                     const callback = runtime.prepareForSend;
@@ -677,6 +685,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 attachment: input.attachment,
                 phase: 'afterMessageAccepted',
                 scope: { kind: 'session', sessionId: event.data.sessionId },
+                withRequesterAccount: input.withRequesterAccount,
                 signal: input.signal,
                 operation: async (runtime, context) => {
                     const callback = runtime.afterMessageAccepted;

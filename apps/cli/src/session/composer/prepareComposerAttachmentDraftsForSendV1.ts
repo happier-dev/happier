@@ -2,7 +2,7 @@ import { ComposerAttachmentPrepareRequestV1Schema } from '@happier-dev/protocol/
 import type { ComposerAttachmentDraftV1, PluginContributionIdentityV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
-import type { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
+import type { createTargetComposerAttachmentRegistry, WithAttachmentRequesterAccount } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 
 /**
  * The exact composer-attachment surface this owner consumes. It is the shape
@@ -30,6 +30,7 @@ export async function prepareComposerAttachmentDraftsForSendV1(params: Readonly<
   sessionId: string;
   messageLocalId: unknown;
   drafts: readonly ComposerAttachmentDraftV1[];
+  withRequesterAccount?: WithAttachmentRequesterAccount;
   signal: AbortSignal;
 }>): Promise<readonly ComposerAttachmentDraftV1[]> {
   const admittedSelected = params.attachments.admit({
@@ -123,6 +124,7 @@ export async function prepareComposerAttachmentDraftsForSendV1(params: Readonly<
           const result = await params.attachments.prepareForSend({
             attachment: group.attachment,
             request,
+            withRequesterAccount: params.withRequesterAccount,
             signal: controller.signal,
           });
           // Message preparation is all-or-none, like the dispatch-phase resolution

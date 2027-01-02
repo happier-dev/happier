@@ -14,9 +14,9 @@ import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testki
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { applyAccountSettingsV2Update } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type PluginInvocationContext, type PluginServiceId } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
-import { HappierStructuredInputV1Schema } from '@happier-dev/protocol';
+import { accountSettingsParse, HappierStructuredInputV1Schema } from '@happier-dev/protocol';
 import { createSentryEvidenceCandidate, resolveSentryEvidenceReference } from '../../../../../packages/plugins/sentry/src/composer/reference';
 import { projectSentryEventForDisplay } from '../../../../../packages/plugins/sentry/src/privacy/sentryEventProjection';
 import { encodeSentryInstanceConfiguration } from '../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration';
@@ -159,6 +159,33 @@ function externalPlugin(declareStorage: boolean) {
         const row = await issues.get('42');
         return String(row?.value.text);
     }
+    async function expectWithheld(context: PluginInvocationContext) {
+        expect(context.requesterAccountSignInUnavailable).toBe(true);
+        // All the services exposed by the callback deny host access.
+        for (const id of Object.keys(context.services) as (PluginServiceId | 'availability')[]) {
+            if (id !== 'availability') {
+                expect(context.services.availability(id)).toEqual({ status: 'unavailable', code: 'plugin_action_caller_unavailable' });
+            }
+        }
+        expect(context.services.storage.account).toBeUndefined();
+        await expect(Promise.resolve().then(() => context.services.secrets.readSavedSecret('fixture-secret'))).rejects
+            .toMatchObject({ code: 'plugin_action_caller_unavailable' });
+        await expect(Promise.resolve().then(() => context.services.actions.execute({ pluginId, localId: 'private' }, {}))).rejects
+            .toMatchObject({ code: 'plugin_action_caller_unavailable' });
+        await expect(context.ui!.composer.replace('must not change')).rejects
+            .toMatchObject({ code: 'plugin_ui_unavailable' });
+    }
+    const acceptedAttachments: string[] = [];
+    async function resolveAttachment(items: readonly { instanceId: string; key: string }[], context: PluginInvocationContext) {
+        return { attachments: await Promise.all(items.map(async ({ instanceId, key }) => {
+            if (key === 'self-contained') {
+                await expectWithheld(context);
+                return { instanceId, status: 'ready' as const, context: 'Self-contained attachment' };
+            }
+            if (!context.services.storage.account) return { instanceId, status: 'unavailable' as const, retryable: false };
+            return { instanceId, status: 'ready' as const, context: await read(context) };
+        })) };
+    }
     const plugin = definePlugin({
         id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
         hostAccess: { required: declareStorage ? [{ id: 'account-data', capability: 'storage.account',
@@ -192,17 +219,27 @@ function externalPlugin(declareStorage: boolean) {
             attachments: { issue: {
                 title: 'Issue', icon: 'error', cardinality: 'many', value: defineProtocolObject({}, { policy: 'closed' }),
                 runtime: {
-                    async resolveForDispatch(request, context) {
-                        const text = await read(context);
-                        return { attachments: request.attachments.map(attachment => ({
-                            instanceId: attachment.instanceId, status: 'ready', context: text,
+                    async prepareForSend(request, context) {
+                        await expectWithheld(context);
+                        return { attachments: request.attachments.map(({ instanceId, value }) => ({
+                            instanceId, value, status: 'ready' as const,
                         })) };
+                    },
+                    async resolveForDispatch(request, context) {
+                        return await resolveAttachment(request.attachments, context);
+                    },
+                    async resolveForDispatchV2(request, context) {
+                        return await resolveAttachment(request.attachments, context);
+                    },
+                    async afterMessageAccepted(event, context) {
+                        await expectWithheld(context);
+                        acceptedAttachments.push(...event.attachments.map(({ instanceId }) => instanceId));
                     },
                 },
             } },
         },
     });
-    return { plugin, eventContexts, readAfterCompletion: () => {
+    return { plugin, eventContexts, acceptedAttachments, readAfterCompletion: () => {
         if (!retainedRead) throw new Error('Callback has not read Account storage');
         return retainedRead();
     } };
@@ -342,6 +379,84 @@ describe('declared Composer callback services through admitted runtime compositi
             await expect(prepare(subject.registry)).rejects.toMatchObject({ code: 'composer_attachment_resolution_failed' });
             expect(subject.account.reads).toHaveLength(1);
         } finally { await subject.dispose(); }
+    });
+
+    it.each(['session', 'execution_run'] as const)('uses the admitted guest attachment without opening installed Account services (%s)', async kind => {
+        const credentials = await accountBoundary(true).dependencies.readCredentials();
+        await vi.mocked(readStoredCredentials).withImplementation(async () => credentials, async () => {
+            const subject = await fixture(true, true);
+            const app = fastify();
+            // Explicit requester custody uses the requester's real HTTP transport.
+            const ownerAccountRequests: string[] = [];
+            const accountOrigin = 'https://composer-account.example.test';
+            registerAccountHomeHttp(app, { accountId: 'composer-fixture-account', serverId: 'composer-server' });
+            app.addHook('onRequest', async request => {
+                expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+                ownerAccountRequests.push(request.url);
+            });
+            app.post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1, async request => {
+                expect(PluginCollectionGetRequestV1Schema.parse(request.body).rowId).toBe('42');
+                return (await subject.account.dependencies.http.post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1)).data;
+            });
+            const restoreAccountHttp = installAxiosFastifyAdapter({ app, origin: accountOrigin });
+            try {
+                const guestCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'attachment-guest' })).toString('base64url')}.signature`,
+                    encryption: null };
+                const buildRequester = (requesterCredentials: StoredCredentials, snapshot: boolean) => createInvocationSavedSecretOperationContextV1({
+                    credentials: requesterCredentials,
+                    snapshot: snapshot ? {
+                        scopeKey: resolveAccountSettingsScopeKey(requesterCredentials),
+                        source: 'network', loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [],
+                        settings: accountSettingsParse({ analyticsOptOut: requesterCredentials !== credentials }),
+                    } : null,
+                    serverHttpBaseUrl: accountOrigin,
+                    isCurrent: async () => true,
+                });
+                const guest = buildRequester(guestCredentials, true);
+                const owner = buildRequester(credentials, true);
+                const registry = subject.registry.composerAttachments!;
+                const scope = kind === 'session' ? { kind, sessionId: 'session-1' } : { kind, executionRunId: 'run-1' };
+                const attach = (key: string) => ({
+                    attachment: { pluginId, localId: 'issue' }, signal: new AbortController().signal,
+                    request: {
+                        scope,
+                        localId: 'local-1', attachments: [{ instanceId: 'selected', key, value: {} }],
+                    },
+                });
+                const selfContained = attach('self-contained');
+                const accountRequired = attach('requires-account');
+                const withGuestAccount: WithAttachmentRequesterAccount = run => run(guest);
+                await expect(registry.resolveForDispatch({ ...selfContained, requesterAccount: guest })).resolves
+                    .toMatchObject({ attachments: [{ status: 'ready', context: 'Self-contained attachment' }] });
+                await expect(registry.resolveForDispatch({ ...accountRequired, withRequesterAccount: withGuestAccount })).rejects
+                    .toMatchObject({ code: 'plugin_action_caller_unavailable', message: 'The admitted Session requester Account is unavailable' });
+                await expect(registry.resolveForDispatch({ ...selfContained, withRequesterAccount: run => run(null) })).resolves
+                    .toMatchObject({ attachments: [{ status: 'ready', context: 'Self-contained attachment' }] });
+                await expect(registry.resolveForDispatch({ ...selfContained, expectedAccountId: 'attachment-guest', requesterAccount: guest }))
+                    .rejects.toMatchObject({ code: 'plugin_action_caller_unavailable' });
+                await expect(registry.resolveForDispatch({ ...selfContained, requesterAccount: buildRequester(guestCredentials, false) }))
+                    .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+                if (scope.kind === 'session') {
+                    const { localId, attachments } = selfContained.request;
+                    const { attachment, signal } = selfContained;
+                    const request = { sessionId: scope.sessionId, localId, attachments };
+                    await expect(registry.prepareForSend({ attachment, signal, request, withRequesterAccount: withGuestAccount }))
+                        .resolves.toMatchObject({ attachments: [{ status: 'ready', instanceId: 'selected' }] });
+                    await registry.afterMessageAccepted({ attachment, signal, event: request, withRequesterAccount: withGuestAccount });
+                    expect(subject.external.acceptedAttachments).toEqual(['selected']);
+                }
+                expect(ownerAccountRequests).toEqual([]);
+                expect(subject.account.reads).toEqual([]);
+
+                await expect(registry.resolveForDispatch({ ...accountRequired, requesterAccount: owner })).resolves
+                    .toMatchObject({ attachments: [{ status: 'ready', context: marker }] });
+                expect(subject.account.reads).toHaveLength(1);
+            } finally {
+                restoreAccountHttp();
+                await app.close();
+                await subject.dispose();
+            }
+        });
     });
 
     it('binds the same declared Account storage to reference search and resolution', async () => {
@@ -861,7 +976,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                         () => resolveStructuredInputForDispatch({ input: runInput, localId: 'triage-input', signal: new AbortController().signal })));
                 };
                 if (requester === 'guest') {
-                    await expect(dispatch(consume => consume(requesterAccount))).rejects.toMatchObject({ code: 'plugin_action_caller_unavailable' });
+                    await expect(dispatch(consume => consume(requesterAccount))).rejects.toMatchObject({ code: 'triage_account_storage_unavailable' });
                     await expect(dispatch(consume => consume(null))).rejects.toMatchObject({ code: 'triage_account_storage_unavailable' });
                     expect(account.reads).toEqual([]);
                     expect(reads).toEqual([]);
@@ -911,7 +1026,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             const preparation = prepare();
             if (requester === 'guest') {
                 await expect(preparation).rejects.toMatchObject({ code: 'composer_attachment_resolution_failed',
-                    preparationCause: { code: 'plugin_action_caller_unavailable', stage: 'dispatch' } });
+                    preparationCause: { code: 'triage_account_storage_unavailable', stage: 'dispatch' } });
                 expect(reads).toEqual([]);
                 expect(account.reads).toEqual([]);
                 return;

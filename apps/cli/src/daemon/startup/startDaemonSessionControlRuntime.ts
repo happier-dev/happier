@@ -603,7 +603,7 @@ import {
 import { persistProtectedRunnerOwnerMetadata } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
 import { authorizeRunnerAgentNewTurn, authorizeRunnerAgentTurnAdmission, type RunnerSessionBrokeredTeamEndpoint } from '../agentRuntime/runnerAgentTurnAdmission';
 import { createRunnerAgentDaemonFacetService, resolveRetainedAgentFollowContribution, resolveRetainedAgentVoiceAuthority } from '../agentRuntime/runnerAgentDaemonFacetService';
-import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE, type WithAttachmentRequesterAccount } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import { projectRunnerDaemonPluginServiceOperationFailure, projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
 
 import { authorizeTrackedRunnerAgentDaemonServiceOperation } from '../agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation';
@@ -18012,6 +18012,13 @@ export async function startDaemonSessionControlRuntime(
                     account.withdrawCatalog();
                   }
                 }, attribution, context.signal);
+              const withComposerAttachmentRequester: WithAttachmentRequesterAccount = (run) =>
+                withRunnerSessionRequester(async (requester) => {
+                  if (!requester && !accountContentClosed) {
+                    throw new PluginError(COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE);
+                  }
+                  return await run(requester?.account ?? null);
+                });
               if (operationRequest.kind === 'composition') {
                 const retainedDeclaration = runSnapshot ? undefined
                   : await lease.registry.attestRetainedRunnerAgentServiceBinding?.({
@@ -18175,12 +18182,7 @@ export async function startDaemonSessionControlRuntime(
                 const result = await attachments.resolveForDispatch({
                   attachment: operationRequest.attachment,
                   request: operationRequest.request,
-                  withRequesterAccount: (run) => withRunnerSessionRequester(async (requester) => {
-                    if (!requester && !accountContentClosed) {
-                      throw new PluginError(COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE);
-                    }
-                    return await run(requester?.account ?? null);
-                  }),
+                  withRequesterAccount: withComposerAttachmentRequester,
                   signal: context.signal ?? new AbortController().signal,
                 });
                 return {
@@ -18237,6 +18239,7 @@ export async function startDaemonSessionControlRuntime(
                   await attachments.afterMessageAccepted({
                     attachment: operationRequest.attachment,
                     event: operationRequest.event,
+                    withRequesterAccount: withComposerAttachmentRequester,
                     signal: context.signal ?? new AbortController().signal,
                   });
                 }
@@ -18357,6 +18360,7 @@ export async function startDaemonSessionControlRuntime(
                         sessionId,
                         messageLocalId: operationRequest.payload.localId,
                         drafts: selected,
+                        withRequesterAccount: withComposerAttachmentRequester,
                         signal,
                       });
                     const messageLocalId =

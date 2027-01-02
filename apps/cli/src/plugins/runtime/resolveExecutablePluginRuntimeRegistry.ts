@@ -6300,6 +6300,23 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 localId: attachment.localId,
             }]);
         },
+        selectRequesterAccount(requesterAccount, expectedAccountId) {
+            const unavailable = {
+                code: 'plugin_action_caller_unavailable',
+                message: 'Composer attachment Account custody is unavailable on this Machine',
+            };
+            if (expectedAccountId !== undefined
+                && (!sessionCredentials || readAccountIdFromToken(sessionCredentials.token) !== expectedAccountId)) {
+                throw new PluginError(unavailable);
+            }
+            if (!requesterAccount) return requesterAccount;
+            const requesterScopeKey = sessionCredentials ? requesterAccount.readSnapshot()?.scopeKey : undefined;
+            if (!sessionCredentials || !requesterScopeKey) throw new PluginError(unavailable);
+
+            // The installed registry cannot serve this guest's Account. Use the same
+            // service-free invocation as Restricted access for self-contained values.
+            return requesterScopeKey === resolveAccountSettingsScopeKey(sessionCredentials) ? requesterAccount : null;
+        },
         createInvocationContext(input) {
             const pluginVersion = [...activatedRegistry.targetActivationFacts].reverse().find((fact) => (
                 fact.pluginId === input.attachment.pluginId
@@ -6307,16 +6324,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ))?.pluginVersion;
             if (!pluginVersion) {
                 throw new Error(`Active Composer attachment '${input.attachment.pluginId}/${input.attachment.localId}' has no activation identity`);
-            }
-            // This Machine registry's storage belongs to its admitted Account.
-            // A shared-Machine guest must never borrow that storage while its
-            // nested source Action is dispatched with different Account custody.
-            if ((input.expectedAccountId !== undefined
-                && (!sessionCredentials || readAccountIdFromToken(sessionCredentials.token) !== input.expectedAccountId))
-                || (input.requesterAccount && (!sessionCredentials
-                    || input.requesterAccount.readSnapshot()?.scopeKey !== resolveAccountSettingsScopeKey(sessionCredentials)))) {
-                throw new PluginError({ code: 'plugin_action_caller_unavailable',
-                    message: 'Composer attachment Account custody is unavailable on this Machine' });
             }
             const lifetime = createPluginInvocationLifetime(input.signal);
             const immutableGenerationId = immutableGenerationIdsByPluginId.get(input.attachment.pluginId);
@@ -6388,6 +6395,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         surface: seed.surface,
                         invokedAtMs: lifetime.invokedAtMs,
                         scope,
+                        ...(accountCustodyWithheld ? { requesterAccountSignInUnavailable: true as const } : {}),
                         signal: seed.signal,
                         services,
                         ui: createPluginInvocationPresentation({
