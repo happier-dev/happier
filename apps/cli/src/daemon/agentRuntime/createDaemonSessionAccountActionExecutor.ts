@@ -176,6 +176,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   anotherAccountSession?: boolean;
   /** History uses the requester's Session custody, bound by the authenticated host. */
   daemonSessionMutationCustody?: Pick<DaemonSessionMutationCustody, 'stageTranscriptMessage'>;
+  /** This Session's own process got no Account sign-in; only this daemon holds one for it. */
+  sessionHostWithoutSignIn?: boolean;
   /** Content-free observations from the startup requester-runtime binding. */
   initialStartDiagnostic?: ActionStartDiagnosticV1;
   createExecutor: (getCurrentTurnWorkDepth: (turnId?: string) => number | undefined,
@@ -463,7 +465,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const storedUiRoute = admitted.sessionOwnerMetadata?.sideChatUiRouteV1;
     const sideChatUiRoute = storedUiRoute === undefined ? null : SideChatCurrentUiRouteV1Schema.parse(storedUiRoute);
     const sessionStartContext = await readRunSessionStartContext(operation, authority.sessionId,
-      params.anotherAccountSession ? undefined : readAccountIdFromToken(params.token) ?? undefined);
+      params.sessionHostWithoutSignIn ? undefined : params.credentials ?? { token: params.token, encryption: null });
     const admittedSession = admitted.sessionOwnerRead?.session;
     const custody = params.daemonSessionMutationCustody;
     const sessionAllowedActionHistory = !omitSessionAllowedActionHistory && custody && admittedSession && createSessionAllowedActionHistory({

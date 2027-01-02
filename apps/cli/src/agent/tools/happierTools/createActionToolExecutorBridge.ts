@@ -1,7 +1,6 @@
 import { projectWorkflowHomeDisabledActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
   type ActionId,
-  type ActionExecuteResult,
   type ActionExecutorContext,
   type ActionsSettingsV1,
   type ApprovalRequestOriginV1,
@@ -20,6 +19,7 @@ import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/a
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeExecutionRunToolResult } from './executionRunToolResult';
+import type { AgentActionExecuteResult } from './types';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { readProviderOutputRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import type { ReviewCommentAgentActorResolver } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -31,7 +31,7 @@ import { bindContextualActionToolInput, normalizeActionExecuteInput } from './ac
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-type ActionExecutorResult = ActionExecuteResult;
+type ActionExecutorResult = AgentActionExecuteResult;
 type RuntimeRunContext = Pick<ActionExecutorContext, 'runtimeRunId' | 'runtimeRunOccurrenceId'>;
 
 type ActionExecutorLike = Readonly<{
@@ -67,7 +67,7 @@ type ActionExecutorLike = Readonly<{
 }>;
 
 type ActionToolBridgeResult =
-  | Extract<ActionExecuteResult, { ok: true }>
+  | Extract<AgentActionExecuteResult, { ok: true }>
   | ActionExecuteFailure;
 
 type DynamicActionOptionsResult = Readonly<{
@@ -113,6 +113,7 @@ function normalizeActionExecutorSuccess(
     result: output,
     ...(result.allowedInSession ? { allowedInSession: result.allowedInSession } : {}),
     ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}),
+    ...(result.startedSessionResult ? { startedSessionResult: result.startedSessionResult } : {}),
   };
 }
 

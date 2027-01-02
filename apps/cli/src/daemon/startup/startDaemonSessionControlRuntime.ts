@@ -15082,6 +15082,8 @@ export async function startDaemonSessionControlRuntime(
             machineId: params.machineId,
             anotherAccountSession: requesterRuntime !== null
               && requesterRuntime.bootstrap.attribution.accountId !== params.externalActionAccountId,
+            // A signed start hands the sign-in on only inside the shared host, never to a terminal.
+            sessionHostWithoutSignIn: scopedStart !== undefined && tracked?.hostedSession === undefined,
             initialStartDiagnostic: { phase: 'requester_runtime',
               elapsedMs: Math.max(0, Date.now() - requesterStartedAt), requesterRuntimeBound: Boolean(requesterRuntime) },
             postAgentDiscussionMessage: async (request, witness, options) => await relayDiscussionAgentPublication(

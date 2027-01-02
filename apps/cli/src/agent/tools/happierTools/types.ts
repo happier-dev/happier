@@ -20,6 +20,18 @@ export type HappierBuiltInToolDefinition = Readonly<{
   _meta?: Readonly<Record<string, unknown>>;
 }>;
 
+/** Tells a Run's Agent that the Session it started won't wake it with its result. */
+export type StartedSessionResultNotice = Readonly<{
+  returnsToRun: false;
+  /** The lead Session, when it gets the result instead. */
+  goesToSessionId?: string;
+  message: string;
+}>;
+
+/** An Action's result with what only the calling Agent is told. It never leaves this process as Action output. */
+export type AgentActionExecuteResult = ActionExecuteResult
+  & Readonly<{ startedSessionResult?: StartedSessionResultNotice }>;
+
 export type HappierBuiltInToolDispatchResult =
-  | Extract<ActionExecuteResult, { ok: true }>
+  | Extract<AgentActionExecuteResult, { ok: true }>
   | (ActionExecuteFailure & Readonly<{ candidates?: string[] }>);

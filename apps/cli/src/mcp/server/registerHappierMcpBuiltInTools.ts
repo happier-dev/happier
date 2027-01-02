@@ -117,6 +117,9 @@ export function formatHappierMcpToolSuccessContent(params: Readonly<{
     if (result.allowedInSession) {
         content.push({ type: 'text', text: stringifyMcpToolTextPayload({ allowedInSession: result.allowedInSession }) });
     }
+    if (result.startedSessionResult) {
+        content.push({ type: 'text', text: stringifyMcpToolTextPayload({ startedSessionResult: result.startedSessionResult }) });
+    }
     content.push(...images);
     return content;
 }

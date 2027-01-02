@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { verifyExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
@@ -100,6 +101,7 @@ import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
   createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   removeAgentRuntimeDaemonServiceAuthorityIfOwned } from './sessionBridgeAuthorization';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
 import { DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema,
@@ -1077,6 +1079,40 @@ describe('daemon Session Account authority', () => {
       ['[external-action-phase]', expect.objectContaining({ machineId, phase: 'requester_runtime' })],
     ]);
     else expect(phases).toEqual([]);
+  });
+
+  it.each([
+    { host: 'the person\'s own computer', hostParams: {}, returns: true },
+    { host: 'a lent computer', hostParams: { anotherAccountSession: true }, returns: true },
+    { host: 'a lent computer of an encrypted Account', hostParams: { anotherAccountSession: true }, publicKeyOnly: true, returns: false },
+    { host: 'a lent computer whose Session process has no sign-in', hostParams: { anotherAccountSession: true, sessionHostWithoutSignIn: true }, returns: false },
+  ])('lets a Run bring back the result of the Session it starts from $host: $returns', async ({ hostParams, publicKeyOnly, returns }) => {
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'person' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, ...(publicKeyOnly ? { accountXWingPublicKey: new Uint8Array(1216).fill(3) } : {}) };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord({}, token) } });
+    const runId = `starts-a-session-${randomUUID()}`;
+    const startedBy = { serverId: 'alice-home', accountId: 'person', machineId: 'alice-machine', installationId: 'installation' };
+    await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: 'bob-session', depth: 0, intent: 'delegate',
+      backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Start a Session', permissionMode: 'yolo',
+      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+      requesterWorkAttributionV1: startedBy, admittedAccountId: 'person' }, undefined, startedBy);
+    const contexts: Array<Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]> = [];
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission(token), ...hostParams, credentials, token,
+      serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', machineId: 'alice-machine',
+      prepareExternalActionAuthorization: async () => null,
+      // What the start is prepared with decides who gets its result. Nothing is started here.
+      createExecutor: () => ({
+        prepare: async (_id, _input, context) => {
+          contexts.push(context);
+          return { kind: 'settled' as const, result: { ok: false as const, errorCode: 'cancelled', error: 'cancelled' } };
+        },
+        execute: async (_id, _input, context) => { contexts.push(context); return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' }; },
+      }) });
+    const result = await execute({ ...operation, actionId: 'session.spawn_new', executionRun: { runId, occurrenceId: 'occurrence' }, input: {
+      directory: { kind: 'path', path: '/home/happier' }, executionTarget: { serverId: 'alice-home', machineId: 'other-machine' } } },
+    { sessionId: 'bob-session', isCurrent: async () => true });
+    expect(contexts, JSON.stringify(result)).not.toEqual([]);
+    expect(contexts.map(context => context?.sessionStartRunNamespace !== undefined)).toEqual(contexts.map(() => returns));
   });
 
   it.each(['session.spawn_new', 'template.instantiate'] as const)(

@@ -171,8 +171,9 @@ type AdmittedSessionRunOptions = Readonly<{
   /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
   computerOwnerAccountId?: string;
   installedAccountId?: string;
-  /** The requester's own Session on somebody else's computer, with the sign-in they lend it. Only the Session's key opens its content. */
-  borrowedSessionSignIn?: 'plain' | 'e2ee';
+  /** The requester's own Session on somebody else's computer, with the sign-in they lend it. Only the Session's key opens its content.
+   * 'e2ee account' is an encrypted Account's plain Session. */
+  borrowedSessionSignIn?: 'plain' | 'e2ee' | 'e2ee account';
   mcpCatalog?: (authorization: string | undefined) =>
     import('@happier-dev/protocol/mcp/servers/serverRowsV1').McpServerCatalogV1 | undefined;
   machineRunOwner?: boolean;
@@ -1254,6 +1255,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     if (!storedCredentials) throw new Error('Missing stored parent Account credentials');
     credentials = storedCredentials;
   }
+  // An encrypted Account lends another computer the public half of its key only.
+  if (options?.borrowedSessionSignIn?.startsWith('e2ee')) credentials = { ...credentials, encryption: null, accountXWingPublicKey: new Uint8Array(1216).fill(3) };
   // Ordinary Session startup establishes its current Account before registering
   // Run handlers. Complete that real HTTP bootstrap rather than leaving a fast
   // refresh in flight across this fixture's Account/Home teardown.

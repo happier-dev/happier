@@ -4,6 +4,7 @@ import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/
 import type { ExecutionRunState } from './executionRunTypes';
 import { readTurnSourceInput, type AgentInvocationTurnAdmissionWitness } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
+import type { StoredCredentials } from '@/persistence';
 
 /** Explicit Run ownership wins; unattributed 0.2 Runs belong to the installed Account. */
 export function resolveExecutionRunRequesterAccountId(
@@ -67,6 +68,14 @@ export function isInstalledAccountExecutionRun(
   ];
   return recorded.includes(installedAccountId)
     && [...recorded, ...launching].every(accountId => accountId === undefined || accountId === installedAccountId);
+}
+
+/**
+ * Whether the host of a Run can read the Sessions that Run starts, and so bring their result back to it. The daemon and the
+ * host both ask this. An encrypted Account lends another computer its sign-in and public key only, never a key to its Sessions.
+ */
+export function canReadStartedSessions(signIn: Pick<StoredCredentials, 'encryption' | 'accountXWingPublicKey'>): boolean {
+  return signIn.encryption !== null || signIn.accountXWingPublicKey === undefined;
 }
 
 /** Context carried with a started Session's return for an installed-Account Run. */

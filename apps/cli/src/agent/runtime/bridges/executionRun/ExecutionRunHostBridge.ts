@@ -35,7 +35,7 @@ import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catal
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { hasExplicitReviewRunnerBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isScopedDetachedRunAuthorization, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, readOwnRunSessionStarter, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { canReadStartedSessions, isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isScopedDetachedRunAuthorization, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, readOwnRunSessionStarter, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { buildExecutionRunProfileStartParams, readExecutionRunScmRequesterAccountId, runWithScmExecutionRunAccountScope } from './profileStart';
 import { hasUnstoredReviewFindings, materializeReviewFindings, readReviewFindingsMaterializationError, writesOwnReviewResult } from './materializeReviewFindings';
@@ -1067,17 +1067,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
       ...(requesterAccountId ? { requesterAccountId } : {}),
       sidechainId,
-      ...(parentSession.hasOwnerMetadataAuthority?.() !== false && isInstalledAccountExecutionRun({
-        run, installedAccountId: this.runtimeAccountId,
-      }) ? {
-        retainStartedSession: async (started, witness) => {
-          const starter = readOwnRunSessionStarter(run, this.runtimeAccountId, witness);
-          if (!starter) return;
-          const child = { ...started, ...starter };
-          await retainExecutionRunStartedSession(runId, child);
-          this.startedSessionReturns.add(runId, child);
-        },
-      } satisfies Pick<ExecutionRunHostRunScopeBinding, 'retainStartedSession'> : {}),
+      retainStartedSession: async (started, witness) => {
+        const starter = readOwnRunSessionStarter(run, this.runtimeAccountId, witness);
+        // The daemon leaves these Sessions with their manager, who gets the result instead.
+        if (!starter) return false;
+        const signIn = await host.readOwnerAccountCredentials?.();
+        if (signIn && !canReadStartedSessions(signIn)) return false;
+        const child = { ...started, ...starter };
+        await retainExecutionRunStartedSession(runId, child);
+        this.startedSessionReturns.add(runId, child);
+        return true;
+      },
       readCurrentRunOccurrence: (id: string) => (
         this.runOccurrenceWitnesses.reader.readCurrentRunOccurrence(id)
       ),
@@ -2314,7 +2314,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       },
       publish: async (runId, child, report) => {
         const session = this.sessionInteractionHost?.session;
-        if (!session?.enqueueSessionUserMessageWithDisposition || session.hasOwnerMetadataAuthority?.() === false) return 'unavailable';
+        if (!session?.enqueueSessionUserMessageWithDisposition) return 'unavailable';
         const { sessionId } = session;
         const starter = { kind: 'execution_run', sessionId, runId,
           ...(child.requestLocalId ? { requestLocalId: child.requestLocalId } : {}) } as const;

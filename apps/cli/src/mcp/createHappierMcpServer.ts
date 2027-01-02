@@ -53,7 +53,7 @@ import { SessionTargetV1Schema } from '@happier-dev/protocol/actions/sessionTarg
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
 import { dispatchBuiltInHappierTool, unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
-import type { HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
+import type { HappierBuiltInToolDispatchResult, StartedSessionResultNotice } from '@/agent/tools/happierTools/types';
 import { normalizeExecutionRunRpcPayload } from '@/session/services/executionRuns';
 import { registerHappierMcpBuiltInTools, formatHappierMcpToolFailure, formatHappierMcpThrownToolFailure, formatHappierMcpToolSuccessContent, type HappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
@@ -279,6 +279,22 @@ export type HappierMcpToolExecuteRequest = Readonly<{
   actionRequestId?: string;
   signal?: AbortSignal;
 }>;
+
+/** For a Run whose started Session keeps its manager: nothing wakes the Run, so its Agent must know who gets the result. */
+function readStartedSessionResultNotice(
+  input: unknown,
+  runCaller: ReturnType<NonNullable<HappyMcpSessionClient['getAgentStartRunCaller']>> | undefined,
+): StartedSessionResultNotice {
+  const request = readRecord(input);
+  // A named manager or a saved Crew takes the place of the lead Session.
+  const leadSessionId = runCaller && 'hostSessionId' in runCaller && request.manager === undefined && request.crewId === undefined
+    ? runCaller.hostSessionId : undefined;
+  return {
+    returnsToRun: false,
+    ...(leadSessionId ? { goesToSessionId: leadSessionId } : {}),
+    message: `This Session's result won't wake you.${leadSessionId ? ' It goes to the lead Session instead.' : ''} Say so in your answer, and don't wait for it.`,
+  };
+}
 
 function createHappierMcpToolRuntime(
   client: HappyMcpSessionClient,
@@ -1218,11 +1234,13 @@ function createHappierMcpToolRuntime(
             || answer.type === 'success' && answer.initialInput.status === 'rejected') return result;
           const initialInputLocalId = answer.type === 'pending' ? answer.initialInputLocalId
             : 'localId' in answer.initialInput ? answer.initialInput.localId : undefined;
-          await client.retainStartedSession({
+          const retained = await client.retainStartedSession({
             sessionId: answer.sessionId, ...(initialInputLocalId ? { initialInputLocalId } : {}),
           }, witness).catch(() => {
             logger.warn('[EXECUTION RUN] Started Session return could not be retained', { sessionId: client.sessionId });
+            return undefined;
           });
+          if (retained === false) return { ...result, startedSessionResult: readStartedSessionResultNotice(input, runCaller) };
         }
         return result;
       }

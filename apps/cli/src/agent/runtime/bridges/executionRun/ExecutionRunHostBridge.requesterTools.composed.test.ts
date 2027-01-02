@@ -82,11 +82,15 @@ const accountChanges = [
   ['connectedServices.accounts.rename', { account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' }, label: 'Changed' }],
 ] as const;
 
-const call = async (tools: Client, actionId: string, input: unknown) => {
+const callWithNotices = async (tools: Client, actionId: string, input: unknown) => {
   const reply = CallToolResultSchema.parse(await tools.callTool({ name: 'action_execute', arguments: { actionId, input } }));
-  const content = reply.content.find(row => row.type === 'text');
-  if (content?.type !== 'text') throw new Error('Missing tool response');
-  return { isError: reply.isError === true, text: content.text };
+  const [text, ...notices] = reply.content.flatMap(row => row.type === 'text' ? [row.text] : []);
+  if (text === undefined) throw new Error('Missing tool response');
+  return { isError: reply.isError === true, text, notices };
+};
+const call = async (tools: Client, actionId: string, input: unknown) => {
+  const { isError, text } = await callWithNotices(tools, actionId, input);
+  return { isError, text };
 };
 
 type HomeRoutes = NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['registerHomeRoutes']>;
@@ -673,7 +677,7 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
     approvalProfileId: resolveSessionApprovalProfileReferenceV1(session.getMetadataSnapshot() ?? {}, witness.causalPermissionAuthority),
     approvalProfileTeamOrGroupDerived: session.getMetadataSnapshot()?.approvalProfileTeamOrGroupDerived === true,
     ...(reply.type === 'success' || reply.type === 'pending' && reply.sessionId
-      ? await readRunSessionStartContext(operation, session.sessionId, 'alice') : undefined),
+      ? await readRunSessionStartContext(operation, session.sessionId, credentials) : undefined),
     ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId, runtimeRunOccurrenceId: operation.executionRun.occurrenceId } : {}),
     ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
     ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
@@ -1788,14 +1792,21 @@ it.each([
 }, 240_000);
 
 it.each([
-  { starter: 'owner', settlement: 'success' },
-  { starter: 'guest', settlement: 'success' },
-  { starter: 'owner', settlement: 'pending' },
-] as const)('retains the child for the $starter when the Session start answers $settlement', async ({ starter, settlement }) => {
+  { starter: 'owner', settlement: 'success', host: 'their own computer', returns: true },
+  { starter: 'guest', settlement: 'success', host: 'the owner\'s computer', returns: false },
+  { starter: 'owner', settlement: 'pending', host: 'their own computer', returns: true },
+  // The Session belongs to its starter, and the computer to somebody else.
+  { starter: 'owner', settlement: 'success', host: 'a lent computer', signIn: 'plain', returns: true },
+  { starter: 'owner', settlement: 'pending', host: 'a lent computer', signIn: 'plain', returns: true },
+  // That computer can't read an encrypted Account's Sessions: the Session keeps its manager.
+  { starter: 'owner', settlement: 'success', host: 'a lent computer of an encrypted Account', signIn: 'e2ee account', returns: false },
+  { starter: 'guest', settlement: 'success', host: 'a lent computer', signIn: 'plain', returns: false },
+] as const)('retains the child ($returns) for the $starter on $host when the Session start answers $settlement', async ({ starter, settlement, returns, ...host }) => {
   const childId = 'returned-by-session-start';
   const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
   let fixture!: Fixture;
   await withAdmittedSessionRun({ resume: true, agentNativeHome: true, prepareAccountRoleOverrides: true,
+    ...('signIn' in host ? { borrowedSessionSignIn: host.signIn } : {}),
     tools: startSessionInDaemon(() => fixture, spawned, settlement === 'pending'
       ? { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: childId }
       : { type: 'success', disposition: 'created', sessionId: childId,
@@ -1806,9 +1817,9 @@ it.each([
     registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); },
     async run(current) {
       fixture = current;
-      let reply: Awaited<ReturnType<typeof call>> | undefined;
+      let reply: Awaited<ReturnType<typeof callWithNotices>> | undefined;
       const failures = serveRunAgents(fixture, async tools => {
-        reply = await call(tools, 'session.spawn_new', {
+        reply = await callWithNotices(tools, 'session.spawn_new', {
           creationKey: 'capture-the-child', directory: { kind: 'managed' },
           ...(settlement === 'pending' ? { initialInput: { text: 'Start with this input.' } } : {}),
         });
@@ -1827,10 +1838,15 @@ it.each([
       }, { timeout: 60_000 });
       expect(reply, reply?.text).toMatchObject({ isError: false, text: expect.stringContaining(childId) });
       expect(spawned).toHaveLength(1);
-      expect(spawned[0]?.manager).toEqual(starter === 'owner' ? undefined : { sessionId: session.sessionId });
+      expect(spawned[0]?.manager).toEqual(returns ? undefined : { sessionId: session.sessionId });
+      // A Run that won't be woken by the result is told so, and who gets it.
+      const told = reply?.notices.filter(notice => notice.includes('startedSessionResult')).map(notice => JSON.parse(notice));
+      expect(told).toEqual(returns ? [] : [{ startedSessionResult: {
+        returnsToRun: false, goesToSessionId: session.sessionId, message: expect.stringContaining('lead Session'),
+      } }]);
       const retained = await readRetainedExecutionRunRecord(runId);
       expect(retained).toBeTruthy();
-      if (starter === 'owner') {
+      if (returns) {
         const firstInput = settlement === 'pending' ? buildSessionSpawnInitialInputLocalIdV1({
           sessionCreationTag: spawned[0]!.sessionCreationTag!,
         }) : undefined;
@@ -1849,29 +1865,33 @@ it.each([
   // A token may only go on with a Run inside its own limits. Its turn starts the Sessions.
   { sender: 'limited token', asked: 'default', expected: 'default' },
   { sender: 'owner after lowering the Run', asked: 'yolo', expected: 'default' },
+  { sender: 'guest on a lent computer', asked: 'yolo', expected: 'yolo' },
 ] as const)('continues a Session starter across two returns for $sender', async ({ sender, asked, expected }) => {
   const childIds = ['first-started-session', 'second-started-session'];
   const limited = sender === 'limited token';
+  const lent = sender === 'guest on a lent computer';
   const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
   let fixture!: Fixture;
   const completed = new Set<string>();
   await withAdmittedSessionRun({
     parentRuntime: true, resume: true, prepareAccountRoleOverrides: true, parentPermissionMode: 'yolo',
     ...(limited ? { runPendingLimits: { models: null, permissionModes: ['default'] } } : {}),
+    ...(lent ? { borrowedSessionSignIn: 'plain' } : {}),
     tools: startSessionInDaemon(() => fixture, spawned, () => ({
       type: 'success', disposition: 'created', sessionId: childIds[spawned.length]!,
       executionTarget: { serverId: 'home', machineId: 'admitted-machine' },
       organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
     })),
     registerHomeRoutes(home) {
-      for (const childId of childIds) {
+      for (const [index, childId] of childIds.entries()) {
+        const failed = lent && index === 1;
         home.get('/v2/sessions/' + childId, async () => ({ session: createSessionRecordFixture({
           id: childId, encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })),
         }) }));
         home.get('/v1/sessions/' + childId + '/turns', async () => ({
           v: 1, sessionId: childId, updatedAt: 2, turns: completed.has(childId) ? [{
-            turnId: 'child-turn', startedAt: 1, status: 'completed', terminalAt: 2, updatedAt: 2,
-            transcriptAnchors: { finalAssistantMessageSeq: 2 },
+            turnId: 'child-turn', startedAt: 1, status: failed ? 'failed' : 'completed', terminalAt: 2, updatedAt: 2,
+            transcriptAnchors: failed ? {} : { finalAssistantMessageSeq: 2 },
           }] : [],
         }));
         home.get('/v1/sessions/' + childId + '/messages', async () => ({
@@ -1940,6 +1960,13 @@ it.each([
         expect(observed.at(-1)).toEqual({ wokenByHelper: true, ceiling: expected });
         if (limited) await keepsSenderLimit();
       }
+      if (!lent) return;
+      expect((await readRetainedExecutionRunRecord(starter.runId))?.startedSessions?.map(child => child.sourceTurn?.status))
+        .toEqual(['completed', 'failed']);
+      // Both results are in: opening the Session once more brings neither of them again.
+      await fixture.replaceSessionHost();
+      await expect(vi.waitFor(() => { expect(observed.length).toBeGreaterThan(startingTurn + childIds.length); }, { timeout: 5_000 })).rejects.toThrow();
+      expect(failures).toEqual([]);
     },
   });
 }, 120_000);
