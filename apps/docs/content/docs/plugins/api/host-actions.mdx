@@ -9810,7 +9810,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `retentionPolicy` (text, required): Retention policy
 - `runClass` (text, required): Run class
 - `ioMode` (text, required): IO mode
-- `waitForCompletion` (boolean): Wait for completion — Return the terminal run disposition under wait instead of returning immediately after start.
+- `waitForCompletion` (boolean): Wait for completion — Wait for the Run to end or for a long-lived Run to finish its turn and be ready for the next message.
 - `waitTimeoutSeconds` (text): Wait timeout seconds — Optional observation deadline; requires waitForCompletion=true and never stops the run.
 - `initialContextMode` (text): Initial context mode
 - `modelId` (text): Model id — Optional explicit model for the run backend. Assign the model option.value string, not the &#123;value,label&#125; choice object or a stamped Session snapshot. Attached omission inherits the applied parent choice; independent starts use defaults. A model named alone stays on the Provider its caller runs on; name another Provider with providerConnectionId beside it, or both in modelSelection &#123;agentTargetKey, providerConnectionId, modelId&#125;.
@@ -9933,7 +9933,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.wait`
 
-**Wait for execution run** — Observe an execution run until terminal by default, or select approval or question attention, either condition, or a changed snapshot. Pass timeoutSeconds to bound the observation; omit it for no Happier-side deadline. Timeout only ends this observation; it does not stop, retry, or start the run. Cancellation only ends this wait. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
+**Wait for execution run** — By default, return the outcome of an idle long-lived Run’s last turn, its request for attention, or the end of the Run. Select terminal to wait for the Run itself to end, or select approval or question attention, either condition, or a changed snapshot. Pass timeoutSeconds to bound the observation; omit it for no Happier-side deadline. Timeout only ends this observation; it does not stop, retry, or start the run. Cancellation only ends this wait. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
