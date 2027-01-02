@@ -31,6 +31,7 @@ import { readObservedRunnerExitMarker, readRetainedPlainRunnerExitMarker } from 
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { settleFinalExitPublisher } from './sessionTerminalSettlement';
+import { isTrackedTerminalRunner } from './onHappySessionWebhook';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { buildChildExitBeforeWebhookFailure } from '../spawn/childStderrDiagnostic';
 import {
@@ -519,7 +520,10 @@ export function createOnChildExited(params: Readonly<{
       }
       if (
         canReportSessionEnd()
-        && !isUnexpected
+        // An external terminal can disappear without a clean exit code (SIGHUP or process census).
+        // Its last publisher still needs settlement. The daemon-owned unexpected path captures it for respawn.
+        && (!isUnexpected || (isTrackedTerminalRunner(tracked) && override !== true
+          && (exit.reason === 'process-exited' || exit.reason === 'process-missing')))
         && finalSessionId
         && isServerBackedSessionId(finalSessionId)
       ) {

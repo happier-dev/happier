@@ -1,7 +1,7 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionUsageLimitRecoveryV1, SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -521,7 +521,9 @@ export type BootstrapMachineSyncRuntimeResult = Readonly<{
   }>): Promise<unknown>;
   /** Whether a message waits for a start of this Session, whose process ended. `startedFor` is the message that process was started for.
    * Reads only this one; a reconnect checks all. */
-  recoverWaitingSessionStart(sessionId: string, startedFor?: ScopedReopenRequest): Promise<void>;
+  recoverWaitingSessionStart(sessionId: string, startedFor?: ScopedReopenRequest, watchedExit?: Readonly<{
+    requesterWorkAttributionV1?: OrphanedDeadDaemonSession['requesterWorkAttributionV1'];
+  }>): Promise<void>;
   /**
    * Retires this attempt's inactive usage-limit recovery scheduler. Its armed timers outlive the
    * attempt otherwise and would keep waking probes that stage durable session work long after a
@@ -1113,6 +1115,8 @@ export async function bootstrapMachineSyncRuntime(
   inactiveUsageLimitRecoveryScheduler.hydratePassive();
 
   let recoverWaitingSessionStart: BootstrapMachineSyncRuntimeResult['recoverWaitingSessionStart'] = async () => {};
+  // Settles after this connection reads the daemon Account's settings.
+  let ownSettingsRead: Promise<unknown> = Promise.resolve();
   let recoverPendingSessionActivationsAfterConnect = async (_retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {};
   if (connectedApiMachine) {
     if (storedCredentials) {
@@ -2527,7 +2531,7 @@ export async function bootstrapMachineSyncRuntime(
       };
       recoverPendingSessionActivationsAfterConnect =
         pendingSessionActivationRecovery.recoverAfterConnect;
-      recoverWaitingSessionStart = async (sessionId, startedFor) => {
+      recoverWaitingSessionStart = async (sessionId, startedFor, watchedExit) => {
         if (await readKeptScopedSession(sessionId)) return await reopenEndedScopedSession(scopedReopenHost(), sessionId, startedFor);
         const [discovery, descriptors] = await Promise.all([
           params.readRequesterSessionCredentialBindings?.(), readPendingRequesterBootstraps(sessionId),
@@ -2538,13 +2542,26 @@ export async function bootstrapMachineSyncRuntime(
         const descriptor = descriptors.find(candidate => candidate.requesterBootstrap.kind !== 'own_content_root_v1');
         const attribution = custody?.status === 'bound' ? custody.binding.attribution
           : descriptor && params.requesterServerId ? { serverId: params.requesterServerId, accountId: descriptor.target.accountId,
-            machineId: descriptor.target.machineId, installationId: descriptor.target.installationId } : null;
+            machineId: descriptor.target.machineId, installationId: descriptor.target.installationId }
+            : watchedExit?.requesterWorkAttributionV1;
+        const askForQueuedInput = (session?: RawSessionRecord) =>
+          requestDeadRunnerMessageStart({
+            marker: { sessionId, requesterWorkAttributionV1: attribution }, endedHere: true, afterWatchedExit: { session },
+            credentials, serverHttpBaseUrl: followHome.serverUrl, ownSettingsRead, signal: followLifetime.signal,
+            resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
+            releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
+          });
         if (attribution) {
           const ownAccount = attribution.serverId === followHome.serverId && attribution.accountId === followAccountId;
           // The exact owned Pending path handles a sealed handover once, including any installed sign-in fallback.
           if (!ownAccount || !descriptor) {
             const result = await activateRequesterSession({ sessionId, attribution }, undefined, undefined, descriptor && pendingBootstrapOf(descriptor));
-            if (!ownAccount || result.status !== 'requester-sign-in-unavailable') return;
+            if (!ownAccount) {
+              if (watchedExit && result.status === 'not-needed' && result.reason === 'authorization-stale') await askForQueuedInput();
+              return;
+            }
+            const plainQueuedAfterExit = watchedExit && result.status === 'not-needed' && result.reason === 'authorization-stale';
+            if (!plainQueuedAfterExit && result.status !== 'requester-sign-in-unavailable') return;
           }
         }
         const session = await runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionById({
@@ -2552,6 +2569,7 @@ export async function bootstrapMachineSyncRuntime(
           waitForRateLimit: followLifetime.signal }));
         const own = session && readOwnedWaitingActivation(session);
         if (own) return await activatePendingSession(own, undefined, descriptor);
+        if (watchedExit && session) return await askForQueuedInput(session);
         if (attribution) return;
         const guest = await readWaitingGuestStart(sessionId);
         if (guest) await refuseGuestStart(guest);
@@ -2843,7 +2861,6 @@ export async function bootstrapMachineSyncRuntime(
     let hasPendingMachineConnectionPublications = false;
     let machineConnectionPublicationsInFlight: Promise<void> | null = null;
     let pendingOrphanedSessions = params.orphanedDeadDaemonSessions ?? [];
-    let ownSettingsRead: Promise<unknown> = Promise.resolve();
     // A repeated ask finds a Session this daemon ended already inactive at Home.
     const sessionsEndedHere = new Set<string>();
     const publishMachineConnectionState = async (): Promise<void> => {
@@ -3086,7 +3103,7 @@ export async function bootstrapMachineSyncRuntime(
             acceptedCancellation: recovery, scheduler: inactiveUsageLimitRecoveryScheduler,
           })
         : await inactiveUsageLimitRecoveryCheckOwner.cancelSession({ sessionId, scheduler: inactiveUsageLimitRecoveryScheduler }),
-    recoverWaitingSessionStart: (sessionId, startedFor) => recoverWaitingSessionStart(sessionId, startedFor),
+    recoverWaitingSessionStart: (...input) => recoverWaitingSessionStart(...input),
     disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,
   };

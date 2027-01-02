@@ -392,7 +392,7 @@ import {
   type ExtensionCdpControlTransport,
 } from '../browser/extensionBridge/extensionCdpControlTransport';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
-import { createOnDaemonSessionStartupFailure } from '../sessions/onHappySessionWebhook';
+import { createOnDaemonSessionStartupFailure, isTrackedTerminalRunner } from '../sessions/onHappySessionWebhook';
 import {
   AgentRuntimeDaemonModelTransitionAuthorizationResultV1Schema,
   AgentRuntimeDaemonTurnContributionsResultV1Schema,
@@ -1395,7 +1395,8 @@ export async function startDaemonSessionControlRuntime(
     > &
       Partial<Pick<DaemonSessionMutationCustody, 'stage' | 'stageStopHold' | 'flushStopHold'>>;
     /** Starts this Session if a message waits for it. */
-    recoverWaitingSessionStart?: (sessionId: string, startedFor?: Readonly<{ requestId: string; requestedAt: number }>) => Promise<void>;
+    recoverWaitingSessionStart?: (sessionId: string, startedFor?: Readonly<{ requestId: string; requestedAt: number }>,
+      watchedExit?: Readonly<{ requesterWorkAttributionV1?: TrackedSession['requesterWorkAttributionV1'] }>) => Promise<void>;
     /** The Account key arrived while the previous daemon ran: every runner it left behind started without the key. */
     accountKeyReceived?: boolean;
     cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?: (
@@ -8982,6 +8983,8 @@ export async function startDaemonSessionControlRuntime(
       connectedServiceRestartWasRequested: params.connectedServicesRestartRequestedSessions.has(tracked.trackingKey),
       // The exit owner releases the requester context this reads.
       belongsToAnotherAccount: isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null),
+      requesterWorkAttributionV1: tracked.requesterSessionRuntimeContext?.bootstrap.attribution
+        ?? readTrackedRequester(tracked, params.serverId),
     }));
     for (const { tracked } of hostedBeforeExit) {
       tracked.settleMachinePoolStart?.();
@@ -9018,7 +9021,8 @@ export async function startDaemonSessionControlRuntime(
           error,
         );
       });
-    for (const { tracked: trackedBeforeExit, connectedServiceRestartWasRequested, belongsToAnotherAccount } of hostedBeforeExit) {
+    for (const { tracked: trackedBeforeExit, startupResolver, connectedServiceRestartWasRequested,
+      belongsToAnotherAccount, requesterWorkAttributionV1 } of hostedBeforeExit) {
       // A wrapper→runner promotion moves the Session off this pid: like the
       // Session's own exit, it ends this process's custody.
       const trackedAfterExit = trackedSessionAfterExit(params.trackedSessionsByKey, pid, trackedBeforeExit,
@@ -9164,7 +9168,16 @@ export async function startDaemonSessionControlRuntime(
               if (!ownRequest) logger.infoFile('[DAEMON RUN] The ended runner was started for no message', { sessionId: ended });
               else if (!interruptedHomeRead && !isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
               await disconnectedTerminalHostResumeLifecycle.waitForStop(ended);
-              await params.recoverWaitingSessionStart?.(ended, interruptedHomeRead ? undefined : reopenedFor);
+              const watchedTerminalExit = isTrackedTerminalRunner(trackedBeforeExit) && !ownRequest
+                && !startupResolver && !exit.failureCause && !trackedBeforeExit.spawnStartupReadinessFailure
+                && trackedBeforeExit.stopRequestedAtMs === undefined && !trackedBeforeExit.plannedRestartReason
+                && (exit.reason === 'process-exited' || exit.reason === 'process-missing')
+                && (!retainedTerminal || retainedTerminal.state === 'stopped')
+                && (!belongsToAnotherAccount || requesterWorkAttributionV1)
+                && !isRuntimePublicationQuiescing()
+                && !findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), ended);
+              if (watchedTerminalExit) await params.recoverWaitingSessionStart?.(ended, undefined, { requesterWorkAttributionV1 });
+              else await params.recoverWaitingSessionStart?.(ended, interruptedHomeRead ? undefined : reopenedFor);
             })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
                 sessionId: trackedBeforeExit.happySessionId, error: serializeAxiosErrorForLog(error) }));

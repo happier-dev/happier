@@ -3339,7 +3339,7 @@ export async function startDaemon(
       daemonSessionMutationCustody,
       cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async (input) =>
         await cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input),
-      recoverWaitingSessionStart: async (sessionId, startedFor) => await recoverWaitingSessionStart(sessionId, startedFor),
+      recoverWaitingSessionStart: (...input) => recoverWaitingSessionStart(...input),
       deviceLocalSecretStorage,
       api,
       ...(openTeamCredentialProviderBinding ? { openTeamCredentialProviderBinding } : {}),

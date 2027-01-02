@@ -3,7 +3,7 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { listPendingQueueV2DeliveryStatusesFromServer, updatePendingQueueV2RequestedAction } from '@/api/session/pendingQueueV2Transport';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
 import type { AccountSettings, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -30,7 +30,7 @@ export function readOwnAccountSettings(credentials: StoredCredentials): AccountS
  * still saw that runner. Ask Home's activation owner to start the Session for it. Home keeps
  * deciding where, for whom and whether a person's own Stop holds it.
  */
-export async function requestQueuedInputActivation({ sessionId, token, serverHttpBaseUrl, readSettings, endedEarlier, personStopAt, signal }: Readonly<{
+export async function requestQueuedInputActivation({ sessionId, token, serverHttpBaseUrl, readSettings, endedEarlier, personStopAt, afterWatchedExit, signal }: Readonly<{
   sessionId: string;
   token: string;
   serverHttpBaseUrl: string;
@@ -39,12 +39,16 @@ export async function requestQueuedInputActivation({ sessionId, token, serverHtt
   endedEarlier?: boolean;
   /** A person's Stop holds every input except a later Send from that person. */
   personStopAt?: number;
+  /** A watched runner ended. Use the same Home read if recovery already made it. */
+  afterWatchedExit?: Readonly<{ session?: RawSessionRecord }>;
   signal?: AbortSignal;
 }>): Promise<void> {
   await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     // A guest who left no sign-in here is named by nothing this computer keeps. Home knows whose Session it is.
-    const session = await fetchSessionById({ reason: 'session-control', token, sessionId, signal });
+    const session = afterWatchedExit?.session ?? await fetchSessionById({ reason: 'session-control', token, sessionId, signal });
     if (!session || readSessionAccessProjectionRoleV1(session) !== 'owner') return;
+    if (afterWatchedExit && (session.active || session.archivedAt != null || !session.pendingCount
+      || session.pendingActivationAuthorization?.status === 'waiting')) return;
     let sentUntil: number | undefined;
     if (endedEarlier) {
       // Home noted when it saw the runner's connection end: later messages asked for themselves,

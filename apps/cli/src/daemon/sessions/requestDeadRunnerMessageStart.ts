@@ -1,5 +1,6 @@
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
 import { readOwnAccountSettings, requestQueuedInputActivation } from '../guard/actuators/sessionRunnerStop';
 import type { ReleaseRequesterSessionRuntimeContext, ResolveRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
@@ -11,7 +12,9 @@ import type { OrphanedDeadDaemonSession } from './reattachFromMarkers';
  * Account the Session runs for. A throw means the ask is still owed.
  */
 export async function requestDeadRunnerMessageStart(params: Readonly<{
-  marker: OrphanedDeadDaemonSession;
+  marker: Pick<OrphanedDeadDaemonSession, 'sessionId' | 'requesterWorkAttributionV1'>;
+  afterWatchedExit?: Readonly<{ session?: RawSessionRecord }>;
+  signal?: AbortSignal;
   /** This computer ended the Session at Home; until then every sender saw it running. */
   endedHere: boolean;
   credentials: StoredCredentials;
@@ -31,7 +34,7 @@ export async function requestDeadRunnerMessageStart(params: Readonly<{
   try {
     const { token } = context?.bootstrap.credentials ?? credentials;
     await requestQueuedInputActivation({ sessionId, token, serverHttpBaseUrl: context?.bootstrap.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
-      endedEarlier: !params.endedHere,
+      endedEarlier: !params.endedHere, afterWatchedExit: params.afterWatchedExit, signal: params.signal,
       readSettings: async () => {
         if (context) return context.bootstrap.savedSecretOperationContext.readSnapshot()?.settings;
         await params.ownSettingsRead;

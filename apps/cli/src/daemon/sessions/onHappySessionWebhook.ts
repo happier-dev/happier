@@ -144,6 +144,13 @@ function adoptReportedSessionIdentity(
   if (bindTrackedSessionIdentity(tracked, sessionId, true)) tracked.happySessionMetadataFromLocalWebhook = metadata;
 }
 
+const foregroundRunnerOrigin = 'happy directly - likely by user from terminal';
+
+export function isTrackedTerminalRunner(tracked: Pick<TrackedSession, 'startedBy'>): boolean {
+  // Reattached runners use their marker's origin. Foreground reports use the local label.
+  return tracked.startedBy === 'terminal' || tracked.startedBy === foregroundRunnerOrigin;
+}
+
 /** Foreground identity registration is shared by reports and pre-runtime materialization. */
 function registerExternalTrackedSession(input: Readonly<{
   trackedSessionsByKey: TrackedSessionMap;
@@ -155,7 +162,7 @@ function registerExternalTrackedSession(input: Readonly<{
   if (existing) return existing;
   const path = resolveSessionWebhookPath(input.metadata.path);
   const metadata = path === input.metadata.path ? input.metadata : { ...input.metadata, path };
-  const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), startedBy: 'happy directly - likely by user from terminal',
+  const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), startedBy: foregroundRunnerOrigin,
     happySessionId: input.sessionId, happySessionMetadataFromLocalWebhook: metadata, pid: input.pid,
     sessionAcceptedAtMs: Date.now() };
   trackSession(input.trackedSessionsByKey, tracked);
@@ -507,7 +514,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
         existingSession.startedBy = normalizedMetadata.startedBy ?? existingSession.startedBy;
         logger.debug(`[DAEMON RUN] Refreshed reattached session ${sessionId} metadata`);
       } else {
-        existingSession.startedBy = 'happy directly - likely by user from terminal';
+        existingSession.startedBy = foregroundRunnerOrigin;
         logger.debug(`[DAEMON RUN] Refreshed externally-started session ${sessionId}`);
       }
     } else if (!existingSession) {

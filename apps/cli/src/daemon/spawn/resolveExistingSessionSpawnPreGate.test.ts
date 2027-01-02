@@ -26,6 +26,9 @@ import { awaitTrackedRunnerAgentSessionOpen } from '../agentRuntime/runnerAgentS
 import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
 import { refreshTrackedSessionsRuntimeSnapshot } from '../sessions/runtimeSnapshot/respawn';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createDisconnectedTerminalHostResumeLifecycle } from '../startup/disconnectedTerminalHostResumeLifecycle';
+import { reconcileAgentRuntimeRestartDisposition } from '../sessions/reconcileAgentRuntimeRestartDisposition';
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionByIdCompat: vi.fn() }));
 
@@ -90,50 +93,62 @@ describe('resolveExistingSessionSpawnPreGate', () => {
     else await vi.waitFor(() => expect(server.signalCode ?? server.exitCode).not.toBeNull());
   });
 
-  it('fences a restart survivor before activity probing and admits one replacement after retirement', async () => {
-    const probeSessionRunnerPresence = vi.fn(async (sessionId: string) => await observeRunnerPresence(sessionId, false));
+  it.each(['resume-first', 'exit-first'] as const)('fences a restart survivor until retirement (%s)', async order => {
+    const sessionId = 'sess-restart-unavailable';
+    const trackingKey = legacyPidSessionTrackingKey(85855);
+    const probeSessionRunnerPresence = vi.fn(async (id: string) => await observeRunnerPresence(id, false));
     const onAlreadyRunning = vi.fn(async () => ({ action: 'use_existing' as const }));
-    const trackedSessionsByKey = new Map([[
-      legacyPidSessionTrackingKey(85855),
-      {
-        trackingKey: legacyPidSessionTrackingKey(85855),
-        pid: 85855,
-        startedBy: 'daemon' as const,
-        happySessionId: 'sess-restart-unavailable',
-        reattachedFromDiskMarker: true,
-        agentRuntimeRunnerRestartDisposition: 'runner_authority_unavailable' as const,
-      },
-    ]]);
-
-    const resolved = await resolveExistingSessionSpawnPreGate({
-      existingSessionId: 'sess-restart-unavailable',
-      trackedSessionsByKey,
-      probeSessionRunnerPresence,
-      waitForExitTimeoutMs: 0,
-      waitForExitPollIntervalMs: 50,
-      logDebug: vi.fn(), logWarn: vi.fn(),
-      onAlreadyRunning,
+    const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([[trackingKey, {
+      trackingKey, pid: 85855, startedBy: 'daemon', happySessionId: sessionId, reattachedFromDiskMarker: true,
+      agentRuntimeRunnerRestartDisposition: 'runner_authority_unavailable',
+    }]]);
+    const resolveExisting = () => resolveExistingSessionSpawnPreGate({
+      existingSessionId: sessionId, trackedSessionsByKey, probeSessionRunnerPresence, onAlreadyRunning,
+      waitForExitTimeoutMs: 0, waitForExitPollIntervalMs: 50, logDebug: vi.fn(), logWarn: vi.fn(),
     });
 
-    expect(resolved.shortCircuitResult).toMatchObject({
-      type: 'error',
-      errorMessage: expect.stringContaining('restart'),
-      runtimeFailureReason: 'runner_authority_unavailable',
-    });
+    await expect(resolveExisting()).resolves.toMatchObject({ shortCircuitResult: {
+      type: 'error', errorMessage: expect.stringContaining('restart'), runtimeFailureReason: 'runner_authority_unavailable',
+    } });
     expect(probeSessionRunnerPresence).not.toHaveBeenCalled();
-    expect(onAlreadyRunning).not.toHaveBeenCalled();
 
-    trackedSessionsByKey.delete(legacyPidSessionTrackingKey(85855));
-    await expect(resolveExistingSessionSpawnPreGate({
-      existingSessionId: 'sess-restart-unavailable',
-      trackedSessionsByKey,
-      probeSessionRunnerPresence,
-      waitForExitTimeoutMs: 0,
-      waitForExitPollIntervalMs: 50,
-      logDebug: vi.fn(), logWarn: vi.fn(),
-      onAlreadyRunning,
-    })).resolves.toEqual({ shortCircuitResult: null });
-    expect(probeSessionRunnerPresence).toHaveBeenCalledWith('sess-restart-unavailable');
+    const processExited = createDeferred<void>();
+    const cleanupFinished = createDeferred<void>();
+    const lifecycle = createDisconnectedTerminalHostResumeLifecycle({
+      unresolvedTerminalHostSessionIds: new Set(), clearUnresolvedTerminalHostSession: () => {},
+      findDisconnectedCandidate: () => null, resolveResumeGateForCandidate: async () => ({ action: 'fence', reason: 'control_descriptor_missing' }),
+      retireCandidate: () => {},
+    });
+    const retirement = reconcileAgentRuntimeRestartDisposition({
+      trackedSessions: trackedSessionsByKey.values(),
+      retireSession: id => {
+        lifecycle.registerPhysicalStopEffect(id, cleanupFinished.promise);
+        return lifecycle.runStop(id, async () => {
+          await processExited.promise;
+          trackedSessionsByKey.delete(trackingKey);
+          return { stopResult: { status: 'stopped' } };
+        }, cleanupFinished.promise);
+      },
+    });
+    const resume = async () => {
+      await lifecycle.waitForStop(sessionId);
+      expect(await lifecycle.resolveResumePreGate(sessionId)).toBeNull();
+      return await resolveExisting();
+    };
+    const earlyResume = order === 'resume-first' ? resume() : undefined;
+    try {
+      await Promise.resolve();
+      expect(probeSessionRunnerPresence).not.toHaveBeenCalled();
+      processExited.resolve();
+      await expect(retirement).resolves.toEqual([{ sessionId, result: { status: 'stopped' } }]);
+      // The process has ended, but Resume still owes the physical Stop cleanup.
+      expect(probeSessionRunnerPresence).not.toHaveBeenCalled();
+    } finally {
+      processExited.resolve();
+      cleanupFinished.resolve();
+    }
+    await expect(earlyResume ?? resume()).resolves.toEqual({ shortCircuitResult: null });
+    expect(probeSessionRunnerPresence).toHaveBeenCalledExactlyOnceWith(sessionId);
     expect(onAlreadyRunning).not.toHaveBeenCalled();
   });
 

@@ -7,8 +7,12 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { readSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createOnChildExited } from '@/daemon/sessions/onChildExited';
+import { createOnHappySessionWebhook } from '@/daemon/sessions/onHappySessionWebhook';
+import { startDaemonSessionControlRuntime } from '@/daemon/startup/startDaemonSessionControlRuntime';
+import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import type { TrackedSession } from '@/daemon/types';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
@@ -19,6 +23,10 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture,
   createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from './bootstrapMachineSyncRuntime';
+
+vi.mock('@/daemon/controlServer', () => ({
+  startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }),
+}));
 
 type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
 
@@ -72,6 +80,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
     respawning?: (sessionId: string) => boolean;
     refuseAsk?: () => boolean;
     spawn?: BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume'];
+    watchedTerminal?: true;
   }> = {}) {
     const asks: string[] = [];
     const turnEnds: ExactSessionTurnEndMutationV1[] = [];
@@ -80,6 +89,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
     for (const [sessionId, session] of Object.entries(sessions)) {
       const owner = session.cloudTurn?.launcher ?? session.messages.find(message => message.owner)?.owner;
       const trackingKey = markers[sessionId] = legacyPidSessionTrackingKey(++pid);
+      if (options.watchedTerminal) continue;
       await writeSessionMarker({ trackingKey, pid, processStartTimeMs: 1, happySessionId: sessionId, startedBy: 'daemon',
         activeTurnId: session.activeTurnId ?? session.cloudTurn?.turnId,
         ...(owner ? { requesterWorkAttributionV1: attribution(owner) } : {}),
@@ -145,6 +155,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
           createdAt: message.at, updatedAt: message.at })) } };
       }
       if (session) return { status: 200, data: { session: { ...createSessionRecordFixture({ id: sessionId, active: session.active, encryptionMode: 'plain',
+        pendingCount: session.messages.length, pendingVersion: 1,
         metadataLayoutVersion: 0, metadataVersion: 1, metadata: JSON.stringify({ machineId, path: root, ...session.metadata }),
         ...(session.guestWithoutSignIn ? { share: { accessLevel: 'edit', canApprovePermissions: false } } : {}) }),
         runtimeActivityState: session.connectionEndedAt === undefined ? 'idle' : 'unknown', runtimeActivityActiveCount: 0,
@@ -188,13 +199,15 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
       },
     };
     const guest = { bootstrap: { credentials: { token: token('guest'), encryption: null }, serverHttpBaseUrl: configuration.serverUrl,
-      attribution: attribution('guest'),
+      attribution: attribution('guest'), isCurrent: async () => true,
+      getBoundSessionId: () => Object.keys(sessions).find(sessionId => sessions[sessionId]?.messages.some(message => message.owner === 'guest')),
       savedSecretOperationContext: { readSnapshot: () => ({ settings: { sessionInactiveResumePolicy: options.guestPolicy ?? 'online_only' } }) } },
       isCurrent: async () => true };
+    const credentials = { token: token('owner'), encryption: null };
     const runtime = await bootstrapMachineSyncRuntime({
       cliVersion: 'test', machineId,
       machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
-      credentials: { token: token('owner'), encryption: null },
+      credentials,
       preferredHost: 'host.local', happyHomeDir: root, happyLibDir: root, filesystemAccessPolicy: { kind: 'osUser' },
       takeoverRequested: false, isShuttingDown: () => false,
       createConnectedApiMachine: () => transport as unknown as MachineClient,
@@ -218,9 +231,67 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
     });
     retire = () => retireMachineSyncRuntimeAttempt(runtime);
     return { asks, pendingReads, turnEnds, connect: async () => { await onConnect!(); },
-      keepsMarker: async (sessionId: string) => await readSessionMarker(markers[sessionId]!) !== null };
+      keepsMarker: async (sessionId: string) => await readSessionMarker(markers[sessionId]!) !== null,
+      closeTerminal: async (sessionId: string, close: 'normal-exit' | 'hangup' | 'process-missing', requester?: string) => {
+        if (!options.watchedTerminal) throw new Error('Expected a watched terminal');
+        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
+        const report = createOnHappySessionWebhook({ trackedSessionsByKey, spawnAwaiterByKey: new Map(),
+          getParentPidFn: () => null, findHappyProcessByPidFn: async () => null,
+          readProcessIdentityByPidFn: async () => null, readCredentialsFn: async () => null });
+        await report(sessionId, { path: root, host: 'host.local', homeDir: root, happyHomeDir: root,
+          happyLibDir: root, happyToolsDir: root, hostPid: pid, startedBy: 'terminal', machineId });
+        const [tracked] = trackedSessionsByKey.values();
+        if (!tracked) throw new Error('Expected the terminal report to register its runner');
+        if (requester) tracked.requesterWorkAttributionV1 = attribution(requester);
+        const custody = createDaemonSessionMutationCustody({ credentials });
+        const checks = vi.fn(runtime.recoverWaitingSessionStart);
+        let connected = false;
+        const daemon = await startDaemonSessionControlRuntime({
+          machineId, serverId: configuration.activeServerId, serverBaseUrl: configuration.apiServerUrl,
+          externalActionAccountId: 'owner', credentials, daemonSessionMutationCustody: custody,
+          connectedServicesMaterializationBaseDir: join(root, 'connected-services'),
+          api: {} as never, recoverWaitingSessionStart: checks,
+          getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+          trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+          spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => connected ? transport as unknown as MachineClient : null,
+          spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
+          isShuttingDown: () => false,
+          startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+          beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+        });
+        connected = true;
+        try {
+          await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' });
+          await daemon.onChildExited(pid, { reason: close === 'process-missing' ? close : 'process-exited',
+            code: close === 'normal-exit' ? 0 : null, signal: close === 'hangup' ? 'SIGHUP' : null, trackingKey: tracked.trackingKey });
+          expect(trackedSessionsByKey.size).toBe(0);
+          expect(sessions[sessionId]!.active).toBe(false);
+          await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(1));
+          await Promise.all(checks.mock.results.map(result => result.value));
+        } finally {
+          await daemon.stopControlServer();
+          await custody.close();
+        }
+      } };
   }
   const message = (localId: string, at = 10, owner?: string) => ({ localId, at, ...(owner ? { owner } : {}) });
+
+  it.each([
+    { policy: 'online_only', requester: 'owner', close: 'normal-exit', asks: ['terminal/first as owner'] },
+    { policy: 'when_available', requester: 'owner', close: 'hangup', asks: ['terminal/first as owner'] },
+    { policy: 'online_only', requester: 'owner', close: 'process-missing', asks: ['terminal/first as owner'] },
+    { policy: 'manual', requester: 'owner', close: 'normal-exit', asks: [] },
+    { policy: 'when_available', requester: 'guest', close: 'normal-exit', asks: ['terminal/first as guest'] },
+    { policy: 'when_available', requester: 'guest', close: 'normal-exit', guestSignedOut: true, asks: [] },
+  ] as const)('uses the saved $policy choice when the watched terminal closes ($requester, $close, signedOut=$guestSignedOut)', async row => {
+    const { policy, requester, close, asks } = row;
+    const guest = requester === 'guest';
+    const f = await computer({ terminal: { active: true, messages: [message('first', 10, requester), message('second', 11, requester)] } },
+      { watchedTerminal: true, ownPolicy: async () => guest ? 'manual' : policy, guestPolicy: policy,
+        guestSignedOut: 'guestSignedOut' in row && row.guestSignedOut });
+    await f.closeTerminal('terminal', close, guest ? requester : undefined);
+    expect(f.asks).toEqual(asks);
+  });
 
   it('settles the exact local turn at startup when the daemon and runner disappeared before an end report', async () => {
     const turnId = 'running-local-turn';
@@ -248,12 +319,13 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
     const sessions = runtime.sessions!;
     const providerSessionId = engine.retainedId;
     const runtimeDescriptorV1 = await sessions.resolveCloudSourceDescriptor!({ kind: 'resume', providerSessionId })
-      ?? await sessions.resolveCloudSourceDescriptor!({ kind: 'environment', selection: engine.environment });
+      ?? await sessions.resolveCloudSourceDescriptor!({ kind: 'environment', selection: engine.environment }) ?? undefined;
     const original = await sessions.open({
       kind: 'resume', sessionId: 'cloud', cwd: root, providerSessionId, runtimeDescriptorV1, sessionDirectoryKind: 'managed',
+    // The stand-in supplies only the host services these Agent runtimes use.
     }, { signal, services: vendor.services, session: {
       id: 'cloud', services: { modes: { bind: () => ({ dispose() {} }) } },
-    } } as AgentSessionRuntimeContext);
+    } } as unknown as AgentSessionRuntimeContext);
     const vendorTurn = createDeferred<string>();
     original.watch(event => {
       if (event.kind === 'turn-start' && event.agentTurnId) vendorTurn.resolve(event.agentTurnId);
