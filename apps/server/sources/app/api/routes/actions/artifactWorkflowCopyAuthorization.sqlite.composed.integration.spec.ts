@@ -157,15 +157,25 @@ it('shares and refreshes the portable Workflow link through the signed CLI and H
         expect(listed.publicShares).toMatchObject([{ id: shareId, subject: { id: identity.artifactId } }]);
         expectResponse('POST', '/v1/artifacts/read', 200);
         expectResponse('GET', roster(identity.artifactId), 200);
+        // The Workflow's own id withdraws the link of its copy.
+        await expect(runSigned('artifact.public_link.revoke', { ...sourceInput, shareId }, []))
+            .resolves.toMatchObject({ ...sourceInput, shareId, revoked: true });
+        expectResponse('GET', roster(identity.artifactId), 200);
+        expectResponse('DELETE', `${sharePath}/${shareId}`, 200);
         await expect(runSigned('artifact.public_link.revoke', { ...sourceInput, shareId }, [])).rejects
             .toMatchObject({ code: 'public_share_not_found' });
-        expectResponse('GET', roster(source.artifactId), 200);
         expect(observed.some(request => request.method === 'DELETE')).toBe(false);
-        await expect(runSigned('artifact.public_link.revoke', { artifactId: identity.artifactId, shareId }, []))
+        // The copy's id withdraws it as well.
+        const again = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(
+            await runSigned('artifact.public_link.create', sourceInput, []),
+        );
+        const againId = again.publicShare.id;
+        expect(againId).not.toBe(shareId);
+        await expect(runSigned('artifact.public_link.revoke', { artifactId: identity.artifactId, shareId: againId }, []))
             .resolves.toMatchObject({ revoked: true });
         expectResponse('POST', '/v1/artifacts/read', 200);
         expectResponse('GET', roster(identity.artifactId), 200);
-        expectResponse('DELETE', `${sharePath}/${shareId}`, 200);
+        expectResponse('DELETE', `${sharePath}/${againId}`, 200);
     } finally {
         await f.app.close();
     }
