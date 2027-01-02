@@ -89,20 +89,27 @@ parse() {
   fi
   # --worker names no computer, so it leaves the choice to the rule for named tests, except for tests that take a browser or services.
   asks=$where
-  case "$where${target-}$base$large$docker$arch$([ "$shift_by" -le 0 ] || echo last) $*" in *.e2e.*|*.browser.*|*integration*) ;; 'worker '*) asks=here ;; esac
+  case "$where${target-}$large$docker$arch$([ "$shift_by" -le 0 ] || echo last) $*" in *.e2e.*|*.browser.*|*integration*) ;; 'worker '*) asks=here ;; esac
   if [ "$asks$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
     # The quick type check reads all its files in one process, in about twelve seconds.
     case " $*" in *[\ /]typesOfFiles.mjs\ *) [ "$named" -le 1 ] || named=1 ;; esac
-    if [ "$named" -gt 3 ] && [ "$where" = here ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
+    if [ -n "$base" ]; then
+      case " $*" in *.e2e.*|*.browser.*|*integration*) named=0 ;; esac
+    elif [ "$named" -gt 3 ] && [ "$where" = here ]; then
+      say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''
+    fi
     # happier.directTestMaxLoad: at or above this one-minute load named tests go to a worker too. Waiting here, they
     # all started in the moment the load fell below the limit: 29 at once on 2 January 2027, and the Home took 15 seconds.
     busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
     load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
     if [ "$named" -gt 0 ] && [ "$named" -le 3 ]; then
       if [ -n "$busy" ] && [ -n "$load" ] && [ "$load" -ge "$busy" ]; then
-        [ "$where" = worker ] || say "load $load: the named tests run on a worker, here with --local"
+        [ "$where$base" != here ] || say "load $load: the named tests run on a worker, here with --local"
         where=worker target=''
+      elif [ -n "$base" ]; then
+        # On 2 January 2027 such a run with a patch gave its result after ten minutes, and here after half a minute.
+        say 'Without --base and --patch this runs here in about 30 s, on the files in the shared folder.'
       elif [ "$where" = worker ]; then
         say 'the named tests run here, on a worker with --target=NAME'; where=here
       fi
@@ -292,8 +299,12 @@ run_scoped() { # memory-limit folders(newline separated) command...
 }
 
 # Use the worker overload threshold here too. A busy core need not hold up the next run.
-cpu_room() {
+cpu_room() { # [now]: also the tasks that want a core at this moment
   load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || return 0
+  if [ -n "${1-}" ]; then
+    now=$(cut -d' ' -f4 /proc/loadavg) now=${now%%/*}
+    [ "$now" -le "$load" ] || load=$now
+  fi
   load_limit=$(($(nproc) * 5 / 2))
   [ "$load" -lt "$load_limit" ]
 }
@@ -321,14 +332,18 @@ run_here() {
   # As on a worker: a run starts while memory is free beyond the reserve and the host isn't overloaded.
   if [ -n "$large" ]; then limit=16G; else limit=$(git -C "$root" config happier.directTestMemory || echo 8G); fi
   said=-120 asked=$(date +%s)
-  while free_memory "$keep"; ! cpu_room || [ "${memory:-1}" -le 0 ]; do
+  # One start every two seconds, so that each sees the work of those before it. The one-minute load shows that too late:
+  # on 2 January 2027 it fell below the limit and 29 waiting runs started at once.
+  while exec 8>"$state/start"; flock 8; free_memory "$keep"; ! cpu_room now || [ "${memory:-1}" -le 0 ]; do
+    exec 8>&-
     if [ $((SECONDS - said)) -ge 120 ]; then
       say "waiting for memory and a load below $load_limit ($memory GB $what; load $load); keep this one, a second one is no faster"
       said=$SECONDS
     fi
-    # Not all at the same moment.
     sleep $((RANDOM % 5 + 1))
   done
+  sleep 2 >/dev/null 2>&1 9>&- &
+  exec 8>&-
   # All runs share the modules Vitest transformed, one folder per installed set of dependencies. The folder in
   # place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
   VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum 2>/dev/null <"$root/node_modules/.pnpm/lock.yaml" | tr ' ' -)"

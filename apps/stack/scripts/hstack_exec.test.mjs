@@ -442,6 +442,20 @@ test('a run that names more than three test files goes to a worker, and stays he
   assert.equal(where('--', 'echo', files[0]), 'worker');
   assert.equal(where('--worker', '--', 'echo', files[0]), 'worker');
   assert.equal(where('--', 'echo', 'no-test-file'), 'here');
+  // A patch keeps such a run off this computer. It goes on as asked, and says once what the shorter way is.
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qam', 'all'], { cwd: repo });
+  const hints = (...options) => {
+    const result = run('--base=HEAD', ...options);
+    assert.match(result.stderr, /running on w/);
+    return result.stderr.match(/Without --base and --patch this runs here/g)?.length ?? 0;
+  };
+  assert.equal(hints('--', 'echo', files[0]), 0, 'a busy host takes none');
+  execFileSync('git', ['config', '--unset', 'happier.directTestMaxLoad'], { cwd: repo });
+  assert.equal(hints('--', 'echo', ...files.slice(1)), 1);
+  assert.equal(hints('--worker', '--', 'echo', 'apps/cli/scripts/typesOfFiles.mjs', ...files), 1);
+  assert.equal(hints('--', 'echo', ...files), 0);
+  assert.equal(hints('--target=w', '--', 'echo', files[0]), 0);
+  assert.equal(hints('--', 'echo', 'a.browser.test.ts'), 0);
   assert.equal(where('--local', '--', 'echo', files[0]), 'here');
 });
 
@@ -683,6 +697,31 @@ case "$*" in *loadavg*) cat ${base}/load ;; *) PATH="\${PATH#*:}"; exec cut "$@"
   assert.deepEqual(await ended, [0, null], err);
   assert.match(err, /load 10/);
   assert.equal(out, 'ran\n');
+});
+
+test('waiting local runs start one after another, each after the work of the one before it shows', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher } = checkout(t);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  writeFileSync(join(base, 'bin/nproc'), '#!/bin/sh\necho 4\n', { mode: 0o755 });
+  // The one-minute load is low; what counts are the tasks that want a core now.
+  writeFileSync(join(base, 'bin/cut'), `#!/bin/sh
+case "$*" in '-d. '*loadavg) echo 1 ;; *loadavg) cat ${base}/now ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
+`, { mode: 0o755 });
+  writeFileSync(join(base, 'now'), '12/900');
+  const runs = [1, 2, 3].map(() => {
+    const child = spawn(launcher, ['--local', '--', 'date', '+%s%N'], { cwd: repo, env });
+    t.after(() => child.kill());
+    const run = { ended: once(child, 'close'), printed: '' };
+    child.stdout.on('data', data => { run.printed += data; });
+    run.waits = new Promise(resolve => child.stderr.on('data', data => { if (/load 12\b/.test(data)) resolve(); }));
+    return run;
+  });
+  for (const run of runs) await run.waits;
+  assert.deepEqual(runs.map(run => run.printed), ['', '', '']);
+  writeFileSync(join(base, 'now'), '9/900');
+  for (const run of runs) assert.deepEqual(await run.ended, [0, null]);
+  const starts = runs.map(run => Number(run.printed) / 1e9).sort((a, b) => a - b);
+  assert.ok(starts[1] - starts[0] > 1.5 && starts[2] - starts[1] > 1.5, starts.join(' '));
 });
 
 test('local runs of both sizes start as soon as memory is free beyond the reserve', { skip, timeout: 60_000 }, async t => {
