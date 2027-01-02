@@ -1406,8 +1406,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted) return;
     if (linkReviewReading) { linkReviewInvalidated = true; return; }
     linkReviewReading = true;
+    const retained = linkReview;
     void readLinkReview().then(({ previewArtifactIds, reviews, questions, activeDiscussions, failure }) => {
       if (!root || input.signal.aborted) return;
+      if (linkReview !== retained) {
+        // A per-link refresh settled while this snapshot was in flight. Keep it until a current snapshot arrives.
+        linkReviewInvalidated = true;
+        return;
+      }
       linkReview = reviews;
       linkQuestions = questions;
       linkReviewRead = !failure;

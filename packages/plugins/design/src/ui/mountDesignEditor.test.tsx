@@ -3523,6 +3523,84 @@ describe('hosted Design editor mounted observation', () => {
         expect(watchedDiscussionIds).toEqual(['home-discussion']);
     });
 
+    it.each([
+        { hidden: true, order: 'reload first' }, { hidden: true, order: 'moderation first' },
+        { hidden: false, order: 'reload first' }, { hidden: false, order: 'moderation first' },
+    ] as const)('keeps guest comment visibility after $order (hidden: $hidden)', async ({ hidden, order }) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const reload = Promise.withResolvers<void>();
+        const refresh = Promise.withResolvers<void>();
+        const link = { artifactId: 'published-preview', shareId: 'guest-link' };
+        let savedHidden = !hidden;
+        let commentReads = 0;
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: link.artifactId, frozenAt: 1 }] };
+            if (id === 'artifact.public_link.list') return { publicShares: [{ id: link.shareId,
+                subject: { kind: 'artifact', id: link.artifactId }, expiresAt: null, maxUses: null, useCount: 1,
+                commentMode: 'open', isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' }] };
+            if (id === 'artifact.public_link.comments.list') {
+                expect(value).toEqual(link);
+                const page = { discussionId: 'guest-discussion', nextBeforeSeq: null, comments: [{ id: 'guest-comment',
+                    createdAt: 1, hidden: savedHidden, author: 'guest',
+                    content: { v: 1, parts: [{ t: 'text', text: 'Review the preview.' }], publicReview: { name: 'Guest' } },
+                }] };
+                commentReads++;
+                if (commentReads === 2) await reload.promise;
+                if (commentReads === 3) await refresh.promise;
+                return page;
+            }
+            if (id === 'artifact.public_link.comments.set_hidden') {
+                expect(value).toEqual({ ...link, commentId: 'guest-comment', hidden });
+                savedHidden = hidden;
+                return { success: true };
+            }
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
+            serverId: 'home', chrome: 'studio', opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 },
+                title: 'Pricing', work }, canEdit: true, onStatus: () => {},
+        }); });
+        const open = async (label: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.includes(label))!.click());
+        await open('Comments');
+        await open('Layers');
+        await open('Comments');
+        expect(commentReads).toBe(2);
+        const comment = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms [role="listitem"]')]
+            .find(row => row.textContent?.includes('Review the preview.'));
+        expect(comment).toBeDefined();
+        await act(async () => comment!.click());
+        const button = (label: string) => host.querySelector<HTMLButtonElement>(`.dce-thread [aria-label="${label}"]`);
+        await act(async () => button(hidden ? 'Hide from guests' : 'Show to guests')!.click());
+        expect(savedHidden).toBe(hidden);
+        expect(commentReads).toBe(3);
+        const first = order === 'reload first' ? reload : refresh;
+        const second = order === 'reload first' ? refresh : reload;
+        await act(async () => first.resolve());
+        if (order === 'moderation first') expect(button(hidden ? 'Show to guests' : 'Hide from guests')).not.toBeNull();
+        await act(async () => second.resolve());
+        if (!host.querySelector('.dce-thread')) {
+            const row = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms [role="listitem"]')]
+                .find(item => item.textContent?.includes('Review the preview.'));
+            expect(row).toBeDefined();
+            await act(async () => row!.click());
+        }
+        expect(button(hidden ? 'Show to guests' : 'Hide from guests')).not.toBeNull();
+        expect(savedHidden).toBe(hidden);
+    });
+
     it('a fresh Work gets its first page and frame, then a viewport, through the scene Actions', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
