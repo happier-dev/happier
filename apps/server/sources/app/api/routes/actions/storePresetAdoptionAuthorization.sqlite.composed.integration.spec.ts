@@ -85,7 +85,8 @@ async function setup(accountScopedToken?: true) {
         const body = preset(artifactId);
         const store = createAccountArtifactStore({
             ...(options?.asInstalled ? { credentials: { token: installedToken, encryption: null } }
-                : { accountContent: { accountId: f.account.id, encryption: null } }),
+                : { accountContent: { accountId: f.account.id, encryption: null, accountE2eeCustody: undefined,
+                    accountXWingPublicKey: undefined } }),
             getAccountEncryptionMode: async () => 'plain',
         });
         return runWithServerHttpBaseUrl(f.origin, () => store.create({

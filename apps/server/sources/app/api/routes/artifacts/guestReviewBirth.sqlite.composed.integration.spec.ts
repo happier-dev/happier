@@ -56,7 +56,7 @@ it.each(['e2ee', 'plain'] as const)('saves the guest’s first Review with %s Ac
             request, homeId: enrolled.homeId, accountId: guest.id,
         }) : undefined;
         const store = createAccountArtifactStore({
-            accountContent: { accountId: guest.id, encryption: null },
+            accountContent: { accountId: guest.id, encryption: null, accountE2eeCustody: undefined, accountXWingPublicKey: undefined },
             getAccountEncryptionMode: async () => mode,
             ...(birth ? { reviewKey: projectRequesterReviewKey(birth) } : {}),
         });

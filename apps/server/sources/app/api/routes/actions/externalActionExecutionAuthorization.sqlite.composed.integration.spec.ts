@@ -2202,7 +2202,9 @@ describe("external Action execution authorization", () => {
                 const { createCliArtifactActions } = await importTestModule<typeof import('../../../../../../cli/src/session/actions/artifactActions')>(
                     '../../../../../../cli/src/session/actions/artifactActions');
                 const execute = createCliArtifactActions({ store: createAccountArtifactStore({
-                    accountContent: { accountId: fixture.account.id, encryption: mode === 'plain' ? null : material }, getAccountEncryptionMode: async () => mode,
+                    accountContent: { accountId: fixture.account.id, encryption: mode === 'plain' ? null : material,
+                        accountE2eeCustody: undefined, accountXWingPublicKey: undefined },
+                    getAccountEncryptionMode: async () => mode,
                 }), beforeDelete: async () => { throw new Error('Read cannot delete'); }, resolvePublishCaller: async () => null,
                     authorizationHeaders: (context, effectActionId) => async request => {
                         const headers = await context.externalActionExecutionAuthorization?.requesterHttpProjection?.createRequestHeaders({ ...request, effectActionId });
@@ -6362,7 +6364,9 @@ describe("external Action execution authorization", () => {
                 try {
                     // The person's App saves the Review before it presses the start.
                     const guestStore = createAccountArtifactStore({ serverIdentityId: homeId,
-                        accountContent: { accountId: requester.accountId, encryption: null }, getAccountEncryptionMode: async () => 'e2ee',
+                        accountContent: { accountId: requester.accountId, encryption: null, accountE2eeCustody: undefined,
+                            accountXWingPublicKey: undefined },
+                        getAccountEncryptionMode: async () => 'e2ee',
                         reviewKey: { artifactId: reviewId, dataKey: reviewDataKey, dataEncryptionKey: reviewKeyEnvelope,
                             recipientFingerprint: restrictedWorkflowBirth?.accountXWingPublicKeyFingerprint } });
                     const asGuest = async () => ({ Authorization: `Bearer ${bearer}` });

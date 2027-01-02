@@ -554,14 +554,16 @@ describe('public Domain storage and native custody', () => {
                 }));
                 expect(providerObservation.state).toBe('active');
                 // Use the actual host Artifact preparation against the Home routes, not invented mutation bytes.
-                const cliStorePath = '../../../../cli/src/api/artifacts/accountArtifactStore';
                 const cliServerUrlPath = '../../../../cli/src/api/client/serverHttpBaseUrl';
-                const { createAccountArtifactStore } = await import(cliStorePath);
+                const { createAccountArtifactStore } = await import('../../../../cli/src/api/artifacts/accountArtifactStore');
                 const { runWithServerHttpBaseUrl } = await import(cliServerUrlPath);
                 const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
                 const prepared = await runWithServerHttpBaseUrl(baseUrl, async () => {
-                    const store = createAccountArtifactStore({ accountContent: { accountId: f.owner.id, encryption: null },
-                        getAccountEncryptionMode: async () => 'plain' });
+                    const store = createAccountArtifactStore({
+                        accountContent: { accountId: f.owner.id, encryption: null, accountE2eeCustody: undefined,
+                            accountXWingPublicKey: undefined },
+                        getAccountEncryptionMode: async () => 'plain',
+                    });
                     const resource = await store.readForUpdate(input.contentArtifactId, { prepareRecipients: false,
                         includeSharedAudience: false, authorizationHeaders: async () => headers });
                     if (!resource) throw new Error('Domain Artifact missing');

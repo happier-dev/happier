@@ -87,7 +87,10 @@ it('shares and refreshes the portable Workflow link through the signed CLI and H
     try {
         const getAccountEncryptionMode = async () => 'plain' as const;
         const owner = createAccountArtifactStore({ credentials: { token: f.presentUserToken, encryption: null }, getAccountEncryptionMode });
-        const signed = createAccountArtifactStore({ accountContent: { accountId: f.account.id, encryption: null }, getAccountEncryptionMode });
+        const signed = createAccountArtifactStore({
+            accountContent: { accountId: f.account.id, encryption: null, accountE2eeCustody: undefined, accountXWingPublicKey: undefined },
+            getAccountEncryptionMode,
+        });
         const inHome = <T>(run: () => T) => runWithServerHttpBaseUrl(f.origin, run);
         const showLink = () => {};
         async function runSigned(actionId: ArtifactPublicLinkActionIdV1, input: object, requests: Request[]) {
@@ -301,7 +304,7 @@ it('creates and reads back the private Workflow copy on an encrypted Account', a
         const content = tweetnacl.box.keyPair();
         await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: 'e2ee',
             ...createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
-        await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
+        const enrollment = await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
         const encryption = { type: 'dataKey' as const, publicKey: content.publicKey, machineKey: content.secretKey,
             contentRoot: deriveAccountContentRootV2(recoverySecret) };
         const machineKey = createMachineDataEncryptionKeyV1({
@@ -339,7 +342,11 @@ it('creates and reads back the private Workflow copy on an encrypted Account', a
         if (!root) throw new Error('Requester HTTP projection is unavailable');
         const common = { getAccountEncryptionMode: async () => 'e2ee' as const, serverIdentityId };
         const owner = createAccountArtifactStore({ ...common, credentials: { token: f.presentUserToken, encryption } });
-        const signed = createAccountArtifactStore({ ...common, accountContent: { accountId: f.account.id, encryption } });
+        const signed = createAccountArtifactStore({
+            ...common,
+            accountContent: { accountId: f.account.id, encryption, accountE2eeCustody: undefined,
+                accountXWingPublicKey: decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url') },
+        });
         await runWithServerHttpBaseUrl(f.origin, async () => {
             await owner.create(source);
             await db.artifact.update({ where: { id: source.artifactId }, data: { kind: null } });

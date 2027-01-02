@@ -1962,7 +1962,8 @@ describe('reviewed create preparation authority', () => {
             if (mode === 'apply') {
                 const url = await app.listen({ host: '127.0.0.1', port: 0 });
                 const store = createAccountArtifactStore({ serverIdentityId: serverId,
-                    accountContent: { accountId: f.actor.id, encryption },
+                    accountContent: { accountId: f.actor.id, encryption, accountE2eeCustody: undefined,
+                        accountXWingPublicKey: account.currentRecipient.publicKey },
                     getAccountEncryptionMode: async () => 'e2ee' });
                 const artifactId = createDeploymentPreparationContentArtifactIdV1(authorization.binding, 'environment');
                 const created = await runWithServerHttpBaseUrl(url, () => store.create({
@@ -3354,9 +3355,10 @@ describe('reviewed create preparation authority', () => {
             });
             const url = await app.listen({ host: '127.0.0.1', port: 0 });
             const encryption = account ? { type: 'dataKey' as const, publicKey: account.retiredContent.publicKey,
-                machineKey: account.retiredContent.secretKey, contentRoot: account.rotatedRoot } : undefined;
+                machineKey: account.retiredContent.secretKey, contentRoot: account.rotatedRoot } : null;
             const store = createAccountArtifactStore({ serverIdentityId: serverId,
-                accountContent: { accountId: f.actor.id, ...(encryption ? { encryption } : {}) },
+                accountContent: { accountId: f.actor.id, encryption, accountE2eeCustody: undefined,
+                    accountXWingPublicKey: account?.currentRecipient.publicKey },
                 getAccountEncryptionMode: async () => mode });
             const result = await runWithServerHttpBaseUrl(url, () => createDeploymentArtifactForHost({
                 artifacts: store, owner, projectSourceId: source.source.id, environmentId: created.environmentId,
