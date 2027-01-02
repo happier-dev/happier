@@ -12,6 +12,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionRuntimeActivitySnapshotAckSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
 import { ApiClient } from '@/api/api';
@@ -624,6 +625,39 @@ it('stops the startup detail wait before Home permits the next read', async () =
         await runner.outcome;
     }
 }, 4000);
+
+it('re-registers the same runner and drains missed Pending after its own reconnect', async () => {
+    const fixture = await home.createSession('unused', { enqueueImmediately: false, metadata: { modelSelectionIntentV2: modelSelection,
+        mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } } });
+    const messageMeta = withSessionMessageModelSelectionV1({}, modelSelection);
+    const first = await fixture.enqueueOwnerInput('First turn', undefined, messageMeta);
+    const dispatched: string[] = [];
+    let opens = 0;
+    const runner = await startAnsweringRunner(fixture, { onOpen: () => { opens += 1; }, onInput: ids => dispatched.push(...ids) });
+    try {
+        await vi.waitFor(async () => {
+            expect(dispatched).toEqual([first]);
+            expect(await fixture.readPending()).toEqual([]);
+            expect((await fixture.readTranscript()).some(row => row.messageRole === 'agent')).toBe(true);
+        }, { timeout: 8_000 });
+        const { localId: missed, replies: reconnect } = await fixture.reconnectPublisherWithMissedInput('Arrived without a push', messageMeta);
+        await vi.waitFor(async () => {
+            expect(fixture.client.homeReadConnection.read().phase).toBe('online');
+            const publication = reconnect.findIndex(packet => packet.event === SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT
+                && ['applied', 'unchanged'].includes(SessionRuntimeActivitySnapshotAckSchema.parse(packet.response).status));
+            const claim = reconnect.findIndex((packet, index) => index > publication && packet.event === 'pending-materialize-next');
+            expect(publication, JSON.stringify(reconnect.map(({ event, response }) => ({ event, response })))).toBeGreaterThanOrEqual(0);
+            expect(claim).toBeGreaterThan(publication);
+            expect(dispatched).toEqual([first, missed]);
+            expect(await fixture.readPending()).toEqual([]);
+            expect(opens).toBe(1);
+        }, { timeout: 10_000 });
+    } finally {
+        await runner.stop();
+        await fixture.close();
+        await runner.outcome;
+    }
+}, 30_000);
 
 /** How a Home that is away answers: not at all, with the page shown while it restarts, or not after it took the write. */
 type HomeAway = 'cut' | 'restarting' | 'reply lost';

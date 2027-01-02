@@ -2323,6 +2323,7 @@ export async function bootstrapMachineSyncRuntime(
           || binding.attribution.machineId !== params.machineId) return { status: 'not-needed', reason: 'authorization-stale' } as const;
         return await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap, awaitSourceHandoff,
           signal: followLifetime.signal,
+          homeReadConnection: binding.attribution.serverId === followHome.serverId ? connectedApiMachine.homeReadConnection : undefined,
           resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
           releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });

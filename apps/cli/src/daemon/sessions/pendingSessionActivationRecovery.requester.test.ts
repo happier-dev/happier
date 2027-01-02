@@ -31,6 +31,7 @@ import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport'
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createDeferred } from '@/testkit/async/deferred';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
 
 const attribution = { serverId: 'local-bob-home-profile', accountId: 'bob', machineId: 'alice-machine', installationId: 'alice-installation' };
@@ -66,6 +67,8 @@ describe('requester pending reconnect through protected custody and the Home net
     const keyPair = installationKeyPairFixture();
     let grant = true;
     let signedAdmissionAvailable = true;
+    let interruptSignedAdmission = false;
+    let interruptedReads = 0;
     let pendingAuthorizationStatus: 'waiting' | 'failed' | null = 'waiting';
     let receiptTarget = target;
     let observedHomeId = target.homeId;
@@ -102,6 +105,10 @@ describe('requester pending reconnect through protected custody and the Home net
         && verifyMachineInstallationProof({ publicKey: keyPair.publicKey, proof: body.proof,
         payload: { version: 1, accountId: 'alice', machineId: attribution.machineId,
           installationId: attribution.installationId, rpcAdmission: { context: body.context, purpose: body.purpose } } });
+      if (valid && interruptSignedAdmission) {
+        interruptedReads += 1;
+        return reply.code(502).send('Home startup in progress');
+      }
       return valid && grant && signedAdmissionAvailable ? { v: 1, ok: true } : reply.code(403).send({ error: 'access_denied' });
     });
     app.get('/v1/access-keys/bob-session/alice-machine', async () => ({ accessKey: { id: 'exact-existing-tuple' } }));
@@ -160,8 +167,10 @@ describe('requester pending reconnect through protected custody and the Home net
     const defaultRefusedSessions: string[] = [];
     const defaultRejected: unknown[] = [];
     const createResolveRuntime = (machineAdmissionBoundary = boundary) => createRequesterSessionRuntimeContextResolver({ trackedSessions: new Map(),
-      // A refused cold preparation must never reach runtime/process construction.
-      getCreateRuntime: () => async () => { throw new Error('Refused preparation must not construct a runtime'); },
+      getCreateRuntime: () => async bootstrap => {
+        if (!grant) throw new Error('Refused preparation must not construct a runtime');
+        return { bootstrap, isCurrent: bootstrap.isCurrent, dispose: bootstrap.dispose } as RequesterSessionRuntimeContext;
+      },
       onRecoveryRefused: async refusal => {
         defaultRefusedSessions.push(refusal.sessionId);
         await settleRequesterPendingSessionPreparationRefusal({ refusal,
@@ -170,24 +179,37 @@ describe('requester pending reconnect through protected custody and the Home net
       recoverBootstrap: input => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: directory!,
         sessionId: input.sessionId, expectedAttribution: input.attribution, serverId: attribution.serverId,
         serverHttpBaseUrl: origin, machineAdmissionBoundary, signal: input.signal,
-        onRecoveryRefused: input.onRecoveryRefused }),
+        onRecoveryRefused: input.onRecoveryRefused, homeReadConnection: input.homeReadConnection }),
     });
     const resolveRuntime = createResolveRuntime();
     // A reconnect must reach retained requester Pending custody while an
     // unrelated Machine endpoint acknowledgement is still outstanding.
     // Socket acknowledgements are held at the transport boundary; discovery,
     // requester recovery, refusal settlement and HTTP parsing remain real.
-    const endpointAck = createDeferred<void>();
-    const endpointEntered = createDeferred<void>();
+    let endpointAck = createDeferred<void>();
+    let endpointEntered = createDeferred<void>();
     let onConnect: (() => void | Promise<void>) | undefined;
+    const recoveryObservingHome = createDeferred<void>();
+    let homeState: ReturnType<HomeReadConnection['read']> = { phase: 'online', lastConnectedAt: 1 };
+    const homeListeners = new Set<Parameters<HomeReadConnection['subscribe']>[0]>();
     type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
     const machineTransport = {
       ...createApiMachineTransportFixture(),
       connect: (options: { onConnect?: () => void | Promise<void> }) => { onConnect = options.onConnect; },
+      homeReadConnection: {
+        read: () => homeState,
+        subscribe: (listener: Parameters<HomeReadConnection['subscribe']>[0]) => {
+          homeListeners.add(listener);
+          listener(homeState);
+          recoveryObservingHome.resolve();
+          return () => { homeListeners.delete(listener); };
+        },
+      },
       setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }), registerLiveStreamRelayRoutes: () => {},
       updateDaemonState: async () => { endpointEntered.resolve(); await endpointAck.promise; return 'published' as const; },
       updateMachineMetadata: async () => 'published' as const,
       requestSessionMessageReplyRecoveryForSession: async () => {},
+      listWaitingGuestStarts: async () => [],
       emitExternalSessionTranscriptUpdate: () => {},
       sendMachineLiveStreamRelayEnvelope: () => {},
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
@@ -219,9 +241,31 @@ describe('requester pending reconnect through protected custody and the Home net
     }));
     let reconnect: Promise<void> | undefined;
     try {
+      if (!onConnect) throw new Error('Machine reconnect callback missing');
+      interruptSignedAdmission = true;
+      homeState = { phase: 'connecting' };
+      reconnect = runWithServerHttpBaseUrl(origin, async () => { await onConnect!(); });
+      await endpointEntered.promise;
+      endpointAck.resolve();
+      // Keep requester reads unavailable until recovery has either ended or
+      // started waiting on the existing Home readiness signal.
+      await Promise.race([reconnect, recoveryObservingHome.promise]);
+      expect(interruptedReads).toBeGreaterThan(0);
+      expect(spawned).toHaveLength(1);
+      interruptSignedAdmission = false;
+      homeState = { phase: 'online', lastConnectedAt: 2 };
+      for (const listener of homeListeners) listener(homeState);
+      // No new hint, Send or runner has arrived when the original Pending start proceeds.
+      await vi.waitFor(() => expect(spawned).toHaveLength(2));
+      expect(reports).toEqual([]);
+      expect(spawned.pop()?.requesterSessionBootstrap?.attribution).toEqual(attribution);
+
+      endpointAck.resolve();
+      await reconnect;
+      endpointAck = createDeferred<void>();
+      endpointEntered = createDeferred<void>();
       acceptFailureReport = true;
       grant = false;
-      if (!onConnect) throw new Error('Machine reconnect callback missing');
       reconnect = runWithServerHttpBaseUrl(origin, async () => { await onConnect!(); });
       await endpointEntered.promise;
       // A typed cold refusal proves the exact Pending owner ran; just listing
@@ -235,8 +279,8 @@ describe('requester pending reconnect through protected custody and the Home net
       expect(spawned).toHaveLength(1);
     } finally {
       endpointAck.resolve();
-      await reconnect;
       await retireMachineSyncRuntimeAttempt(machineRuntime);
+      await reconnect;
       grant = true;
     }
     expect(acceptedReports).toEqual([{ requestId: 'input-1', requestedAt: 12, failureCode: 'runtime_start_failed' }]);

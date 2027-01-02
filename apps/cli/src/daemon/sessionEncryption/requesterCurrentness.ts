@@ -92,14 +92,14 @@ export function projectRequesterHomeReadFailure(error: unknown): unknown {
   if (unavailableActionRead || classification.retryable) {
     const code = 'project_requester_home_unavailable';
     const cause = projectActionFailureCauseV1(error, 'requester.home_read');
-    return new PluginError({ code, retryable: true,
+    return Object.assign(new PluginError({ code, retryable: true,
       message: REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE,
       failureCause: failure?.failureCause ?? {
         ...cause, errorCode: cause.errorCode ?? (unavailableActionRead ? 'server_unreachable' : code),
         httpStatus: cause.httpStatus ?? classification.statusCode ?? null,
         nativeErrorReason: unavailableActionRead && classification.kind === 'protocol_error'
           ? 'server_unreachable' : classification.kind,
-      } });
+      } }), { homeInterrupted: isHomeReconnectInterruption(error) });
   }
   return undefined;
 }

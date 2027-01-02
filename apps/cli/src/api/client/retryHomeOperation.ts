@@ -110,7 +110,9 @@ export function isHomeReconnectInterruption(error: unknown): boolean {
       || error.code === 'project_trust_storage_unavailable' || error.code === 'profile_catalog_unavailable' || error.code === 'unreachable') {
       return error.cause !== undefined && error.cause !== error && isHomeReconnectInterruption(error.cause);
     }
-    if (isPluginError(error) && error.code === 'project_requester_home_unavailable') return error.retryable === true;
+    if (isPluginError(error) && error.code === 'project_requester_home_unavailable') {
+      return error.retryable === true && (!('homeInterrupted' in error) || error.homeInterrupted === true);
+    }
   }
   const { kind, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false, allowRetryableHint: false });
   if (kind === 'network' || kind === 'timeout') return true;

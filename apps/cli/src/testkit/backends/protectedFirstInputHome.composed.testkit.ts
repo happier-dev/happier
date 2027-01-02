@@ -80,6 +80,7 @@ import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/
 import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
 import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerAuthPingRoute } from '../../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
 import { artifactsRoutes } from '../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
 import { registerSessionPatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
@@ -193,16 +194,21 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             let initialInputLocalId: string | undefined;
             let birthSession: SessionCreateOrLoadResult | undefined;
             const presence = createSessionPublisherPresence();
-            async function registerPublisher(sessionId: string) {
+            function bindPublisherSocket(sessionId: string, homePresence = presence) {
                 const binding = { accountId: account.id, sessionId, machineId };
                 const serverSocket = createAuthenticatedFakeSocket({ id: randomUUID(),
                     nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map<string, never>() } });
-                const publisher = await presence.registerPublisher({ socket: serverSocket, binding,
-                    completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
-                expect(publisher).toMatchObject({ status: 'registered' });
                 sessionUpdateHandler(account.id, serverSocket as unknown as Parameters<typeof sessionUpdateHandler>[1], {
                     connectionType: 'session-scoped', socket: serverSocket, userId: account.id, sessionId,
-                } as unknown as Parameters<typeof sessionUpdateHandler>[2], { presence, binding });
+                } as unknown as Parameters<typeof sessionUpdateHandler>[2], { presence: homePresence, binding });
+                return serverSocket;
+            }
+            async function registerPublisher(sessionId: string) {
+                const serverSocket = bindPublisherSocket(sessionId);
+                const publisher = await presence.registerPublisher({ socket: serverSocket,
+                    binding: { accountId: account.id, sessionId, machineId },
+                    completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+                expect(publisher).toMatchObject({ status: 'registered' });
                 return serverSocket;
             }
             let startedPublisher: Awaited<ReturnType<typeof registerPublisher>> | undefined;
@@ -441,7 +447,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 await enqueue();
             }
             const packets: SessionSocketReply[] = [];
-            function connectSocket(publisher: typeof serverSocket) {
+            function connectSocket(publisher: typeof serverSocket, socketReplies?: SessionSocketReply[]) {
                 return createApiSessionSocketStub({ connected: true,
                     emit(event, args) {
                         if (event === 'ping' && typeof args[0] === 'function') args[0]();
@@ -454,6 +460,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await getSocketHandler(publisher, event)(request, (value: unknown) => { response = value; });
                     const packet = { event, request, response };
                     packets.push(packet);
+                    socketReplies?.push(packet);
                     return options.deliverSocketReply ? options.deliverSocketReply(packet) : response;
                 } });
             }
@@ -478,6 +485,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             const pendingApp = createAuthenticatedTestApp(realAuthentication ? { authentication: 'real' } : {});
             const authHeaders = realAuthentication ? { authorization: `Bearer ${token}` } : { 'x-test-user-id': account.id };
             sessionPendingRoutes(pendingApp);
+            registerAuthPingRoute(pendingApp);
             registerSessionMessageRoutes(pendingApp);
             registerSessionTurnMutationRoute(pendingApp);
             registerAccountEncryptionRoutes(pendingApp);
@@ -537,6 +545,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             const get = vi.spyOn(axios, 'get').mockImplementation(async (url, ...args) => {
                 const { origin, pathname, search } = new URL(String(url));
                 if (origin === options.loopbackHomeUrl) return await loopbackGet(url, ...args);
+                if (pathname === '/v1/auth/ping') {
+                    const response = await injectJson(pendingApp, { method: 'GET', url: pathname, headers: authHeaders });
+                    return { status: response.statusCode, data: response.json(), headers: response.headers };
+                }
                 if (pathname === `/v2/sessions/${sessionId}/pending` || isRunPendingPath(pathname)) {
                     const response = await injectJson(pendingApp, { method: 'GET', url: pathname + search,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
@@ -621,7 +633,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     enqueueSessionPendingByMachineOnSocket({ socket: machineSocket, machineId,
                         readInstallation: () => null, request, ...(options ? { options } : {}) });
             })() : undefined;
-            async function connectClient(transportSocket: typeof socket, readPendingRunTargets = false) {
+            async function connectClient(initialSocket: typeof socket, readPendingRunTargets = false) {
                 const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
                 let pendingExecutionRunIds: readonly string[] | undefined;
                 if (readPendingRunTargets) {
@@ -634,6 +646,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     if (!attach.ok) throw new Error(`Session attach refused: ${attach.reason}`);
                     pendingExecutionRunIds = attach.attachPayload.snapshot?.pendingExecutionRunIds;
                 }
+                let reconnectSocket: typeof initialSocket | undefined;
                 const client = new ApiSessionClient(token, { ...(birthSession ?? createPlainSessionFixture({ id: sessionId, metadata })),
                     pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion,
                     ...(pendingExecutionRunIds ? { pendingExecutionRunIds } : {}) }, {
@@ -644,27 +657,35 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId, agentRuntimeApplicability: 'supported' })],
                     transport: { serverId: 'protected-first-input-home', serverUrl: 'https://first-input.example.test',
                         createAccountUpdatesSocket: () => createApiSessionSocketStub({ connected: true }),
-                        createSessionSocketTransport: () => ({
-                            socket: Object.defineProperties(io({ autoConnect: false }), {
-                                ...Object.getOwnPropertyDescriptors(transportSocket),
-                                connected: { get: () => transportSocket.connected },
-                            }),
-                            transport: createSocketTransportAdapter(transportSocket),
-                        }) },
+                        createSessionSocketTransport: () => {
+                            const transportSocket = reconnectSocket ?? initialSocket;
+                            return {
+                                socket: Object.defineProperties(io({ autoConnect: false }), {
+                                    ...Object.getOwnPropertyDescriptors(transportSocket),
+                                    connected: { get: () => transportSocket.connected },
+                                }),
+                                transport: createSocketTransportAdapter(transportSocket),
+                            };
+                        } },
                 });
-                await vi.waitFor(() => expect(transportSocket.getHandler('session')).toBeTypeOf('function'));
+                await vi.waitFor(() => expect(initialSocket.getHandler('session')).toBeTypeOf('function'));
                 await client.claimCurrentSessionPublisherAuthorityForStartup();
                 await client.activateDurableMutationDelivery();
-                return client;
+                return { client, reconnectWith(nextSocket: typeof initialSocket) {
+                    const previousSocket = reconnectSocket ?? initialSocket;
+                    reconnectSocket = nextSocket;
+                    previousSocket.disconnect();
+                    previousSocket.trigger('disconnect', 'transport close');
+                } };
             }
-            let client = await connectClient(socket);
+            let connection = await connectClient(socket);
             async function setRequestedAction(inputId: string, kind: PendingRequestedActionV1['kind']) {
                 const response = await injectJson(pendingApp, { method: 'PATCH',
                     url: `/v2/sessions/${sessionId}/pending/${inputId}/action`,
                     headers: authHeaders, payload: { requestedAction: { v: 1, kind } } });
                 expect(response.statusCode, response.body).toBe(200);
             }
-            return { get client() { return client; }, accountId: account.id, sessionId, machineId, localId, token, credentials: machineCredentials, metadata, packets,
+            return { get client() { return connection.client; }, accountId: account.id, sessionId, machineId, localId, token, credentials: machineCredentials, metadata, packets,
                 subscribeToHomeSessionUpdates() {
                     // The Home decides what to emit to this authenticated runner. Only the wire is in-process.
                     const recipient = createAuthenticatedFakeSocket({ id: randomUUID(), data: {
@@ -693,14 +714,23 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     readPendingRunTargets?: boolean;
                     beforeReplacement?: () => Promise<void>;
                 }) {
-                    const priorClient = client;
+                    const priorClient = connection.client;
                     // A lost process cannot send Home the clean-close mutation.
                     if (lostConnection) socket.disconnect();
                     if (retireBeforeDispatch) await priorClient.close();
                     await beforeReplacement?.();
                     socket = connectSocket(await registerPublisher(sessionId));
-                    client = await connectClient(socket, readPendingRunTargets);
+                    connection = await connectClient(socket, readPendingRunTargets);
                     if (!retireBeforeDispatch) await priorClient.close();
+                },
+                async reconnectPublisherWithMissedInput(inputText: string, messageMeta: Record<string, unknown>) {
+                    const localId = randomUUID();
+                    await enqueue(localId, inputText, { messageMeta });
+                    // The new Home has the stored queue and no live registration. No Pending push reaches either socket.
+                    const reconnectReplies: SessionSocketReply[] = [];
+                    socket = connectSocket(bindPublisherSocket(sessionId, createSessionPublisherPresence()), reconnectReplies);
+                    connection.reconnectWith(socket);
+                    return { localId, replies: reconnectReplies };
                 },
                 async requestCloudObservationWithoutRunner() {
                     const presentToken = await auth.createToken(account.id, undefined,
@@ -799,7 +829,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     return opened.value;
                 },
                 readPending: () => db.sessionPendingMessage.findMany({ where: { sessionId } }),
-                async close() { await client.close(); await pendingApp.close(); patch.mockRestore(); post.mockRestore(); get.mockRestore(); restoreHttp(); vi.unstubAllGlobals(); },
+                async close() { await connection.client.close(); await pendingApp.close(); patch.mockRestore(); post.mockRestore(); get.mockRestore(); restoreHttp(); vi.unstubAllGlobals(); },
             };
         },
     };

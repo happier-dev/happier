@@ -18,7 +18,11 @@ import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExi
 import { appendBoundedChildStderr, buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { logger } from '@/ui/logger';
-import { readAfterHomeReconnect } from '@/api/client/retryHomeOperation';
+import { isInterruptedSessionStartupHomeRead, readAfterHomeReconnect } from '@/api/client/retryHomeOperation';
+import { HttpStatusError } from '@/api/client/httpStatusError';
+import { parseAccountEncryptionCurrentnessResponse } from '@/api/client/accountEncryptionCurrentness';
+import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
+import { projectRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { classifyPendingActivationSpawnResult } from '@/daemon/sessions/activatePendingInactiveSession';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
@@ -312,5 +316,82 @@ it('leaves the first input waiting when the admitted runner loses its Home befor
         consoleError.mockRestore();
         file.mockRestore();
         fatal.mockRestore();
+    }
+});
+
+it.each([502, 503])('retains the Home read interrupted by HTTP %i in the Session and runner exit', async (status) => {
+    const currentnessRead = await Promise.resolve().then(() =>
+        parseAccountEncryptionCurrentnessResponse({ status, data: 'gateway unavailable' }))
+        .catch((cause: unknown) => cause);
+    const requesterRead = projectRequesterHomeReadFailure(currentnessRead);
+    const interruptedRead = await readAfterHomeReconnect(null, new AbortController().signal, async () => { throw requesterRead; })
+        .catch((cause: unknown) => cause);
+    for (const error of [currentnessRead, interruptedRead]) {
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
+        expect(issue).toMatchObject({
+            code: 'preparation_pending', source: 'dependency_failure',
+            failureCause: { retryable: true, actionCause: { phase: 'session.home.read', httpStatus: status } },
+        });
+        expect(isInterruptedSessionStartupHomeRead(SessionRuntimeIssueV1Schema.parse(issue).failureCause)).toBe(true);
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const file = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+        const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+        try {
+            const code = reportSessionRunnerFailure(error);
+            const capture = appendBoundedChildStderr({ head: '', tail: '' }, stderr.mock.calls.flat().join('\n'));
+            const exit = buildChildExitBeforeWebhookFailure({ pid: 1234, code, signal: null, failureCause: capture.failureCause });
+            expect(isInterruptedSessionStartupHomeRead(exit.errorDetail.failureCause)).toBe(true);
+            expect(exit.errorDetail.failureCause?.actionCause?.httpStatus).toBe(status);
+            expect(classifyPendingActivationSpawnResult(exit, 'session')).toEqual({ status: 'not-needed', reason: 'spawn-retryable' });
+        } finally {
+            stderr.mockRestore();
+            file.mockRestore();
+            fatal.mockRestore();
+        }
+    }
+});
+
+it.each([
+    ['requester admission', () => projectRequesterHomeReadFailure(Object.assign(new Error('Home disconnected'), { code: 'ECONNRESET' }))],
+    ['project prompt preparation', () => classifyHomeReadPreparationError(new HttpStatusError(502, 'Home unavailable'))],
+])('keeps waiting input eligible when %s is interrupted by the Home', (_step, readFailure) => {
+    const error = readFailure();
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
+    expect(issue).toMatchObject({
+        code: 'preparation_pending', source: 'dependency_failure',
+        failureCause: { retryable: true, actionCause: { phase: 'session.home.read' } },
+    });
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const file = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+    try {
+        const code = reportSessionRunnerFailure(error);
+        const capture = appendBoundedChildStderr({ head: '', tail: '' }, stderr.mock.calls.flat().join('\n'));
+        const exit = buildChildExitBeforeWebhookFailure({ pid: 1234, code, signal: null, failureCause: capture.failureCause });
+        expect(classifyPendingActivationSpawnResult(exit, 'session')).toEqual({ status: 'not-needed', reason: 'spawn-retryable' });
+    } finally {
+        stderr.mockRestore();
+        file.mockRestore();
+        fatal.mockRestore();
+    }
+});
+
+it('does not turn a named Home refusal or an unconfirmed tuple into an interrupted startup read', () => {
+    let currentnessRefusal: unknown;
+    try {
+        parseAccountEncryptionCurrentnessResponse({ status: 503, data: { error: 'project_not_admitted' } });
+    } catch (error) { currentnessRefusal = error; }
+    expect(currentnessRefusal).toBeInstanceOf(Error);
+    for (const error of [
+        currentnessRefusal,
+        new HttpStatusError(503, 'write outcome unknown'),
+        new HttpStatusError(503, 'named refusal', 'project_not_admitted'),
+        projectRequesterHomeReadFailure(new HttpStatusError(503, 'named refusal', 'project_not_admitted')),
+        classifyHomeReadPreparationError(new HttpStatusError(503, 'named refusal', 'project_not_admitted')),
+        new HttpStatusError(403, 'scope refused', 'credential_scope_denied'),
+        Object.assign(new Error('Session metadata tuple result is ambiguous'), { code: 'metadata_tuple_ambiguous' }),
+    ]) {
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
+        expect(isInterruptedSessionStartupHomeRead(issue.failureCause)).toBe(false);
     }
 });

@@ -4,6 +4,7 @@ import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions
 import { fetchSessionById, fetchSessionListPage, type RawCompactSessionListRow, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionCredentialBinding, RequesterSessionRuntimeContext,
   ResolveRequesterSessionRuntimeContext, ReleaseRequesterSessionRuntimeContext, RequesterSessionRecoveryRefusal,
@@ -29,6 +30,7 @@ export async function activateRequesterPendingSession(params: Readonly<{
   hint?: PendingSessionActivationInput;
   pendingBootstrap?: RequesterPendingSessionBootstrapRecovery;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
   resolveRequesterSessionRuntimeContext: ResolveRequesterSessionRuntimeContext;
   releaseRequesterSessionRuntimeContext: ReleaseRequesterSessionRuntimeContext;
   resolveCurrentMachineExecutionOriginContext(): Promise<CurrentMachineExecutionOriginContext | null>;
@@ -49,10 +51,11 @@ export async function activateRequesterPendingSession(params: Readonly<{
   }
   const activate = async (context: RequesterSessionRuntimeContext): Promise<PendingInactiveSessionActivationResult> => {
     const { bootstrap } = context;
-    const isCurrent = () => context.isCurrent();
+    const readHome = <T>(read: () => Promise<T>) => exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, read);
+    const isCurrent = () => readHome(() => context.isCurrent(params.signal));
     if (!await isCurrent()) return stale;
-    const current = await readRequesterPendingSessionActivation({ sessionId: binding.sessionId, bootstrap, signal: params.signal,
-      resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
+    const current = await readHome(() => readRequesterPendingSessionActivation({ sessionId: binding.sessionId, bootstrap, signal: params.signal,
+      resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }));
     if (!await isCurrent() || !current || hint && (hint.requestId !== current.requestId
       || hint.requestedAt !== undefined && hint.requestedAt !== current.requestedAt)) return stale;
     const result = await activatePendingInactiveSession({ credentials: bootstrap.credentials,
@@ -77,7 +80,7 @@ export async function activateRequesterPendingSession(params: Readonly<{
       if (refusal.sessionId !== binding.sessionId) return;
       const settlement = await settleRequesterPendingSessionPreparationRefusal({ refusal, hint, onActivationRejected: params.onActivationRejected });
       signInUnavailable = settlement === 'requester-sign-in-unavailable';
-    }, params.pendingBootstrap);
+    }, params.pendingBootstrap, undefined, params.homeReadConnection);
   if (!context) return signInUnavailable ? { status: 'requester-sign-in-unavailable' } : stale;
   // Failure settlement uses the same admitted requester even when no runner took custody.
   const releaseOperation = retainRequesterSessionRuntimeContext(context);

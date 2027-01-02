@@ -101,6 +101,7 @@ import { readHttpStatus } from '@/api/client/httpStatusError';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { isRetryableMcpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { isInterruptedSessionStartupHomeRead } from '@/api/client/retryHomeOperation';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { clearInitialGoalFromEnv, readInitialGoalFromEnv } from '@/daemon/spawn/initialGoal';
@@ -5992,8 +5993,9 @@ async function runHostedSessionRuntime(
           const preparationPending = startupIssue.code === 'preparation_pending'
             && startupIssue.source === 'dependency_failure';
           // A Home that is away also fails preparation before the Agent opens, when it can't have taken anything.
-          const retainPendingForReplacement = (constructedRuntimeForConstructionCleanup !== null || requesterHomeAway)
-            && preparationPending && retryPreparationInReplacementRunner;
+          const retainPendingForReplacement = isInterruptedSessionStartupHomeRead(startupIssue.failureCause)
+            || ((constructedRuntimeForConstructionCleanup !== null || requesterHomeAway)
+              && preparationPending && retryPreparationInReplacementRunner);
           // Construction failures happen after Session custody but before the live
           // loop can own a turn. Publish through the same canonical lifecycle owner
           // before releasing durable delivery so the Session cannot become an

@@ -42,8 +42,10 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { readStructuredInputPreparationFailure } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import { AccountEncryptionCurrentnessUnavailableError, isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import { isHomeReconnectInterruption, isInterruptedSessionStartupHomeRead, SessionStartupHomeReadInterruptedError } from '@/api/client/retryHomeOperation';
 import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { isRetryableMcpServerCatalogUnavailableError, McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import {
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
@@ -96,6 +98,16 @@ function readMcpCatalogStartupFailureCause(error: unknown): NonNullable<SessionR
   return { phase: 'client_start', code: reason, failureReason: 'unknown' };
 }
 
+function readInterruptedStartupHomeCause(error: unknown): SessionRuntimeIssueV1['failureCause'] {
+  const requesterCause = readRequesterHomeActionFailure(error)?.failureCause;
+  const requesterRead = requesterCause && !('kind' in requesterCause) && requesterCause.phase === 'requester.home_read'
+    && error instanceof Error && 'homeInterrupted' in error && error.homeInterrupted === true;
+  const promptRead = error instanceof Error && error.cause instanceof HomeReadPreparationError;
+  if ((requesterRead || promptRead || error instanceof AccountEncryptionCurrentnessUnavailableError)
+    && isHomeReconnectInterruption(error)) return new SessionStartupHomeReadInterruptedError(error).failureCause;
+  return undefined;
+}
+
 /** File diagnostics retain closed preparation facts before public issue classification.
  * Never copy messages, stacks, references, arbitrary codes or accessor values. */
 export function readSessionPreparationFailureDiagnostic(error: unknown): Readonly<{
@@ -115,7 +127,7 @@ export function readSessionPreparationFailureDiagnostic(error: unknown): Readonl
     return typeof field === 'string' && allowed.has(field) ? field : 'unknown';
   };
   const mcpCatalogCause = readMcpCatalogStartupFailureCause(error);
-  const closedCause = readSessionRuntimeFailureCause(error) ?? mcpCatalogCause;
+  const closedCause = readInterruptedStartupHomeCause(error) ?? readSessionRuntimeFailureCause(error) ?? mcpCatalogCause;
   const causeReason = mcpCatalogCause?.code ?? (closedCause && closedCause.failureReason !== 'unknown'
     && closedCause.failureReason !== 'unclassified_provider_error' ? closedCause.failureReason
     : closedCause?.code && (ProviderErrorCodeV1Schema.safeParse(closedCause.code).success
@@ -610,7 +622,9 @@ export function classifyPrimarySessionRuntimeIssue(
   }
   const diagnosticDetails = readRecord(typedDiagnostic?.details);
   const structuredInputFailure = readStructuredInputPreparationFailure(input.error);
-  const reportedCause = (typedDiagnostic
+  const interruptedStartupRead = input.cause === 'session_error' && input.startupPhase === 'client_start'
+    ? readInterruptedStartupHomeCause(input.error) : undefined;
+  const reportedCause = interruptedStartupRead ?? (typedDiagnostic
     ? projectProviderSessionFailureCause(typedDiagnostic, input.startupPhase ?? 'turn', { diagnosticCode: typedDiagnostic.code })
     : readSessionRuntimeFailureCause(input.error, input.startupPhase))
     ?? (input.startupPhase === 'client_start' ? readMcpCatalogStartupFailureCause(input.error) : undefined)
@@ -642,7 +656,8 @@ export function classifyPrimarySessionRuntimeIssue(
   // endpoint policy, so an Agent's own HTTP failure stays an Agent failure.
   const homeError = input.error instanceof Error && input.error.cause instanceof HttpStatusError
     ? input.error.cause : input.error;
-  const homeHttpFailure = input.cause === 'session_error' && (isRetryableAccountEncryptionCurrentnessError(input.error)
+  const homeHttpFailure = input.cause === 'session_error' && (isInterruptedSessionStartupHomeRead(reportedCause)
+    || isRetryableAccountEncryptionCurrentnessError(input.error)
     || readRequesterHomeActionFailure(input.error) !== undefined
     || isRetryableMcpServerCatalogUnavailableError(input.error) || (() => {
     if (homeError instanceof HttpStatusError) return true;

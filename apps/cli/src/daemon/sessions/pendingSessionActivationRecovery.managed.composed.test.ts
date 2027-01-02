@@ -60,6 +60,7 @@ import { db, getActivePrismaRuntime } from '../../../../server/sources/storage/d
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { removeMachineAccessGrantInTx, resolveMachineAccess } from '../../../../server/sources/app/machines/machineAccess';
 import { createSessionMachineAccessKeyInTx } from '../../../../server/sources/app/accessKeys/sessionMachineAccessKeyMutations';
 import { enqueuePendingMessage, updatePendingRequestedAction } from '../../../../server/sources/app/session/pending/pendingMessageService';
@@ -715,7 +716,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     }
   });
 
-  it('settles a cold guest activation refusal in the original requester Pending custody', async () => {
+  it('settles the waiting guest input with the Home refusal when access is withdrawn during restart', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
     const homeId = await getOrCreateServerIdentityId();
@@ -751,6 +752,29 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     const directory = await mkdtemp(join(tmpdir(), 'cold-managed-pending-'));
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     const homeRequests: { path: string; status: number }[] = [];
+    const controller = new AbortController();
+    const waitingForReconnect = Promise.withResolvers<void>();
+    let homeState: ReturnType<HomeReadConnection['read']> = { phase: 'online', lastConnectedAt: 1 };
+    const homeListeners = new Set<(state: typeof homeState) => void>();
+    const homeReadConnection: HomeReadConnection = {
+      read: () => homeState,
+      subscribe(listener) {
+        homeListeners.add(listener);
+        listener(homeState);
+        if (homeState.phase === 'offline') waitingForReconnect.resolve();
+        return () => { homeListeners.delete(listener); };
+      },
+    };
+    const publishHomeState = (state: typeof homeState) => {
+      homeState = state;
+      for (const listener of homeListeners) listener(state);
+    };
+    app.addHook('onRequest', async (request, reply) => {
+      if (homeState.phase === 'offline' && request.headers.authorization === `Bearer ${credentials.token}`) {
+        return reply.code(503).send({ error: 'server_restarting' });
+      }
+    });
+    let wake: Promise<unknown> | undefined;
     let malformedSessionRead = false;
     let malformedResponses = 0;
     app.addHook('onSend', async (request, _reply, payload) => {
@@ -794,9 +818,12 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         getCreateRuntime: () => async () => { throw new Error('Refused Home admission must not construct a runtime'); },
         recoverBootstrap: input => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: directory, serverId,
           sessionId: input.sessionId, expectedAttribution: input.attribution, serverHttpBaseUrl,
-          machineAdmissionBoundary: boundary, signal: input.signal, onRecoveryRefused: input.onRecoveryRefused }),
+          machineAdmissionBoundary: boundary, signal: input.signal, onRecoveryRefused: input.onRecoveryRefused,
+          homeReadConnection: input.homeReadConnection }),
       });
+      const refused = vi.fn(async () => {});
       const activate = () => activateRequesterPendingSession({ machineId: guest.id, binding: { sessionId: session.id, attribution },
+        signal: controller.signal, homeReadConnection, onActivationRejected: refused,
         hint: { sessionId: session.id, requestId: localId, requestedAt: accepted.pendingActivationRequestedAt!.getTime(),
           pendingVersion: accepted.pendingVersion, source: 'live' },
         resolveRequesterSessionRuntimeContext: resolveRuntime, releaseRequesterSessionRuntimeContext: context => context.dispose(),
@@ -814,14 +841,28 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
         .toMatchObject({ pendingActivationStatus: 'waiting' });
       malformedSessionRead = false;
+      publishHomeState({ phase: 'offline' });
+      wake = activate();
+      await Promise.race([
+        waitingForReconnect.promise,
+        wake.then(() => { throw new Error('Requester activation ended while Home was restarting'); }),
+      ]);
+      expect(homeRequests).toContainEqual({ path: expect.any(String), status: 503 });
+      expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }))
+        .toMatchObject([{ localId, status: 'queued', deliveryState: null, deliveryBlockedReason: null }]);
+      expect(refused).not.toHaveBeenCalled();
       expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: guest.id,
         principal: { kind: 'account', accountId: owner.id } }))).toMatchObject({ kind: 'removed' });
-      await activate();
+      publishHomeState({ phase: 'online', lastConnectedAt: 2 });
+      await wake;
+      expect(refused).toHaveBeenCalledExactlyOnceWith({ sessionId: session.id, reason: 'identity-unavailable', requester: attribution });
       expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }))
         .toMatchObject([{ localId, status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' }]);
       expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
         .toMatchObject({ pendingActivationStatus: 'failed' });
     } finally {
+      controller.abort();
+      await wake?.catch(() => undefined);
       await channel.close(); restore(); await app.close(); await rm(directory, { recursive: true, force: true });
     }
   });

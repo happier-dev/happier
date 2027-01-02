@@ -186,6 +186,7 @@ export type ResolveRequesterSessionRuntimeContext = (
   onPreparationRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>,
   pendingBootstrap?: RequesterPendingSessionBootstrapRecovery,
   observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot,
+  homeReadConnection?: HomeReadConnection,
 ) => Promise<RequesterSessionRuntimeContext | null>;
 
 /** The exact owner Session row authorized for this resolution. */
@@ -247,11 +248,12 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
   recoverBootstrap(input: Readonly<{ sessionId: string; attribution?: RequesterWorkAttributionV1; tracked: boolean; signal?: AbortSignal;
     onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
     pendingBootstrap?: RequesterPendingSessionBootstrapRecovery;
-    observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot }>): Promise<AdmittedRequesterSessionBootstrap | null>;
+    observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
+    homeReadConnection?: HomeReadConnection }>): Promise<AdmittedRequesterSessionBootstrap | null>;
 }>): ResolveRequesterSessionRuntimeContext {
   const trackedSessionsByKey = input.trackedSessions;
   const resolve = async (runnerMayEnd: boolean, ...request: Parameters<ResolveRequesterSessionRuntimeContext>): Promise<RequesterSessionRuntimeContext | null> => {
-    const [sessionId, attribution, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot] = request;
+    const [sessionId, attribution, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot, homeReadConnection] = request;
     if (signal?.aborted) return null;
     // Exited runners no longer lend requester authority. Inactive operations
     // still recover their own temporary context through the same custody path.
@@ -273,6 +275,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
     const recoverBootstrap = () => input.recoverBootstrap({ sessionId, ...(stamp ? { attribution: stamp } : {}), tracked: tracked !== undefined,
       ...(signal ? { signal } : {}),
       ...(pendingBootstrap ? { pendingBootstrap } : {}),
+      ...(homeReadConnection ? { homeReadConnection } : {}),
       ...(observed ? {
         observeAuthorizedSessionSnapshot: snapshot => { observed.snapshot = snapshot; },
       } : {}),
@@ -281,7 +284,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
       && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked && candidate.happySessionId === sessionId);
     // The runner picked above ended while this was being prepared: pick once more, now without it, for the same person.
     const withoutEndedRunner = async () => runnerMayEnd && tracked && !stillTracked() && !signal?.aborted
-      ? await resolve(false, sessionId, stamp, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot) : null;
+      ? await resolve(false, sessionId, stamp, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot, homeReadConnection) : null;
     const stillOwnsTrackedContext = (expected: RequesterSessionRuntimeContext | undefined): boolean => {
       const currentStamp = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
       return stillTracked() && tracked?.requesterSessionRuntimeContext === expected
@@ -304,7 +307,7 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
         recordRequesterCurrentnessRefusal(mismatch ?? 'requester_session_custody_session_mismatch');
         return null;
       }
-      if (await context.isCurrent(signal)) {
+      if (await exchangeAfterHomeReconnect(homeReadConnection, signal, () => context.isCurrent(signal))) {
         return await useWarmContext(context);
       }
     }
@@ -1040,6 +1043,7 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
   signal?: AbortSignal;
   onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
   observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<AdmittedRequesterSessionBootstrap | null> {
   try {
     let machineAdmission: NonNullable<RpcHandlerContext['machineAdmission']> | undefined;
@@ -1076,7 +1080,8 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
       // Recovery already admitted this exact Machine above. Bootstrap consumes
       // that decision; later runtime admissions use the ordinary owner below.
       preparedSessionId: input.sessionId, boundSessionId: input.sessionId,
-      verifyMachineAdmissionCurrent: async signal => { signal?.throwIfAborted(); return machineAdmission !== undefined; }, signal: input.signal },
+      verifyMachineAdmissionCurrent: async signal => { signal?.throwIfAborted(); return machineAdmission !== undefined; }, signal: input.signal,
+      homeReadConnection: input.homeReadConnection },
     machineAdmission?.actorAccountId);
     if (!result) await reportRefusal();
     if (result) bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap: result.admitted, boundary: input.machineAdmissionBoundary });
@@ -1096,6 +1101,7 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
   onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
   pendingBootstrap?: RequesterPendingSessionBootstrapRecovery;
   observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<AdmittedRequesterSessionBootstrap | null> {
   const boundary = input.machineAdmissionBoundary;
   const installation = boundary.readInstallation();
@@ -1161,8 +1167,9 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
       || opened.requesterBootstrap.sessionId !== input.sessionId) return null;
     const credentials = decodeStoredCredentials(opened.requesterBootstrap.credentials);
     if (!credentials) return null;
-    const machineAdmission = await readRequesterSessionMachineAdmissionCurrent({ credentials, sessionId: input.sessionId,
-      attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal });
+    const machineAdmission = await exchangeAfterHomeReconnect(input.homeReadConnection, input.signal,
+      () => readRequesterSessionMachineAdmissionCurrent({ credentials, sessionId: input.sessionId,
+        attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal }));
     if (!machineAdmission) {
       const signal = input.signal && boundary.signal
         ? AbortSignal.any([input.signal, boundary.signal]) : input.signal ?? boundary.signal;
@@ -1180,6 +1187,7 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
       boundary: { serverId: input.serverId,
         serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
       preparedSessionId: input.sessionId, boundSessionId: input.sessionId, signal: input.signal,
+      homeReadConnection: input.homeReadConnection,
       verifyMachineAdmissionCurrent: async signal => { signal?.throwIfAborted(); return machineAdmission !== undefined; },
     });
     if (!prepared) return null;
@@ -1203,8 +1211,9 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
       || normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(input.serverHttpBaseUrl)
       || boundary.getObservedServerIdentityId && retainedBirth.homeServerIdentityId !== await boundary.getObservedServerIdentityId()
       || expected && !isDeepStrictEqual(expected, retainedBirth.attribution)) return null;
-    const profile = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
-      () => fetchAccountProfile({ token: credentials.token, projection: 'self', signal: input.signal }));
+    const profile = await exchangeAfterHomeReconnect(input.homeReadConnection, input.signal,
+      () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+        () => fetchAccountProfile({ token: credentials.token, projection: 'self', signal: input.signal })));
     const attribution = { serverId: input.serverId, accountId: profile.id,
       machineId: boundary.machineId, installationId: installation.installationId };
     if (!isDeepStrictEqual(retainedBirth.attribution, attribution)
@@ -1214,15 +1223,16 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
     const path = requesterSessionCredentialPath({ ...input, attribution });
     try { await readPrivateOwnerFile(path); return null; }
     catch (error) { if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') return null; }
-    const machineAdmission = await readRequesterSessionMachineAdmissionCurrent({ credentials,
-      sessionId: input.sessionId, attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal });
+    const machineAdmission = await exchangeAfterHomeReconnect(input.homeReadConnection, input.signal,
+      () => readRequesterSessionMachineAdmissionCurrent({ credentials, sessionId: input.sessionId, attribution,
+        serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal }));
     if (!machineAdmission) return null;
     const verifyMachineAdmissionCurrent = (signal?: AbortSignal) => verifyRequesterSessionMachineAdmissionCurrent({ credentials,
       sessionId: input.sessionId, attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal });
     const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution, machineAdmission,
       homeServerIdentityId: retainedBirth.homeServerIdentityId,
       boundary: { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
-      boundSessionId: input.sessionId, verifyMachineAdmissionCurrent, signal: input.signal });
+      boundSessionId: input.sessionId, verifyMachineAdmissionCurrent, signal: input.signal, homeReadConnection: input.homeReadConnection });
     return prepared?.admitted ?? null;
   } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }
@@ -1774,7 +1784,7 @@ type RequesterCustodyRecoveryCurrentness =
 async function resolveRequesterSessionCustody(input: RequesterCredentialCustodyBinding
   & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'verifyMachineAdmissionCurrent'>
   & RequesterCustodyRecoveryCurrentness
-  & Readonly<{ observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot }>,
+  & Readonly<{ observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot; homeReadConnection?: HomeReadConnection }>,
   readMachineAdmissionCurrent?: (custody: NonNullable<Awaited<ReturnType<typeof readBoundCustody>>>,
     signal?: AbortSignal) => ReturnType<typeof readRequesterSessionMachineAdmissionCurrent>,
 ) {
@@ -1818,12 +1828,12 @@ async function resolveRequesterSessionCustody(input: RequesterCredentialCustodyB
           : verifyRequesterSessionMachineAdmissionCurrent)({
         credentials: stored.credentials, sessionId: input.sessionId, attribution: input.attribution,
         serverHttpBaseUrl: input.serverHttpBaseUrl, boundary: boundary!, signal, sourceAdmission }));
-    const current = await readRequesterSessionCredentialBinding({ ...input, credentials: stored.credentials,
-      verifyMachineAdmissionCurrent }, {
-      readMachineAdmissionCurrent: readMachineAdmissionCurrent && (signal => readMachineAdmissionCurrent(stored, signal)),
-      caller: 'custody_recovery',
-      observeAuthorizedSessionSnapshot: input.observeAuthorizedSessionSnapshot,
-    });
+    const current = await exchangeAfterHomeReconnect(input.homeReadConnection, input.signal,
+      () => readRequesterSessionCredentialBinding({ ...input, credentials: stored.credentials, verifyMachineAdmissionCurrent }, {
+        readMachineAdmissionCurrent: readMachineAdmissionCurrent && (signal => readMachineAdmissionCurrent(stored, signal)),
+        caller: 'custody_recovery',
+        observeAuthorizedSessionSnapshot: input.observeAuthorizedSessionSnapshot,
+      }));
     if (current && current !== 'session_absent') return { ...stored, ...current, sourceAdmission };
     // Missing live Home evidence is not missing private custody. Preserve the
     // worker's existing retry/parking disposition instead of failing the Run.
