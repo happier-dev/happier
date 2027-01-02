@@ -4156,6 +4156,170 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { control: 'header', second: 'second-table' },
+        { control: 'Android', second: 'second-table' },
+        { control: 'header', second: 'console' },
+        { control: 'Android', second: 'console' },
+    ] as const)('returns to the database rail via $control Back after opening $second second', async ({ control, second }) => {
+        const { BackHandler, View } = await import('react-native');
+        const { useRouter } = await import('expo-router');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+        const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
+        const { PluginPageContent } = await import('../pages/PluginPageContent');
+        const { resolvePluginPages } = await import('../pages/pluginPages');
+        const { replaceWorkbenchPageLocation } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/hostClient');
+        const { encodeWorkbenchSubPath } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/subPath');
+        await surfaceConnection?.dispose();
+        surfaceConnection = null;
+        surfaceEnvironment.platform = 'android';
+        const previousViewport = pluginSurfaceViewport.value;
+        pluginSurfaceViewport.publish(402, 800);
+        const previousDeviceType = pluginSurfaceDeviceTypeState.value;
+        pluginSurfaceDeviceTypeState.value = 'phone';
+        onTestFinished(() => {
+            pluginSurfaceViewport.value = previousViewport;
+            pluginSurfaceDeviceTypeState.value = previousDeviceType;
+        });
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+
+        const target = { kind: 'connection', ownerAccountId: 'account-a', connectionId: 'local-sqlite' } as const;
+        const places = {
+            'first-table': { mode: 'data', relation: { schema: 'main', name: 'notes' } },
+            'second-table': { mode: 'data', relation: { schema: 'main', name: 'plants' } },
+            console: { mode: 'console' },
+        } as const satisfies Record<string, Parameters<typeof replaceWorkbenchPageLocation>[1]>;
+        const root = encodeWorkbenchSubPath(undefined, target);
+        const firstPath = encodeWorkbenchSubPath(places['first-table'], target);
+        const secondPath = encodeWorkbenchSubPath(places['second-table'], target);
+        const consolePath = encodeWorkbenchSubPath(places.console, target);
+        const pending = createDeferred<void>();
+        function SecondTable() {
+            const [loaded, setLoaded] = React.useState(false);
+            React.useEffect(() => {
+                let mounted = true;
+                void pending.promise.then(() => { if (mounted) setLoaded(true); });
+                return () => { mounted = false; };
+            }, []);
+            return <View testID={loaded ? 'second-table-loaded' : 'second-table-loading'} />;
+        }
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(function DatabasePlaces() {
+            const host = usePluginHostApi();
+            return <View testID="database-rail">{Object.entries(places).map(([id, place]) => (
+                <Button key={id} testID={id} title={id}
+                    onPress={() => { void replaceWorkbenchPageLocation(host, place, target); }} />
+            ))}</View>;
+        }) };
+        const placement = surfacePlacementFixture({
+            binding: { pluginId: 'acme.browser', destinationId: 'notes', rendererId: 'native-panel', container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel' }, display: { label: 'Databases' },
+        });
+        const page = resolvePluginPages({ target: { kind: 'app' }, placements: [placement] })[0];
+        if (!page) throw new Error('Expected admitted plugin page');
+        const admission = primeExactTargetedContributions({ pluginId: 'acme.browser', occurrenceId: placement.occurrenceId! });
+        const model = withMountedTargetPackage(generatedReactNativeProjection, admission, { displayName: 'Databases', version: '3.2.1' });
+
+        const prefix = '/plugins/acme.browser/notes/';
+        const routePathFor = (subPath: string) => prefix + subPath;
+        // The native stack retains lower routes. Only the top screen receives focus and native Back.
+        const connections = '/connections';
+        const router = useRouter();
+        let routes = [connections, routePathFor(root)];
+        let setRoutes: React.Dispatch<React.SetStateAction<string[]>>;
+        const push = vi.spyOn(router, 'push').mockImplementation(href => setRoutes(current => [...current, String(href)]));
+        const replace = vi.spyOn(router, 'replace').mockImplementation(href => setRoutes(current => [...current.slice(0, -1), String(href)]));
+        const back = vi.spyOn(router, 'back').mockImplementation(() => setRoutes(current => current.slice(0, -1)));
+        const originalCanGoBack = Object.getOwnPropertyDescriptor(router, 'canGoBack');
+        router.canGoBack = () => routes.length > 1;
+        type BackHandlerCallback = Parameters<typeof BackHandler.addEventListener>[1];
+        const listeners = new Set<BackHandlerCallback>();
+        const nativeBack = vi.spyOn(BackHandler, 'addEventListener').mockImplementation((_event, listener) => {
+            listeners.add(listener);
+            return { remove: () => { listeners.delete(listener); } };
+        });
+        BackHandler.addEventListener('hardwareBackPress', () => { router.back(); return true; });
+        onTestFinished(() => {
+            for (const mock of [push, replace, back, nativeBack]) mock.mockRestore();
+            if (originalCanGoBack) Object.defineProperty(router, 'canGoBack', originalCanGoBack);
+            else Reflect.deleteProperty(router, 'canGoBack');
+        });
+
+        function PhoneStack() {
+            const [stack, updateStack] = React.useState(routes);
+            routes = stack;
+            setRoutes = updateStack;
+            return <>{stack.map((path, index) => {
+                const focused = index === stack.length - 1;
+                return <NavigationContext.Provider key={path} value={createNavigationPropMock({ isFocused: () => focused })}>
+                    <View testID={focused ? 'active-phone-route' : 'covered-phone-route'}>
+                        {path === connections ? <View testID="database-connections" /> : <PluginPageContent
+                            appChrome entryDismissHref={connections} pluginId="acme.browser" localId="notes" page={page}
+                            routePathFor={routePathFor} subPath={path.slice(prefix.length)}
+                            renderContent={body => {
+                                // The rail makes real host calls. The detail bodies stand in for the database reads.
+                                if (path === routePathFor(root)) return body;
+                                if (path === routePathFor(firstPath)) return <View testID="first-table-detail" />;
+                                if (path === routePathFor(secondPath)) return <SecondTable />;
+                                if (path === routePathFor(consolePath)) return <View testID="console-detail" />;
+                                throw new Error(`Unexpected database route ${path}`);
+                            }}
+                            projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                                machineId: 'machine_1', serverId: 'server-a', platform: 'android', accountLifetime: pluginSurfaceAccountLifetime.value }}
+                        />}
+                    </View>
+                </NavigationContext.Provider>;
+            })}</>;
+        }
+        const screen = await renderScreen(<PhoneStack />);
+        const active = () => {
+            const route = screen.findByTestId('active-phone-route');
+            if (!route) throw new Error('Expected an active phone route');
+            return route;
+        };
+        const expectActive = (testID: string) => vi.waitFor(() => {
+            const ids = active().findAll(node => typeof node.props.testID === 'string').map(node => node.props.testID);
+            const reasons = active().findAll(node => typeof node.props.reasonCode === 'string').map(node => node.props.reasonCode);
+            expect([...new Set(ids)], `Active route: ${routes.at(-1)}. Visible IDs: ${[...new Set(ids)]}. Reasons: ${reasons}`).toContain(testID);
+        });
+        const expectRailRoute = () => expect(routes).toEqual([connections, routePathFor(root)]);
+        const pressBack = async () => {
+            if (control === 'Android') {
+                await act(async () => { [...listeners].reverse().some(listener => listener({ type: 'hardwareBackPress', timeStamp: 0 })); });
+                return;
+            }
+            const headerLeft = active().findAll(node => typeof node.props.options?.headerLeft === 'function').at(-1)?.props.options.headerLeft;
+            if (!headerLeft) throw new Error('Expected the plugin page header Back');
+            const header = await renderScreen(headerLeft({ canGoBack: true, tintColor: '#222' }));
+            try {
+                const button = header.findAll(node => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function').at(-1);
+                if (!button) throw new Error('Expected the rendered header Back button');
+                await act(async () => { button.props.onPress(); });
+            } finally {
+                await header.unmount();
+            }
+        };
+        try {
+            await expectActive('database-rail');
+            await act(async () => { screen.pressByTestId('first-table'); });
+            await expectActive('first-table-detail');
+            await pressBack();
+            expectRailRoute();
+            await expectActive('database-rail');
+            await act(async () => { screen.pressByTestId(second); });
+            await expectActive(second === 'second-table' ? 'second-table-loading' : 'console-detail');
+            await pressBack();
+            expectRailRoute();
+            await expectActive('database-rail');
+            await act(async () => { pending.resolve(); });
+            await expectActive('database-rail');
+            await pressBack();
+            await expectActive('database-connections');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([{ width: 402, device: 'phone' }, { width: 1280, device: 'tablet' }] as const)(
         'closes the real New task panel before leaving Tasks on an Android $device',
         async ({ width, device }) => {

@@ -7,7 +7,7 @@ import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/wo
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginPageCatalogState } from '@/components/appShell/plugins/usePluginPageCatalogState';
-import { createPluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
+import { createPluginPageLocationOwner, useReconcilePluginPageLocation } from '@/components/plugins/pages/pluginPageLocation';
 import { ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { PluginSettingsPageHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
@@ -168,12 +168,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     React.useEffect(() => () => locationOwner.dispose(), [locationOwner]);
     const pageIsLive = subPath !== null && destination !== null
         && destination.page.availability.state === 'available';
-    // A foreign location or a retired renderer clears the declared step. A
-    // renderer that later becomes available at the same route must not inherit
-    // a Back step declared by the previous live instance.
-    React.useLayoutEffect(() => {
-        locationOwner.retireForeignLocationChange(pageIsLive ? subPath : null);
-    }, [locationOwner, pageIsLive, subPath]);
+    useReconcilePluginPageLocation(locationOwner, pageIsLive ? subPath : null, isFocused);
     const consumePageBack = React.useCallback(() => {
         if (!locationOwner.hasBackStep()) return false;
         router.back();

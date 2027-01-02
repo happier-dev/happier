@@ -61,7 +61,7 @@ import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/
 import {
     usePluginPageLaunch,
 } from '@/components/plugins/pages/pluginPageNavigation';
-import { createPluginPageLocationOwner, type PluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
+import { createPluginPageLocationOwner, useReconcilePluginPageLocation, type PluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
 import { buildPluginPageWebRecoveryUrlForHome, pluginPageTargetKey } from './pluginPageRoute';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
@@ -340,13 +340,7 @@ export function PluginPageContent(props: Readonly<{
     const scopeActionOwner = React.useMemo(() => ({ kind: 'shell.columns' as const,
         columns: { main: () => detailNavigation.readColumn('main') },
     }), [detailNavigation.readColumn]);
-    // A location this owner did not settle on — a push, a deep link, or the
-    // user's own history walk — retires the declared step. Losing the live
-    // page does the same even if its route sub-path has not moved; otherwise a
-    // later renderer could inherit a Back step declared by a retired one.
-    React.useLayoutEffect(() => {
-        locationOwner.retireForeignLocationChange(pageIsLive ? props.subPath : null);
-    }, [locationOwner, pageIsLive, props.subPath]);
+    useReconcilePluginPageLocation(locationOwner, pageIsLive ? props.subPath : null, isFocused);
     // Registered through the app's ONE native-Back layer owner for the whole
     // focused lifetime of a live page, rather than only while a step is
     // declared. React Native dispatches Back in REVERSE registration order, so

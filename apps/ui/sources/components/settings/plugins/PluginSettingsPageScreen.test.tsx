@@ -62,18 +62,21 @@ const administrationSelectionFixture = vi.hoisted(() => Object.freeze({
     resolveExecutionTarget: () => daemonTargetSelectionState.value,
 }));
 
-vi.mock('expo-router', () => ({
-    usePathname: () => '/settings/plugins/examples.descriptor-only/settings',
-    useRouter: () => ({ push: routerPushSpy, replace: routerReplaceSpy, back: routerBackSpy, setParams: vi.fn() }),
-    useLocalSearchParams: () => routeParamsState.value,
-    useGlobalSearchParams: () => routeParamsState.value,
-    Stack: {
-        Screen: (props: unknown) => {
-            stackScreenSpy(props);
-            return React.createElement('StackScreen', { props });
+vi.mock('expo-router', () => {
+    const router = { setParams: vi.fn(), push: routerPushSpy, replace: routerReplaceSpy, back: routerBackSpy };
+    return {
+        usePathname: () => '/settings/plugins/examples.descriptor-only/settings',
+        useRouter: () => router,
+        useLocalSearchParams: () => routeParamsState.value,
+        useGlobalSearchParams: () => routeParamsState.value,
+        Stack: {
+            Screen: (props: unknown) => {
+                stackScreenSpy(props);
+                return React.createElement('StackScreen', { props });
+            },
         },
-    },
-}));
+    };
+});
 
 vi.mock('@/components/ui/overlays/NativeBackLayerBoundary', () => ({
     useNativeBackLayerBackHandler: (enabled: boolean, consume: () => boolean) => {
@@ -362,6 +365,32 @@ describe('PluginSettingsPageScreen', () => {
             replacePageLocationRequest({ subPath: 'bindings/7', backLocation: '' }));
         latestHostProps().unavailableAction?.onPress();
         expect(routerPushSpy.mock.calls.map(([route]) => route.params.machine)).toEqual([machine, machine]);
+    });
+
+    it('preserves the retained Settings list when it opens another detail after regaining focus', async () => {
+        const page = settingsPage();
+        appShellState.projection = { ...EMPTY_PLUGIN_UI_PROJECTION, settingsPagesById: { [page.id]: page } };
+        const { PluginSettingsPageScreen } = await import('./PluginSettingsPageScreen');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+        const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
+        const list = () => <NavigationContext.Provider value={createNavigationPropMock({ isFocused: () => routeFocusState.value })}>
+            <PluginSettingsPageScreen pluginId="examples.descriptor-only" pageId="settings" subPath="" />
+        </NavigationContext.Provider>;
+        const screen = await renderScreen(list());
+
+        const open = (subPath: string) => latestHostProps().binding?.mountedHostApiHandlers?.replacePageLocation?.(
+            replacePageLocationRequest({ subPath, backLocation: '' }),
+        );
+        expect(open('bindings/7')).toEqual({ subPath: 'bindings/7' });
+        routeFocusState.value = false;
+        await screen.update(list());
+        expect(screen.root.findByType('PluginSettingsPageHostMock' as never).props.focusEligible).toBe(false);
+        routeFocusState.value = true;
+        await screen.update(list());
+
+        expect(open('bindings/8')).toEqual({ subPath: 'bindings/8' });
+        expect(routerPushSpy.mock.calls.map(([route]) => route.params.subPath)).toEqual(['bindings/7', 'bindings/8']);
+        expect(routerReplaceSpy).not.toHaveBeenCalled();
     });
 
     it('retires a declared Back step when the page renderer becomes unavailable', async () => {

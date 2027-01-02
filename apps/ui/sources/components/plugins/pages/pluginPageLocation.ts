@@ -1,3 +1,5 @@
+import { useLayoutEffect } from 'react';
+
 import {
     PluginUiReplacePageLocationRequestV1Schema,
     type PluginUiHostApiErrorCodeV1,
@@ -98,6 +100,19 @@ function sameLocation(rendered: string, settled: string): boolean {
     } catch {
         return false;
     }
+}
+
+export function useReconcilePluginPageLocation(
+    owner: PluginPageLocationOwner,
+    liveSubPath: string | null,
+    isFocused: boolean,
+): void {
+    // A native push can cover this still-mounted route and Back can reveal it
+    // without changing its sub-path. Reconcile against the actual route on
+    // either focus transition as well as when the route or live renderer changes.
+    useLayoutEffect(() => {
+        owner.retireForeignLocationChange(liveSubPath);
+    }, [owner, liveSubPath, isFocused]);
 }
 
 export function createPluginPageLocationOwner<Route = string>(
