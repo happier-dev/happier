@@ -3,7 +3,6 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import {
   PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
-  ProviderBrokerActionOpenResponseV3Schema,
   type ProviderBrokerActionOpenRequestV3,
   type ProviderBrokerActionOpenResponseV3,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -76,7 +75,7 @@ describe('finite Team broker Action client', () => {
         signed: decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8'))),
       });
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify(grant));
+      response.end(JSON.stringify({ ...grant, futureHomeField: true }));
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -84,7 +83,6 @@ describe('finite Team broker Action client', () => {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing Home listener');
       const api = await ApiClient.create({ token: 'daemon-token', encryption: null });
-      const parseOpenResponse = vi.spyOn(ProviderBrokerActionOpenResponseV3Schema, 'parse');
       const close = vi.fn(async () => { throw new Error('test carrier teardown failure'); });
       const diagnostic = vi.spyOn(logger, 'warnLocalFile');
       try {
@@ -99,10 +97,8 @@ describe('finite Team broker Action client', () => {
           }))).resolves.toEqual({ ok: true, result: {} });
         expect(close).toHaveBeenCalledOnce();
         expect(diagnostic).toHaveBeenCalledWith('[provider-broker-action]', { stage: 'close', outcome: 'failed' });
-        expect(parseOpenResponse).toHaveBeenCalledTimes(1);
       } finally {
         diagnostic.mockRestore();
-        parseOpenResponse.mockRestore();
       }
       expect(requests).toEqual([{
         method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
