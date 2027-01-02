@@ -29,6 +29,8 @@ vi.mock('react-native-unistyles', async () => {
 });
 
 const renderedButton = {
+    matches: (_selector: string) => false,
+    closest: (_selector: string) => null,
     getAttribute: () => null,
     getClientRects: () => [{ width: 120, height: 24 }],
     innerText: 'Click',
