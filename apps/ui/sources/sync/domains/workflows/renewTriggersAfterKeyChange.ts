@@ -3,7 +3,7 @@ import { createKeptSavedSecretVersionSourceV1, createWorkflowTriggerRenewalReque
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { Modal } from '@/modal';
-import { readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
+import { readForeignWorkflowPresetVersions } from '@/sync/api/account/prepareForeignWorkflowLaunch';
 import { readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -88,14 +88,10 @@ async function readPresetsKept(sets: readonly WorkflowTriggerSetV1[], scope: Ser
     const account = await captureLazyActionAccountContext(scope.serverId);
     try {
         if (account.accountId !== scope.accountId) return null;
-        const [rows, secrets] = await Promise.all([
-            Promise.all([...new Set(held.map(({ profileId }) => profileId))].map(async id => [id, await readForeignRunLaunchProfile(account, id)] as const)),
+        const [versions, secrets] = await Promise.all([
+            readForeignWorkflowPresetVersions(account, new Set(held.map(({ profileId }) => profileId))),
             held.some(({ secrets }) => secrets.length) ? readSavedSecretCatalogMetadataInContext(account) : null,
         ]);
-        const versions = new Map<string, string | null>();
-        for (const [id, row] of rows) {
-            if (row.version !== null || row.missing) versions.set(id, row.version);
-        }
         const secretRevisions = secrets?.ok ? createKeptSavedSecretVersionSourceV1(secrets.resources) : null;
         return { versions, secretRevisions };
     } finally { account.dispose(); }

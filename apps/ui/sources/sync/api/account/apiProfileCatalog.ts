@@ -378,35 +378,56 @@ export async function readAddressedActiveProfileInContext(context: ProfileAccoun
     return readAdmittedProfileRecordV1(opened.row, artifacts);
 }
 
-export async function readSelectedProfileCatalogProfileInContext(context: ProfileAccountContext, profileId: string,
-    options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void; onUnavailable?: (reason: string) => void }> = {}): Promise<AiLaunchProfile | null> {
-    const assertCurrent = options.assertCurrent ?? (() => { throwIfAborted(options.signal); context.assertCurrent(); });
-    const addressed = await readAddressedActiveProfileInContext(context, profileId, options.signal);
-    assertCurrent();
-    if (addressed) {
-        if (addressed.status === 'present' && readAiLaunchProfileEnabledV1(addressed.profile, {})) return addressed.profile;
-        options.onUnavailable?.(addressed.status === 'present' ? 'disabled' : addressed.reason);
-        return null;
-    }
-    const profile = await readProfileCatalogProjectionInContext(context, options.signal);
-    assertCurrent();
-    let rawSettings = await context.readRawSettings();
-    assertCurrent();
-    let admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile: null });
-    if (!admitted.available || admitted.unreadableCount > 0) {
-        options.onUnavailable?.(profile.catalog.status === 'unavailable' ? profile.catalog.reason : 'profile_catalog_unavailable');
-        return null;
-    }
-    let selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
-    if (!selected && !admitted.profiles.some(candidate => candidate.id === profileId)) {
-        const lastUsedProfile = await readAuthoringMemoryLastUsedProfileInContext(context, options.signal);
-        rawSettings = await context.readRawSettings();
+type ProfileSelectionReadOptions = Readonly<{ signal?: AbortSignal; assertCurrent?: () => void }>;
+
+/** Share the fallback within one selection operation. Addressed reads still resolve individually. */
+export function createSelectedProfileCatalogReaderInContext(context: ProfileAccountContext, options: ProfileSelectionReadOptions = {}) {
+    const { signal } = options;
+    const assertCurrent = options.assertCurrent ?? (() => { throwIfAborted(signal); context.assertCurrent(); });
+    const readVisibleCatalog = async (projection: ProfileCatalogProjection, lastUsedProfile: Awaited<ReturnType<typeof readAuthoringMemoryLastUsedProfileInContext>>) => {
+        const rawSettings = await context.readRawSettings();
         assertCurrent();
-        admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile });
-        selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
-    }
-    if (!selected) options.onUnavailable?.(admitted.profiles.some(candidate => candidate.id === profileId) ? 'disabled' : 'profile-not-found');
-    return selected;
+        return { rawSettings, admitted: readUiVisibleProfileCatalogSnapshot(projection, rawSettings, { lastUsedProfile }) };
+    };
+    const readCatalog = async () => {
+        const projection = await readProfileCatalogProjectionInContext(context, signal);
+        assertCurrent();
+        return { projection, ...await readVisibleCatalog(projection, null) };
+    };
+    const readRememberedCatalog = async (projection: ProfileCatalogProjection) => {
+        const lastUsedProfile = await readAuthoringMemoryLastUsedProfileInContext(context, signal);
+        return readVisibleCatalog(projection, lastUsedProfile);
+    };
+    let catalog: ReturnType<typeof readCatalog> | undefined;
+    let rememberedCatalog: ReturnType<typeof readRememberedCatalog> | undefined;
+    return async (profileId: string, onUnavailable?: (reason: string) => void): Promise<AiLaunchProfile | null> => {
+        const addressed = await readAddressedActiveProfileInContext(context, profileId, signal);
+        assertCurrent();
+        if (addressed) {
+            if (addressed.status === 'present' && readAiLaunchProfileEnabledV1(addressed.profile, {})) return addressed.profile;
+            onUnavailable?.(addressed.status === 'present' ? 'disabled' : addressed.reason);
+            return null;
+        }
+        let { projection, rawSettings, admitted } = await (catalog ??= readCatalog());
+        assertCurrent();
+        if (!admitted.available || admitted.unreadableCount > 0) {
+            onUnavailable?.(projection.catalog.status === 'unavailable' ? projection.catalog.reason : 'profile_catalog_unavailable');
+            return null;
+        }
+        let selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
+        if (!selected && !admitted.profiles.some(candidate => candidate.id === profileId)) {
+            ({ rawSettings, admitted } = await (rememberedCatalog ??= readRememberedCatalog(projection)));
+            assertCurrent();
+            selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
+        }
+        if (!selected) onUnavailable?.(admitted.profiles.some(candidate => candidate.id === profileId) ? 'disabled' : 'profile-not-found');
+        return selected;
+    };
+}
+
+export function readSelectedProfileCatalogProfileInContext(context: ProfileAccountContext, profileId: string,
+    options: ProfileSelectionReadOptions & Readonly<{ onUnavailable?: (reason: string) => void }> = {}): Promise<AiLaunchProfile | null> {
+    return createSelectedProfileCatalogReaderInContext(context, options)(profileId, options.onUnavailable);
 }
 export function mutateProfileRowInContext(context: ProfileAccountContext, mutation: ProfileRowMutationV1, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
     return admitProfileAccount(context, captured => mutateWithContext(captured, mutation, signal));

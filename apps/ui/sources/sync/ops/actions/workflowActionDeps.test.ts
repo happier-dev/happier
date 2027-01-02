@@ -566,9 +566,9 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
         // This person chose no AI account for any Agent.
         if (target.pathname === '/v1/account/entity-rows/connected-accounts/purposes' && options.scopedStart) return json({ status: 'present', revision: 1,
-            content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', record: { key: 'purposes', value: { v: 1, bindings: [] } },
-                material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, randomBytes,
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) });
+            content: sealConnectedAccountCatalogContentV1({ mode, record: { key: 'purposes', value: { v: 1, bindings: [] } },
+                material: mode === 'plain' ? null : { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }) });
         if (target.pathname === '/v2/changes') return json({ changes: [], nextCursor: 0 });
         if (target.pathname === '/v2/sessions' || target.pathname === '/v2/sessions/active') {
             return json({ sessions: [], nextCursor: null, hasNext: false });
@@ -3993,6 +3993,107 @@ describe('UI Workflow Action front door', () => {
                 expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
             }
         } finally { stop(); h.account.dispose(); }
+    });
+
+    it.each([
+        { mode: 'plain', count: 2 }, { mode: 'plain', count: 20 },
+        { mode: 'e2ee', count: 2 }, { mode: 'e2ee', count: 20 },
+    ] as const)('renews $count $mode kept Preset selections with one fallback catalog', async ({ mode, count }) => {
+        const h = await createHarness(mode, { identity: true, sharedMachine: true, scopedStart: true,
+            custodyAccessClass: mode === 'plain' ? 'restricted' : 'full' });
+        const { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1,
+            ProfileRecordV1Schema, ProfileRowReadRequestV1Schema, sealProfileRecordContentV1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { PROFILE_TRANSFER_ROUTE_V1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { renewOutdatedTriggers } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        // Observe the actual catalog, visibility and identity owners without substituting their results.
+        const catalogBuilds = vi.spyOn(await import('@happier-dev/protocol/profiles/profileCatalogV1'), 'loadProfileCatalogV1');
+        const visibilityBuilds = vi.spyOn(await import('@/sync/domains/profiles/aiLaunchProfileCollection'), 'readUiVisibleProfileCatalogSnapshot');
+        const identityReads = vi.spyOn(await import('@/sync/api/account/apiAccountEncryptionMode'), 'fetchAccountEncryptionIdentity');
+        const ids = Array.from({ length: count }, (_, index) => `kept-preset-${index}`);
+        const material = mode === 'e2ee' ? { type: 'contentRoot' as const,
+            contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(24)) } : null;
+        const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 });
+        const stored = (id: string, revision: number) => ({
+            id, revision, content: sealProfileRecordContentV1({ mode, material, writePolicy,
+                record: ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [], secretBindings: {},
+                    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: revision } } }) }),
+        });
+        const records = new Map(ids.map(id => [id, stored(id, 1)]));
+        const addressed: string[] = [];
+        let catalogPages = 0;
+        let fallback = false;
+        let unreadable: string | undefined;
+        const home = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            // The canonical addressed reader defers to the catalog when a transfer marker has been deleted.
+            const transferControl = fallback ? { status: 'deleted', revision: 1 } : { status: 'absent' };
+            if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                const { id } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                addressed.push(id);
+                const record = records.get(id);
+                return json({ transferControl, row: id === unreadable ? { status: 'invalid-stored-content' }
+                    : record ? { status: 'present', revision: record.revision, content: record.content } : { status: 'absent' } });
+            }
+            if (path === PROFILE_ROWS_ROUTE_V1) {
+                catalogPages++;
+                return json({ status: 'listed', rows: [...records.values()],
+                    nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl });
+            }
+            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return json({ status: 'ready', revision: 1 });
+            if (path === PROFILE_TRANSFER_ROUTE_V1) return json(transferControl);
+            return home(url, init);
+        });
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            for (const profileId of ids) {
+                const added = await h.execute('workflow.trigger.add', {
+                    target: { kind: 'inline', definition: { ...definition, defaults: { ...definition.defaults, profileId } } },
+                    project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger,
+                }, h.context);
+                expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            }
+            const lifetime = h.account.accountLifetime;
+            const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime, renewal: true });
+            const sets = await list();
+            const presetByAutomation = new Map(sets.flatMap(set => (set.context?.armedWorkflow?.launchPresets ?? [])
+                .map(preset => [set.automationId, preset] as const)));
+            expect([...presetByAutomation.values()].map(({ profileId }) => profileId).sort()).toEqual([...ids].sort());
+            const readCounts = async () => {
+                catalogBuilds.mockClear();
+                visibilityBuilds.mockClear();
+                identityReads.mockClear();
+                catalogPages = 0;
+                addressed.length = 0;
+                const writesBefore = h.automationWrites.length;
+                expect(await renewOutdatedTriggers(sets, lifetime)).toEqual([]);
+                expect(h.automationWrites).toHaveLength(writesBefore);
+                expect([...addressed].sort()).toEqual([...ids].sort());
+                return {
+                    catalogs: catalogBuilds.mock.calls.length, visibility: visibilityBuilds.mock.calls.length,
+                    identity: identityReads.mock.calls.filter(([, options]) => options?.usage === 'identity').length,
+                    catalogPages,
+                };
+            };
+            const exact = await readCounts();
+            expect(exact).toEqual({ catalogs: 0, visibility: 0, identity: count, catalogPages: 0 });
+            fallback = true;
+            const measured = await readCounts();
+            expect(measured).toEqual({ catalogs: 1, visibility: 1, identity: count + 2, catalogPages: 1 });
+
+            const changed = ids[0]!;
+            unreadable = ids[1]!;
+            records.set(changed, stored(changed, 2));
+            const writesBefore = h.automationWrites.length;
+            expect(await renewOutdatedTriggers(sets, lifetime)).toEqual([]);
+            const after = await list();
+            const changedSet = after.find(set => presetByAutomation.get(set.automationId)?.profileId === changed);
+            expect(changedSet?.context?.armedWorkflow?.launchPresets)
+                .toEqual([{ profileId: changed, version: '[2,null]', secrets: [] }]);
+            expect(h.automationWrites.slice(writesBefore)).toEqual([`reconcile:${changedSet?.automationId}`]);
+        } finally { h.account.dispose(); }
     });
 
     it.each(['Ask', 'Allow'] as const)('saves the encrypted requester’s Preset and %s policy for a due start on another person’s computer', async approval => {

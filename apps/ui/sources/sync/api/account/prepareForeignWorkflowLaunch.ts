@@ -5,7 +5,7 @@ import { createWorkflowOwnAgentPresetCheckV1, prepareRestrictedRunStartEnvironme
 import { readKeptSavedSecretRevisionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
-import { ProfileRowOperationError, readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { createSelectedProfileCatalogReaderInContext, ProfileRowOperationError } from '@/sync/api/account/apiProfileCatalog';
 import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -14,32 +14,41 @@ export function readWorkflowPresetVersion(profile: AiLaunchProfile | null): stri
     return profile ? JSON.stringify([profile.profileRecordRevision ?? profile.updatedAt, profile.revision ?? null]) : null;
 }
 
-async function readForeignWorkflowPreset(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
+async function readForeignWorkflowPreset(read: ReturnType<typeof createSelectedProfileCatalogReaderInContext>, profileId: string) {
+    let selected: AiLaunchProfile | null = null;
     let reason: string | undefined;
     try {
-        const selected = await readSelectedProfileCatalogProfileInContext(account, profileId, { signal, onUnavailable: value => { reason = value; } });
-        return { selected, reason };
+        selected = await read(profileId, value => { reason = value; });
     } catch (error) {
         if (!(error instanceof ProfileRowOperationError)) throw error;
-        return { selected: null, reason: error.code };
+        reason = error.code;
     }
+    return { selected, reason, version: readWorkflowPresetVersion(selected), missing: reason === 'profile-not-found' || reason === 'disabled' };
+}
+
+export async function readForeignWorkflowPresetVersions(account: LazyActionAccountContext, profileIds: ReadonlySet<string>) {
+    const read = createSelectedProfileCatalogReaderInContext(account);
+    const rows = await Promise.all([...profileIds].map(async id => [id, await readForeignWorkflowPreset(read, id)] as const));
+    const versions = new Map<string, string | null>();
+    for (const [id, { version, missing }] of rows) {
+        if (version !== null || missing) versions.set(id, version);
+    }
+    return versions;
 }
 
 export async function readForeignWorkflowJobPresetSettings(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
-    const { selected } = await readForeignWorkflowPreset(account, profileId, signal).catch(() => {
+    const { selected, version } = await readForeignWorkflowPreset(createSelectedProfileCatalogReaderInContext(account, { signal }), profileId).catch(() => {
         throwIfAborted(signal);
         account.assertCurrent();
-        return { selected: null };
+        return { selected: null, version: null };
     });
-    return { jobPresetWorkSettings: projectWorkflowJobPresetWorkSettingsV1(selected), version: readWorkflowPresetVersion(selected) };
+    return { jobPresetWorkSettings: projectWorkflowJobPresetWorkSettingsV1(selected), version };
 }
 
 export async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal, crew?: Readonly<{ roleId?: string }>) {
-    const { selected, reason } = await readForeignWorkflowPreset(account, profileId, signal);
+    const { selected, reason, version, missing } = await readForeignWorkflowPreset(createSelectedProfileCatalogReaderInContext(account, { signal }), profileId);
     const profile = await prepareRestrictedStartLaunchProfileV1(profileId, async () => selected, crew);
-    const version = readWorkflowPresetVersion(selected);
-    return { profile: !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile,
-        version, reason, missing: reason === 'profile-not-found' || reason === 'disabled' };
+    return { profile: !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile, version, reason, missing };
 }
 
 export function createForeignWorkflowOwnAgentPresetCheck(
