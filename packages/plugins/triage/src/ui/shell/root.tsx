@@ -602,15 +602,19 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   React.useEffect(() => {
     if (props.createDraft !== undefined) setCreatingTask(true);
   }, [props.createDraft]);
-  // A new task is a draft in the detail's own place (lab `tasks-form`): the list stays in view beside it, and Create
-  // turns it into that task's detail in place. Closing the draft also ends a handed-off draft (a message's Create task).
+  // Closing the pane puts the local draft away. A handed-off draft (a message's Create task) has its own lifecycle.
   const onCreateDraftClose = props.onCreateDraftClose;
   const closeTaskDraft = React.useCallback(() => {
     setCreatingTask(false);
-    localTaskDraft?.discard();
-    setLocalTaskDraft(null);
     onCreateDraftClose?.();
-  }, [onCreateDraftClose, localTaskDraft]);
+  }, [onCreateDraftClose]);
+  const discardTaskDraft = React.useCallback(() => {
+    if (onCreateDraftClose === undefined) {
+      localTaskDraft?.discard();
+      setLocalTaskDraft(null);
+    }
+    closeTaskDraft();
+  }, [closeTaskDraft, localTaskDraft, onCreateDraftClose]);
   const [editingSources, setEditingSources] = React.useState(false);
   // The one Manage sources row whose typed cause is open (its ⋯ Details), if any.
   const [openSourceDetails, setOpenSourceDetails] = React.useState<string | null>(null);
@@ -2161,7 +2165,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       case 'closeDetail':
         if (creatingTask) {
           if (taskDraftWrite.busy) return { status: 'unavailable' };
-          closeTaskDraft();
+          discardTaskDraft();
           break;
         }
         if (await settleLensEditBeforeDurable({ kind: 'detailDismissed', visibleOrder }, 'selection') === null) return { status: 'rejected' };
@@ -2252,7 +2256,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       }
     }
     return { status: 'applied' };
-  }, [creatingTask, taskDraftWrite.busy, closeTaskDraft, configuredActions.actions, selectedBulkWorkflowSubjects, addSourceOffers, configureOffers, editingSources, launchActionEditor, connectSource, sourceHealthRows, retryConfiguredSources, sourcesUnreachable, bulkSelection, bulkSessions, chooseCollectionView, chooseDetailTab, chooseDoneExpanded, collection.actions, collection.expanded, collection.keys, collectionWindow, surfaceContext, detailLaunch, detailTabs, detailSessions, detailFixRetry, hostApi, loadMoreEntries, loadMorePins, marks.retry, pinsUnreachable, props.tasksPage, readEntryActivation, readSourceDescriptor, refreshPage, refreshState.kind, savedViews.retry, selectView, selectedKey, sessionActivity.retry, sessionActivityUnavailable, settleLensEditBeforeDurable, surface, taskAudience, viewsUnreachable, visibleOrder]);
+  }, [creatingTask, taskDraftWrite.busy, discardTaskDraft, configuredActions.actions, selectedBulkWorkflowSubjects, addSourceOffers, configureOffers, editingSources, launchActionEditor, connectSource, sourceHealthRows, retryConfiguredSources, sourcesUnreachable, bulkSelection, bulkSessions, chooseCollectionView, chooseDetailTab, chooseDoneExpanded, collection.actions, collection.expanded, collection.keys, collectionWindow, surfaceContext, detailLaunch, detailTabs, detailSessions, detailFixRetry, hostApi, loadMoreEntries, loadMorePins, marks.retry, pinsUnreachable, props.tasksPage, readEntryActivation, readSourceDescriptor, refreshPage, refreshState.kind, savedViews.retry, selectView, selectedKey, sessionActivity.retry, sessionActivityUnavailable, settleLensEditBeforeDurable, surface, taskAudience, viewsUnreachable, visibleOrder]);
   const mountedOperationRef = React.useRef(runMountedOperation);
   React.useLayoutEffect(() => { mountedOperationRef.current = runMountedOperation; }, [runMountedOperation]);
   React.useLayoutEffect(() => sharedScope === null || !surfaceActivity.active ? undefined : bindTriageMountedUiActions(
@@ -2732,7 +2736,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   );
   const startNewTask = () => {
     if (creatingTask) return;
-    const staged = stageTriageTaskDraft(sharedScope, {});
+    const staged = localTaskDraft ?? stageTriageTaskDraft(sharedScope, {});
     if (staged === null) return;
     setLocalTaskDraft(staged);
     setCreatingTask(true);
@@ -3148,12 +3152,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       sourceSnapshot={window.snapshot}
       suggestionRows={listWindow?.window.rows}
       {...(props.createDraft === undefined ? {} : { draft: props.createDraft })}
-      onApplied={refresh} onClose={closeTaskDraft}
+      onApplied={refresh} onClose={discardTaskDraft}
       onCreated={(created) => {
         const discardStart = stageTriageCreatedTaskStart(sharedScope, created);
         if (props.onCreateDraftCreated) {
           void props.onCreateDraftCreated(created).then(outcome => {
-            if (outcome.kind === 'opened') closeTaskDraft();
+            if (outcome.kind === 'opened') discardTaskDraft();
             else {
               discardStart?.();
               if (outcome.kind === 'refused') setRouteWriteFailure('rejected');
@@ -3161,7 +3165,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           });
           return;
         }
-        closeTaskDraft();
+        discardTaskDraft();
         const opened = requestLensEdit({ kind: 'rowActivated', sectionId: null, entryRef: created.entryRef,
           sourceInstanceId: created.sourceInstanceId }, 'selection', discardStart === undefined);
         if (opened === null) discardStart?.();

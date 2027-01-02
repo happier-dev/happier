@@ -4062,11 +4062,14 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each([{ width: 402, device: 'phone' }, { width: 1280, device: 'tablet' }])('dismisses the overlay, detail and page in order on an Android $device', async ({ width, device }) => {
+    it.each([{ width: 402, device: 'phone', docked: false }, { width: 1280, device: 'tablet', docked: false },
+        { width: 1280, device: 'tablet with the App pane', docked: true }])('dismisses the overlay, detail and page in order on an Android $device', async ({ width, device, docked }) => {
         const { BackHandler, View } = await import('react-native');
         const { Collection, useHappierCollection } = await import('@happier-dev/plugin-ui');
         const { PluginPageContent } = await import('../pages/PluginPageContent');
         const { resolvePluginPages } = await import('../pages/pluginPages');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { DetailsPaneSlotHost } = await import('@/components/appShell/panes/details/DetailsPaneSlot');
         const { NativeBackLayerBoundary } = await import('@/components/ui/overlays/NativeBackLayerBoundary');
         type BackHandlerCallback = Parameters<typeof BackHandler.addEventListener>[1];
         const listeners: BackHandlerCallback[] = [];
@@ -4116,9 +4119,10 @@ describe('PluginSurfacePlacementHost', () => {
         const target = primeExactTargetedContributions({ pluginId: 'acme.browser', occurrenceId: placement.occurrenceId! });
         const model = withMountedTargetPackage(generatedReactNativeProjection, target, { displayName: 'Notes', version: '3.2.1' });
         const screen = await renderScreen(
-            <PluginPageContent pluginId="acme.browser" localId="notes" page={page} routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath=""
+            <AppPaneProvider><PluginPageContent pluginId="acme.browser" localId="notes" page={page}
+                renderContent={docked ? content => <DetailsPaneSlotHost>{content}</DetailsPaneSlotHost> : undefined} routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath=""
                 projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-                    machineId: 'machine_1', serverId: 'server-a', platform: 'android', accountLifetime: pluginSurfaceAccountLifetime.value }} />,
+                    machineId: 'machine_1', serverId: 'server-a', platform: 'android', accountLifetime: pluginSurfaceAccountLifetime.value }} /></AppPaneProvider>,
         );
         try {
             await vi.waitFor(() => expect(screen.findByTestId('statement-row'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
@@ -4128,6 +4132,7 @@ describe('PluginSurfacePlacementHost', () => {
             const openStatement = async () => {
                 await act(async () => { screen.pressByTestId('statement-row'); });
                 expect(screen.findByTestId(device === 'phone' ? 'statement-pushed' : 'statement-inline')).not.toBeNull();
+                if (docked) expect(screen.findByTestId('statement-detail.header')).not.toBeNull();
             };
             await openStatement();
             const visibleClose = () => device === 'phone' ? screen.findByTestId('statement-detail:back')
@@ -4140,9 +4145,9 @@ describe('PluginSurfacePlacementHost', () => {
             expect(screen.findByTestId('statement-menu')).not.toBeNull();
             expect(leavePage).not.toHaveBeenCalled();
             await back();
-            expect(screen.findByTestId('statement-menu')).toBeNull();
-            expect(screen.findByTestId('statement-row')).not.toBeNull();
             expect(leavePage).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(Boolean(screen.findByTestId('statement-menu'))).toBe(false));
+            expect(screen.findByTestId('statement-row')).not.toBeNull();
             await openStatement();
             await act(async () => { visibleClose()?.props.onPress(); });
             expect(screen.findByTestId('statement-menu')).toBeNull();
@@ -4150,6 +4155,129 @@ describe('PluginSurfacePlacementHost', () => {
             expect(leavePage).toHaveBeenCalledOnce();
         } finally { await screen.unmount(); }
     });
+
+    it.each([{ width: 402, device: 'phone' }, { width: 1280, device: 'tablet' }] as const)(
+        'closes the real New task panel before leaving Tasks on an Android $device',
+        async ({ width, device }) => {
+            const { BackHandler } = await import('react-native');
+            const { PluginPageContent } = await import('../pages/PluginPageContent');
+            const { resolvePluginPages } = await import('../pages/pluginPages');
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { DetailsPaneSlotHost } = await import('@/components/appShell/panes/details/DetailsPaneSlot');
+            const { renderSurface } = await import('../../../../../../packages/plugins/triage/src/ui/surface');
+            const { TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1: titleId } = await import('../../../../../../packages/plugins/triage/src/ui/detail/taskFields');
+            const { INTERNAL_TASK_DESCRIPTOR_V1 } = await import('../../../../../../packages/plugins/triage/src/internalTasks/contribution');
+            const { INTERNAL_TASK_SOURCE_V1 } = await import('../../../../../../packages/plugins/triage/src/internalTasks/identity');
+            const { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/tasksProtocol');
+            const { createTestkitAccountKv } = await import('../../../../../../packages/plugins/triage/src/settings/testkit/accountKv.test-support');
+            const { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1: pointId, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
+                TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } = await import('@happier-dev/triage-protocol/v1');
+            const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>();
+            const nativeBack = vi.spyOn(BackHandler, 'addEventListener').mockImplementation((_event, listener) => {
+                listeners.add(listener);
+                return { remove: () => { listeners.delete(listener); } };
+            });
+            const leavePage = vi.fn(() => true);
+            BackHandler.addEventListener('hardwareBackPress', leavePage);
+            const back = () => act(async () => {
+                [...listeners].reverse().some(listener => listener({ type: 'hardwareBackPress', timeStamp: 0 }));
+            });
+            await surfaceConnection?.dispose();
+            surfaceConnection = null;
+            surfaceEnvironment.platform = 'android';
+            const previousViewport = pluginSurfaceViewport.value;
+            const previousDevice = pluginSurfaceDeviceTypeState.value;
+            pluginSurfaceDeviceTypeState.value = device;
+            pluginSurfaceViewport.publish(width, 800);
+            onTestFinished(() => {
+                nativeBack.mockRestore();
+                pluginSurfaceViewport.value = previousViewport;
+                pluginSurfaceDeviceTypeState.value = previousDevice;
+            });
+            await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+            reactNativeSurfaceRuntime.enabled = true;
+            // An empty Account has the built-in task source but no stored connections or rows.
+            const dataClient: PluginUiDataClient = {
+                ...completePresentationPluginUiDataClient({
+                    collection: () => ({ query: async () => ({ rows: [], changeCursor: 0 }) }) as never,
+                    openCollectionQuery: async () => { throw new Error('No server-readable query in this fixture'); },
+                }),
+                watchAccountData: async () => ({ dispose() {} }),
+                accountKv: createTestkitAccountKv().kv,
+            };
+            const WithAccountData = ({ element, ...host }: Readonly<{ element: React.ReactElement }>) =>
+                React.cloneElement(element as React.ReactElement<Record<string, unknown>>, { ...host, dataClient });
+            Object.assign(WithAccountData, { [PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY]: true });
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: (context: RenderContext) => <WithAccountData element={renderSurface(context) as React.ReactElement} />,
+            };
+            const pluginId = 'happier.triage';
+            const placement = surfacePlacementFixture({
+                binding: { pluginId, destinationId: 'tasks', rendererId: 'tasks', container: 'appPage', target: { kind: 'app' } },
+                renderer: { kind: 'reactNative', contributionId: 'tasks' }, display: { label: 'Tasks' },
+            });
+            const [page] = resolvePluginPages({ target: { kind: 'app' }, placements: [placement] });
+            if (!page) throw new Error('Expected the Tasks app page');
+            const occurrenceId = placement.occurrenceId!;
+            const mountedTarget = { pluginId, occurrenceId, sourceCustody: developmentSourceCustody(`${pluginId}-test-root`) };
+            const contributor = { ...mountedTarget, contributionId: INTERNAL_TASK_SOURCE_V1.localId };
+            const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
+            const target = primeExactTargetedContributions({ pluginId, occurrenceId, targetedContributions: {
+                target: mountedTarget, points: [{ pointId, protocols: [{ protocol,
+                    contributions: [{ contributor, protocol, descriptor: INTERNAL_TASK_DESCRIPTOR_V1, surfaces: [],
+                        operations: [{ point: { pointId, protocol }, contributor, role: 'create',
+                            action: { pluginId, localId: TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 } }] }],
+                }] }],
+            } });
+            const bundleId = `reactNativeBundle:${pluginId}:tasks`;
+            const bundle = generatedReactNativeProjection.reactNativeBundlesById['reactNativeBundle:acme.browser:native-panel']!;
+            const model = withMountedTargetPackage({
+                ...generatedReactNativeProjection,
+                reactNativeBundlesById: { [bundleId]: { ...bundle, id: bundleId, pluginId, descriptorId: 'tasks' } },
+            }, target, { displayName: 'Triage', version: '3.2.1', declaresContributionPoints: true });
+            const screen = await renderScreen(<AppPaneProvider>
+                <PluginPageContent pluginId={pluginId} localId="tasks" page={page} subPath=""
+                    renderContent={content => <DetailsPaneSlotHost>{content}</DetailsPaneSlotHost>}
+                    routePathFor={subPath => `/plugins/${pluginId}/tasks/${subPath}`}
+                    projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                        machineId: 'machine_1', serverId: 'server-a', platform: 'android', accountLifetime: pluginSurfaceAccountLifetime.value }} />
+            </AppPaneProvider>);
+            try {
+                const newTask = () => screen.findAll(node => node.props.accessibilityLabel === 'New task'
+                    && typeof node.props.onPress === 'function').at(-1);
+                const cancel = () => screen.findAll(node => node.props.accessibilityLabel === 'Cancel'
+                    && typeof node.props.onPress === 'function').at(-1);
+                const title = () => screen.findAll(node => node.props.testID === titleId
+                    && typeof node.props.onChangeText === 'function').at(-1);
+                const openDraft = async (expectedTitle = '') => {
+                    await vi.waitFor(() => expect(newTask(), surfaceFixtureDiagnostics(screen, pluginId)).toBeDefined());
+                    await act(async () => { newTask()?.props.onPress(); });
+                    await vi.waitFor(() => expect(title()?.props.value, screen.getTextContent()).toBe(expectedTitle));
+                    expect(cancel()).toBeTruthy();
+                };
+                await openDraft();
+                await back();
+                expect(leavePage).not.toHaveBeenCalled();
+                await vi.waitFor(() => expect(Boolean(cancel())).toBe(false));
+
+                await openDraft();
+                await act(async () => { title()?.props.onChangeText('Typed before Back'); });
+                expect(title()?.props.value).toBe('Typed before Back');
+                await back();
+                expect(leavePage).not.toHaveBeenCalled();
+                await vi.waitFor(() => expect(Boolean(cancel())).toBe(false));
+
+                await openDraft('Typed before Back');
+                await act(async () => { cancel()?.props.onPress(); });
+                await vi.waitFor(() => expect(Boolean(cancel())).toBe(false));
+                await openDraft();
+                await act(async () => { cancel()?.props.onPress(); });
+                await vi.waitFor(() => expect(Boolean(cancel())).toBe(false));
+                await back();
+                expect(leavePage).toHaveBeenCalledOnce();
+            } finally { await screen.unmount(); }
+        },
+    );
 
     it('protects a real plugin page on Back, close and target-location replacement with the host dirty decision', async () => {
         const { PluginPageContent } = await import('../pages/PluginPageContent');

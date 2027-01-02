@@ -10,6 +10,7 @@ import { PluginUiPresentationActivityProvider } from '@happier-dev/plugin-ui/adv
 import type { PluginUiDetailsPaneHost, PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
+import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBackStep';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -180,10 +181,15 @@ const DetailsPaneSlotContext = React.createContext<DetailsPaneSlotStore | null>(
 function DetailsPanePublisher(props: Readonly<{ store: DetailsPaneSlotStore; input: DetailsPaneSlotPublication }>) {
     const [owner] = React.useState(() => ({}));
     const { store, input } = props;
+    const { registerDetailBack } = usePluginPageBackStep();
     React.useLayoutEffect(() => {
         store.publish(owner, input);
     });
     React.useLayoutEffect(() => () => store.retract(owner), [owner, store]);
+    React.useLayoutEffect(() => {
+        // The docked pane supplies the Close control in place of the plugin's detail header.
+        if (input.open && input.hostsPluginNavigation) return registerDetailBack?.(store.close);
+    }, [input.open, input.hostsPluginNavigation, registerDetailBack, store]);
     return null;
 }
 

@@ -2010,6 +2010,19 @@ describe('the mounted PRs & Issues surface', () => {
             await expect(shell.getByText(startNotice)).resolves.toBeDefined();
             assertStart();
             expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ selection: entryRef });
+            const close = harness.publishedContexts.at(-1)?.commands?.find(command => command.command.kind === 'executeAction'
+                && TriageMountedUiInputV1Schema.parse(command.command.input).operation.kind === 'closeDetail');
+            if (close?.command.kind !== 'executeAction') throw new Error('Missing close command for the created Task');
+            const { mountId, operation } = TriageMountedUiInputV1Schema.parse(close.command.input);
+            await act(async () => {
+                expect(await invokeTriageMountedUiAction(harness.ephemeralSharedScope, mountId, operation, new AbortController().signal))
+                    .toEqual({ status: 'applied' });
+            });
+            await press('New task');
+            const nextTitleInput = document.querySelector<HTMLTextAreaElement>(
+                '[data-testid="triage-task-draft-title"] textarea, textarea[data-testid="triage-task-draft-title"]',
+            );
+            expect(nextTitleInput?.value).toBe('');
             return;
         }
         expect(starts).toEqual([]);
