@@ -132,7 +132,7 @@ import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_R
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, resolveScheduledRepositoryWorkflowCheckoutV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
-import { readWorkflowReviewUpdateAttributionV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowInvocationFilmStoredEnvelopeV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { readWorkflowReviewUpdateAttributionV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, type WorkflowStoredContentOpenFailureV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowInvocationFilmStoredEnvelopeV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { projectUsageLimitRecoveryAdmissionV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/managedDefaults';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -3253,10 +3253,13 @@ type WorkflowSpendingLimitAdmissionRefusal = WorkflowTriggerAdmissionRefusal & R
   reason: typeof WORK_SPENDING_LIMIT_REACHED_V1;
   spendingLimitPausedUntil: number;
 }>;
+type UnreadableWorkflowContentReason = ReturnType<typeof workflowStoredContentReadErrorCodeV1>;
+
 export type WorkflowClaimFollowUps = Readonly<{ followUps?: Promise<void> }>;
 
 export type WorkflowClaimCoordinationResult = (WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal | WorkflowSpendingLimitAdmissionRefusal
   | Readonly<{ state: 'failed'; reason: string; preInitializationFailure: true }>
+  | Readonly<{ state: 'failed'; reason: UnreadableWorkflowContentReason; unreadableStoredContent: true }>
   | Readonly<{ state: 'failed'; reason: 'recipient_key_unavailable'; preInitializationFailure: true;
       recipientReason: AccountRecipientKeyUnavailableError['reason'] }>) & WorkflowClaimFollowUps & Readonly<{
   /** Home acknowledged this claim's terminal transition with Workflow custody settled. */
@@ -5061,15 +5064,37 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       try {
         initial = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
       } catch (error) {
-        if (readAxiosResponseErrorCode(error) !== 'content_unavailable') throw error;
-        return { state: 'failed', reason: 'content_unavailable', preInitializationFailure: true };
+        const reason = readAxiosResponseErrorCode(error);
+        if (!restricted && runEncryption.witness.mode === 'e2ee'
+          && (reason === 'content_unavailable' || reason === 'history_not_readable')) {
+          // Home rejected the stored envelope before returning Run progress. It still owns custody.
+          return { state: 'failed', reason, unreadableStoredContent: true };
+        }
+        if (reason !== 'content_unavailable') throw error;
+        return { state: 'failed', reason, preInitializationFailure: true };
       }
     }
     const beforeInitialization = initial.run.state === 'claimed' && initial.checkpointEnvelope === null && initial.rootProgress == null;
-    const refuseStoredStart = (reason: 'content_unavailable' | 'workspace_conflict'): WorkflowClaimCoordinationResult => {
+    const refuseStoredStart = (reason: UnreadableWorkflowContentReason | 'workspace_conflict'): WorkflowClaimCoordinationResult => {
       if (!beforeInitialization) return { state: 'failed', reason };
       if (restricted) return refuseWorkflowTriggerAdmission(reason);
       return { state: 'failed', reason, preInitializationFailure: true };
+    };
+    const refuseUnreadableStoredContent = (
+      failure: WorkflowStoredContentOpenFailureV1 | 'history_not_readable',
+    ): WorkflowClaimCoordinationResult => {
+      const result = { state: 'failed', reason: 'content_unavailable' } as const;
+      if (initial.keyCensus.encryptionMode !== 'e2ee' || restricted) {
+        return refuseStoredStart(result.reason);
+      }
+      if (typeof failure !== 'string' && failure.kind === 'materialUnavailable') return result;
+      const reason = typeof failure === 'string' ? failure : workflowStoredContentReadErrorCodeV1(failure);
+      if (beforeInitialization) return refuseStoredStart(reason);
+      if (cancellation || initial.run.id !== claim.runId || initial.run.machineId !== params.machineId
+        || initial.keyCensus.runId !== claim.runId || initial.keyCensus.ownerAccountId !== params.accountId
+        || (initial.run.state !== 'claimed' && initial.run.state !== 'running')
+        || (initial.checkpointEnvelope === null && initial.rootProgress == null)) return result;
+      return { state: 'failed', reason, unreadableStoredContent: true };
     };
     // Every claim meets here, before any step. Home can hand over a Run, but can't make one for this Account.
     const resolved = await resolveWorkflowRunDataKeyV1({ encryption: runEncryption, census: initial.keyCensus, accountMadeOnly: true });
@@ -5080,7 +5105,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         && initial.keyCensus.ownerAccountId === params.accountId && beforeInitialization) {
         return { state: 'failed', reason: resolved.reason, preInitializationFailure: true };
       }
-      return refuseStoredStart('content_unavailable');
+      return resolved.kind === 'unavailable' && resolved.reason === 'history_not_readable'
+        && initial.keyCensus.ownerAccountId === params.accountId
+        ? refuseUnreadableStoredContent(resolved.reason)
+        : refuseStoredStart('content_unavailable');
     }
     const encryption = resolved.encryption;
     // Recipients are prepared once per Run claim from the claimed snapshot's
@@ -5108,7 +5136,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (!acceptedEnvelope) {
         logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
           runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'invalid_envelope' });
-        return refuseStoredStart('content_unavailable');
+        return refuseUnreadableStoredContent({ kind: 'contentInvalid' });
       }
       const openedAccepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
         ...openMode(encryption),
@@ -5118,7 +5146,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (openedAccepted.kind !== 'available') {
         logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
           runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: openedAccepted.kind });
-        return refuseStoredStart('content_unavailable');
+        return refuseUnreadableStoredContent(openedAccepted);
       }
       accepted = openedAccepted.content;
     }
@@ -5427,7 +5455,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const opened = openWorkflowCheckpointStoredEnvelopeV1({
         ...openMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId }, envelope,
       });
-      if (opened.kind !== 'available') return { state: 'failed', reason: 'content_unavailable' };
+      if (opened.kind !== 'available') return refuseUnreadableStoredContent(opened);
       checkpoint = opened.content;
       rootRecordId = checkpoint.rootRecordId;
     }

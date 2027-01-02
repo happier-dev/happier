@@ -3,6 +3,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AxiosError, type AxiosResponse } from 'axios';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import nacl from 'tweetnacl';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import fastify from 'fastify';
 import {
   ActionIdSchema,
@@ -38,7 +44,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
 import type { EnrolledRunAdmission } from './heldWorkflowAction';
 import { createProductionWorkflowRunCoordinator } from './production';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
+import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 
 const accountId = 'account-fin-defect';
 const machineId = 'machine-fin-defect';
@@ -120,6 +126,7 @@ function makeCoordinator(params: Readonly<{
   executor: ReturnType<typeof createActionExecutor>;
   enrolledRunAdmission?: EnrolledRunAdmission;
   action?: Partial<WorkflowActionExecutor>;
+  resolveAccountEncryption?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveAccountEncryption'];
 }>) {
   const execution = makeActionExecution(params.executor);
   return createProductionWorkflowRunCoordinator({
@@ -140,7 +147,7 @@ function makeCoordinator(params: Readonly<{
       authority: 'account_automation',
       callerPermissionMode: 'yolo',
     }),
-    resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+    resolveAccountEncryption: params.resolveAccountEncryption ?? (async () => ({ kind: 'available', witness: encryption.witness })),
     isAcceptedAuthorizationCurrent: async () => true,
     workspaceScm: {
       realizeWorktree: async () => { throw new Error('unexpected worktree'); },
@@ -152,6 +159,96 @@ function makeCoordinator(params: Readonly<{
     },
   });
 }
+
+describe('Workflow claims with unreadable encrypted programs', () => {
+  it.each([
+    { fault: 'damaged', reason: 'content_unavailable', progress: 'checkpoint' },
+    { fault: 'unknown shape', reason: 'history_not_readable', progress: 'root' },
+    { fault: 'erased Run key', reason: 'history_not_readable', progress: 'checkpoint' },
+    { fault: 'waiting for a key', reason: undefined, progress: 'checkpoint' },
+    { fault: 'damaged checkpoint', reason: 'content_unavailable', progress: 'checkpoint' },
+    { fault: 'Home rejected the stored envelope', reason: 'content_unavailable', progress: 'checkpoint' },
+  ] as const)('reports $fault after $progress only when permanent', async ({ fault, reason, progress }) => {
+    const attempt = 2;
+    const runId = '00000000-0000-4000-8000-00000000f006';
+    const { snapshot } = await materializeWorkflow({ runId, blocks: [{ kind: 'action', id: 'list', actionId: 'machines.list', input: {} }] });
+    const runDataKey = new Uint8Array(32).fill(2);
+    const secret = new Uint8Array(32).fill(7);
+    const randomBytes = (size: number) => new Uint8Array(size).fill(3);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret, contentRoot },
+    });
+    const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'a'.repeat(64) };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'e2ee', runDataKey, randomBytes,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot,
+    }));
+    const nonce = randomBytes(nacl.secretbox.nonceLength);
+    const unknownPayload = nacl.secretbox(new TextEncoder().encode('{"v":1}'), nonce, runDataKey);
+    const envelope = fault === 'damaged' ? '{'
+      : fault === 'unknown shape' ? JSON.stringify({
+        t: 'encrypted', c: WORKFLOW_RUN_CIPHERTEXT_PREFIX + encodeBase64(new Uint8Array([...nonce, ...unknownPayload])),
+      })
+      : acceptedEnvelope;
+    const wrapped = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
+    }));
+    const keyCensus = {
+      ...createPlainWorkflowRunKeyCensusFixture({ accountId, runId }),
+      encryptionMode: 'e2ee' as const, ownerAccountCurrentness: witness,
+      dataEncryptionKey: fault === 'erased Run key' ? null : wrapped,
+      callerDataEncryptionKey: fault === 'erased Run key' || fault === 'waiting for a key' ? null : wrapped,
+    };
+    const cause = AutomationRunCauseSchema.parse({ kind: 'manual', invokedAt: Date.now() });
+    const automationId = '00000000-0000-4000-8000-00000000f007';
+    const origin = { kind: 'automation' as const, automationId, cause };
+    const storage = createWorkflowRunStorageTestkit({
+      accountId, runId, machineId, origin, state: 'claimed', acceptedEnvelope: envelope, keyCensus,
+    });
+    const machinesList = vi.fn(async () => ({ items: [] }));
+    const coordinate = makeCoordinator({
+      resolveAccountEncryption: async () => ({ kind: 'available', witness, material }),
+      executor: createActionExecutor({ machinesList }),
+      storage: {
+        ...storage,
+        execute: async (operation, options) => {
+          if (fault === 'Home rejected the stored envelope' && operation.operation === 'get' && operation.projection === undefined) {
+            throw { isAxiosError: true, response: { status: 409, data: { error: 'content_unavailable' } } };
+          }
+          const result = await storage.execute(operation, options);
+          if (operation.operation === 'get' && operation.projection === undefined && result && typeof result === 'object') {
+            return progress === 'checkpoint' ? { ...result, checkpointEnvelope: '{' } : { ...result, rootProgress: {} };
+          }
+          return result;
+        },
+      },
+    });
+    const failRun = vi.fn(async () => {});
+    const disposition = await executeClaimedRun({
+      machineId, heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      claimed: { protocol: 'v3', accountCurrentness: witness, automation: {
+        id: automationId, name: 'Unreadable', enabled: true, workflowDefinitionId: null, scopeSessionId: null,
+      }, run: {
+        id: runId, automationId, triggerId: null, recipeKind: 'workflow-v2', attempt, revision: 0,
+        leaseExpiresAt: Date.now() + 60_000, executionInputEnvelope: '{}', automationEvidenceEnvelope: null,
+        workflowAcceptedSnapshotEnvelope: envelope, cause, resultDelivery: { kind: 'none' },
+      } },
+      claimClient: { heartbeatRun: async () => Date.now() + 60_000, failRun },
+      coordinateWorkflowRun: coordinate,
+    });
+    expect(machinesList).not.toHaveBeenCalled();
+    if (reason === undefined) {
+      expect(failRun).not.toHaveBeenCalled();
+    } else {
+      expect(failRun).toHaveBeenCalledExactlyOnceWith({
+        protocol: 'v3', runId, machineId, attempt, accountCurrentness: witness,
+        errorCode: reason, errorDetailEnvelope: null,
+      });
+      expect(disposition.custodySettled).toBe(false);
+    }
+  });
+});
 
 describe('Workflow code/finish production execution and deterministic executor defect settlement', () => {
   it.each([

@@ -210,6 +210,8 @@ export function isCleanlySettledWorkflowCoordinationResult(result: WorkflowClaim
   if (!result || typeof result !== 'object') return false;
   if ('admission' in result && result.admission === 'refused') return true;
   if ('preInitializationFailure' in result && result.preInitializationFailure) return true;
+  // Home may still have open invocations after the Run is marked failed.
+  if ('unreadableStoredContent' in result) return false;
   return result.state === 'succeeded'
     || result.state === 'skipped'
     || result.state === 'failed'
@@ -279,8 +281,8 @@ export async function executeClaimedRun(params: {
     await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
       accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, pressedWorkflowRun: true, ...outcome });
   };
-  const settleUninitializedRun = async (result: WorkflowClaimCoordinationResult) => {
-    if (!isCurrent() || !('preInitializationFailure' in result)) return;
+  const settleWorkflowRefusal = async (result: WorkflowClaimCoordinationResult) => {
+    if (!isCurrent() || !('preInitializationFailure' in result || 'unreadableStoredContent' in result)) return;
     if ('recipientReason' in result && !isDirectWorkflowRunClaim(claimed)) {
       const encryption = await resolveMatchingAutomationCurrentness({
         signal: executionController.signal,
@@ -363,7 +365,7 @@ export async function executeClaimedRun(params: {
           signal: executionController.signal,
         });
         if (scopedStart) await settleScopedStart(result);
-        else await settleUninitializedRun(result);
+        else await settleWorkflowRefusal(result);
         return workflowCustodyResult(result);
       }
       if (!scopedStart && params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
@@ -393,7 +395,7 @@ export async function executeClaimedRun(params: {
           await settleScopedStart(result);
           return workflowCustodyResult(result);
         }
-        await settleUninitializedRun(result);
+        await settleWorkflowRefusal(result);
         const spendingLimitDisposition = readWorkflowSpendingLimitDisposition(result);
         if (spendingLimitDisposition) {
           if (isCurrent()) await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,

@@ -1585,7 +1585,8 @@ export function registerAutomationV3Routes(
             runId: request.params.runId,
         });
         if (!publisher) return reply.code(401).send(null);
-        if ((body.errorCode === 'waiting_for_keys' || body.errorCode === 'content_unavailable' || body.errorCode === 'workspace_conflict')
+        if ((body.errorCode === 'waiting_for_keys' || body.errorCode === 'content_unavailable'
+                || body.errorCode === 'history_not_readable' || body.errorCode === 'workspace_conflict')
             && body.errorDetailEnvelope === null && body.producedSessionId == null && body.terminalState === undefined
             && body.spendingLimitPausedUntil === undefined
             && await failUninitializedWorkflowRunForPrivateRefusal({

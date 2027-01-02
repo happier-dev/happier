@@ -1051,11 +1051,11 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-requester-custody-refusal' });
 }
 
-/** An exact active claim may settle a key refusal before any private execution begins. */
+/** An exact active claim may report a private start refusal or permanently unreadable Workflow content. */
 export async function failUninitializedWorkflowRunForPrivateRefusal(input: Readonly<{
     accountId: string; runId: string; machineId: string; installationId: string;
     attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}> & (Readonly<{ errorCode: 'waiting_for_keys' | 'content_unavailable' | 'workspace_conflict' }> | Readonly<{
+}> & (Readonly<{ errorCode: 'waiting_for_keys' | 'content_unavailable' | 'history_not_readable' | 'workspace_conflict' }> | Readonly<{
     /** The Restricted computer that holds this Run refused its start. Nobody else can tell the person. */
     errorCode: string; restrictedMachine: true; keptStart?: true; terminalState?: 'skipped';
 }>) & WorkflowLifecyclePoolInput): Promise<boolean> {
@@ -1064,20 +1064,47 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
             const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
             const keptStart = 'keptStart' in input && input.keptStart === true;
             const restricted = 'restrictedMachine' in input;
-            const requiresEncryption = restricted || input.errorCode === 'waiting_for_keys';
+            const unreadable = !restricted && (input.errorCode === 'content_unavailable' || input.errorCode === 'history_not_readable');
+            const requiresEncryption = restricted || input.errorCode === 'waiting_for_keys' || input.errorCode === 'history_not_readable';
             if (requiresEncryption && mode !== "e2ee" && !keptStart) return false;
-            const deliveryBefore = await readOriginDeliverySignalTx(tx, input.accountId, input.runId);
             const now = new Date();
+            const claimWhere = {
+                id: input.runId, accountId: input.accountId, workflowCustodyState: 'pending',
+                workflowAcceptedSnapshotEnvelope: restricted ? undefined : { not: null },
+                claimedByMachineId: input.machineId, attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now),
+                assignments: { some: { machineId: input.machineId, admittedMachineInstallationId: input.installationId,
+                    ...(keptStart ? keptWorkflowRunAssignmentWhere() : {}),
+                } },
+            } satisfies Prisma.AutomationRunWhereInput;
+            const begunWhere = {
+                ...workflowInputAdmissionWhere({ ...input, parentAttempt: input.attempt }),
+                ...claimWhere,
+                OR: [
+                    { workflowCheckpointEnvelope: { not: null } },
+                    { workflowInvocations: { some: { parentRecordId: null, sequence: 0n, memberOrdinal: 0n, attempt: 0n } } },
+                ],
+                // The full publisher check admits an unbound legacy assignment only for a same-Account machine.
+                assignments: { some: { machineId: input.machineId, OR: [
+                    { admittedMachineInstallationId: input.installationId },
+                    { admittedMachineInstallationId: null },
+                ] } },
+            } satisfies Prisma.AutomationRunWhereInput;
+            const begun = unreadable && mode === 'e2ee'
+                ? await tx.automationRun.findFirst({ where: begunWhere, select: { state: true, revision: true } })
+                : null;
+            const deliveryBefore = await readOriginDeliverySignalTx(tx, input.accountId, input.runId);
             const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
-                previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now,
+                previousState: begun?.state ?? 'claimed', errorCode: input.errorCode,
+                settleWorkflowCustody: !begun || await findUnsettledWorkflowInvocationInTx(tx, input.runId) === null, now,
                 ...(restricted && input.terminalState ? { state: input.terminalState }
-                    : restricted || !requiresEncryption ? { tellPerson: true } : {}),
-                where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
-                    workflowAcceptedSnapshotEnvelope: restricted ? undefined : { not: null }, claimedByMachineId: input.machineId,
-                    attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
-                        machineId: input.machineId, admittedMachineInstallationId: input.installationId,
-                        ...(keptStart ? keptWorkflowRunAssignmentWhere() : {}),
-                    } } } });
+                    : restricted || unreadable || !requiresEncryption ? { tellPerson: true } : {}),
+                where: begun ? { ...begunWhere, revision: begun.revision }
+                    : { ...automationRunWithoutExecutionWhere, ...claimWhere },
+            });
+            if (result.changed && begun && result.run === null) {
+                afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'run.finished', accountId: input.accountId,
+                    runId: input.runId, outcome: 'failed', occurredAt: now.getTime() }));
+            }
             if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId, deliveryBefore, false, undefined,
                 { lifecyclePoolSelections: input.lifecyclePoolSelections });
             return result.changed;
