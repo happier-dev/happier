@@ -5501,6 +5501,7 @@
 | `./voice/client` | `describeVoiceToolJsonArguments` | value | client |
 | `./voice/client` | `encodeOpenAiRealtimeTextTurn` | value | client |
 | `./voice/client` | `encodeOpenAiRealtimeTruncate` | value | client |
+| `./voice/client` | `hostedVoiceReplayQuestionItemId` | value | client |
 | `./voice/client` | `isHostedVoiceStopCause` | value | client |
 | `./voice/client` | `isVoiceSdkSafeActionSpec` | value | client |
 | `./voice/client` | `listVoiceSdkSafeToolActionSpecs` | value | client |
