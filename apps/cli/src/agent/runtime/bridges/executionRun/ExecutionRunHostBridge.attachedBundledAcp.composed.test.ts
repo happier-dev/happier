@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -16,6 +17,7 @@ import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messag
 
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { dispatchCli } from '@/cli/dispatch';
 import { SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { startHappyServer } from '@/mcp/startHappyServer';
@@ -146,7 +148,9 @@ it.each([
         }, undefined, modes);
     });
 
-it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling for run send from an Agent shell, even with a stored sign-in', { timeout: 75_000 }, async () => {
+type CrossSessionSendCase = Readonly<{ senderMode: 'default' | 'yolo'; runMode: 'default' | 'yolo' }>;
+
+async function observeAgentRunSend(crossSession?: CrossSessionSendCase) {
     await withCodeBuddyEngine(async engine => {
         const executable = engine.writePreflightExecutable('codebuddy');
         const pluginId = 'happier.agent.codebuddy';
@@ -158,6 +162,7 @@ it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling fo
             verifiedRunPendingSender: 'authenticatedAccount',
             advertiseStoredContentCompatibility: true,
             parentMetadata: { permissionMode: 'yolo', permissionModeUpdatedAt: 1 },
+            ...(crossSession ? { sendingSession: { id: 'sending-session', permissionMode: crossSession.senderMode } } : {}),
             runtimePluginIds: [pluginId],
             runtimeConnectedAccounts: emptyConnectedAccounts,
             nativeToolEnvironment: { PATH: [engine.cwd, process.env.PATH].filter(Boolean).join(delimiter),
@@ -180,7 +185,7 @@ it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling fo
                 const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: 'owner-launch' } as const;
                 const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
                     sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: { pluginId, localId: 'codebuddy' } },
-                    launchOrigin, permissionMode: 'yolo', retentionPolicy: 'resumable',
+                    launchOrigin, permissionMode: crossSession?.runMode ?? 'yolo', retentionPolicy: 'resumable',
                     runClass: 'long_lived', ioMode: 'streaming', modelSelection: null, connectedServices: null,
                 }, {
                     surface: 'rpc', authority: 'present_user', runtimeAccountId: attribution.accountId,
@@ -193,20 +198,19 @@ it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling fo
                 const readStoredCredentials = persistence.readStoredCredentials;
                 expect(Boolean(await readStoredCredentials())).toBe(true);
                 using signIn = vi.spyOn(persistence, 'readStoredCredentials');
-                const send = async (text: string, index: number, mode: string) => {
+                const dispatchRunSend = async (text: string) => {
                     const argv = ['session', 'run', 'send', sessionId, runId, text, '--json'];
                     const savedExitCode = process.exitCode;
                     const output = captureConsoleJsonOutput();
                     try {
                         await dispatchCli({ args: argv, rawArgv: argv, terminalRuntime: null });
-                        const result = output.json();
-                        expect(result, JSON.stringify({ text, result })).toMatchObject({
-                            ok: true, kind: 'session_run_send', data: { sent: true },
-                        });
+                        return output.json();
                     } finally {
                         output.restore();
                         process.exitCode = savedExitCode;
                     }
+                };
+                const finishPrompt = async (text: string, index: number, mode: string) => {
                     const prompt = await vi.waitFor(() => {
                         expect(vendor.prompts[index], JSON.stringify(bridge.getPublic(runId)?.error)).toBeDefined();
                         return vendor.prompts[index]!;
@@ -219,12 +223,71 @@ it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling fo
                     await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
                 };
 
+                const send = async (text: string, index: number, mode: string) => {
+                    const result = await dispatchRunSend(text);
+                    expect(result, JSON.stringify({ text, result })).toMatchObject({
+                        ok: true, kind: 'session_run_send', data: { sent: true },
+                    });
+                    await finishPrompt(text, index, mode);
+                };
+
                 vi.stubEnv('HAPPIER_SESSION_ID', undefined);
                 vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, undefined);
                 try {
                     expect(fixture.parentMcpSession.getPermissionMode?.()).toBe('yolo');
-                    await send('Open the helper', 0, 'bypassPermissions');
-                    expect(signIn).toHaveBeenCalled();
+                    await send('Open the helper', 0, crossSession?.runMode === 'default' ? 'default' : 'bypassPermissions');
+                    if (!crossSession) expect(signIn).toHaveBeenCalled();
+                    if (crossSession) {
+                        await fixture.withSendingSession(async sender => {
+                            const sourceSessionId = sender.mcpSession.sessionId;
+                            expect(sourceSessionId).not.toBe(sessionId);
+                            expect(sender.mcpSession.getPermissionMode?.()).toBe(crossSession.senderMode);
+                            const localId = randomUUID();
+                            const { accountId, serverId } = attribution;
+                            await sender.submitNativePrompt('Continue in the sending Session.', localId, undefined, {
+                                causalPermissionAuthority: {
+                                    kind: 'admittedSessionInputV1', admittedPermissionCeiling: crossSession.senderMode,
+                                },
+                                actionRequestAttributionV1: {
+                                    requestRef: localId, requester: { accountId, serverId },
+                                    persona: { sessionId: sourceSessionId, serverId }, origin: null,
+                                },
+                                agentStartCaller: { kind: 'session', sessionId: sourceSessionId, starterDepth: 0, turnDepth: 0 },
+                            });
+                            expect(sender.mcpSession.getActiveTurnAdmissionWitness?.()).toMatchObject({
+                                causalPermissionAuthority: { admittedPermissionCeiling: crossSession.senderMode },
+                                actionRequestAttributionV1: {
+                                    requester: { accountId, serverId }, persona: { sessionId: sourceSessionId, serverId },
+                                },
+                            });
+                            const server = await startHappyServer(sender.mcpSession, {
+                                localTransport: { agentUid: process.getuid!() },
+                                credentials, pluginRuntimeRegistryLease: fixture.admittedRuntime.lease,
+                                accountSettings: accountSettingsParse({}),
+                            });
+                            try {
+                                const contextFile = join(fixture.directory, 'sending-session-mcp-context.json');
+                                await writeFile(contextFile, JSON.stringify(server.localContext), { mode: 0o600 });
+                                // A command in an Agent's shell reads its Session from its own process environment.
+                                vi.stubEnv('HAPPIER_SESSION_ID', sourceSessionId);
+                                vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
+                                signIn.mockClear();
+                                await send('From the sending Session shell', 1, 'default');
+                                const toolText = 'From the built-in message tool';
+                                const tool = await callSessionMcpTool({
+                                    source: 'happier', toolName: 'action_execute',
+                                    args: { actionId: 'session.message.send', input: { sessionId, recipient: { kind: 'execution_run', runId }, message: toolText } },
+                                });
+                                expect(tool, JSON.stringify(tool)).toMatchObject({ ok: true });
+                                await finishPrompt(toolText, 2, 'default');
+                                expect(signIn).not.toHaveBeenCalled();
+                            } finally {
+                                await server.stop();
+                                sender.completeCurrentTurn();
+                            }
+                        });
+                        return;
+                    }
                     await fixture.setLeadPermissionMode('default');
                     await vi.waitFor(() => expect(session.getMetadataSnapshot()?.permissionMode).toBe('default'));
                     await vi.waitFor(() => expect(fixture.parentMcpSession.getPermissionMode?.()).toBe('default'));
@@ -261,6 +324,17 @@ it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling fo
             },
         }));
     }, undefined, ['default', 'bypassPermissions']);
+}
+
+it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling for run send from an Agent shell, even with a stored sign-in', { timeout: 75_000 }, async () => {
+    await observeAgentRunSend();
+});
+
+it.skipIf(!supportsSessionMcpLocalTransport()).each([
+    { senderMode: 'default', runMode: 'yolo' },
+    { senderMode: 'yolo', runMode: 'default' },
+] as const)('delivers Run input across Sessions with sender $senderMode and Run $runMode', { timeout: 75_000 }, async modes => {
+    await observeAgentRunSend(modes);
 });
 
 type PolicyObservation = Readonly<{ mode?: string | null; launch?: unknown; readOnly?: boolean; approval?: unknown }>;

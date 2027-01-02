@@ -1,5 +1,5 @@
 import { SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema, SessionFollowObservePendingResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -45,7 +45,16 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import type { PluginDaemonModuleNamespace } from '@/plugins/runtime/types';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { writeSessionMarker, hashProcessCommand, updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath } from '@/daemon/sessionRegistry';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import type { MachinePendingEnqueueTransport } from '@/api/machine/enqueueSessionPendingByMachine';
+import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import * as processIdentity from '@/daemon/processIdentity';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
@@ -207,6 +216,7 @@ type AdmittedSessionRunOptions = Readonly<{
   runtimePluginIds?: readonly string[];
   runtimeConnectedAccounts?: import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner;
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
+  sendingSession?: Readonly<{ id: string; permissionMode: 'default' | 'yolo' }>;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
   parentProject?: Readonly<{
     projectKey: string;
@@ -279,6 +289,7 @@ export type AdmittedSessionRunFixture = Readonly<{
   parentMcpSession: Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>>['mcpSession'];
   setLeadPermissionMode(mode: import('@/api/types').PermissionMode): Promise<void>;
   submitAdmittedLeadPrompt(text: string): Promise<void>;
+  withSendingSession(use: (parent: Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>>) => Promise<void>): Promise<void>;
   trackedSessions: readonly TrackedSession[];
   directory: string;
   agentIdentity: Readonly<{ pluginId: string; localId: string }>;
@@ -456,6 +467,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   if (!homeAddress || typeof homeAddress === 'string') throw new Error('Missing composed Home address');
   const origin = `http://127.0.0.1:${homeAddress.port}`;
   let parentSessionRow: ReturnType<typeof createSessionRecordFixture> | undefined;
+  let sendingSessionRow: ReturnType<typeof createSessionRecordFixture> | undefined;
+  const homeAuthorizationToken = 'fixture-home-authorization';
   vi.stubEnv('HAPPIER_SERVER_URL', origin);
   reloadConfiguration();
   const accountId = source === 'ordinary accepted marker' ? 'alice' : 'bob';
@@ -563,7 +576,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         const registration = args[0];
         if (registration && typeof registration === 'object' && 'method' in registration
           && typeof registration.method === 'string'
-          && registration.method.startsWith('admitted-session:')) {
+          && (registration.method.startsWith('admitted-session:')
+            || (options?.sendingSession && registration.method.startsWith(`${options.sendingSession.id}:`)))) {
           sessionMethodHosts.set(registration.method, socket);
           socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method: registration.method });
         }
@@ -602,8 +616,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           return;
         }
         if (event === SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) {
+          const { sessionId } = SessionFollowObservePendingRequestV1Schema.parse(args[0]);
           callback(SessionFollowObservePendingResponseV1Schema.parse({
-            ok: true, v: 1, sessionId: 'admitted-session', publisherGeneration: '1',
+            ok: true, v: 1, sessionId, publisherGeneration: '1',
             currentSourceSessionIds: [], observations: [],
           }));
           return;
@@ -656,6 +671,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   home.addHook('preHandler', async (request, reply) => {
     if (request.url === '/v1/features' || options?.acceptsHomeRequest?.(request)) return;
+    // A signed request carries the Home's own answer in its body. Like the Home, unpack it and serve the request inside.
+    const signed = options?.sendingSession ? decodeExternalActionHttpBodyV1(request.body) : null;
+    if (signed?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === homeAuthorizationToken) {
+      const isRead = request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1;
+      const answer = await request.server.inject({ method: isRead ? 'GET' : request.method as 'POST', url: request.url,
+        headers: { authorization: `Bearer ${token}`, ...(signed.body === undefined ? {} : { 'content-type': 'application/json' }) },
+        ...(signed.body === undefined ? {} : { payload: JSON.stringify(signed.body) }) });
+      return reply.code(answer.statusCode).type(answer.headers['content-type'] ?? 'application/json').send(answer.payload);
+    }
     // Home checks an installed Machine's signature here, not a sign-in.
     if (options?.replayTranscript && request.url.endsWith('/execution-authorization/verify')) return;
     if (options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`) return;
@@ -769,32 +793,51 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         .filter(row => !request.query.sidechainId || row.sidechainId === request.query.sidechainId)
         .sort((left, right) => right.seq - left.seq), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
   }
-  if (options?.parentRuntime) {
-    home.patch('/v2/sessions/admitted-session', async (request, reply) => {
-      if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
+  const patchOwnedSession: (read: () => typeof parentSessionRow) => import('fastify').RouteHandlerMethod =
+    read => async (request, reply) => {
+      const row = read();
+      if (!row) return reply.code(404).send({ error: 'session-not-found' });
       const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
       if (patch.mode !== 'owner') throw new Error('The fixture parent has owner tuple authority');
-      if (patch.sharedMetadata.expectedVersion !== parentSessionRow.metadataVersion
-        || patch.agentState.expectedVersion !== parentSessionRow.agentStateVersion) {
+      if (patch.sharedMetadata.expectedVersion !== row.metadataVersion
+        || patch.agentState.expectedVersion !== row.agentStateVersion) {
         return reply.code(409).send({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
-          sharedMetadata: { version: parentSessionRow.metadataVersion }, agentState: { version: parentSessionRow.agentStateVersion } });
+          sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } });
       }
-      parentSessionRow.metadata = patch.sharedMetadata.ciphertext;
-      parentSessionRow.ownerMetadata = patch.ownerMetadata;
-      parentSessionRow.metadataVersion += 1;
-      parentSessionRow.agentState = patch.agentState.ciphertext;
-      parentSessionRow.agentStateVersion = (parentSessionRow.agentStateVersion ?? 0) + 1;
+      row.metadata = patch.sharedMetadata.ciphertext;
+      row.ownerMetadata = patch.ownerMetadata;
+      row.metadataVersion += 1;
+      row.agentState = patch.agentState.ciphertext;
+      row.agentStateVersion = (row.agentStateVersion ?? 0) + 1;
       return SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
-        sharedMetadata: { version: parentSessionRow.metadataVersion }, agentState: { version: parentSessionRow.agentStateVersion } });
-    });
+        sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } });
+  };
+  if (options?.parentRuntime) {
+    home.patch('/v2/sessions/admitted-session', patchOwnedSession(() => parentSessionRow));
+  }
+  if (options?.sendingSession) {
+    const id = options.sendingSession.id;
+    home.patch(`/v2/sessions/${id}`, patchOwnedSession(() => sendingSessionRow));
+    home.get(`/v1/sessions/${id}/messages`, async () => ({
+      messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    }));
   }
   // This owned Session starts with no queued inputs. Child input enters through
   // the real Run RPC, not a fabricated pending row or provider admission.
   home.get('/v2/sessions/admitted-session/pending', async () => ({ pending: [], pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }));
+  if (options?.sendingSession) {
+    const path = `/v2/sessions/${options.sendingSession.id}`;
+    home.get(path, async (_request, reply) => sendingSessionRow
+      ? { session: sendingSessionRow } : reply.code(404).send({ error: 'session-not-found' }));
+    home.get(`${path}/pending`, async () => ({ pending: [], pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }));
+  }
   home.get<{ Querystring: { sessionAccessSessionId?: string; after?: string } }>('/v2/changes', async (request, reply) => {
     const sessionId = request.query.sessionAccessSessionId;
-    if (sessionId && sessionId !== 'admitted-session') return reply.code(404).send({ error: 'session-not-found' });
-    const change = sessionChange && sessionChange.cursor > Number(request.query.after ?? 0) ? sessionChange : undefined;
+    if (sessionId && sessionId !== 'admitted-session' && sessionId !== options?.sendingSession?.id) {
+      return reply.code(404).send({ error: 'session-not-found' });
+    }
+    const change = (!sessionId || sessionId !== options?.sendingSession?.id) && sessionChange
+      && sessionChange.cursor > Number(request.query.after ?? 0) ? sessionChange : undefined;
     return ChangesResponseSchema.parse({ changes: change ? [{ cursor: change.cursor, kind: 'session', entityId: 'admitted-session',
       changedAt: change.cursor, hint: { pendingExecutionRunIds: [change.runId] } }] : [], nextCursor: sessionChange?.cursor ?? 0,
       ...(sessionId ? { sessionAccessProbe: { v: 1, sessionId, throughCursor: 0, status: 'available' } } : {}),
@@ -837,9 +880,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   }));
   // The ordinary Account transport connects with its exact local Machine's
   // control binding. This opaque control key is separate from E2EE material.
-  home.get(`/v1/access-keys/admitted-session/${attribution.machineId}`, async () => ({
-    accessKey: { id: 'admitted-session-machine-control' },
-  }));
+  for (const sessionId of ['admitted-session', ...(options?.sendingSession ? [options.sendingSession.id] : [])]) {
+    home.get(`/v1/access-keys/${sessionId}/${attribution.machineId}`, async () => ({
+      accessKey: { id: `${sessionId}-machine-control` },
+    }));
+  }
   // Independent executable catalogs are observed through their Account row
   // owners, not inferred from the empty legacy Settings object or Agent id.
   const acpRecord = options?.acpCatalog?.(directory) ?? { v: 1, definitions: [] };
@@ -970,6 +1015,35 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     // This runner lives in the test process, so its retained marker stays in memory.
     ...(options?.nativeParentTurn ? { recordAgentRuntimeDaemonServiceAdmission: async child => tracked.includes(child) } : {}),
     agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
+      if (request.operation.kind === 'action.execute' && context.sessionId === options?.sendingSession?.id) {
+        const execute = createDaemonSessionAccountActionExecutor({
+          serverId: attribution.serverId, serverHttpBaseUrl: origin, token, credentials, machineId: attribution.machineId,
+          readAccountEncryptionMode: async signal => (await readAccountEncryptionCurrentnessForRead({
+            credentials, token, serverBaseUrl: origin, signal,
+          })).mode,
+          // The Home signs this computer's request. The real daemon and executor use its strict, request-bound answer.
+          prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin }) => {
+            const target = { kind: 'machine' as const, machineId: attribution.machineId };
+            return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+              v: 1, token: homeAuthorizationToken, binding: {
+                accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_admitted_home',
+                machineId: attribution.machineId, custodianAccountId: accountId, installationId,
+                actionId: operation.actionId, requestId: operation.requestId, target, accountEncryptionMode: 'plain',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(ExternalActionRequestEnvelopeSchema.parse({
+                  v: 1, requestId: operation.requestId, target, input: operation.input })),
+                sessionActionOrigin, sessionActionSource: { machineId: attribution.machineId, installationId },
+              } }) };
+          },
+          createExecutor: (getCurrentTurnWorkDepth, isCallerCurrent, postAgentDiscussionMessage) =>
+            createCliActionExecutorFromCredentials({
+              credentials, serverId: attribution.serverId, serverApiUrl: origin, serverIdentityId: 'srv_admitted_home',
+              machineId: attribution.machineId, getCurrentTurnWorkDepth, postAgentDiscussionMessage,
+              readCredentials: async () => await isCallerCurrent() ? credentials : null, machineAdmissionTransport,
+            }),
+        });
+        return { ok: true as const, result: { kind: 'action.execution' as const,
+          requestId: request.operation.requestId, outcome: await execute(request.operation, context) } };
+      }
       if (request.operation.kind === 'action.execute' && options?.tools) return { ok: true as const, result: { kind: 'action.execution' as const,
         requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation, context.signal, context.sessionReplyStopSignal) } };
       if (options?.nativeParentTurn && request.operation.kind === 'turn.admission.authorize') {
@@ -1351,16 +1425,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}),
     ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn });
   const acceptedWorkflowReturns = new Map<string, import('@happier-dev/protocol/sessions/messages/sessionInputAdmission').SessionInputWorkflowRunReturnV1>();
-  const createParentSessionClient = () => createTestApiSessionClient(ApiSessionClient, token,
-    parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
-      ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
-    { readManagedDefaults: async () => {
-      const read = options?.parentProject?.readByLead;
-      if (read instanceof Error) throw read;
-      return read;
-    }, localMachineId: attribution.machineId,
-    // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
-    machineAdmissionTransport: async request => {
+  // Model delivery from the Machine transport into the target Home queue.
+  const machineAdmissionTransport: MachinePendingEnqueueTransport = async request => {
       if ('operation' in request) {
         return isDeepStrictEqual(acceptedWorkflowReturns.get(request.localId), request.startedWorkReturn)
           ? { status: 'alreadyAccepted', localId: request.localId }
@@ -1386,9 +1452,21 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         options?.onWorkflowReturnAccepted?.(startedWork);
       }
       return { status: 'accepted', localId: request.localId };
-    },
+  };
+  const createParentSessionClient = (
+    initialSession = initialParentSession,
+    tuple = parentTuple,
+  ) => createTestApiSessionClient(ApiSessionClient, token,
+    tuple ? { ...initialSession, metadataLayoutVersion: 1,
+      ownerMetadata: tuple.ownerMetadataValue, ownerMetadataEnvelope: tuple.ownerMetadata } : initialSession,
+    { readManagedDefaults: async () => {
+      const read = options?.parentProject?.readByLead;
+      if (read instanceof Error) throw read;
+      return read;
+    }, localMachineId: attribution.machineId,
+    machineAdmissionTransport,
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
-      sessionId: 'admitted-session', agentRuntimeApplicability: 'not_applicable' })],
+      sessionId: initialSession.id, agentRuntimeApplicability: 'not_applicable' })],
     metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials } });
   let session = createParentSessionClient();
   let parentPermissionHandler: import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionHandler | undefined;
@@ -1518,6 +1596,28 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ...(options?.parentRuntime ? { homeBoundary: [...homeBoundary], unansweredHomeEvents: [...unansweredHomeEvents], parentStartup } : {}),
       nativeOpenCount: nativeOpen.mock.calls.length }));
   };
+  const nativeParentRuntimeOptions = (sessionId: string, authorityPath: string) => ({
+        async authorizeNativeParentTurn(
+          witness: Parameters<NonNullable<Parameters<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>[0]['authorizeNativeParentTurn']>>[0],
+          { signal }: { signal?: AbortSignal },
+        ) {
+          const [{ dispatchCurrentAgentRuntimeDaemonServiceRequest }, { projectAgentRuntimeDaemonServiceTurnWitnessV1 }] = await Promise.all([
+            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'),
+            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness'),
+          ]);
+          const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal, admitsTurn: true,
+            authority: { ...configuration, path: authorityPath, sessionId, runner, retainedAgent: binding },
+            createRequest: capability => ({ v: 1, context: { token: capability, sessionId },
+              operation: { kind: 'turn.admission.authorize', requestId: witness.inputId,
+                witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) } }) });
+          expect(response).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+          return { status: 'admitted' as const };
+        },
+        backendTarget: { kind: 'agent' as const, identity: agentIdentity },
+        agentConfig: { flavor: 'fixture-lead', policyAgentId: backendId,
+          backendDisplayName: 'Fixture lead', providerName: 'Fixture lead', uiLogPrefix: '[Fixture lead]',
+          waitingForCommandLabel: 'Fixture lead', agentMessageType: 'fixture-lead' },
+  });
   const startParentRuntime = async () => {
     if (!options?.parentRuntime) throw new Error('Missing fixture parent runtime options');
     expect(configuration.apiServerUrl).toBe(origin);
@@ -1531,23 +1631,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ...(options.nativeParentTurn ? {
         nativeParentSelection: true,
         nativeParentSteer: options.steer,
-        async authorizeNativeParentTurn(witness, { signal }) {
-          const [{ dispatchCurrentAgentRuntimeDaemonServiceRequest }, { projectAgentRuntimeDaemonServiceTurnWitnessV1 }] = await Promise.all([
-            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'),
-            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness'),
-          ]);
-          const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal, admitsTurn: true,
-            authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
-            createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
-              operation: { kind: 'turn.admission.authorize', requestId: witness.inputId,
-                witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) } }) });
-          expect(response).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
-          return { status: 'admitted' };
-        },
-        backendTarget: { kind: 'agent' as const, identity: agentIdentity },
-        agentConfig: { flavor: 'fixture-lead', policyAgentId: backendId,
-          backendDisplayName: 'Fixture lead', providerName: 'Fixture lead', uiLogPrefix: '[Fixture lead]',
-          waitingForCommandLabel: 'Fixture lead', agentMessageType: 'fixture-lead' },
+        ...nativeParentRuntimeOptions(session.sessionId, path),
       } : {}),
       // A guest's Session process asks this computer's daemon which Home it belongs to.
       ...(options.computerOwnerAccountId ? { daemonTurnContributionsBridge: {
@@ -1690,6 +1774,55 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
             ownerMetadata: { value: row.ownerMetadata },
             agentState: { version: row.agentStateVersion, value: row.agentState },
           } });
+        },
+        async withSendingSession(use) {
+          if (!options.sendingSession) throw new Error('Missing fixture sending Session');
+          const { id, permissionMode } = options.sendingSession;
+          const initial = createPlainSessionFixture({ id, metadata: { ...parentMetadata, permissionMode, permissionModeUpdatedAt: 1 } });
+          const tuple = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
+            accountEncryptionMode: 'plain', metadata: initial.metadata, agentState: initial.agentState, storedContentMode: 'plain',
+          });
+          sendingSessionRow = createSessionRecordFixture({
+            id, active: true, metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext,
+            metadataVersion: initial.metadataVersion, ownerMetadata: tuple.ownerMetadata,
+            agentState: tuple.agentState, agentStateVersion: initial.agentStateVersion, encryptionMode: 'plain', share: null,
+          });
+          phase = 'sending_session_startup';
+          const [{ ApiClient }, { startMcpRequesterParent }] = await Promise.all([
+            import('@/api/api'), import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit'),
+          ]);
+          const senderPath = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
+          const senderAuthority = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path: senderPath,
+            sessionId: id, runner, retainedAgent: binding, httpPort: daemonPort });
+          tracked.push({ trackingKey: mintSessionTrackingKey(), startedBy: 'daemon', happySessionId: id, ...runner,
+            agentRuntimeDaemonServiceAuthorityFilePath: senderPath,
+            agentRuntimeDaemonServiceCapabilityHash: senderAuthority.capabilityDigest,
+            runnerAgentSourceCustodyV1: binding.sourceCustody,
+            runnerAgentInvocationContext: { cwd: directory, environment: {}, providerBindingActive: false } });
+          await runAddedHostedSession({
+            environment: { ...process.env, [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: senderPath },
+            workingDirectory: directory, end: () => { throw new Error('Sending Session ended before delivery'); },
+          }, async () => {
+            const sendingAccount = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' });
+            expect(sendingAccount.scopeKey).toBe(accountSettings.scopeKey);
+            const sending = createParentSessionClient(initial, tuple);
+            try {
+              const parent = await startMcpRequesterParent({ credentials, session: sending,
+                api: await ApiClient.create(credentials), machineId: attribution.machineId,
+                snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease, nativeParentSelection: true,
+                ...nativeParentRuntimeOptions(id, senderPath),
+              });
+              try {
+                phase = 'sending_session_prompt_and_actions';
+                await use(parent);
+              } finally {
+                await parent.stop();
+              }
+            } finally {
+              await sending.close();
+            }
+          });
         },
         async submitAdmittedLeadPrompt(text) {
           if (!runningParent) throw new Error('Missing running lead Session');
