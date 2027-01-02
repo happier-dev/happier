@@ -2184,6 +2184,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         presentedNativeRequests.delete(presentedRequestKey);
       }
 
+      if (requestIsTurnScoped && pendingCancellation?.turnId === requestTurnId) {
+        // If abort fails, the still-current request needs its ordinary reply.
+        await pendingCancellation.completion.catch(() => undefined);
+      }
       if (!await prepareCurrentPermissionReply()) return;
 
       try {

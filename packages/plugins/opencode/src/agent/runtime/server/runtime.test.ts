@@ -4317,6 +4317,72 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it.each([
+    ['acknowledges Stop', true],
+    ['refuses Stop', false],
+  ] as const)('settles a withdrawn approval after OpenCode %s', async (_case, abortSucceeds) => {
+    const approvalPresented = Promise.withResolvers<void>();
+    const approval = Promise.withResolvers<{ status: 'userCancelled' }>();
+    const abortStarted = Promise.withResolvers<void>();
+    const abortOutcome = Promise.withResolvers<boolean>();
+    const abortFailure = new Error('Abort unavailable');
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = () => {
+      approvalPresented.resolve();
+      return approval.promise;
+    };
+    const client = createClientFixture();
+    vi.mocked(client.sessionAbort).mockImplementationOnce(async () => {
+      abortStarted.resolve();
+      if (!await abortOutcome.promise) throw abortFailure;
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v1' });
+    const idle = { payload: { type: 'session.idle', properties: { sessionID: 'ses-1' } } };
+    vi.mocked(client.permissionReply).mockImplementationOnce(async () => {
+      if (!abortSucceeds) return;
+      const messages = await client.sessionMessages({ sessionId: 'ses-1' });
+      const user = messages.at(-1) as Readonly<{ info: Readonly<{ id: string }> }>;
+      client.setMessages([...messages, {
+        info: { id: 'msg-final', role: 'assistant', sessionID: 'ses-1', parentID: user.info.id,
+          finish: 'stop', time: { created: Date.now(), completed: Date.now() } },
+        parts: [{ id: 'final', type: 'text', text: 'Permission rejected' }],
+      }]);
+      await runtime.handleProviderEvent(idle);
+    });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+    const permission = runtime.handleProviderEvent({ payload: {
+      type: askedCommand[0],
+      properties: { sessionID: 'ses-1', ...askedCommand[1] },
+    } });
+    let stop: Promise<unknown> | undefined;
+    try {
+      await approvalPresented.promise;
+      stop = runtime.cancelTurn('user').catch((error: unknown) => error);
+      await abortStarted.promise;
+      approval.resolve({ status: 'userCancelled' });
+      // The runtime has already subscribed to this decision, so withdrawal runs before the abort reply.
+      await approval.promise;
+      abortOutcome.resolve(abortSucceeds);
+      expect(await stop).toBe(abortSucceeds ? undefined : abortFailure);
+      await permission;
+      if (abortSucceeds) {
+        expect(client.permissionReply).not.toHaveBeenCalled();
+      } else {
+        expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'ses-1', requestId: 'req-1', reply: 'reject',
+        });
+      }
+      await runtime.handleProviderEvent(idle);
+      expect(readTurnEnds(runtimeEvents)).toEqual(['turn-cancelled']);
+    } finally {
+      approval.resolve({ status: 'userCancelled' });
+      abortOutcome.resolve(abortSucceeds);
+      await Promise.allSettled([permission, stop]);
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
   it('retains the denial as an interruption when OpenCode ends the turn', async () => {
     const f = await startAnswerElsewhereFixture('v1');
     try {
