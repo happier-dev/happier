@@ -9,7 +9,7 @@ import {
     useTransientCommandAcknowledgement,
     type TransientCommandState,
 } from '@/hooks/ui/useTransientCommandAcknowledgement';
-import { formatAutomationErrorMessage } from '@/components/automations/automationErrorFormatting';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type {
     AutomationDefinition,
     AutomationRunNowAdmission,
@@ -24,7 +24,7 @@ export type AutomationRunNowState = TransientCommandState;
  * window and its Account/server-scoped keys — is the shared transient-command
  * owner, so list/detail navigation and virtualized row recycling cannot create
  * competing guards and the Workflow Run now press cannot drift from this one.
- * What stays here is the Automation effect and its own failure copy.
+ * The Workflow problem presenter owns the refusal copy.
  */
 export type AutomationRunNowController = Readonly<{
     stateFor: (automationId: string) => AutomationRunNowState;
@@ -63,7 +63,7 @@ export function useAutomationRunNowController(accountLifetime?: ServerAccountSco
             onError: async (error) => {
                 await Modal.alert(
                     t('common.error'),
-                    formatAutomationErrorMessage(error, t('automations.detail.runFailed')),
+                    resolveWorkflowProblemPresentation(error, 'savedTrigger').message,
                 );
             },
         }),

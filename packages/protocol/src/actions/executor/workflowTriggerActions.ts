@@ -118,7 +118,7 @@ import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFa
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { normalizeWorkflowActionThrownError, parseWorkflowActionInput, projectUnconfirmedWorkflowWrite } from './workflowAccountActions.js';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '../actionExecutionResult.js';
-import { isWorkflowCheckNowRefusalCodeV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { isWorkflowCheckNowRefusalCodeV1, WorkflowOperationErrorCodeV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import type { WorkflowApprovedOperationV1 } from '../../actions/approvedOperationV1.js';
 import { readWorkflowOnceScheduleConsent } from './deploymentRoleChild.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -2502,7 +2502,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             : workflowDefinition ? { ...operands, workflowDefinition }
               : Object.keys(operands).length ? operands : undefined;
         caller?.signal?.throwIfAborted();
-        admitted = await runNow(automationId, options, caller);
+        try {
+          admitted = await runNow(automationId, options, caller);
+        } catch (error) {
+          const errorCode = readActionErrorCodeV1(error);
+          if (errorCode === null || WorkflowOperationErrorCodeV1Schema.safeParse(errorCode).success) throw error;
+          const failureCause = projectActionFailureCauseV1(error, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, { allowUnknownErrorCode: true });
+          if (failureCause.httpStatus !== 409) throw error;
+          // The Home's admission can return a managed or Automation refusal outside the Workflow error vocabulary.
+          return { ok: false, errorCode, error: errorCode, failureCause };
+        }
       }
       try {
         const receipt = AutomationV3RunMutationResponseSchema.parse(admitted);

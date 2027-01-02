@@ -1797,6 +1797,58 @@ describe('UI Workflow Action front door', () => {
         }
     });
 
+    it.each([
+        ['full_access_required', 'managedMachines.creation.fullAccessRequired'],
+        ['maximum_reached', 'machinePools.resolveMaximumReached'],
+        ['controller_unavailable', 'managedMachines.controller.requiredUnnamed'],
+        ['automation_disabled', 'automations.detail.runFailed'],
+    ] as const)('presents the Home’s %s Run now refusal in the trigger list', async (code, messageKey) => {
+        const h = await createHarness();
+        const automationId = 'saved-trigger';
+        const request = runtimeFetch.getMockImplementation();
+        if (!request) throw new Error('Expected the Workflow HTTP boundary');
+        const post = vi.fn(() => json({ error: code }, 409));
+        const answer = async (url: unknown, init?: RequestInit) => {
+            if (new URL(String(url)).pathname !== `/v3/automations/${automationId}/run-now`) return request(url, init);
+            expect(init?.method).toBe('POST');
+            return post();
+        };
+        let connection: Awaited<ReturnType<typeof h.restoreAccount>> | undefined;
+        try {
+            await loadSyncSingletonForTests();
+            connection = await h.restoreAccount(answer);
+            const { useAutomationRunNowController } = await import('@/components/automations/list/useAutomationRunNowController');
+            const { t } = await import('@/text');
+            const { Modal } = await import('@/modal');
+            const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+            const hook = await renderHook(() => useAutomationRunNowController(h.account.accountLifetime));
+            const error = await callWorkflowAction({
+                actionId: 'workflow.trigger.run_now',
+                input: { automationId },
+                accountLifetime: h.account.accountLifetime,
+                parseResult: value => value,
+            }).catch((error: unknown) => error);
+            if (!(error instanceof WorkflowActionError)) throw new Error('Expected a WorkflowActionError');
+            expect.soft({
+                rawCode: error.rawCode,
+                rawDetails: error.rawDetails,
+                failureCause: error.failureCause,
+            }).toEqual({
+                rawCode: code,
+                rawDetails: undefined,
+                failureCause: { phase: 'workflow.trigger.run_now', errorClass: 'Error', errorCode: code, httpStatus: 409 },
+            });
+            await act(async () => { await expect(hook.getCurrent().runNow(automationId, null)).resolves.toBeNull(); });
+            expect(post).toHaveBeenCalledTimes(2);
+            expect(hook.getCurrent().stateFor(automationId)).toBe('idle');
+            expect(Modal.alert).toHaveBeenLastCalledWith(t('common.error'), code === 'automation_disabled'
+                ? `${t(messageKey)} ${t('errors.tryAgain')}` : t(messageKey));
+        } finally {
+            h.account.dispose();
+            await connection?.dispose();
+        }
+    });
+
     it('runs one exact saved Automation occurrence on its captured Home and preserves the whole admission receipt', async () => {
         const h = await createHarness();
         const automationId = 'automation-upkeep';
@@ -1826,7 +1878,7 @@ describe('UI Workflow Action front door', () => {
             expect(await h.execute('workflow.trigger.run_now', { automationId, idempotencyKey: 'lost-manual-reply' }, h.context))
                 .toMatchObject({ ok: false, errorCode: 'workflow_outcome_unresolved' });
             expect(await h.execute('workflow.trigger.run_now', { automationId, idempotencyKey: 'paused-manual' }, h.context))
-                .toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+                .toMatchObject({ ok: false, errorCode: 'automation_disabled' });
             expect(h.transport).not.toHaveBeenCalled();
             expect(h.automationWrites).toEqual([]);
             // Approval remains at the front door. Its already-admitted Account

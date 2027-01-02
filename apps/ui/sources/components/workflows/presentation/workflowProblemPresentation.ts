@@ -446,10 +446,12 @@ export function resolveSkipUndoProblem(error: unknown, current: WorkflowRunSumma
     }
 }
 
+type WorkflowProblemScope = 'run' | 'start' | 'schedule' | 'failedTests' | 'definition' | 'savedTrigger';
+
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(
     error: unknown,
-    scope?: 'run' | 'start' | 'schedule' | 'failedTests' | 'definition',
+    scope?: WorkflowProblemScope,
     target?: Readonly<{
         machineName?: string | null;
         readPresetName?: (profileId: string) => string | null;
@@ -561,8 +563,9 @@ function resolveWorkflowProblemCopy(
      * `start`: a Run its computer should have started later, for which the Workflow changed meanwhile.
      * `schedule`: a saved Data View schedule's own editor.
      * `definition`: the read of a saved Workflow, whose refusal names the Workflow and not a Run of it.
+     * `savedTrigger`: the trigger list's alert includes the existing advice when a press gets no usable answer.
      */
-    scope?: 'run' | 'start' | 'schedule' | 'failedTests' | 'definition',
+    scope?: WorkflowProblemScope,
     readPresetName?: (profileId: string) => string | null,
 ): WorkflowProblemPresentation {
     if (isDemoUnavailable(error)) return {
@@ -730,6 +733,10 @@ function resolveWorkflowProblemCopy(
     }
     // Only a control on a Run waits for earlier work to stop; a save or a start just got no answer.
     if (scope !== 'run' && code === 'workflow_outcome_unresolved') {
+        if (scope === 'savedTrigger') return {
+            ...present(code, workflowProblemShape(code)),
+            message: `${t('projects.scripts.run.unknown')} ${t('common.refresh')}`,
+        };
         return present(code, { ...workflowProblemShape(code), messageKey: 'workflows.problem.unanswered' });
     }
     // Without a named agent the list itself could not be read, which has its own sentence.
@@ -808,8 +815,11 @@ function resolveWorkflowProblemCopy(
     // A cloud computer that couldn't be made for the Run keeps its own reason.
     const creation = error instanceof WorkflowActionError && error.rawCode !== null
         ? describeMachinePoolRefusal(error.rawCode)
+            ?? describeManagedAcquisitionRefusal(error.rawCode, error.rawDetails)
             ?? presentSessionStartupFailureCause(error.rawCode) ?? describeComputerNotReady(error.rawCode) : undefined;
-    return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}), ...(machineLink ? { machineLink } : {}) };
+    const fallback = scope === 'savedTrigger' ? `${t('automations.detail.runFailed')} ${t('errors.tryAgain')}` : undefined;
+    const message = creation ?? fallback;
+    return { ...present(null, GENERIC_SHAPE), ...(message ? { message } : {}), ...(machineLink ? { machineLink } : {}) };
 }
 
 /** Why the computer that a Run waited for could not be made ready, before the Run exists and on the Run itself. */
