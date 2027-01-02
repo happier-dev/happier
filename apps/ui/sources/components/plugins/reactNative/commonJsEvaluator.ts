@@ -1,3 +1,6 @@
+import { getRandomValues } from '@/platform/cryptoRandom';
+import { randomUUID } from '@/platform/randomUUID';
+
 export * from './commonJsEvaluatorRuntime';
 import {
     failPluginUiCommonJsInstantiation,
@@ -9,6 +12,22 @@ import {
     type PluginUiCommonJsProgram,
     type PluginUiCommonJsModule,
 } from './commonJsEvaluatorRuntime';
+
+function installNativePluginCrypto(): void {
+    const crypto = globalThis.crypto;
+    if (crypto == null) {
+        Object.defineProperty(globalThis, 'crypto', {
+            configurable: true, writable: true, value: { getRandomValues, randomUUID },
+        });
+        return;
+    }
+    if (typeof crypto.getRandomValues !== 'function') {
+        Object.defineProperty(crypto, 'getRandomValues', { configurable: true, writable: true, value: getRandomValues });
+    }
+    if (typeof crypto.randomUUID !== 'function') {
+        Object.defineProperty(crypto, 'randomUUID', { configurable: true, writable: true, value: randomUUID });
+    }
+}
 
 function boundedSourceUrl(identity: PluginUiCommonJsArtifactIdentity): string {
     const safe = `${identity.pluginId}-${identity.artifactId}`
@@ -30,12 +49,16 @@ export function compilePluginUiCommonJsBundle(
         failPluginUiCommonJsInstantiation(identity, requestedExport, 'decode', error);
     }
     try {
-        const moduleFunction = new Function(
+        const executeModule = new Function(
             'module',
             'exports',
             'require',
             `"use strict";\n${source}${boundedSourceUrl(identity)}`,
         ) as PluginUiCommonJsModuleFunction;
+        const moduleFunction: PluginUiCommonJsModuleFunction = function (this: unknown, module, exports, require) {
+            installNativePluginCrypto();
+            executeModule.call(this, module, exports, require);
+        };
         return Object.freeze({ identity, moduleFunction });
     } catch (error) {
         failPluginUiCommonJsInstantiation(identity, requestedExport, 'compile', error);

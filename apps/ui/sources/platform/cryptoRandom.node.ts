@@ -4,11 +4,12 @@
  * Used by vitest (node environment).
  */
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const crypto = require('node:crypto') as any;
+import { randomBytes, webcrypto } from 'node:crypto';
+
+export const getRandomValues = webcrypto.getRandomValues.bind(webcrypto);
 
 export function getRandomBytes(length: number): Uint8Array {
-    return new Uint8Array(crypto.randomBytes(length));
+    return new Uint8Array(randomBytes(length));
 }
 
 export async function getRandomBytesAsync(length: number): Promise<Uint8Array> {

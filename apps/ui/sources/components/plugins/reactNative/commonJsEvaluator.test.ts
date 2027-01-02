@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -34,6 +35,51 @@ const identity = Object.freeze({
 const encoder = new TextEncoder();
 
 describe('evaluatePluginUiCommonJsBundle', () => {
+    it.each(['absent', 'partial'] as const)('supplies secure randomness before a built native page runs with %s crypto', async (availability) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-native-ui-random-'));
+        try {
+            const entryPath = join(root, 'entry.ts');
+            await writeFile(entryPath, `
+                const initialId = globalThis.crypto.randomUUID();
+                export function renderSurface() {
+                    const bytes = new Uint8Array(32);
+                    const filled = globalThis.crypto.getRandomValues(bytes);
+                    return { initialId, nextId: crypto.randomUUID(), bytes, sameView: filled === bytes };
+                }
+            `);
+            const { bytes } = await compileUniversalPluginUiCommonJs({
+                projectRoot: root, entryPath, artifactId: 'native-random', requestedExports: ['renderSurface'],
+            });
+            const hostRandomValues = webcrypto.getRandomValues.bind(webcrypto);
+            const existing = availability === 'partial' ? { getRandomValues: hostRandomValues, subtle: webcrypto.subtle } : undefined;
+            vi.stubGlobal('crypto', existing);
+            try {
+                const renderSurface = evaluatePluginUiCommonJsBundle({ bytes, identity, requestedExport: 'renderSurface' });
+                const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+                const rendered = z.object({
+                    initialId: z.string().check(z.regex(v4)),
+                    nextId: z.string().check(z.regex(v4)),
+                    bytes: z.instanceof(Uint8Array),
+                    sameView: z.literal(true),
+                });
+                const first = rendered.parse(renderSurface());
+                const second = rendered.parse(renderSurface());
+                expect(second.initialId).toBe(first.initialId);
+                expect(second.nextId).not.toBe(first.nextId);
+                expect(second.bytes).not.toEqual(first.bytes);
+                if (existing) {
+                    expect(globalThis.crypto).toBe(existing);
+                    expect(globalThis.crypto.getRandomValues).toBe(hostRandomValues);
+                    expect(globalThis.crypto.subtle).toBe(webcrypto.subtle);
+                }
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('runs the Triage PR view filter through the browser-selected public Task identity', async () => {
         const repoRoot = resolve(import.meta.dirname, '../../../../../..');
         const packages = await readWorkspacePackages(repoRoot);

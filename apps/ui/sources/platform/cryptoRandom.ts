@@ -13,6 +13,8 @@
 
 import { getRandomValues } from 'expo-crypto';
 
+export { getRandomValues };
+
 export class SecureRandomUnavailableError extends Error {
     override readonly name = 'SecureRandomUnavailableError';
     readonly code = 'secure_random_unavailable';
