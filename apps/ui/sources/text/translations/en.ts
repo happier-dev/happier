@@ -24509,6 +24509,7 @@ const enProjects = {
       failed: "Couldn’t open the project.",
       choicesNotSaved: "Couldn’t save your choices, so the project wasn’t opened.",
       failedHint: "Try again. If it keeps happening, Details says what failed.",
+      signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `This computer doesn’t have your sign-in, so open the project on your own computer and bring it here with “${openElsewhere}” and “${copyOnce}”. Or, if your Account access here is Restricted, ask the computer’s owner to change it to Full.`,
       setupFailed: ({ project }: { project: string }) => `${project} opened, but setup failed.`,
       filesKept: "The checkout is kept. Fix setup or open Scripts to try again.",
       openScripts: "Open Scripts",

@@ -12602,6 +12602,7 @@ const machineDetailPageTranslations = { de: translated({
             pairAgain: {
                 signedOut: "Kopple diese Maschine erneut, um fortzufahren.",
                 ownerMustPair: "Wem diese Maschine gehört, muss sie erneut koppeln.",
+                ownMachineMustPair: "Kopple diese Maschine erneut.",
                 action: "Erneut koppeln",
                 instruction: "Führe diesen Befehl auf derselben Maschine aus und bestätige die Kopplung mit diesem Konto.",
             },

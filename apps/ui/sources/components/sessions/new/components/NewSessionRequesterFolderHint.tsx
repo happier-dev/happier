@@ -19,7 +19,8 @@ import { isRequesterDirectoryLaunchPreparable } from '@/utils/sessions/machineDe
  */
 export function NewSessionRequesterFolderHint(
   props: Readonly<{
-    isolation: Pick<ReturnType<typeof useMachineOwnIsolationStatus>, 'status' | 'loading' | 'failed' | 'failureCode' | 'retry'> | undefined;
+    isolation: Pick<ReturnType<typeof useMachineOwnIsolationStatus>, 'status' | 'loading' | 'failed' | 'failureCode' | 'retry'>
+      & Partial<Pick<ReturnType<typeof useMachineOwnIsolationStatus>, 'ownMachine'>> | undefined;
     testID?: string;
   }>,
 ): React.ReactElement | null {
@@ -33,7 +34,7 @@ export function NewSessionRequesterFolderHint(
           testID={`${testID}.failed`}
           kind="warning"
           size="line"
-          title={presentSessionTargetMachinePairingRequired(isolation.failureCode)
+          title={presentSessionTargetMachinePairingRequired(isolation.failureCode, isolation.ownMachine)
             ?? (isolation.status?.protection === 'unavailable'
               ? describeAgentIsolationUnavailable(isolation.status.status)
               : t('newSession.requesterFoldersFailed'))}

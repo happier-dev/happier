@@ -22247,6 +22247,7 @@ settingsSession: {
             failed: "Das Projekt konnte nicht geöffnet werden.",
             choicesNotSaved: "Deine Auswahl konnte nicht gespeichert werden, daher wurde das Projekt nicht geöffnet.",
             failedHint: "Versuche es erneut. Wenn es wieder passiert, zeigen die Details, was fehlgeschlagen ist.",
+            signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `Dieser Computer hat deine Anmeldung nicht. Öffne das Projekt deshalb auf deinem eigenen Computer und bring es mit „${openElsewhere}“ und „${copyOnce}“ hierher. Oder bitte den Eigentümer des Computers, deinen Kontozugriff auf „Voll“ zu ändern, falls er hier auf „Eingeschränkt“ steht.`,
             setupFailed: ({ project }: { project: string }) => `${project} wurde geöffnet, aber das Setup ist fehlgeschlagen.`,
             filesKept: "Der Checkout bleibt erhalten. Behebe das Setup oder öffne Skripte, um es erneut zu versuchen.",
             openScripts: "Skripte öffnen",

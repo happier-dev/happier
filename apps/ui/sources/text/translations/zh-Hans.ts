@@ -21751,6 +21751,7 @@ settingsSession: {
         failed: "无法打开项目。",
         choicesNotSaved: "无法保存你的选择，因此未打开项目。",
         failedHint: "请重试。如果仍然发生，详情会说明失败原因。",
+        signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `这台电脑没有你的登录信息，请在你自己的电脑上打开项目，然后通过“${openElsewhere}”和“${copyOnce}”将其带到这里。如果你在这台电脑上的账户访问是“受限”，也可以请电脑的所有者将其改为“完全”。`,
         setupFailed: ({ project }: { project: string }) => `${project} 已打开，但设置失败。`,
         filesKept: "检出已保留。修复设置或打开“脚本”后重试。",
         openScripts: "打开脚本",

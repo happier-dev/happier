@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installFileFindAccountBoundaryMocks } from '@/components/appShell/panes/fileFindSeedTestHelpers';
@@ -843,7 +844,8 @@ describe('Project Open rendered choices', () => {
         expect(banner('projects.open.failed')?.props.description).toBe(t('errors.permissionDenied'));
     });
 
-    it('presents an offline admission failure with its phase and request id', async () => {
+    /** Presses Open on a folder of a computer whose Home refuses to authorize it. */
+    async function openRefusedByHome(refusal: Readonly<Record<string, unknown>>) {
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const home = createHomeGovernanceHarness();
@@ -867,9 +869,7 @@ describe('Project Open rendered choices', () => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
             refusalRequestId = request.envelope.requestId;
             return { status: 409, body: ExternalActionHttpErrorSchema.parse({
-                error: 'invalid_request', code: 'target_unavailable', requestId: request.envelope.requestId,
-                diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
-                failureCause: { phase: 'rpc.admission.machine', errorClass: 'HttpStatusError', errorCode: 'target_unavailable', httpStatus: 409 },
+                error: 'invalid_request', requestId: request.envelope.requestId, ...refusal,
             }) };
         } });
         const draftId = '00000000-0000-4000-8000-000000000081';
@@ -884,10 +884,24 @@ describe('Project Open rendered choices', () => {
         const banner = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.failed');
         await vi.waitFor(() => expect(banner()).toBeDefined());
         expect(refusalRequestId).toBeTypeOf('string');
+        return { banner: () => banner()!, refusalRequestId };
+    }
+    it('presents an offline admission failure with its phase and request id', async () => {
+        const { banner, refusalRequestId } = await openRefusedByHome({ code: 'target_unavailable',
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'HttpStatusError', errorCode: 'target_unavailable', httpStatus: 409 } });
         expect(banner()!.props.details.join(' ')).toContain('target_unavailable');
         expect(banner()!.props.description).toBe(t('errors.machineNotAnswering'));
         expect(banner()!.props.details.join(' ')).toContain('rpc.admission.machine');
         expect(banner()!.props.details.join(' ')).toContain(refusalRequestId);
+    });
+    it('names the way through the person’s own computer when a folder’s computer lacks their sign-in', async () => {
+        const { errorCode: code, failureCause } = refuseActionOnSessionWithoutRequesterSignInV1();
+        const { banner } = await openRefusedByHome({ code, failureCause });
+        expect(banner().props.description).toContain(`“${t('projects.checkouts.openElsewhere')}”`);
+        expect(banner().props.description).toContain(`“${t('workspaceSync.mode.copyOnce')}”`);
+        expect(banner().props.description).toContain('Restricted');
+        expect(banner().props.description).not.toBe(t('errors.sessionOnOthersMachineUnavailable'));
     });
     it('says the choices could not be saved when that is why the project was not opened, and lets it be tried again', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';

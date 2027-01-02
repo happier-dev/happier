@@ -2,6 +2,7 @@ import { presentActionExecutionFailure, resolveActionExecutionFailureTitle } fro
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -1011,9 +1012,12 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
         const failure = presentActionExecutionFailure(result, t('projects.open.failedHint'));
         // Choices that are here but could not be saved stop the Open before it is sent; a missing draft has none to name.
         const choicesNotSaved = result.errorCode === 'project_open_draft_unavailable' && props.open.draft !== null;
+        // The person's own computer has their sign-in, so the project can still get here as a copy. A refused copy can't name itself.
+        const copyInstead = isActionRefusedWithoutRequesterSignInV1(result) && props.open.draft?.materialization?.kind !== 'sync';
         return <AttentionBanner testID="projects.open.failed" announce="alert"
             title={resolveActionExecutionFailureTitle(result, t(choicesNotSaved ? 'projects.open.choicesNotSaved' : 'projects.open.failed'))}
-            description={failure.reason}
+            description={copyInstead ? t('projects.open.signInMissingHint', { openElsewhere: t('projects.checkouts.openElsewhere'),
+                copyOnce: t('workspaceSync.mode.copyOnce') }) : failure.reason}
             details={failure.technicalDetails.map(line => `${line.label}: ${line.value}`)} />;
     }
     if (!('kind' in result)) return null;

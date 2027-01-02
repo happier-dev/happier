@@ -2461,6 +2461,22 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
+  it.each([['account-a', 'ownMachineMustPair'], ['account-b', 'ownerMustPair']])(
+    'tells whoever may pair the computer of %s what to do when it refuses the start', async (custodianAccountId, key) => {
+    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, modalAlertSpy, storageState } = await setupHarness();
+    sessionSpawnNewActionBoundarySpy.mockResolvedValue({ type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'machine_key_unconfirmed', message: 'Session target preparation was refused.' } });
+    const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
+      selectedMachine: createMachineFixture({ id: 'm1', access: { custodian: { accountId: custodianAccountId, displayName: 'Owner' },
+        role: 'manage', resourceMode: 'plain', accessState: 'ready' } }),
+      promptStore: createNewSessionPromptStore('Pair me'),
+    })));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(JSON.stringify([hook.getCurrent().startFailureLine, modalAlertSpy.mock.calls]))
+      .toContain(`machineDetailPage.pairAgain.${key}`);
+    await hook.unmount();
+  });
+
   it('goes back to the draft without an error when the person cancels the start', async () => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, modalAlertSpy, storageState } = await setupHarness();
     sessionSpawnNewActionBoundarySpy.mockResolvedValue({ type: 'error', code: 'cancelled', retryable: false });

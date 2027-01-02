@@ -514,8 +514,10 @@ function presentComposerAttachmentFailure(issue: SessionRuntimeIssueV1 | null | 
         : 'session.runtimeFailure.composerAttachmentUnreadable');
 }
 
-export function presentSessionTargetMachinePairingRequired(code: unknown): string | null {
-    return code === RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED ? t('machineDetailPage.pairAgain.ownerMustPair') : null;
+/** Only whoever the Machine belongs to can pair it. Where that is unknown, the sentence names its owner. */
+export function presentSessionTargetMachinePairingRequired(code: unknown, ownMachine = false): string | null {
+    return code === RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED
+        ? t(ownMachine ? 'machineDetailPage.pairAgain.ownMachineMustPair' : 'machineDetailPage.pairAgain.ownerMustPair') : null;
 }
 
 export function presentSessionStartupFailureCauseFromRedactedText(

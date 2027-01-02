@@ -12587,6 +12587,7 @@ const machineDetailPageTranslations = { pt: translated({
             pairAgain: {
                 signedOut: "Emparelhe novamente esta máquina para continuar.",
                 ownerMustPair: "O proprietário desta máquina precisa de a emparelhar novamente.",
+                ownMachineMustPair: "Emparelhe esta máquina novamente.",
                 action: "Emparelhar novamente",
                 instruction: "Execute este comando na mesma máquina e aprove o emparelhamento com esta conta.",
             },

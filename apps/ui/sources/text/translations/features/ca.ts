@@ -12593,6 +12593,7 @@ const machineDetailPageTranslations = { ca: translated({
             pairAgain: {
                 signedOut: "Torna a vincular aquesta màquina per continuar.",
                 ownerMustPair: "El propietari d’aquesta màquina l’ha de tornar a vincular.",
+                ownMachineMustPair: "Torna a vincular aquesta màquina.",
                 action: "Torna a vincular",
                 instruction: "Executa aquesta ordre a la mateixa màquina i aprova la vinculació amb aquest compte.",
             },

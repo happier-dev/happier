@@ -12628,6 +12628,7 @@ const machineDetailPageTranslations = { pl: translated({
             pairAgain: {
                 signedOut: "Sparuj tę maszynę ponownie, aby kontynuować.",
                 ownerMustPair: "Właściciel tej maszyny musi ją ponownie sparować.",
+                ownMachineMustPair: "Sparuj tę maszynę ponownie.",
                 action: "Sparuj ponownie",
                 instruction: "Uruchom to polecenie na tej samej maszynie, a następnie zatwierdź parowanie za pomocą tego konta.",
             },

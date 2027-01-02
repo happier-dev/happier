@@ -22120,6 +22120,7 @@ settingsSession: {
         failed: "No se pudo abrir el proyecto.",
         choicesNotSaved: "No se pudieron guardar tus opciones, así que el proyecto no se abrió.",
         failedHint: "Inténtalo de nuevo. Si sigue pasando, Detalles indica qué falló.",
+        signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `Este ordenador no tiene tu inicio de sesión, así que abre el proyecto en tu propio ordenador y tráelo aquí con «${openElsewhere}» y «${copyOnce}». O bien, si tu acceso a la cuenta aquí es «Restringido», pide al propietario del ordenador que lo cambie a «Completo».`,
         setupFailed: ({ project }: { project: string }) => `${project} se abrió, pero la configuración falló.`,
         filesKept: "El checkout se conserva. Corrige la configuración o abre Scripts para volver a intentarlo.",
         openScripts: "Abrir Scripts",

@@ -26,6 +26,7 @@ import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/c
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { isMachineAgentStartRefusalCode, presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice, readMachineAgentInstallFailureCode, type MachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { isOwnMachine } from '@/sync/store/domains/machines/ownMachines';
 import { confirmAgentInstallChange } from '@/components/settings/agents/install/agentInstallChangeConfirm';
 import { readMachineAgentsForScope, type MachineAgentsSnapshot } from '@/agents/machineAgents/useMachineAgents';
 import { resolveMachineAgentAcquireIntentV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
@@ -4104,11 +4105,15 @@ export function useCreateNewSession(params: Readonly<{
                     current.setIsCreating(false);
                     return;
                 }
+                const startMachine = current.selectedMachine?.id === spawnInput.executionTarget.machineId
+                    ? current.selectedMachine : undefined;
+                const startsOnOwnMachine = Boolean(startMachine && isOwnMachine(executionAccountScope, startMachine));
                 const describeSpawnFailure = (refusal: NonNullable<typeof spawnFailure>, requestId: string) => {
                     const { errorCode: code, failureCause } = projectSessionSpawnNewRefusalFailureV1(refusal);
                     return { ...startFailureTitle(code), code, failureCause, context: spawnFailureContext, requestId,
                         reason: resolveSessionSpawnNewResultFailureMessage(
                             refusal, undefined, 'details', current.sharedModelConnection, staticAgentId ?? current.agentType, current.configuredAgentTitle,
+                            startsOnOwnMachine,
                         ),
                     };
                 };
@@ -4338,11 +4343,10 @@ export function useCreateNewSession(params: Readonly<{
                             setLaunchFailure({ kind: 'connectedAccount', purpose, intent: submittedIntent.signature,
                                 scopeKey: buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'connectedAccount') });
                         }
-                        const machine = current.selectedMachine?.id === spawnInput.executionTarget.machineId
-                            ? current.selectedMachine : undefined;
                         const files = readSessionStartCopyPlacementAttachmentV1(spawnInput.sessionPlacement);
                         const failure = { ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', {
-                            ...(machine ? { accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine) } : {}),
+                            ...(startMachine ? { accessClass: startMachine.accessClass, displayName: readDisplayedMachineName(startMachine) } : {}),
+                            ownMachine: startsOnOwnMachine,
                             ...(files ? { filesMachine: { machineId: files.machineId, displayName: readDisplayedMachineName(
                                 resolveServerScopedMachine(storage.getState(), files.serverId, files.machineId)) } } : {}),
                         }),

@@ -4,6 +4,7 @@ import { MachineAgentIsolationOwnStatusV1Schema, type MachineAgentIsolationOwnSt
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useMachineField } from '@/sync/store/hooks';
 import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
+import { isOwnMachine } from '@/sync/store/domains/machines/ownMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { hasUnresolvedRequesterDirectories, isRequesterDirectoryLaunchPreparable, isRequesterDirectorySetupApplying } from '@/utils/sessions/machineDefaultDirectory';
 
@@ -61,7 +62,8 @@ export function useMachineOwnIsolationStatus(input: Readonly<{
     const canRead = input.enabled && Boolean(input.machineId) && execution.ready;
     const current = canRead && state.key === key;
     const applying = current && isRequesterDirectorySetupApplying(state.status);
-    return { status: current ? state.status : null, loading: canRead && (!current || state.loading || applying),
+    const account = execution.binding?.scope;
+    return { ownMachine: Boolean(account && input.machine && isOwnMachine(account, input.machine)), status: current ? state.status : null, loading: canRead && (!current || state.loading || applying),
         launchPreparable: current && isRequesterDirectoryLaunchPreparable(state.status),
         // A successful status read can still leave the requester's folders unavailable.
         failed: current && !applying && (state.failed || (state.status !== null

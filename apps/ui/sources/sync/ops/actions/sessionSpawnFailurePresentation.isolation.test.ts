@@ -51,6 +51,18 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     expect(resolveSessionSpawnErrorDetailFailureMessage(launchError)).toBe(recovery);
   });
 
+  it('tells the owner to pair their own computer when it refuses a start', async () => {
+    await preloadTranslations('en');
+    const refusal = { type: 'error', code: 'spawn_failed', retryable: false, launchError: { kind: 'launch_error',
+      code: 'machine_key_unconfirmed', message: 'Session target preparation was refused.' } } satisfies SessionSpawnNewResultV1;
+    const own = 'Pair this computer again.';
+    expect(resolveSessionSpawnNewResultFailureMessage(refusal, undefined, 'details', null, undefined, undefined, true)).toBe(own);
+    expect(resolveSessionSpawnNewActionFailureMessage(projectSessionSpawnNewRefusalFailureV1(refusal), 'details', { ownMachine: true })).toBe(own);
+    expect(resolveSessionSpawnNewActionFailureMessage({
+      ok: false, errorCode: 'machine_key_unconfirmed', error: 'machine_key_unconfirmed', effectAttempted: false,
+    }, 'details', { ownMachine: true })).toBe(own);
+  });
+
   it('retains the redacted launch refusal inside a signed Action error envelope', async () => {
     await preloadTranslations('en');
     const refusal = { type: 'error', code: 'spawn_failed', retryable: false,

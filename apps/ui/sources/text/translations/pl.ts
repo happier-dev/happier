@@ -21939,6 +21939,7 @@ settingsSession: {
         failed: "Nie udało się otworzyć projektu.",
         choicesNotSaved: "Nie udało się zapisać Twoich wyborów, więc projekt nie został otwarty.",
         failedHint: "Spróbuj ponownie. Jeśli to się powtarza, Szczegóły pokazują, co się nie udało.",
+        signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `Ten komputer nie ma Twojego logowania, więc otwórz projekt na własnym komputerze i przenieś go tutaj, wybierając „${openElsewhere}” i „${copyOnce}”. Jeśli Twój dostęp do konta jest tutaj ustawiony na „Ograniczony”, możesz też poprosić właściciela komputera o zmianę na „Pełny”.`,
         setupFailed: ({ project }: { project: string }) => `${project} otwarto, ale konfiguracja się nie powiodła.`,
         filesKept: "Checkout zostaje. Popraw konfigurację lub otwórz Skrypty, by spróbować ponownie.",
         openScripts: "Otwórz Skrypty",

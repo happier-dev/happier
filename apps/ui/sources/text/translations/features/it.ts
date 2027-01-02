@@ -12601,6 +12601,7 @@ const machineDetailPageTranslations = { it: translated({
             pairAgain: {
                 signedOut: "Associa di nuovo questa macchina per continuare.",
                 ownerMustPair: "Il proprietario di questa macchina deve associarla di nuovo.",
+                ownMachineMustPair: "Associa di nuovo questa macchina.",
                 action: "Associa di nuovo",
                 instruction: "Esegui questo comando sulla stessa macchina, poi approva l’associazione con questo account.",
             },

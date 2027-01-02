@@ -12548,6 +12548,7 @@ const machineDetailPageTranslations = { ja: translated({
             pairAgain: {
                 signedOut: "続けるにはこのマシンを再ペアリングしてください。",
                 ownerMustPair: "このマシンの所有者が再ペアリングする必要があります。",
+                ownMachineMustPair: "このマシンを再ペアリングしてください。",
                 action: "再ペアリング",
                 instruction: "同じマシンでこのコマンドを実行し、このアカウントでペアリングを承認してください。",
             },

@@ -214,7 +214,7 @@ type StartFilesMachine = Readonly<{ machineId: string; displayName: string | nul
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
     codePlacement: SessionSpawnFailureCodePlacement = 'inline',
-    context?: MachineUnsupportedOperationContext & Readonly<{ crewRow?: true; filesMachine?: StartFilesMachine }>,
+    context?: MachineUnsupportedOperationContext & Readonly<{ crewRow?: true; filesMachine?: StartFilesMachine; ownMachine?: boolean }>,
 ): string {
     const homeUpgradeCopy = resolveHomeMintUpgradeRefusalCopy(result.errorCode, result.failureCause);
     if (homeUpgradeCopy) return homeUpgradeCopy;
@@ -227,7 +227,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
         if (envelopeRefusal) return envelopeRefusal;
     }
     const refusal = readSessionSpawnNewFailure(result);
-    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId, codePlacement);
+    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId, codePlacement,
+        undefined, undefined, undefined, context?.ownMachine);
 
     // Home accepted this start, then refused the person's Team credential for it: the Session exists.
     const cause = result.failureCause;
@@ -279,7 +280,7 @@ export function resolveSessionSpawnNewActionFailureMessage(
     const installationKeyRefusal = presentInstallationKeyStartRefusal(result, codePlacement);
     if (installationKeyRefusal) return installationKeyRefusal;
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
-    const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) 
+    const message = presentSessionCreationRefusal(result.errorCode, result.failureCause, context?.ownMachine)
         ?? (key === 'newSession.failedToStart' ? presentUnnamedStartFailure(result.errorCode, result.failureCause) : t(key));
     return key === 'newSession.failedToStart'
         ? formatSessionSpawnFailureCode(message, sessionSpawnFailureDisplayCode(result), codePlacement)
@@ -305,13 +306,15 @@ export function resolveSessionSpawnNewResultFailureMessage(
     sharedConnection?: SharedConnectionName | null,
     startupAgentId?: string,
     configuredAgentTitle?: string,
+    /** The start's Machine belongs to the person who reads this. */
+    ownMachine?: boolean,
 ): string {
     const refusal = sharedConnection && result.type === 'error' && result.code === 'spawn_failed' && !result.providerError
         ? result.launchError : undefined;
     const shared = !sharedConnection || !refusal ? null
         : refusal.code === 'provider_secret_unavailable' ? describeSharedUnreadableKey(sharedConnection)
         : describeSharedModelRefusal(refusal.code, refusal.failureCause, sharedConnection.sharedBy, sharedConnection.brokered === true);
-    const message = shared ?? resolveSessionSpawnNewResultFailureBody(result, codePlacement, startupAgentId, configuredAgentTitle);
+    const message = shared ?? resolveSessionSpawnNewResultFailureBody(result, codePlacement, startupAgentId, configuredAgentTitle, ownMachine);
     return requestId && codePlacement === 'inline' ? `${message}\n\n${t('session.startFailure.requestId', { id: requestId })}` : message;
 }
 
@@ -432,9 +435,9 @@ export function presentSavedCheckoutRefusal(code: string): string | null {
         : code === 'session_checkout_choice_unavailable' ? t('profiles.launchCheckout.unreadable') : null;
 }
 
-function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
-    const pairing = presentSessionTargetMachinePairingRequired(code)
-        ?? (cause && !('kind' in cause) ? presentSessionTargetMachinePairingRequired(cause.errorCode) : null);
+function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1, ownMachine?: boolean): string | null {
+    const pairing = presentSessionTargetMachinePairingRequired(code, ownMachine)
+        ?? (cause && !('kind' in cause) ? presentSessionTargetMachinePairingRequired(cause.errorCode, ownMachine) : null);
     if (pairing) return pairing;
     if (code === ACCOUNT_RECIPIENT_KEY_UNAVAILABLE && cause && !('kind' in cause)
         && cause.nativeErrorReason === 'encryption_setup_required') return t('settingsAccount.firstKeyRecovery.title');
@@ -505,6 +508,7 @@ function resolveSessionSpawnNewResultFailureBody(
     codePlacement: SessionSpawnFailureCodePlacement,
     startupAgentId?: string,
     configuredAgentTitle?: string,
+    ownMachine?: boolean,
 ): string {
     if (result.type === 'error') {
         const failure = projectSessionSpawnNewRefusalFailureV1(result);
@@ -543,8 +547,8 @@ function resolveSessionSpawnNewResultFailureBody(
     if (result.type === 'error') {
         const { errorCode, failureCause: refusalCause } = projectSessionSpawnNewRefusalFailureV1(result);
         const refusal = presentDirectSharedSignInActionRefusal(errorCode, refusalCause)
-            ?? presentSessionTargetMachinePairingRequired(launchError?.code)
-            ?? presentSessionCreationRefusal(result.code, refusalCause);
+            ?? presentSessionTargetMachinePairingRequired(launchError?.code, ownMachine)
+            ?? presentSessionCreationRefusal(result.code, refusalCause, ownMachine);
         if (refusal) return refusal;
     }
     if (result.type === 'error' && (result.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD

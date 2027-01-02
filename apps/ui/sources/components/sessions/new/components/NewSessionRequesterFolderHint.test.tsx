@@ -73,6 +73,20 @@ describe('NewSessionRequesterFolderHint (a member starting on someone else’s m
     await screen.unmount();
   });
 
+  it('tells the owner to pair their own computer again', async () => {
+    const screen = await render({
+      status: null,
+      loading: false,
+      failed: true,
+      failureCode: 'machine_key_unconfirmed',
+      ownMachine: true,
+      retry: vi.fn(),
+    });
+    expect(screen.getTextContent()).toContain('Pair this computer again.');
+    expect(screen.getTextContent()).not.toContain('The owner of this computer');
+    await screen.unmount();
+  });
+
   it('says why the machine refuses every Agent start', async () => {
     const screen = await render({
       status: { protection: 'unavailable', status: { kind: 'unavailable', code: 'workspace_not_ready' } },

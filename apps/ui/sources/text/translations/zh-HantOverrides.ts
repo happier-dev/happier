@@ -17740,6 +17740,7 @@ settingsSession: {
             failed: "無法開啟專案。",
             choicesNotSaved: "無法儲存你的選擇，因此未開啟專案。",
             failedHint: "請重試。如果仍然發生，詳細資料會說明失敗原因。",
+            signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `這台電腦沒有你的登入資訊，請在你自己的電腦上開啟專案，然後透過「${openElsewhere}」和「${copyOnce}」將其帶到這裡。如果你在這台電腦上的帳戶存取是「受限」，也可以請電腦的擁有者將其改為「完整」。`,
             setupFailed: ({ project }: { project: string }) => `${project} 已開啟，但設定失敗。`,
             filesKept: "簽出已保留。修正設定或開啟「指令碼」後重試。",
             openScripts: "開啟指令碼",

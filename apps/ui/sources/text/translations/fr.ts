@@ -22002,6 +22002,7 @@ settingsSession: {
         failed: "Impossible d’ouvrir le projet.",
         choicesNotSaved: "Impossible d’enregistrer vos choix, le projet n’a donc pas été ouvert.",
         failedHint: "Réessayez. Si cela se reproduit, Détails indique ce qui a échoué.",
+        signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `Cet ordinateur n’a pas votre connexion : ouvrez le projet sur votre propre ordinateur, puis apportez-le ici avec « ${openElsewhere} » et « ${copyOnce} ». Ou, si votre accès au compte est ici « Restreint », demandez au propriétaire de l’ordinateur de le passer à « Complet ».`,
         setupFailed: ({ project }: { project: string }) => `${project} est ouvert, mais la configuration a échoué.`,
         filesKept: "Le checkout est conservé. Corrige la configuration ou ouvre Scripts pour réessayer.",
         openScripts: "Ouvrir Scripts",

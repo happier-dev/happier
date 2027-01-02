@@ -133,6 +133,7 @@ export const english = {
         pairAgain: {
             signedOut: "Pair this Machine again to continue.",
             ownerMustPair: "The owner of this computer needs to pair it again.",
+            ownMachineMustPair: "Pair this computer again.",
             action: "Pair again",
             instruction: "Run this command on the same Machine, then approve the pairing with this Account.",
         },

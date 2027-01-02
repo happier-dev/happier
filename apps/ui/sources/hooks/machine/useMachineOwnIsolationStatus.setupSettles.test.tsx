@@ -40,11 +40,14 @@ it('reads the member folders again once the computer has finished applying separ
     } finally { await hook.unmount(); }
 });
 
-it('keeps the typed Machine refusal from the folder status read', async () => {
+it.each([['pairing-guest', true], ['pairing-owner', false]])(
+    'keeps the typed Machine refusal from the folder status read of a computer that %s holds', async (custodianAccountId, ownMachine) => {
     const home = await network.addHome('https://pairing-home', 'pairing-guest', { serverIdentityId: 'pairing-home' });
     const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
     const serverId = resolveServerProfileScopeId(home);
-    const machine = createMachineFixture({ id: 'pairing-required', isShared: true, active: true, activeAt: Date.now() });
+    const machine = createMachineFixture({ id: 'pairing-required', isShared: !ownMachine, active: true, activeAt: Date.now(),
+        access: { custodian: { accountId: custodianAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain',
+            accessState: 'ready' } });
     await publishMachineInventoryForTest({ serverId, accountId: 'pairing-guest' }, [machine]);
     network.setRpcAckResponder(async request => ({
         ok: false,
@@ -55,6 +58,6 @@ it('keeps the typed Machine refusal from the folder status read', async () => {
     try {
         await waitForTestEvent(hook.subscribe, () => hook.getCurrent(), value => value.failed);
         expect(network.requests.some(request => request.method === 'machines.agentIsolation.status')).toBe(true);
-        expect(hook.getCurrent()).toMatchObject({ status: null, failed: true, failureCode: 'machine_key_unconfirmed' });
+        expect(hook.getCurrent()).toMatchObject({ status: null, failed: true, failureCode: 'machine_key_unconfirmed', ownMachine });
     } finally { await hook.unmount(); }
 });

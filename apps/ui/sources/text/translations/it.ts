@@ -22125,6 +22125,7 @@ settingsSession: {
         failed: "Impossibile aprire il progetto.",
         choicesNotSaved: "Impossibile salvare le tue scelte, quindi il progetto non è stato aperto.",
         failedHint: "Riprova. Se continua a succedere, Dettagli indica cosa non è riuscito.",
+        signInMissingHint: ({ openElsewhere, copyOnce }: { openElsewhere: string; copyOnce: string }) => `Questo computer non ha il tuo accesso, quindi apri il progetto sul tuo computer e portalo qui con «${openElsewhere}» e «${copyOnce}». Oppure, se qui il tuo accesso all’account è «Limitato», chiedi al proprietario del computer di impostarlo su «Completo».`,
         setupFailed: ({ project }: { project: string }) => `${project} è aperto, ma la configurazione non è riuscita.`,
         filesKept: "Il checkout resta. Correggi la configurazione o apri Script per riprovare.",
         openScripts: "Apri Script",
