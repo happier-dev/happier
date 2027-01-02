@@ -453,7 +453,7 @@ export type SessionsDomain = ActiveSessionMachineState & {
     getWorkspaceRepositoryTreeExpandedPaths: (scope: WorkspaceScopeBase) => string[];
     setWorkspaceRepositoryTreeExpandedPaths: (scope: WorkspaceScopeBase, paths: string[]) => void;
     clearWorkspaceRepositoryTreeExpandedPaths: (scope: WorkspaceScopeBase) => void;
-    markSessionOptimisticThinking: (sessionId: string) => void;
+    markSessionOptimisticThinking: (sessionId: string, localId?: string) => void;
     clearSessionOptimisticThinking: (sessionId: string) => void;
     markSessionResuming: (sessionId: string) => void;
     armSessionResumingFallback: (sessionId: string) => void;
@@ -1508,6 +1508,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     thinkingAt: runtimePresence.thinkingAt,
                     presence,
                     optimisticThinkingAt: mergedOptimisticThinkingAt,
+                    optimisticThinkingLocalId: mergedOptimisticThinkingAt === null
+                        ? null : previousSession?.optimisticThinkingLocalId ?? null,
                     resumingAt: mergedResumingAt,
                     lastTurnCompletedAt: incomingLastTurnCompletedAt ?? existingLastTurnCompletedAt,
                     permissionMode: mergedPermissionMode,
@@ -2789,7 +2791,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
         deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) =>
             changeWorkspaceReviewCommentDrafts(workspaceCacheKey, removeReviewCommentDraft(commentId, expectedDraft)),
 
-        markSessionOptimisticThinking: (sessionId: string) => set((state) => {
+        markSessionOptimisticThinking: (sessionId: string, localId?: string) => set((state) => {
             const session = state.sessions[sessionId];
             if (!session) return state;
 
@@ -2798,6 +2800,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 [sessionId]: {
                     ...session,
                     optimisticThinkingAt: Date.now(),
+                    optimisticThinkingLocalId: localId ?? null,
                 },
             };
 
@@ -2812,6 +2815,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         [sessionId]: {
                             ...current,
                             optimisticThinkingAt: null,
+                            optimisticThinkingLocalId: null,
                         },
                     };
                     return {
@@ -2840,6 +2844,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 [sessionId]: {
                     ...session,
                     optimisticThinkingAt: null,
+                    optimisticThinkingLocalId: null,
                 },
             };
 
@@ -2887,6 +2892,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     thinking: false,
                     updatedAt: nowServerMs(),
                     optimisticThinkingAt: null,
+                    optimisticThinkingLocalId: null,
                     resumingAt: null,
                     lastTurnCompletedAt: normalizedTurnCompletedAt,
                 };

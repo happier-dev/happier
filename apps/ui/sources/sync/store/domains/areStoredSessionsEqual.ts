@@ -129,6 +129,7 @@ export function areStoredSessionsEqual(
         && previous.thinkingAt === next.thinkingAt
         && previous.presence === next.presence
         && (previous.optimisticThinkingAt ?? null) === (next.optimisticThinkingAt ?? null)
+        && (previous.optimisticThinkingLocalId ?? null) === (next.optimisticThinkingLocalId ?? null)
         && (previous.resumingAt ?? null) === (next.resumingAt ?? null)
         && (previous.lastTurnCompletedAt ?? null) === (next.lastTurnCompletedAt ?? null)
         && (previous.draft ?? null) === (next.draft ?? null)

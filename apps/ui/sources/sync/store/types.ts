@@ -137,7 +137,7 @@ export interface SessionsDomainSlice extends ActiveSessionMachineState, Pick<Ses
     upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) => void;
     setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) => void;
     deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
-    markSessionOptimisticThinking: (sessionId: string) => void;
+    markSessionOptimisticThinking: (sessionId: string, localId?: string) => void;
     clearSessionOptimisticThinking: (sessionId: string) => void;
     markSessionResuming: (sessionId: string) => void;
     armSessionResumingFallback: (sessionId: string) => void;

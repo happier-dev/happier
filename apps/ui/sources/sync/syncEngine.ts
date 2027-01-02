@@ -6572,7 +6572,7 @@ class Sync {
         );
         if (!recipient && ownsProjectedSessionState) {
             this.markSessionLiveTailIntent(sessionId);
-            storage.getState().markSessionOptimisticThinking(sessionId);
+            storage.getState().markSessionOptimisticThinking(sessionId, pending.localId);
         }
 
         try {

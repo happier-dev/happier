@@ -2735,6 +2735,14 @@ async function fetchAndApplyPendingMessagesV2Owned(
             },
         } : {}),
     });
+    if (!params.recipient && areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)) {
+        const state = storage.getState();
+        const localId = state.sessions[sessionId]?.optimisticThinkingLocalId;
+        // An older refusal can remain in the queue while the current send is waiting or starting.
+        if (localId && rowsByLocalId.get(localId)?.deliveryStatus.status === 'blocked') {
+            state.clearSessionOptimisticThinking(sessionId);
+        }
+    }
     } catch (error) {
         // The same exact-scope/token owner publishes failure without claiming a
         // snapshot loaded or discarding retained content. Run reads do not settle main hydration.
@@ -2984,7 +2992,7 @@ async function enqueuePendingMessageV2Owned(params: {
         }
     }
     if (showsThinking()) {
-        storage.getState().markSessionOptimisticThinking(sessionId);
+        storage.getState().markSessionOptimisticThinking(sessionId, localId);
     }
     const effectiveDeliveryMode = existingOutboxRow
         ? readPendingEnqueueDeliveryMode(existingOutboxRow.request.body)
@@ -3580,7 +3588,7 @@ export async function retryPendingOutboxOperationV2(params: {
                 removeLocalPendingOutboxProjectionsIfOwned(sessionId, pendingLocalId, outboxScope);
             } else if (deliveryMode === 'external_handoff') {
                 if (markPendingOutboxProjectionExternalHandoffIfOwned(sessionId, pendingLocalId, outboxScope)) {
-                    if (isActiveScope()) storage.getState().markSessionOptimisticThinking(sessionId);
+                    if (isActiveScope()) storage.getState().markSessionOptimisticThinking(sessionId, pendingLocalId);
                 }
             } else if (auxiliaryRawRecord) {
                 if (markPendingOutboxProjectionAcceptedIfOwned(
@@ -3589,7 +3597,7 @@ export async function retryPendingOutboxOperationV2(params: {
                     outboxScope,
                     auxiliaryRawRecord,
                 ) && !persisted.request.recipient) {
-                    if (isActiveScope()) storage.getState().markSessionOptimisticThinking(sessionId);
+                    if (isActiveScope()) storage.getState().markSessionOptimisticThinking(sessionId, pendingLocalId);
                 }
             } else {
                 removePendingOutboxProjectionIfOwned(sessionId, pendingLocalId, outboxScope);

@@ -71,9 +71,10 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
     });
 
     /** What a `pending-changed` notice does: the new count and revision, the prune at zero, then the read. */
-    async function homeReports(rows: readonly HomeRow[]): Promise<void> {
+    async function homeReports(
+        rows: readonly HomeRow[], pendingCount = rows.filter(row => row.status === 'queued').length,
+    ): Promise<void> {
         revision += 1;
-        const pendingCount = rows.filter(row => row.status === 'queued').length;
         storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, pendingCount, pendingVersion: revision }]);
         if (pendingCount === 0) storage.getState().pruneServerPendingMessages(sessionId);
         home = async () => Response.json({ pending: rows, pendingCount, pendingVersion: revision });
@@ -150,6 +151,30 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
         await homeReports([]);
         expect(shownLocalIds()).toEqual([]);
     });
+
+    it.each(['team_access_removed', 'unsupported_action'] as const)(
+        'clears optimistic activity when the Home blocks the current send (%s)', async (reason) => {
+            await send('previous-send');
+            const earlierRefusal = await waitingRow('previous-send', {
+                deliveryStatus: { status: 'blocked', reason, disposition: 'rejected_before_effect' },
+            });
+            await send('current-send');
+            const currentOptimism = storage.getState().sessions[sessionId]?.optimisticThinkingAt;
+            expect(currentOptimism).toEqual(expect.any(Number));
+
+            const queued = await waitingRow('current-send');
+            await homeReports([earlierRefusal, queued], 1);
+            expect(storage.getState().sessions[sessionId]?.optimisticThinkingAt).toBe(currentOptimism);
+
+            const blocked = { ...queued, deliveryStatus: earlierRefusal.deliveryStatus };
+            await homeReports([earlierRefusal, blocked], 0);
+            expect(storage.getState().sessionPending[sessionId]?.messages).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: 'current-send', pendingDeliveryStatus: 'blocked',
+                    pendingDeliveryBlockedReason: reason, pendingDeliveryDisposition: 'rejected_before_effect' }),
+            ]));
+            expect(storage.getState().sessions[sessionId]?.optimisticThinkingAt).toBeNull();
+        },
+    );
 
     it('keeps a message the Agent has not taken', async () => {
         projectFirstMessage();

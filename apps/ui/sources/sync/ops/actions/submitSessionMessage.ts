@@ -323,10 +323,10 @@ async function sendUiSessionMessageWithThinking(
     let result: SubmitSessionUserMessageResult | undefined;
     let errorCode: string | undefined;
     try {
-        result = await sendUiSessionMessage(port, options, canMarkThinking ? () => {
+        result = await sendUiSessionMessage(port, options, canMarkThinking ? (localId) => {
             if (marked || !ownsProjection()) return;
             marked = true;
-            storage.getState().markSessionOptimisticThinking(sessionId);
+            storage.getState().markSessionOptimisticThinking(sessionId, localId);
         } : undefined, scope => {
             const lifetime = accountLifetime ?? captureActiveServerAccountScopeLifetime();
             if (!lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, scope)
@@ -355,7 +355,7 @@ async function sendUiSessionMessageWithThinking(
 async function sendUiSessionMessage(
     port: SessionSubmitPort,
     options: SubmitSessionUserMessageOptions,
-    onActionTransportIssued?: () => void,
+    onActionTransportIssued?: (localId: string | undefined) => void,
     showProjectSend?: (scope: ServerAccountScope) => string | undefined,
 ): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
@@ -468,7 +468,7 @@ async function sendUiSessionMessage(
         ...(serverId ? { serverId } : {}),
         ...(options.accountLifetime ? { expectedAccountId: options.accountLifetime.scope.accountId } : {}),
         ...(onActionTransportIssued ? { onTransportIssued: () => {
-            onActionTransportIssued();
+            onActionTransportIssued(localId ?? undefined);
             options.actionContext?.onTransportIssued?.();
         } } : {}),
     });

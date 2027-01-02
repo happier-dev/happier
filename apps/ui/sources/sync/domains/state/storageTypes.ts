@@ -188,6 +188,7 @@ export interface Session {
     /** Device-observed runtime presence. Durable Session `active` state never manufactures it. */
     presence?: "online" | number,
     optimisticThinkingAt?: number | null; // Local-only timestamp used for immediate "processing" UI feedback after submit
+    optimisticThinkingLocalId?: string | null; // The submitted message whose settlement can end the local feedback.
     resumingAt?: number | null; // Local-only: set at resume initiation; cleared by post-attach activity, definitive failure, or a bounded post-acceptance fallback.
     lastTurnCompletedAt?: number | null; // Local-only explicit terminal lifecycle timestamp used for completion surfaces
     draft?: string | null; // Local draft message, not synced to server
