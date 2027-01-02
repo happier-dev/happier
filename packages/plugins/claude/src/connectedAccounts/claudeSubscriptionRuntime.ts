@@ -726,6 +726,7 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
       return {
         status: exchanged.diagnostic.details?.credentialRefreshFailureKind === 'invalid_grant'
           || exchanged.diagnostic.code === 'claude_subscription_oauth_identity_mismatch'
+          || exchanged.diagnostic.code === 'claude_subscription_profile_identity_mismatch'
           ? 'reconnectRequired' : 'outcomeUnknown',
         diagnostic: exchanged.diagnostic,
       };

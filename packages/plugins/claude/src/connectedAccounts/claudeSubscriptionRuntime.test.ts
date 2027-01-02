@@ -326,6 +326,33 @@ describe('Claude Subscription Connected Account', () => {
     expect(await context.credentials.get('providerAccountId')).toBe('provider-user-a');
   });
 
+  it.each([
+    { profile: 'another user', account: 'provider-user-b', organization: 'organization-a' },
+    { profile: 'another organization', account: 'provider-user-a', organization: 'organization-b' },
+  ])('asks to reconnect when the renewed sign-in belongs to $profile', async ({ account, organization }) => {
+    const runtime = await activateConnectedAccountRuntime();
+    const staged = credentialStore();
+    const context = readContext('oauth', new Map([
+      ['accessToken', 'old-access'], ['refreshToken', 'old-refresh'],
+      ['providerAccountId', 'provider-user-a'], ['organizationUuid', 'organization-a'],
+    ]));
+    await expect(runtime.refresh({ ...context,
+      operation: { operationId: 'renewed-profile', configurationRevision: 'configuration-1' },
+      stagedCredentials: staged.store,
+      services: { ...context.services, http: { async request(request) {
+        if (request.method === 'GET' && request.headers?.Authorization === 'Bearer old-access') {
+          return { status: 401, finalUrl: request.url, headers: {}, body: new Uint8Array() };
+        }
+        return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(
+          request.method === 'GET' ? { account: { uuid: account }, organization: { uuid: organization } }
+            : { access_token: 'new-access', refresh_token: 'new-refresh', organization: { uuid: 'organization-a' } },
+        )) };
+      } } },
+    })).resolves.toMatchObject({ status: 'reconnectRequired',
+      diagnostic: { code: 'claude_subscription_profile_identity_mismatch' } });
+    expect(staged.values.size).toBe(0);
+  });
+
   it.each(['missing', 'known', 'unavailable', 'mismatch'] as const)(
     'attests legacy unexpired context without rotating tokens (%s)', async scenario => {
       const runtime = await activateConnectedAccountRuntime();
