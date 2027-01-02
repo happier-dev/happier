@@ -181,7 +181,7 @@ function isPublishedVersion(
 export async function publishCommunityIndexListing(accountId: string, input: CommunityIndexPublishInputV1, env: NodeJS.ProcessEnv) {
     const { version, changelog, payload, galleryMedia, galleryKeys, cover, ...metadata } = input;
     const prepared = prepareVersion(input);
-    if ('status' in prepared) return prepared;
+    if (prepared.status !== undefined) return prepared;
     const uploads = prepareGalleryUploads(galleryMedia);
     if (!uploads || payload.kind !== metadata.kind) return invalidPayload;
     const gallery = projectListingGallery(galleryKeys, cover, uploads, []);
@@ -226,7 +226,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
     const version = expectedVersion === undefined ? input.version : nextCompositeStoreVersion(input.payload.kind, expectedVersion);
     if (!version) return invalidPayload;
     const prepared = prepareVersion(input, version);
-    if ('status' in prepared) return prepared;
+    if (prepared.status !== undefined) return prepared;
     return inTx(async tx => {
         await admitPublisher(tx, accountId);
         const listing = await tx.communityIndexListing.findUnique({
