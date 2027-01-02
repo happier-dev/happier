@@ -606,7 +606,7 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
                 resources: [{ pluginId: 'examples.public-sdk-review-assistant', localId: 'review-session-status' }],
                 target: { kind: 'session' },
                 inputs: { fields: [
-                    { path: 'session', title: 'Session', widget: 'json', required: true, optionsSourceId: 'sessions' },
+                    { path: 'session', title: 'Session', widget: 'select', required: true, optionsSourceId: 'sessions' },
                     { path: 'repository', title: 'Repository', widget: 'select', inputType: repositoryInputTypeRef },
                     { path: 'view', title: 'View', widget: 'select', options: [
                         { value: 'summary', label: 'Summary' }, { value: 'detail', label: 'Details' },

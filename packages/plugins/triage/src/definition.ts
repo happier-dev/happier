@@ -237,7 +237,7 @@ type TriagePlugin = DefinedPlugin<
 >;
 
 const SESSION_WIDGET_BINDING = {
-  inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json' as const, required: true, optionsSourceId: 'sessions' }] },
+  inputs: { fields: [{ path: 'session', title: 'Session', widget: 'select' as const, required: true, optionsSourceId: 'sessions' }] },
   inputSchema: {
     type: 'object' as const,
     properties: { session: {

@@ -1921,7 +1921,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
         { pluginId: 'happier.channels', localId: 'connections-v1' },
       ],
       inputs: {
-        fields: [{ path: 'session', title: 'Session', widget: 'json', required: true, optionsSourceId: 'sessions' }],
+        fields: [{ path: 'session', title: 'Session', widget: 'select', required: true, optionsSourceId: 'sessions' }],
       },
       inputSchema: {
         type: 'object',

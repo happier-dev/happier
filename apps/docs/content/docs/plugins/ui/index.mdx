@@ -1023,7 +1023,7 @@ not offer that action.
   target: { kind: 'session' },
   sizeDeclaration: { sizes: ['small', 'medium', 'wide'], defaultSize: 'medium' },
   sessionInputPath: 'session',
-  inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json', required: true, optionsSourceId: 'sessions' }] },
+  inputs: { fields: [{ path: 'session', title: 'Session', widget: 'select', required: true, optionsSourceId: 'sessions' }] },
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['session'],
     properties: {

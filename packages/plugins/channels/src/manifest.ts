@@ -239,7 +239,7 @@ export const CHANNELS_UI = {
       { pluginId: CHANNELS_PLUGIN_ID, localId: CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID },
       { pluginId: CHANNELS_PLUGIN_ID, localId: 'connections-v1' },
     ],
-    inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json' as const, required: true, optionsSourceId: 'sessions' }] },
+    inputs: { fields: [{ path: 'session', title: 'Session', widget: 'select' as const, required: true, optionsSourceId: 'sessions' }] },
     inputSchema: {
       type: 'object' as const,
       properties: { session: {
