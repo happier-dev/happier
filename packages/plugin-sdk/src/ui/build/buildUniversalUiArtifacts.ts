@@ -83,7 +83,6 @@ return sha256(ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOf
 async function collectHostedStaticFiles(
     declaration: DiscoveredHostedStaticPluginUiArtifact,
     exportConditions?: readonly string[],
-    resolveSourceImport?: (specifier: string) => string | undefined,
 ): Promise<readonly StagedArtifactFile[]> {
     const files: StagedArtifactFile[] = [];
     const conventionalSourceEntry = join(declaration.sourceRoot, 'entry.ts');
@@ -180,6 +179,7 @@ async function collectHostedStaticFiles(
                     '@react-native/assets-registry/registry': 'react-native-web/asset-registry',
                 },
                 resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
+                // Resolve package exports in esbuild so relative and package imports share module metadata.
                 conditions: ['happier-hosted-web', ...(exportConditions ?? [])],
                 plugins: [{
                     name: 'hosted-ui-browser-resolution',
@@ -203,12 +203,6 @@ async function collectHostedStaticFiles(
                             contents: SECURE_CONTEXT_FUNCTIONS_SOURCE,
                             resolveDir: dirname(fileURLToPath(import.meta.url)),
                         }));
-                        if (resolveSourceImport) {
-                            builder.onResolve({ filter: /^[^./#]/ }, ({ path }) => {
-                                const sourcePath = resolveSourceImport(path);
-                                return sourcePath ? { path: sourcePath } : undefined;
-                            });
-                        }
                     },
                 }],
                 format: 'esm',
@@ -326,7 +320,7 @@ export async function buildUniversalPluginUiArtifacts(
             : Promise.resolve([]),
         mapBounded(hostedStaticDeclarations, UI_ARTIFACT_BUILD_CONCURRENCY, async (declaration) => Object.freeze({
             artifactId: declaration.artifactId,
-            files: await collectHostedStaticFiles(declaration, options.exportConditions, options.resolveSourceImport),
+            files: await collectHostedStaticFiles(declaration, options.exportConditions),
         })),
     ]);
     const entries: unknown[] = compiled.map((artifact) => {

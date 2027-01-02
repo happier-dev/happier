@@ -17,12 +17,12 @@
   },
   "exports": {
     ".": {
-      "happier-source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
       "browser": {
         "happier-source": "./src/index.browser.ts",
         "default": "./dist/index.browser.js"
       },
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./access-providers": {
@@ -101,12 +101,12 @@
       "default": "./dist/connected-accounts/request-auth/index.js"
     },
     "./contributions": {
-      "happier-source": "./src/contributions/index.ts",
-      "types": "./dist/contributions/index.d.ts",
       "browser": {
         "happier-source": "./src/contributions/index.browser.ts",
         "default": "./dist/contributions/index.browser.js"
       },
+      "happier-source": "./src/contributions/index.ts",
+      "types": "./dist/contributions/index.d.ts",
       "default": "./dist/contributions/index.js"
     },
     "./database": {
@@ -140,12 +140,12 @@
       "default": "./dist/errors/index.js"
     },
     "./events": {
-      "happier-source": "./src/events/index.ts",
-      "types": "./dist/events/index.d.ts",
       "browser": {
         "happier-source": "./src/events/index.browser.ts",
         "default": "./dist/events/index.browser.js"
       },
+      "happier-source": "./src/events/index.ts",
+      "types": "./dist/events/index.d.ts",
       "default": "./dist/events/index.js"
     },
     "./exec": {
@@ -224,12 +224,12 @@
       "default": "./dist/notifications/index.js"
     },
     "./protocol": {
-      "happier-source": "./src/protocol/index.ts",
-      "types": "./dist/protocol/index.d.ts",
       "browser": {
         "happier-source": "./src/protocol/index.browser.ts",
         "default": "./dist/protocol/index.browser.js"
       },
+      "happier-source": "./src/protocol/index.ts",
+      "types": "./dist/protocol/index.d.ts",
       "default": "./dist/protocol/index.js"
     },
     "./providers": {
@@ -263,12 +263,12 @@
       "default": "./dist/scm/git/index.js"
     },
     "./scm/hosting": {
-      "happier-source": "./src/scm/hosting/index.ts",
-      "types": "./dist/scm/hosting/index.d.ts",
       "browser": {
         "happier-source": "./src/scm/hosting/index.browser.ts",
         "default": "./dist/scm/hosting/index.browser.js"
       },
+      "happier-source": "./src/scm/hosting/index.ts",
+      "types": "./dist/scm/hosting/index.d.ts",
       "default": "./dist/scm/hosting/index.js"
     },
     "./scm/hosting/runtime": {
@@ -342,12 +342,12 @@
       "default": "./dist/ui/build/index.js"
     },
     "./ui/client": {
-      "happier-source": "./src/ui/client/index.ts",
-      "types": "./dist/ui/client/index.d.ts",
       "browser": {
         "happier-source": "./src/ui/client/index.ts",
         "default": "./dist/ui/client/index.js"
       },
+      "happier-source": "./src/ui/client/index.ts",
+      "types": "./dist/ui/client/index.d.ts",
       "default": "./dist/ui/client/index.js"
     },
     "./ui/icon-tokens": {
@@ -381,12 +381,12 @@
       "default": "./dist/voice/index.js"
     },
     "./voice/client": {
-      "happier-source": "./src/voice/client/index.ts",
-      "types": "./dist/voice/client/index.d.ts",
       "browser": {
         "happier-source": "./src/voice/client/index.ts",
         "default": "./dist/voice/client/index.js"
       },
+      "happier-source": "./src/voice/client/index.ts",
+      "types": "./dist/voice/client/index.d.ts",
       "react-native": {
         "happier-source": "./src/voice/client/index.ts",
         "default": "./dist/voice/client/index.js"

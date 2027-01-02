@@ -300,6 +300,35 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         });
     });
 
+    it('emits identical hosted bytes for relative and workspace routes to the same module', async () => {
+        async function compile(imports: readonly string[]) {
+            const root = await hostedFixture();
+            const source = join(root, '.happier-plugin/ui/hosted-web/panel');
+            await writeFile(join(root, 'package.json'), JSON.stringify({
+                name: 'fixture', type: 'module', sideEffects: false, exports: { './unused': './.happier-plugin/ui/hosted-web/panel/unused.ts' },
+            }));
+            await writeFile(join(source, 'unused.ts'), 'globalThis.unusedHostedFixture = true;');
+            await writeFile(join(source, 'entry.ts'), [
+                ...imports.map(specifier => `import "${specifier}";`),
+                'globalThis.liveHostedFixture = true;',
+            ].join('\n'));
+            const { artifactsRoot, manifest } = await buildUniversalPluginUiArtifacts(root, undefined, {
+                resolveSourceImport: specifier => specifier === 'fixture/unused' ? join(source, 'unused.ts') : undefined,
+            });
+            return {
+                digest: manifest.entries[0]!.digest,
+                script: await readFile(join(artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8'),
+            };
+        }
+
+        const relative = await compile(['./unused']);
+        expect(relative.script).toContain('liveHostedFixture');
+        expect(relative.script).not.toContain('unusedHostedFixture');
+        expect(await compile(['fixture/unused'])).toEqual(relative);
+        expect(await compile(['./unused', 'fixture/unused'])).toEqual(relative);
+        expect(await compile(['fixture/unused', './unused'])).toEqual(relative);
+    });
+
     it('builds a hosted page from an exact source export when only the manifest lives outside src', async () => {
         const root = await hostedFixture();
         await rm(join(root, '.happier-plugin/ui'), { recursive: true });
