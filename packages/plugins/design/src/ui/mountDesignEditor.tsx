@@ -4953,9 +4953,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const nextBasis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
       const receipt = !draft ? DesignRepoSaveResultSchema.shape.workspaceFileWrite.safeParse(result.workspaceFileWrite).data : undefined;
       if (receipt && repo.revision === receipt.hash && committed?.frames[frameId]?.frameRevision === frameRevision) return false;
-      if (draft && repo.draft && !restoredCheckoutDraft()) {
-        // An admitted edit can finish while another waiting edit already needs draft recovery.
-        const { previous } = repo.draft;
+      // An unseen receipt needs to reach the waiting draft before committed moves forward.
+      const previous = repo.draft?.previous ?? (draft && !draft.shownOptimistically && work !== committed ? committed : undefined);
+      if (draft && previous && !restoredCheckoutDraft()) {
         const snapshot = draft.asset ? includeDesignWorkAssetIds(previous, [draft.asset.assetId]) : previous;
         const acknowledged = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, draft.operations, frameRevision,
           { allowLocked: draft.allowLocked }).work;
@@ -4970,6 +4970,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } catch (error) {
             if (!isPluginError(error) || error.code !== 'design_invalid_edit') throw error;
             // Keep the original pair when these structural changes cannot be combined.
+            repo.draft ??= { previous };
           }
         }
       }

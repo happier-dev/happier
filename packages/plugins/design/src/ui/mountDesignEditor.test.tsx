@@ -5667,12 +5667,22 @@ describe('Studio tools on a brand-new Work', () => {
         heading.dispatchEvent(new FocusEvent('blur'));
     });
 
+    const checkoutReceiptContinuations = ['Undo and Save draft', 'Save draft before Undo', 'type again'] as const;
     const checkoutReceipts = (['picture', 'Undo', 'Redo'] as const).flatMap(receipt =>
         (['same heading', 'another layer', 'no peer edit'] as const).flatMap(peer =>
-            (['Undo and Save draft', 'Save draft before Undo', 'type again'] as const)
-                .map(continuation => ({ receipt, peer, continuation })),
+            checkoutReceiptContinuations.map(continuation => ({ receipt, peer, continuation })),
         ),
     );
+    const checkoutReceiptsWithoutPageRead = (['picture', 'Undo', 'Redo'] as const).flatMap(receipt => {
+        const peers = receipt === 'picture' ? ['same heading'] as const : ['same heading', 'receipt layer'] as const;
+        return [
+            ...peers.flatMap(peer => checkoutReceiptContinuations.map(continuation =>
+                ({ receipt, peer, continuation, typing: 'newer heading' } as const))),
+            ...(receipt === 'picture' ? [] : [{
+                receipt, peer: 'receipt layer', continuation: 'Undo and Save draft', typing: 'newer note',
+            } as const]),
+        ];
+    });
     const checkoutReceiptJourneys = [
         ...checkoutReceipts,
         { receipt: 'notice', peer: 'same heading', continuation: 'Undo and Redo' },
@@ -5681,7 +5691,11 @@ describe('Studio tools on a brand-new Work', () => {
         { receipt: 'second Refresh', peer: 'heading and footer', continuation: 'Retry' },
     ] as const;
 
-    async function checkCheckoutReceipt({ receipt, peer, continuation }: (typeof checkoutReceiptJourneys)[number]) {
+    async function checkCheckoutReceipt(row: (typeof checkoutReceiptJourneys | typeof checkoutReceiptsWithoutPageRead)[number]) {
+        const { receipt, peer, continuation } = row;
+        const withoutPageRead = 'typing' in row;
+        const newestTag = withoutPageRead && row.typing === 'newer note' ? 'h4' : 'h1';
+        const newestWord = newestTag === 'h4' ? 'Newest note' : 'Newest heading';
         const seed = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
         const picture = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
         const { open, read, invoke, editFrameFile, frameId, siblingId, copies } = await checkoutStudioFixture(seed);
@@ -5702,6 +5716,7 @@ describe('Studio tools on a brand-new Work', () => {
         let receiptOnDisk = false;
         let refuseNextEdit = false;
         let successfulReads = 0;
+        let editorReadAttempts = 0;
         const studio = await mountBlank({ opened, onStatus: status, openWork: async () => {},
             editorOptions: { onBack: left },
             ...(receipt === 'leave' ? { appearanceSource: {
@@ -5710,6 +5725,7 @@ describe('Studio tools on a brand-new Work', () => {
             } } : {}),
             executeAction: async (id, value) => {
                 if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_ACTION_IDS.read) editorReadAttempts++;
                 if (id === DESIGN_ACTION_IDS.read && holdRead) {
                     holdRead = false;
                     await releaseRead.promise;
@@ -5797,16 +5813,19 @@ describe('Studio tools on a brand-new Work', () => {
             }
         }
 
-        // A checkout-only picture on another frame makes the New page receipt read the scene.
-        const tree = (await read()).work.frames[siblingId]!.layerTree;
-        const seedTree = importDesignHtml('<img data-node-id="checkout-picture" alt="Checkout picture">');
-        const seedLayer = seedTree.nodes[seedTree.roots[0]!]!;
-        if (seedLayer.kind !== 'element') throw new Error('Expected checkout picture');
-        seedLayer.assetId = seed.assetId;
-        await editFrameFile(siblingId, { roots: [...tree.roots, ...seedTree.roots], nodes: { ...tree.nodes, ...seedTree.nodes } });
-        holdRead = true;
-        await click('New page');
-        await vi.waitFor(() => expect(holdRead, 'New page is waiting for its scene read').toBe(false));
+        const readsBeforeReceipt = editorReadAttempts;
+        if (!withoutPageRead) {
+            // A checkout-only picture on another frame makes the New page receipt read the scene.
+            const tree = (await read()).work.frames[siblingId]!.layerTree;
+            const seedTree = importDesignHtml('<img data-node-id="checkout-picture" alt="Checkout picture">');
+            const seedLayer = seedTree.nodes[seedTree.roots[0]!]!;
+            if (seedLayer.kind !== 'element') throw new Error('Expected checkout picture');
+            seedLayer.assetId = seed.assetId;
+            await editFrameFile(siblingId, { roots: [...tree.roots, ...seedTree.roots], nodes: { ...tree.nodes, ...seedTree.nodes } });
+            holdRead = true;
+            await click('New page');
+            await vi.waitFor(() => expect(holdRead, 'New page is waiting for its scene read').toBe(false));
+        }
 
         const runRetry = async () => {
             await vi.waitFor(() => expect(lastStatusAction()?.label).toBe('Retry'));
@@ -5851,50 +5870,70 @@ describe('Studio tools on a brand-new Work', () => {
         }
         holdReceipt = receipt !== 'notice';
         if (receipt === 'picture') {
-            const panel = await openInsertPanel(studio.host, 'uploads');
             const file = new File([checkoutPictures[1]!], 'saved.png', { type: 'image/png' });
             Object.defineProperty(file, 'arrayBuffer', { value: async () => picture.bytes.buffer });
-            const chooser = panel.querySelector<HTMLInputElement>('input[aria-label="Insert image"]')
-                ?? studio.host.querySelector<HTMLInputElement>('input[aria-label="Insert image"]')!;
-            Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
-            await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+            if (withoutPageRead) {
+                const paste = new Event('paste', { bubbles: true, composed: true, cancelable: true });
+                Object.defineProperty(paste, 'clipboardData', { value: { files: [file], getData: () => '' } });
+                await act(async () => studio.host.querySelector('.dce')!.dispatchEvent(paste));
+                expect(paste.defaultPrevented).toBe(true);
+            } else {
+                const panel = await openInsertPanel(studio.host, 'uploads');
+                const chooser = panel.querySelector<HTMLInputElement>('input[aria-label="Insert image"]')
+                    ?? studio.host.querySelector<HTMLInputElement>('input[aria-label="Insert image"]')!;
+                Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
+                await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+            }
             expect(canvas().picture).toBe(false);
         } else if (receipt === 'Undo' || receipt === 'Redo') {
             await click(receipt);
         } else if (receipt === 'two headings') {
             await type('h1', 'First heading');
         }
-        await type('h1', 'Newest heading');
+        const expectHeldReceipt = async () => {
+            await vi.waitFor(() => expect(receiptOnDisk, 'the held write reached the checkout').toBe(true));
+            if (receipt === 'picture') {
+                expect(snapshot((await read()).work).picture).toBe(true);
+                expect(canvas().picture).toBe(false);
+            } else if (withoutPageRead && (receipt === 'Undo' || receipt === 'Redo')) {
+                expect(snapshot((await read()).work).words[3]).toBe(receipt === 'Undo' ? 'Edited' : 'Edited saved');
+                expect(canvas().words[3], 'the canvas has not shown the held receipt').toBe(receipt === 'Undo' ? 'Edited saved' : 'Edited');
+            }
+        };
+        if (withoutPageRead) await expectHeldReceipt();
+        await type(newestTag, newestWord);
 
         const peerEdit = async () => {
             if (peer === 'no peer edit') return;
             const work = (await read()).work;
             if (peer === 'same heading') leaf(work, 'h1').text = 'Peer heading';
+            else if (peer === 'receipt layer') leaf(work, 'h4').text = 'Peer note';
             else leaf(work, 'h2').text = 'Peer footer';
             await editFrameFile(frameId, work.frames[frameId]!.layerTree);
         };
         if (receipt === 'notice') await peerEdit();
         await act(async () => releaseRead.resolve());
         if (receipt !== 'notice') {
-            await vi.waitFor(() => expect(receiptOnDisk, 'the held write reached the checkout').toBe(true));
-            if (receipt === 'picture') {
-                expect(snapshot((await read()).work).picture).toBe(true);
-                expect(canvas().picture).toBe(false);
-            }
+            if (!withoutPageRead) await expectHeldReceipt();
             if (peer === 'no peer edit') refuseNextEdit = true;
             else await peerEdit();
+            if (withoutPageRead) expect(editorReadAttempts, 'no editor checkout read before the receipt').toBe(readsBeforeReceipt);
             await act(async () => releaseReceipt.resolve());
         }
         await vi.waitFor(() => expect(alert()).not.toBeNull());
 
+        const acknowledgedNote = receipt === 'Redo' ? 'Edited saved' : 'Edited';
         const expectedSaved = {
             words: [peer === 'same heading' ? 'Peer heading' : 'Heading',
-                peer === 'another layer' ? 'Peer footer' : 'Footer', 'Earlier saved', receipt === 'Redo' ? 'Edited saved' : 'Edited'],
+                peer === 'another layer' ? 'Peer footer' : 'Footer', 'Earlier saved',
+                peer === 'receipt layer' ? 'Peer note' : acknowledgedNote],
             picture: receipt === 'picture',
         };
-        const expectedDraft = { ...expectedSaved, words: ['Newest heading', 'Footer', ...expectedSaved.words.slice(2)] };
+        const newestIndex = tags.indexOf(newestTag);
+        const expectedDraft = { ...expectedSaved, words: ['Heading', 'Footer', 'Earlier saved', acknowledgedNote] };
+        expectedDraft.words[newestIndex] = newestWord;
         const roots = (await read()).work.roots;
-        expect(roots).toHaveLength(opened.work.roots.length + 1);
+        expect(roots).toHaveLength(opened.work.roots.length + (withoutPageRead ? 0 : 1));
         await expectDisk(expectedSaved, roots);
         expect.soft(canvas(), 'the canvas keeps acknowledged changes and the newer draft').toEqual(expectedDraft);
 
@@ -5929,7 +5968,8 @@ describe('Studio tools on a brand-new Work', () => {
             await click('Undo');
         }
 
-        const expectedAfterSave = { ...expectedSaved, words: ['Newest heading', ...expectedSaved.words.slice(1)] };
+        const expectedAfterSave = { ...expectedSaved, words: [...expectedSaved.words] };
+        expectedAfterSave.words[newestIndex] = newestWord;
         if (continuation === 'type again') {
             await type('h3', 'Typed after Undo');
             expectedAfterSave.words[2] = 'Typed after Undo';
@@ -5945,6 +5985,9 @@ describe('Studio tools on a brand-new Work', () => {
     }
 
     it.each(checkoutReceiptJourneys)('keeps checkout draft across a receipt ($receipt, $peer, $continuation)', checkCheckoutReceipt);
+    it.each(checkoutReceiptsWithoutPageRead)(
+        'keeps checkout draft across a receipt without a page read ($receipt, $peer, $continuation, $typing)', checkCheckoutReceipt,
+    );
 
     const checkoutArrivals = [
         { arrival: 'Retry after a page read', timings: ['while waiting', 'while saving', 'queued footer', 'after failed Refresh'] },
