@@ -1470,7 +1470,7 @@ describe('buildTargetActionInvocationRegistry', () => {
             providerDenied = true;
             const denied = await invoke(input);
             expect(denied).toMatchObject(provider !== 'cloudflare'
-                ? { status: 'unavailable', code: 'deployment_access_denied' }
+                ? { status: 'unavailable', code: 'deployment_platform_key_refused' }
                 : { status: 'executed', value: { kind: 'refused', code: 'denied' } });
             expect(JSON.stringify(denied).includes('platform-fixture-credential')).toBe(false);
             expect(requests).toHaveLength(1);
