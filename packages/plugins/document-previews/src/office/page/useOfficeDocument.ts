@@ -6,9 +6,9 @@ import type { OpenableContentRef, PluginUiHostApi } from '@happier-dev/plugin-sd
 
 import { previewOffice } from '../../formats/office.js';
 import { documentFailureCode, previewDocumentBytes, readDocumentBytes, type Preview } from '../../preview.js';
-import type { OfficePlace, OfficeSource } from '../address.js';
+import { officePlaceKey, type OfficePlace, type OfficeSource } from '../address.js';
 import { readKeptWordReview, type HostedOfficeFormat, type KeptWordReview } from './readOfficeFile.js';
-import { OfficeEditResultSchema, OfficeInspectResultSchema, type OfficeChange, type OfficeInspectResult } from '../contracts.js';
+import { OfficeEditResultSchema, OfficeInspectResultSchema, type OfficeChange, type OfficeEditResult, type OfficeInspectResult } from '../contracts.js';
 import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
 import { rejectPassword } from '../password.js';
 import { createOfficeTyping } from '../typing/createOfficeTyping.js';
@@ -41,6 +41,8 @@ export type OfficeDocumentOptions = {
     /** What a comment's place in a letter is called for somebody who doesn't see the mark. */
     remarksLabel?: string;
     makeTrackedCopy?: TrackedCopy;
+    /** Reads the whole answer a change belongs to, and tells what its earlier changes did in this file. */
+    readAnswer?: (change: OfficeChange & Readonly<{ groupId: string }>) => Promise<readonly OfficeMark[]>;
     watchFile?: (listener: (changeId?: string) => void) => () => void;
     reviewReadiness?: Readonly<{ pending: boolean; ready?: boolean; revision: number }>;
 };
@@ -95,18 +97,23 @@ const empty = {
 };
 
 type ReviewOperation = 'undo' | 'keep' | 'applyAgain';
+/** `stays`: the change is named and marked, the page doesn't go there. */
+type ShowChangeOptions = Readonly<{ stays?: true }>;
+/** Settles this file's change together with the others of one answer. Null: this file was left as it is. */
+type SettleAnswer = () => Promise<Extract<OfficeEditResult, { kind: 'kept' }> | Readonly<{ kind: 'undone' }> | null>;
 
 function sourceAt(source: OfficeSource | undefined, revision: string | undefined): OfficeSource | undefined {
     const version = source?.kind === 'artifact' && revision ? readArtifactOpenableContentBodyVersion(revision) : undefined;
     return source?.kind === 'artifact' && version ? { ...source, revision: version } : source;
 }
 
-export function useOfficeDocument({ host, file, container, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel, reviewReadiness }: OfficeDocumentOptions) {
+export function useOfficeDocument({ host, file, container, loadAdapter, makeTrackedCopy, readAnswer, watchFile, locale, beforeLabel, remarksLabel, reviewReadiness }: OfficeDocumentOptions) {
     const [state, setState] = useState(empty);
     const active = useRef<{
         adapter: () => OfficeAdapter | undefined;
-        showChange: (index: number | ((shown: number) => number)) => Promise<void>;
-        operate: (kind: ReviewOperation) => Promise<void>;
+        markEarlier: (changeId: string, marks: readonly OfficeMark[]) => void;
+        showChange: (index: number | ((shown: number) => number), options?: ShowChangeOptions) => Promise<void>;
+        operate: (kind: ReviewOperation, settleAnswer?: SettleAnswer) => Promise<void>;
         refreshReview: () => Promise<void>;
         checkReview: () => Promise<void>;
         startViewer: () => Promise<void>;
@@ -116,8 +123,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         file.inspectArtifactReview, file.previousPictureMayRemain]);
     const reviewPaused = reviewReadiness?.pending === true || reviewReadiness?.ready === false;
     const reviewConnection = reviewReadiness?.revision;
-    const options = useRef({ file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel, reviewPaused, reviewConnection });
-    options.current = { file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel, reviewPaused, reviewConnection };
+    const options = useRef({ file, host, loadAdapter, makeTrackedCopy, readAnswer, watchFile, locale, beforeLabel, remarksLabel, reviewPaused, reviewConnection });
+    options.current = { file, host, loadAdapter, makeTrackedCopy, readAnswer, watchFile, locale, beforeLabel, remarksLabel, reviewPaused, reviewConnection };
 
     useEffect(() => {
         if (!container) return;
@@ -135,6 +142,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let revision: string | undefined;
         let changeId = file.changeId;
         let review: Review | null = null;
+        /** What earlier changes of the same answer did in this file, the newest first. */
+        let earlier: { changeId: string; marks: readonly OfficeMark[] } | undefined;
         let observedSha256: string | undefined;
         let kept: KeptWordReview = {};
         let previousPictureMayRemain: true | undefined;
@@ -210,10 +219,16 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             const change = next?.state === 'prepared' ? next.change : undefined;
             if (!change) return [];
             const gone = file.format === 'docx' && change.notices.includes('earlier_version_gone');
-            return [
-                ...change.changes.map((delta, index) => ({ ...delta, ...(gone && { before: null, beforeText: undefined }), kind: 'change' as const, current: index === next?.index })),
+            const others = earlier?.changeId === change.changeId ? earlier.marks : [];
+            const stands = others.find(mark => mark.current);
+            const own = [
+                ...change.changes.map((delta, index) => ({ ...delta, ...(gone && { before: null, beforeText: undefined }), kind: 'change' as const,
+                    current: stands ? officePlaceKey(delta.place) === officePlaceKey(stands.place) : index === next?.index })),
                 ...change.consequences.map(delta => ({ ...delta, kind: 'consequence' as const })),
             ];
+            // A place changed again shows what the later change did.
+            const places = new Set(own.map(mark => officePlaceKey(mark.place)));
+            return [...own, ...others.filter(({ place }) => !places.has(officePlaceKey(place)) && places.add(officePlaceKey(place)))];
         }
 
         function showReview(next: Review | null, drawn?: { review: Review | null }) {
@@ -312,6 +327,12 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                             return;
                         }
                     }
+                }
+                // Everything the answer did in this file is drawn together.
+                if (result.state === 'prepared' && change?.groupId && options.current.readAnswer) {
+                    const marks = await options.current.readAnswer({ ...change, groupId: change.groupId });
+                    if (signal.aborted || changeId !== change.changeId || observedSha256 !== inspectedSha256) return;
+                    earlier = { changeId: change.changeId, marks };
                 }
                 showReview({ ...result, change, index, busy: actionPending });
             } catch (error) {
@@ -543,18 +564,23 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
 
         active.current = {
             adapter: () => adapter,
-            async showChange(next) {
+            markEarlier(changeId, marks) {
+                if (openingWord || review?.change?.changeId !== changeId) return;
+                earlier = { changeId, marks };
+                void adapter?.mark(marksFor(review));
+            },
+            async showChange(next, options) {
                 if (!review?.change || !adapter) return;
                 const index = typeof next === 'function' ? next(review.index) : next;
                 const delta = review.change.changes[index];
                 if (!delta) return;
                 const before = review;
-                await adapter.goTo(delta.place);
+                if (!options?.stays) await adapter.goTo(delta.place);
                 if (before === review) showReview({ ...before, index });
             },
-            async operate(kind) {
+            async operate(kind, settleAnswer) {
                 if (computerAway || options.current.reviewPaused || !changeId || !review || actionPending) return;
-                if (kind === 'undo' && (review.state !== 'prepared' || review.change?.notices.includes('earlier_version_gone'))) return;
+                if (!settleAnswer && kind === 'undo' && (review.state !== 'prepared' || review.change?.notices.includes('earlier_version_gone'))) return;
                 if (kind === 'applyAgain' && review.state !== 'original') return;
                 const leavingDraft = file.source?.kind === 'artifact' && kind === 'keep' && review.state === 'original';
                 const requested = changeId;
@@ -562,29 +588,29 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 actionPending = kind;
                 showReview({ ...review, busy: kind });
                 try {
-                    const result = OfficeEditResultSchema.parse(
+                    const result = settleAnswer ? await settleAnswer() : OfficeEditResultSchema.parse(
                         await host.executeAction(OFFICE_ACTION_REFS.settle, {
                             changeId: requested, operation: { kind },
                             ...(file.source?.kind === 'workspaceFile' ? { source: file.source } : {}),
                         }, { signal }),
                     );
                     if (signal.aborted || changeId !== requested) return;
-                    if (result.kind === 'kept' || result.kind === 'undone') {
+                    if (result?.kind === 'kept' || result?.kind === 'undone') {
                         changeId = result.kind === 'kept' && file.source?.kind === 'workspaceFile' && file.format === 'docx'
                             ? requested : undefined;
                         if (result.kind === 'undone') undoing = review;
                         showReview(null);
                     }
-                    if (result.kind === 'undone') {
+                    if (result?.kind === 'undone') {
                         previousPictureMayRemain = undefined;
                         publish({ trackedCopy: null });
                     }
-                    if (result.kind === 'kept') {
+                    if (result?.kind === 'kept') {
                         previousPictureMayRemain = result.previousPictureMayRemain;
                         publish({ previousPictureMayRemain });
                     }
-                    if (result.kind !== 'kept' || leavingDraft) await refresh(true);
-                    awaitsRestored = result.kind === 'undone' && file.source?.kind === 'artifact' && watchFile !== undefined && revision === pressedOn ? revision ?? null : null;
+                    if (result?.kind !== 'kept' || leavingDraft) await refresh(true);
+                    awaitsRestored = result?.kind === 'undone' && file.source?.kind === 'artifact' && watchFile !== undefined && revision === pressedOn ? revision ?? null : null;
                 } catch (error) {
                     if (signal.aborted || changeId !== requested) return;
                     const code = documentFailureCode(error, 'office_edit_unavailable');
@@ -705,9 +731,12 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         followField: (field: HTMLElement | null) => active.current?.adapter()?.followField?.(field),
         previousChange: () => active.current?.showChange(shown => shown - 1) ?? Promise.resolve(),
         nextChange: () => active.current?.showChange(shown => shown + 1) ?? Promise.resolve(),
-        showChange: (index: number) => active.current?.showChange(index) ?? Promise.resolve(),
+        showChange: (index: number, options?: ShowChangeOptions) => active.current?.showChange(index, options) ?? Promise.resolve(),
+        /** What the answer did in this file before the change that waits, the newest first. */
+        markEarlier(changeId: string, marks: readonly OfficeMark[]) { active.current?.markEarlier(changeId, marks); },
         undo: () => active.current?.operate('undo') ?? Promise.resolve(),
         keep: () => active.current?.operate('keep') ?? Promise.resolve(),
+        settleAnswer: (kind: 'undo' | 'keep', settle: SettleAnswer) => active.current?.operate(kind, settle) ?? Promise.resolve(),
         applyAgain: () => active.current?.operate('applyAgain') ?? Promise.resolve(),
         checkReview: () => active.current?.checkReview() ?? Promise.resolve(),
         startViewer: () => active.current?.startViewer() ?? Promise.resolve(),

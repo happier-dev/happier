@@ -8,6 +8,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { expect, onTestFinished as afterCase, test } from 'vitest';
 
 import { activate, manifest } from '../../src/manifest.js';
+import { inspectPptxPicture } from '../../src/office/pptxPicture.js';
 import { OFFICE_ACTION_IDS } from '../../src/office/officeActionIds.js';
 
 const first = 'Agenda.pptx';
@@ -101,11 +102,11 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void) {
     let kit = await open();
     const bytes = (name: string) => name === kept ? revisions.get(head)! : files.get(name)!;
     const source = (name: string) => name === kept ? { kind: 'artifact', artifactId, revision: String(head) } : workspace(name);
-    async function edit(name: string, caller: Parameters<typeof kit.invokeAction>[2] = agent, description = 'Updated picture') {
+    async function edit(name: string, caller: Parameters<typeof kit.invokeAction>[2] = agent, description = 'Updated picture', image?: object) {
         const address = { v: 1, source: source(name), place, label: 'Picture', sha256: digest(bytes(name)) };
         const inspected = await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address }, caller) as { operationPlace: unknown };
         const result = await kit.invokeAction(OFFICE_ACTION_IDS.edit, { address, operations: [
-            { kind: 'replacePicture', place: inspected.operationPlace, description },
+            { kind: 'replacePicture', place: inspected.operationPlace, description, ...(image ? { image } : {}) },
         ] }, caller);
         expect(result).toMatchObject({ kind: 'edited' });
         return (result as { change: { changeId: string; groupId?: string } }).change;
@@ -125,6 +126,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void) {
         list: (groupId: string, viewer = person) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { groupId }, viewer),
         settle: (groupId: string, kind: 'undo' | 'keep' = 'undo') =>
             kit.invokeAction(OFFICE_ACTION_IDS.settle, { groupId, operation: { kind } }, person),
+        pictureBefore: (changeId: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId, pictureBefore: place }, person),
         single: (changeId: string) => kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation: { kind: 'undo' } }, person),
     };
 }
@@ -266,4 +268,14 @@ test.each([person, { ...agent, requesterTurnId: undefined }])('uses single-file 
     expect(change.groupId).toBeUndefined();
     expect(await run.single(change.changeId)).toMatchObject({ kind: 'undone', change: { changeId: change.changeId } });
     expect(run.bytes(first)).toEqual(run.original);
+});
+
+test.each([first, kept])('shows the picture from before the first of two edits in one answer for %s', async name => {
+    const run = await fixture(afterCase);
+    const image = { kind: 'sent', base64: (await readFile(new URL('./fixtures/new.png', import.meta.url))).toString('base64') };
+    const { changeId } = await run.edit(name, agent, 'New picture', image);
+    await run.edit(name, agent, 'Second description');
+    const old = await inspectPptxPicture({ bytes: Buffer.from(run.original), place });
+    expect(await run.pictureBefore(changeId)).toEqual({ kind: 'picture_before', contentType: old.image?.contentType,
+        base64: Buffer.from(old.image!.bytes).toString('base64') });
 });

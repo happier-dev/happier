@@ -110,7 +110,14 @@ async function fixture(name: string, onCleanup: (callback: () => Promise<void>) 
         kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, ...(observedSha256 ? { observedSha256 } : {}) }, { requesterAccount: account, surface: 'ui' });
     const follow = (changeId: string, kind: 'undo' | 'keep' | 'applyAgain', account = requesterAccount) =>
         kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation: { kind } }, { requesterAccount: account, surface: 'ui' });
-    return { address, edit, inspect, readNow, review, reopen, follow, original, path, writes: () => writes, reads: () => reads, launches: () => launches,
+    /** What an Agent changes in one answer, and the person settles at once. */
+    const answer = {
+        edit: (cells: readonly object[], opened = address) => kit.invokeAction(OFFICE_ACTION_IDS.edit, { address: opened, operations: [{ kind: 'setCells', sheet, cells }] },
+            { requesterAccount, agentCaller: true, surface: 'agent', sessionId: 'agent-session', requesterSessionId: 'agent-session', requesterTurnId: 'answer' }),
+        list: (groupId: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { groupId }, { requesterAccount, surface: 'ui' }),
+        settle: (groupId: string, kind: 'undo' | 'keep') => kit.invokeAction(OFFICE_ACTION_IDS.settle, { groupId, operation: { kind } }, { requesterAccount, surface: 'ui' }),
+    };
+    return { address, answer, edit, inspect, readNow, review, reopen, follow, original, path, writes: () => writes, reads: () => reads, launches: () => launches,
         loseReply: (point?: 'before' | 'after') => { reply = point; } };
 }
 
@@ -162,6 +169,27 @@ test('PRICE edits workbook bytes once with cross-sheet consequences, then Undo a
     expect(await book.inspect({ ...book.address, sha256: sha256(kept) })).toMatchObject({ cells: expect.arrayContaining([
         expect.objectContaining({ ref: 'B6', value: 19 }),
     ]) });
+});
+
+test.for(['undo', 'keep'] as const)('two edits of one workbook in one answer are settled together by one %s', async (kind, { onTestFinished }) => {
+    const book = await fixture('sheet-priced.xlsx', onTestFinished);
+    const cells = async () => (await book.readNow() as { cells: { ref: string; value: unknown }[] }).cells
+        .flatMap(({ ref, value }) => ref === 'B5' || ref === 'B6' ? [[ref, value]] : []);
+    const before = await cells();
+    const was = before.find(([ref]) => ref === 'B5')![1];
+    const first = await book.answer.edit([{ ref: 'B6', value: 19, was: 7 }]) as { change: { groupId: string } };
+    const between = await readFile(book.path);
+    await book.answer.edit([{ ref: 'B5', value: 8, was }], { ...book.address, sha256: sha256(between) });
+    const after = await readFile(book.path);
+    const { groupId } = first.change;
+    expect(await book.answer.list(groupId)).toMatchObject({ kind: 'review_group', changes: [{ place: { range: 'B6' } }, { place: { range: 'B5' } }] });
+    expect(await cells()).toEqual([['B5', 8], ['B6', 19]]);
+    expect(await book.answer.settle(groupId, kind)).toMatchObject({ kind: 'settled_group', files: [{ status: 'done' }] });
+    expect(await readFile(book.path)).toEqual(kind === 'undo' ? book.original : after);
+    expect(await cells()).toEqual(kind === 'undo' ? before : [['B5', 8], ['B6', 19]]);
+    // Nothing is left to mark, here or when the file is opened again.
+    expect(await book.answer.list(groupId)).toMatchObject({ changes: [] });
+    expect(await book.reopen(sha256(await readFile(book.path)))).toMatchObject({ kind: 'no_review' });
 });
 
 test('PRICE reports evaluated workbook consequences when the edit fills missing formula caches', async ({ onTestFinished }) => {

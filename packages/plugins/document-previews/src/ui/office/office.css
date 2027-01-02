@@ -113,6 +113,12 @@
 }
 .office-change-list h2 { display: none; margin: 0; padding: 12px 12px 10px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--o-quiet); }
 .office-change-rows { max-height: min(320px, 46vh); overflow-y: auto; overscroll-behavior: contain; }
+/* Lab 16: a file's name over its places. */
+.office-change-rows h3 { display: flex; align-items: center; gap: 8px; margin: 10px 10px 4px; font-size: 12px; line-height: 17px; font-weight: 500; color: var(--o-quiet); overflow-wrap: anywhere; }
+.office-change-rows h3:first-child { margin-top: 4px; }
+.office-change-rows h3[data-format=xlsx] > svg { color: var(--happier-plugin-color-success); }
+.office-change-rows h3[data-format=docx] > svg { color: var(--happier-plugin-color-blue); }
+.office-change-rows h3[data-format=pptx] > svg { color: var(--happier-plugin-color-warning); }
 .office-change-rows button {
     display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 9px;
     background: none; color: inherit; font: inherit; font-size: 13px; line-height: 18px; text-align: start; font-variant-numeric: tabular-nums; cursor: pointer;
@@ -124,6 +130,10 @@
 .office-change-rows :is(s, b) { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .office-change-rows s { color: var(--o-muted); text-decoration-thickness: 1.5px; }
 .office-change-rows b { font-weight: 600; }
+/* What was left: its title opens the file. */
+button.office-card-left { flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+button.office-card-left:hover .office-card-line { text-decoration: underline; text-decoration-color: var(--o-muted); text-underline-offset: 3px; }
+button.office-card-left:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 3px; }
 .office-card-before { flex: 1 0 100%; color: var(--o-quiet); }
 /* Under the words and their answers, never wider than they are. */
 .office-card:has(> .office-card-problem) { flex-wrap: wrap; }

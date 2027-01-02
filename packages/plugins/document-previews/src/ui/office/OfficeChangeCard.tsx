@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useRef, useState } from 'react';
 import { Button, IconButton } from '@happier-dev/plugin-ui';
 import type { OfficeChange } from '../../office/contracts.js';
+import type { OfficeAnswerEntry } from '../../office/page/useOfficeAnswer.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeChangeList } from './OfficeChangeList.js';
 import { OfficeGlyph } from './officeUi.js';
@@ -20,8 +21,16 @@ const NEW_VALUE = '\u0001';
 const shown = (text: string | undefined, value: Delta['before']) => text ?? (value === null ? '' : String(value));
 
 /** Stands under the file, never over it: what changed, what follows from it, and the person's answer. */
-export function OfficeChangeCard({ review, readOnly = false, head, notes = [], onPrevious, onNext, onShow, onChoose, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
+export function OfficeChangeCard({ review, answer, readOnly = false, head, notes = [], onPrevious, onNext, onShow, onList, onChoose, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
     review: OfficeReview;
+    /** All places of an answer that changed several files: what the bar counts and its two buttons are about. */
+    answer?: Readonly<{
+        entries: readonly OfficeAnswerEntry[];
+        index: number;
+        /** The place, when another sheet or slide than the change's own shows. */
+        where?: string;
+        problem?: string;
+    }> | null;
     readOnly?: boolean;
     /** Says the change in words when it has no old and new value to show, and what the person should know about it. */
     head?: string;
@@ -29,6 +38,8 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
     onPrevious(): void;
     onNext(): void;
     onShow(): void;
+    /** All of them are about to be listed. */
+    onList?(): void;
     /** One of several, chosen from the list. */
     onChoose(index: number): void;
     onUndo(): void;
@@ -57,14 +68,17 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
             </div>
         </section>;
     }
-    const count = change.changes.length;
+    const count = answer?.entries.length ?? change.changes.length;
+    const position = answer?.index ?? index;
     const letterChanged = review.code === 'version_mismatch' && change.source.kind === 'workspaceFile' && change.source.keptFrom;
     const earlierVersionGone = change.notices.includes('earlier_version_gone');
-    const oldText = earlierVersionGone ? '' : shown(delta.beforeText, delta.before);
-    const newText = shown(delta.afterText, delta.after);
+    const standing = answer?.entries[answer.index];
+    const said = standing?.delta ?? delta;
+    const oldText = (standing ? standing.earlierVersionGone : earlierVersionGone) ? '' : shown(said.beforeText, said.before);
+    const newText = shown(said.afterText, said.after);
     const follows = change.consequences[0];
     const line = <p className="office-card-line">
-        {head ? <b>{head}</b> : <span>{delta.name ?? officePlaceWords(copy, delta.place)}</span>}
+        {head ? <b>{head}</b> : <span>{said.name ?? officePlaceWords(copy, said.place)}</span>}
         {head ? null : <>
             {' '}{oldText ? <s aria-label={copy('officePage.was', { value: oldText })}>{oldText}</s> : null}{' '}
             <b>{newText || copy('officePage.empty')}</b>
@@ -72,13 +86,13 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
     </p>;
     return <section className="office-card" data-testid="office-change-card" data-many={count > 1 || undefined} aria-label={copy('officePage.change')}>
         <div className="office-card-words">
-            {count > 1 ? <IconButton accessibilityLabel={copy('officePage.previous')} disabled={index === 0} onPress={onPrevious}
+            {count > 1 ? <IconButton accessibilityLabel={copy('officePage.previous')} disabled={position === 0} onPress={onPrevious}
                 icon={<OfficeGlyph name="arrow-left" size={18} />} testID="office-change-previous" /> : null}
             {/* The bar stays while the person looks elsewhere; its middle goes back to the place, or lists them all. */}
-            <button ref={middle} type="button" className="office-card-place" onClick={count > 1 ? () => setListed(true) : onShow} aria-live="polite"
+            <button ref={middle} type="button" className="office-card-place" onClick={count > 1 ? () => { setListed(true); onList?.(); } : onShow} aria-live="polite"
                 {...count > 1 ? { 'aria-haspopup': 'dialog' as const, 'aria-expanded': listed } : {}} data-testid="office-change-place">
                 {line}
-                {count > 1 ? <small className="office-card-count">{copy('officePage.ofChanges', { number: index + 1, count })}<OfficeGlyph name="caret-up" size={12} /></small>
+                {count > 1 ? <small className="office-card-count">{answer?.where ?? copy('officePage.ofChanges', { number: position + 1, count })}<OfficeGlyph name="caret-up" size={12} /></small>
                     : follows ? <small data-testid="office-change-follows">{copy(follows.name?.trim().toLowerCase() === 'total' ? 'officePage.totalFollows' : 'officePage.follows', {
                         name: follows.name ?? officePlaceWords(copy, follows.place), after: NEW_VALUE, before: shown(follows.beforeText, follows.before),
                     }).split(NEW_VALUE).flatMap((words, part) => part ? [<b key={part}>{shown(follows.afterText, follows.after)}</b>, words] : [words])}</small> : null}
@@ -88,15 +102,16 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
                         {typeof note === 'string' ? note : <span data-testid={`office-notice:${note.code}`}>{note.text}</span>}
                     </Fragment>)}</small> : null}
             </button>
-            {count > 1 ? <IconButton accessibilityLabel={copy('officePage.next')} disabled={index === count - 1} onPress={onNext}
+            {count > 1 ? <IconButton accessibilityLabel={copy('officePage.next')} disabled={position === count - 1} onPress={onNext}
                 icon={<OfficeGlyph name="arrow-right" size={18} />} testID="office-change-next" /> : null}
-            {listed && count > 1 ? <OfficeChangeList changes={change.changes} current={index} earlierVersionGone={earlierVersionGone}
+            {listed && count > 1 ? <OfficeChangeList changes={change.changes} entries={answer?.entries} current={position} earlierVersionGone={earlierVersionGone}
                 onChoose={chosen => { closeList(); onChoose(chosen); }} onClose={closeList} /> : null}
         </div>
+        {answer?.problem ? <p className="office-card-problem" role="status">{answer.problem}</p> : null}
         {review.code && !earlierVersionGone ? <p className="office-card-problem" role="status">{copy(letterChanged ? 'word.letterChanged' : 'officePage.notUndone')}</p> : null}
         <div className="office-card-answers">
-            {!earlierVersionGone ? <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" busy={busy === 'undo'} disabled={busy !== null || readOnly} onPress={onUndo} testID="office-change-undo" /> : null}
-            <Button title={copy(count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" busy={busy === 'keep'} disabled={busy !== null || readOnly} onPress={onKeep} testID="office-change-keep" />
+            {answer || !earlierVersionGone ? <Button title={copy(answer || count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" busy={busy === 'undo'} disabled={busy !== null || readOnly} onPress={onUndo} testID="office-change-undo" /> : null}
+            <Button title={copy(answer || count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" busy={busy === 'keep'} disabled={busy !== null || readOnly} onPress={onKeep} testID="office-change-keep" />
         </div>
     </section>;
 }

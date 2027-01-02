@@ -1,4 +1,5 @@
 import type { OfficePlace } from '../../office/address.js';
+import type { OfficeAnswerEntry } from '../../office/page/useOfficeAnswer.js';
 import type { OfficeParagraphName } from '../../office/viewer/adapter.js';
 import type { useDocumentPreviewCopy } from '../copy.js';
 
@@ -11,6 +12,13 @@ export function paragraphWords(copy: OfficeCopy, { nth, of, heading }: OfficePar
     if (!number) return undefined;
     return heading ? copy('officePage.paragraphNthUnder', { nth: number, heading }) : copy('officePage.paragraphNth', { nth: number });
 }
+
+/** A file as a person calls it: without its ending. */
+export const officeFileWords = (name: string) => name.replace(/\.(?:xlsx|xlsm|docx|pptx)$/iu, '');
+
+/** Files that could not be read are only counted: the person may not be allowed to see one. */
+export const officeUnreadWords = (copy: OfficeCopy, count: number) =>
+    count === 1 ? copy('officePage.fileNotReachable') : copy('officePage.filesNotReachable', { count });
 
 /** A heading pressed in a sheet takes all its cells: a person says "column B" or "row 5", not where a sheet ends. */
 function wholeWords(copy: OfficeCopy, sheet: string, range: string): string | undefined {
@@ -39,4 +47,10 @@ export function officePlaceWords(copy: OfficeCopy, place: OfficePlace, kind?: st
     if (kind === 'logo') return copy('officePage.theLogo', { slide });
     if (kind === 'picture') return copy('officePage.thePicture', { slide });
     return place.text ? copy('officePage.onSlide', { slide, text: place.text }) : slide;
+}
+
+/** A change of an answer that is said in words alone; a cell has its old and new value to show. */
+export function officeChangeWords(copy: OfficeCopy, { place, delta }: OfficeAnswerEntry): string | undefined {
+    if (place.format === 'pptx') return delta?.part || !delta ? officePlaceWords(copy, place, delta?.part && 'picture') : copy('officePage.newText', { number: place.slide + 1 });
+    return place.format === 'docx' || !delta ? officePlaceWords(copy, place) : undefined;
 }

@@ -728,7 +728,8 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                 const selected = await reviewEdition(directory, saved, hash, { source, marker: current.artifact.header.officeWordReview });
                 if ('pictureBefore' in input) {
                     const edition = selected.change;
-                    if (selected.state !== 'prepared' || !edition.before.revision) return { kind: 'no_review' };
+                    // An answer can change a deck again: the picture from before its first change is still asked about.
+                    if (selected.state !== 'prepared' && selected.state !== 'changed' || !edition.before.revision) return { kind: 'no_review' };
                     const before = await readWordArtifact(context, source.artifactId, edition.before.revision);
                     return await pictureBefore(before.bytes, edition, input.pictureBefore);
                 }

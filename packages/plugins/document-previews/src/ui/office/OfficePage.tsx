@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { defineUiSurface, ErrorState, HappierBodyEdgeContext, LoadingState, formatHappierDataBytes, usePluginHostReadiness, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
+import { defineUiSurface, ErrorState, HappierBodyEdgeContext, LoadingState, formatHappierDataBytes, usePluginHostReadiness, usePluginSurfaceActivity, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type ComposerRefV1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { OfficeSource } from '../../office/address.js';
 import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
+import { useOfficeAnswer } from '../../office/page/useOfficeAnswer.js';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page/useOfficeDocument.js';
 import { hasTypingSeat, useOfficeTypingState } from '../../office/typing/useOfficeTyping.js';
 import type { OfficeRect, OfficeSelection } from '../../office/viewer/adapter.js';
 import { DocumentPreviewContents } from '../DocumentPreview.js';
 import { officePlaceKey, readOfficeOpening, type OfficePlace } from '../../office/address.js';
 import { useDocumentPreviewCopy } from '../copy.js';
+import { OfficeAnswerLeft } from './OfficeAnswerLeft.js';
 import { OfficeChangeCard } from './OfficeChangeCard.js';
 import { OfficeParagraphFrame } from './OfficeWord.js';
 import { OfficeParts } from './OfficeParts.js';
@@ -22,7 +24,7 @@ import { OfficePictureWords } from './OfficePictureWords.js';
 import { pictureProblemWords } from './pictureProblemWords.js';
 import { useDeckPictures } from '../../office/page/useDeckPictures.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
-import { officePlaceWords, paragraphWords } from './placeWords.js';
+import { officeChangeWords, officeFileWords, officePlaceWords, officeUnreadWords, paragraphWords } from './placeWords.js';
 import { useOfficeHead } from './useOfficeHead.js';
 import { usePointedPlaceForHost } from './usePointedPlaceForHost.js';
 import { useWordMenu } from './useWordMenu.js';
@@ -113,7 +115,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const narrow = useNarrowOfficePage();
     const [container, setContainer] = useState<HTMLElement | null>(null);
     const reviewReadiness = usePluginHostReadiness();
-    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), remarksLabel: copy('word.comments'),
+    const readAnswer = useRef<NonNullable<OfficeDocumentOptions['readAnswer']>>(async () => []);
+    const office = useOfficeDocument({ host: context.hostApi, file, container, readAnswer: change => readAnswer.current(change), beforeLabel: copy('officePage.before'), remarksLabel: copy('word.comments'),
         loadAdapter, makeTrackedCopy, watchFile, locale, reviewReadiness: file.inspectArtifactReview ? reviewReadiness : undefined });
     const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
     const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
@@ -171,9 +174,28 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const answered = useRef<'keep' | 'undo' | null>(null);
     const [said, setSaid] = useState<Readonly<{ text: string; turn: number; stays?: boolean; kept?: boolean }> | null>(null);
     const say = useCallback((text: string, stays = false) => setSaid(last => ({ text, stays, turn: (last?.turn ?? 0) + 1 })), []);
+    // What is said when a whole answer is settled; nothing where files were left, which the bar says.
+    const answerSaid = useRef<string | null>(null);
+    const { active } = usePluginSurfaceActivity();
+    const several = useOfficeAnswer({ host: context.hostApi, surface: context.surface, signal: context.signal, office, source: file.source, opening, active,
+        onDone(kind, files, last) {
+            const text = files === 0 ? '' : kind === 'keep' ? copy('officePage.kept')
+                : last ? copy('officePage.fileAsWas', { name: officeFileWords(last.name) }) : files === 1 ? copy('officePage.undone') : copy('officePage.filesAsWere', { count: files });
+            // The other file comes to the front, so the App says it.
+            if (last?.leaving) { void context.hostApi.notify(text).catch(() => undefined); return; }
+            answerSaid.current = text;
+            if (!review && text) setSaid({ text, turn: 0, kept: true });
+        } });
+    readAnswer.current = several.readAnswer;
+    const settleAll = (kind: 'undo' | 'keep', settle: () => Promise<void>) => { answered.current = kind; answerSaid.current = ''; void settle(); };
     useEffect(() => {
         if (review) { setSaid(last => last?.kept ? null : last); if (review.busy !== answered.current) answered.current = null; }
-        else if (answered.current) { setSaid({ text: copy(answered.current === 'keep' ? 'officePage.kept' : 'officePage.undone'), turn: 0, kept: true }); answered.current = null; }
+        else if (answered.current) {
+            const text = answerSaid.current ?? copy(answered.current === 'keep' ? 'officePage.kept' : 'officePage.undone');
+            if (text) setSaid({ text, turn: 0, kept: true });
+            answered.current = null;
+            answerSaid.current = null;
+        }
     }, [copy, review]);
     useEffect(() => {
         if (!ready || !opening || compared?.opening !== opening || opening === openedPlace.current) return;
@@ -184,15 +206,18 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         void (workbookFind?.reveal(opening.place) ?? goTo(opening.place)).catch(() => undefined);
     }, [compared, goTo, opening, ready, workbookFind]);
     const deck = ready && file.format === 'pptx' ? parts : null;
-    const slideBefore = deck && delta?.place.format === 'pptx' && delta.place.slide === deck.current && typeof delta.before === 'string' ? delta.before : null;
+    const shownEntry = several.answer && !several.answer.drawn ? several.answer.entries[several.answer.index] : undefined;
+    const slideDelta = shownEntry ? shownEntry.delta : delta;
+    const slideBefore = deck && slideDelta?.place.format === 'pptx' && slideDelta.place.slide === deck.current && typeof slideDelta.before === 'string' ? slideDelta.before : null;
     const pictures = useDeckPictures({
-        host: context.hostApi, file: { ...file, source: office.source }, content, review, signal: context.signal, name: place => officePlaceWords(copy, place, 'picture'),
+        host: context.hostApi, file: { ...file, source: office.source }, content, review, signal: context.signal,
+        earlier: shownEntry?.change && shownEntry.delta ? { change: shownEntry.change, delta: shownEntry.delta } : undefined, name: place => officePlaceWords(copy, place, 'picture'),
     });
     const [choosing, setChoosing] = useState<OfficeSelection | null>(null);
     const closeChoice = useCallback(() => setChoosing(null), []);
     const [wording, setWording] = useState<OfficeSelection | null>(null);
-    const pictureDelta = delta && (delta.part === 'picture' || delta.part === 'pictureDescription') ? delta : null;
-    const notices = review?.change?.notices ?? [];
+    const pictureDelta = slideDelta && (slideDelta.part === 'picture' || slideDelta.part === 'pictureDescription') ? slideDelta : null;
+    const notices = (shownEntry?.change ?? review?.change)?.notices ?? [];
     const stillOn = pictureDelta?.part === 'picture' ? pictureDelta.pictureBefore?.slides ?? [] : [];
     const fromLayout = deck && pointed?.readOnlyReason ? copy('typing.whyLayout') : null;
     const picturePointed = deck && pointed?.kind === 'picture' && !pointed.readOnlyReason ? pointed : null;
@@ -219,7 +244,16 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     // A change that waits is answered first; until then nobody types over it.
     // A copy of a kept letter goes back whole, also with what was changed in it before this.
     const keptFrom = review?.change?.source.kind === 'workspaceFile' ? review.change.source.keptFrom : undefined;
-    const newSlideText = delta?.place.format === 'pptx' && !pictureDelta && review?.change?.changes.length === 1;
+    const { answer, outcome } = several;
+    const newSlideText = !answer && delta?.place.format === 'pptx' && !pictureDelta && review?.change?.changes.length === 1;
+    const standing = answer?.entries[answer.index];
+    /** The change stands on another sheet or slide than the one that shows. */
+    const where = !answer || !standing || !parts || answer.moving ? undefined
+        : standing.place.format === 'xlsx' && parts.labels[parts.current] !== standing.place.sheet
+            ? copy('officePage.ofChangesInSheet', { number: answer.index + 1, count: answer.entries.length, sheet: standing.place.sheet })
+        : standing.place.format === 'pptx' && parts.current !== standing.place.slide
+            ? copy('officePage.ofChangesOnSlide', { number: answer.index + 1, count: answer.entries.length, slide: standing.place.slide + 1 }) : undefined;
+    const notOpened = (problem: typeof several.problem) => problem ? problem.words ?? copy('officePage.notOpened', { name: officeFileWords(problem.name) }) : undefined;
     const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
     const { computerAway } = office;
     const typeable = useOfficeTypingState(ready ? office.typing : null);
@@ -384,9 +418,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={editingKey}
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} onField={office.followField} /> : null}
         </div>
-        {slideBefore === null ? null : pictureDelta ? <OfficePictureBefore key={`before:${review?.change?.changeId}`} picture={pictures.before}
+        {slideBefore === null ? null : pictureDelta ? <OfficePictureBefore key={`before:${(shownEntry ?? review?.change)?.changeId}`} picture={pictures.before}
             description={String(pictureDelta.after ?? '')} edited={pictureDelta.after !== pictureDelta.before}
-            readOnly={computerAway} onDescribe={text => pictures.describe(pictureDelta.place, text)} /> : <OfficeSlideTextBefore text={slideBefore} />}
+            readOnly={computerAway || shownEntry !== undefined} onDescribe={text => pictures.describe(pictureDelta.place, text)} /> : <OfficeSlideTextBefore text={slideBefore} />}
         {deck ? <OfficeSlides parts={deck} version={content.status === 'ready' ? content.sha256 : ''} onShow={index => { void office.showPart(index); }} /> : null}
         {office.unshown && !failure ? <div className="office-note"><HappierBodyEdgeContext.Provider value><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-newer-not-shown"
             title={copy('officePage.newerNotShown')} onRetry={() => { void office.checkReview(); }} /></HappierBodyEdgeContext.Provider></div> : null}
@@ -405,11 +439,13 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         {office.previousPictureMayRemain && !pictureDelta && file.source?.kind !== 'artifact' ? <p className="office-note" data-testid="office-previous-picture">{copy('officePage.mayRemain')}</p> : null}
         {/* The card of a change says it too, where the change can no longer be undone. */}
         {changedSince && review?.state !== 'changed' ? <p role="status" className="office-note" data-testid="office-changed-since-edit">{copy('officePage.changedSinceEdit')}</p> : null}
-        {review?.refusal ? <p role="status" className="office-note">{review.refusal}</p>
-            : review ? <OfficeChangeCard readOnly={office.reviewReadOnly} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
-            notes={paragraph ? [
+        {outcome ? <OfficeAnswerLeft outcome={outcome} busy={several.settling !== null} readOnly={office.reviewReadOnly} problem={notOpened(several.problem)}
+            onOpen={several.openLeft} onLeave={() => { answered.current = null; several.leave(); }} onAgain={() => settleAll(outcome.kind, several.again)} />
+            : review?.refusal ? <p role="status" className="office-note">{review.refusal}</p>
+            : review ? <OfficeChangeCard answer={answer && { entries: answer.entries, index: answer.index, where, problem: notOpened(several.problem) }} readOnly={office.reviewReadOnly} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
+            notes={[...answer?.unread ? [officeUnreadWords(copy, answer.unread)] : [], ...paragraph ? [
                 ...notices.includes('table_of_contents_present') ? [copy('word.contents')]
-                    : review.change?.changes.length === 1 && !earlierInCopy ? [copy('officePage.restAsWas')] : [],
+                    : !answer && review.change?.changes.length === 1 && !earlierInCopy ? [copy('officePage.restAsWas')] : [],
                 ...office.earlierVersionGone ? [copy('word.noUndo')] : [],
                 ...keptFrom ? [copy(earlierInCopy ? 'word.keepReturnsAll' : 'word.keepReturns')] : [],
             ] : pictureDelta ? [
@@ -417,13 +453,14 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 ...office.previousPictureMayRemain ? [{ code: 'previousPictureMayRemain' as const, text: stillOn.length === 0 ? copy('officePage.mayRemain')
                     : copy(stillOn.length === 1 ? 'officePage.stillOnSlide' : 'officePage.stillOnSlides', { slides: new Intl.ListFormat(locale).format(stillOn.map(String)) }) }] : [],
                 ...notices.includes('pictureEffectsRemoved') ? [copy('officePage.effectsGone')] : [],
-            ] : newSlideText && !earlierInCopy ? [copy('officePage.otherSlidesAsWere')] : []}
-            head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : pictureDelta ? copy(pictureDelta.part === 'picture' ? 'officePage.anotherPicture' : 'officePage.pictureShows')
+            ] : newSlideText && !earlierInCopy ? [copy('officePage.otherSlidesAsWere')] : []]}
+            head={answer && standing && !answer.drawn ? officeChangeWords(copy, standing) : paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : pictureDelta ? copy(pictureDelta.part === 'picture' ? 'officePage.anotherPicture' : 'officePage.pictureShows')
                 : newSlideText ? copy('officePage.textIsNew') : deck && delta?.place.format === 'pptx' ? copy('officePage.newText', { number: delta.place.slide + 1 }) : undefined}
-            onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
-            onChoose={index => { void office.showChange(index); }}
+            onPrevious={() => { if (answer) several.show(answer.index - 1); else void office.previousChange(); }} onNext={() => { if (answer) several.show(answer.index + 1); else void office.nextChange(); }}
+            onChoose={index => { if (answer) several.show(index); else void office.showChange(index); }}
+            onList={several.readAllWords}
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}
-            onUndo={() => { answered.current = 'undo'; void office.undo(); }} onKeep={() => { answered.current = review.state === 'prepared' ? 'keep' : null; void office.keep(); }}
+            onUndo={() => { if (answer) { settleAll('undo', () => several.settle('undo')); return; } answered.current = 'undo'; void office.undo(); }} onKeep={() => { if (answer) { settleAll('keep', () => several.settle('keep')); return; } answered.current = review.state === 'prepared' ? 'keep' : null; void office.keep(); }}
             onApplyAgain={() => { void office.applyAgain(); }} onCheckAgain={() => { void office.checkReview(); }} /> : null}
     </div>;
 }

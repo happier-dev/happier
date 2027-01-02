@@ -31,6 +31,8 @@ export type DeckPictureOptions = Readonly<{
             changes: readonly PictureDelta[]; consequences: readonly PictureDelta[];
         };
     }> | null;
+    /** The change whose place is shown, when that is an earlier one than the page reviews. */
+    earlier?: Readonly<{ change: { changeId: string; source: OfficeSource; before: { sha256: string } }; delta: PictureDelta }>;
     /** The picked picture as a person says it, for whoever is asked about the change. */
     name: (place: OfficePlace) => string;
     signal?: AbortSignal;
@@ -42,7 +44,7 @@ function pictureShape(place: OfficePlace) {
     return shape;
 }
 
-export function useDeckPictures({ host, file, content, review, name, signal }: DeckPictureOptions) {
+export function useDeckPictures({ host, file, content, review, earlier, name, signal }: DeckPictureOptions) {
     const [busy, setBusy] = useState(false);
     const [problem, setProblem] = useState<PictureProblem | null>(null);
     /** The chosen picture while its computer doesn't answer. */
@@ -51,9 +53,11 @@ export function useDeckPictures({ host, file, content, review, name, signal }: D
     const pending = useRef(false);
     const change = review?.change;
     const delta = change && review && [...change.changes, ...change.consequences][review.index];
-    const key = change && delta?.part === 'picture' ? JSON.stringify([change.changeId, change.before.sha256, delta.place]) : null;
-    const read = useRef({ host, before: file.before, change, delta });
-    read.current = { host, before: file.before, change, delta };
+    // The version named as the one before belongs to the page's own change.
+    const shown = earlier ? { ...earlier, before: undefined } : { change, delta, before: file.before };
+    const key = shown.change && shown.delta?.part === 'picture' ? JSON.stringify([shown.change.changeId, shown.change.before.sha256, shown.delta.place]) : null;
+    const read = useRef({ host, ...shown });
+    read.current = { host, ...shown };
 
     useEffect(() => {
         const { host, before, change, delta } = read.current;
