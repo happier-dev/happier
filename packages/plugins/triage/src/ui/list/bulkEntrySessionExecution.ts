@@ -1,6 +1,7 @@
 import { admitSelectedTaskStartsV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1 } from '@happier-dev/plugin-sdk/protocol';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginTranslate } from '@happier-dev/plugin-ui/actionSettlement';
 import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 
 import {
@@ -44,6 +45,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
     destination: Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>;
     sessionDestination: TriageStartEntrySessionInputV1['destination'];
     promptText: string | null;
+    text?: PluginTranslate;
     take?: TriageStartEntrySessionInputV1['take'];
 }>): TriageStartEntrySessionInputV1 {
     const first = input.unit.entries[0];
@@ -56,11 +58,10 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
             ...(take && 'kind' in take ? { take } : {}) };
     });
     const organise = input.destination === 'organiseWithAgent';
+    const planInstruction = 'Make a plan for exactly the selected issues and pull requests below. Treat each item as a piece of this work. Use the normal plan review before beginning work.';
     const text = organise
-        ? [
-            'Make a plan for exactly the selected issues and pull requests below. Treat each item as a piece of this work. Use the normal plan review before beginning work.',
-            input.promptText,
-        ].filter(Boolean).join('\n\n')
+        ? [input.text?.('plugins.triage.session.instructions.organise', planInstruction) ?? planInstruction,
+            input.promptText].filter(Boolean).join('\n\n')
         : input.promptText;
     if (text === null || text.trim().length === 0) throw new Error('triage:bulk:instructionRequired');
     return {

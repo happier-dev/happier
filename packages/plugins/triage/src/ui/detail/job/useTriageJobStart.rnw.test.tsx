@@ -20,6 +20,7 @@ import { buildTriageJob } from './jobModel.js';
 import { TriageJobTop } from './JobTop.js';
 import { useTriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
+import german from '../../../../assets/i18n/de.json';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -199,7 +200,9 @@ it.each([
     identity: { instanceId: 'preset-job-start', mountNonce: 'preset-job-start-mount' },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(Surface),
-    surfaceContext: createSurfaceContextFixture({ targetedContributions: {
+    surfaceContext: createSurfaceContextFixture({ locale: 'de', translations: {
+      ...german, 'happier.plugin-ui.newSession.taskInstructionsDefault': 'Mach das und zeig mir das Ergebnis.',
+    }, targetedContributions: {
       target: { pluginId: 'happier.triage', occurrenceId: 'triage-generation',
         sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } }, points: [],
     } }),
@@ -243,7 +246,7 @@ it.each([
     },
   }); });
   try {
-    const button = await fixture.getByRole('button', { name: count === 1 ? 'Start 1 Task' : `Start ${count} Tasks` });
+    const button = await fixture.getByRole('button', { name: count === 1 ? '1 Aufgabe starten' : `${count} Aufgaben starten` });
     await act(async () => { await fixture.press(button); });
     expect(drafts).toHaveLength(questions);
     if (questions > 0) {
@@ -260,6 +263,10 @@ it.each([
       return expect.objectContaining({
         entryRef: expect.objectContaining({ entryId: id }),
         take: expect.objectContaining({ expectedVersion: piece.version }),
+        delivery: expect.objectContaining({
+          text: 'Mach das und zeig mir das Ergebnis.',
+          attachments: [expect.objectContaining({ display: expect.objectContaining({ scopeLabel: 'Happier-Aufgaben' }) })],
+        }),
         destination: expect.objectContaining({
           spawn: expect.objectContaining({ executionTarget, agentTarget: scenario === 'missingAgent' ? fallbackAgent : agentTarget,
             ...(scenario === 'askCheckout' ? {} : { fixCheckout: 'pressed' }) }),

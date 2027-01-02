@@ -1,10 +1,11 @@
+import type { PluginTranslate } from '@happier-dev/plugin-ui/actionSettlement';
 import { isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { PromptInvocationAvailabilityV1Schema, type PromptInvocationAvailabilityV1 } from '@happier-dev/plugin-sdk/actions';
 import { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSourceInstanceRefV1, TriageSourceWorkflowSubjectV1, TriageSessionHandoffInputV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
-import { planTriageOfferableActionsV1, planTriageOfferedActionsV1, type TriageActionV1 } from '../settings/actions.js';
+import { planTriageOfferableActionsV1, planTriageOfferedActionsV1, readTriageSeedInstructionKeyV1, type TriageActionV1 } from '../settings/actions.js';
 
 import type { TriageActionProfilePreferencesV1, TriageCheckingMachineV1 } from './actionLaunch.js';
 import { resolveTriageActionPlacementV1 } from './actionLaunch.js';
@@ -306,14 +307,12 @@ export async function readTriageActionPromptV1(
  * The instruction an action delivers when no Prompt Library invocation is
  * configured.
  *
- * The catalog carries the shipped fallback on the action record itself. Action
- * ids and labels never participate: renaming a default or minting another
- * record with the same configured fallback preserves the behavior, while an
- * action with no instruction stays honestly empty. A configured Prompt Library
- * body always wins byte-for-byte.
+ * The catalog identifies shipped instructions. Only a mounted press supplies
+ * localized copy. A resolved Prompt Library body wins byte-for-byte.
  */
 export function resolveTriageActionInstructionV1(
     action: Readonly<{
+        actionId?: string;
         target:
             | Readonly<{
                 kind: 'agent';
@@ -329,12 +328,38 @@ export function resolveTriageActionInstructionV1(
     }>,
     resolvedPromptText: string | null,
     requestedWork?: Readonly<{ task: TriageSessionHandoffInputV1['task']; context: TriageSessionHandoffInputV1['context']['kind'] }>,
+    presentation?: Readonly<{ text?: PluginTranslate; internalTask?: boolean; failedCheckRepair?: boolean;
+        translatedSeed?: ReturnType<typeof readTriageTranslatedSeedV1> }>,
 ): string | null {
     if (resolvedPromptText !== null) return resolvedPromptText;
     if (requestedWork?.task === 'draftReleaseNotes') return 'Draft release notes using the supplied evidence.';
     if (requestedWork?.context === 'repository') return 'Fix the problem described in the supplied evidence.';
     const fallback = action.target.seededFallbackInstruction;
-    return fallback !== undefined && fallback.trim().length > 0 ? fallback : null;
+    const translated = presentation?.translatedSeed;
+    if (translated !== undefined && fallback === translated.seed && action.target.promptInvocationId === null) return translated.text;
+    if (fallback === undefined || fallback.trim().length === 0) return null;
+    if (presentation?.failedCheckRepair && action.actionId !== undefined
+        && readTriageSeedInstructionKeyV1({ actionId: action.actionId, target: action.target }, false) === 'plugins.triage.session.instructions.fix') {
+        return readTriageFailedCheckInstructionV1(presentation.text);
+    }
+    const localized = presentation?.text === undefined || action.actionId === undefined
+        ? undefined : readTriageTranslatedSeedV1({ actionId: action.actionId, target: action.target }, presentation.text, presentation.internalTask);
+    return localized?.text ?? fallback;
+}
+
+export function readTriageFailedCheckInstructionV1(text?: PluginTranslate): string {
+    const fallback = 'Fix these failed pull request checks.';
+    return text?.('plugins.triage.session.instructions.fixChecks', fallback) ?? fallback;
+}
+
+/** Pair a rendered seed with the catalog value it represents for an existing-Session handoff. */
+export function readTriageTranslatedSeedV1(action: Pick<TriageActionV1, 'actionId' | 'target'>, text: PluginTranslate, internalTask = false) {
+    const seed = action.target.seededFallbackInstruction;
+    if (seed === undefined) return undefined;
+    const key = readTriageSeedInstructionKeyV1(action, internalTask);
+    if (key === undefined) return undefined;
+    const fallback = key === 'happier.plugin-ui.newSession.taskInstructionsDefault' ? 'Do this and show me what came out.' : seed;
+    return { seed, text: text(key, fallback) };
 }
 
 /**

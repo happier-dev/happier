@@ -7,6 +7,7 @@ import { triageEntryRowKey } from '../projection/listWindow.js';
 import { runTriageConfiguredActionV1, runTriageConfiguredHandoffV1, type TriageConfiguredActionRunRequestV1 } from '../sessions/configuredActionRun.js';
 import { readTriageEntrySessionFactsV1, readTriageRetainedEntrySessionFactsV1,
     type TriageEntrySessionFactsV1, type TriageEntrySessionSourceFactsV1 } from '../sessions/readEntrySessionFacts.js';
+import { presentTriageStartEntryV1 } from '../sessions/startPresentation.js';
 import { createTriageConfiguredActionHost } from './configuredActionHost.js';
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
@@ -137,7 +138,7 @@ export function createTriageRunConfiguredActionHandler() {
             if (input.drafts !== undefined || input.reviewChoices !== undefined || input.resumeReview !== undefined || input.singleIntent !== undefined) {
                 return finishHandoff({ kind: 'unavailable', reason: 'scopeMismatch' });
             }
-            if (input.taskTake !== undefined && input.handoff.context.kind !== 'entry') return finishHandoff({ kind: 'unavailable', reason: 'scopeMismatch' });
+            if ((input.taskTake !== undefined || input.entryPresentation !== undefined) && input.handoff.context.kind !== 'entry') return finishHandoff({ kind: 'unavailable', reason: 'scopeMismatch' });
             const seenSelected = new Set<string>();
             const selected = [
                 ...(input.handoff.context.kind === 'entry' ? [input.handoff.context.entry] : []),
@@ -157,11 +158,12 @@ export function createTriageRunConfiguredActionHandler() {
                         host, entry, targetedContributions, context.signal, context.accountScope?.accountId,
                     )),
                 );
+                const taskSourceLabel = input.entryPresentation?.taskSourceLabel;
                 const resolved: TriageEntrySessionFactsV1[] = [];
                 for (const facts of entries) {
                     if (facts === null) continue;
                     if ('codes' in facts) return facts;
-                    resolved.push(facts);
+                    resolved.push(taskSourceLabel === undefined ? facts : presentTriageStartEntryV1(facts, taskSourceLabel));
                 }
                 return resolved.length === entries.length ? resolved : null;
             };
@@ -171,12 +173,13 @@ export function createTriageRunConfiguredActionHandler() {
                 entries: readEntries, signal: context.signal, ...(resolved?.targets.length === 1 ? { session: resolved.targets[0] } : {}),
                 ...(input.resumeStart === undefined ? {} : { resumeStart: input.resumeStart }),
                 ...(input.taskTake === undefined ? {} : { taskTake: input.taskTake }),
+                translatedSeed: input.entryPresentation?.instruction,
                 caller: context.caller,
                 ...(backgroundSend ? { backgroundSend: true } : {}),
             });
             return settle(result);
         }
-        if (input.taskTake !== undefined) return TriageRunConfiguredActionResultV1Schema.parse({
+        if (input.taskTake !== undefined || input.entryPresentation !== undefined) return TriageRunConfiguredActionResultV1Schema.parse({
             v: 1, handoff: { kind: 'unavailable', reason: 'scopeMismatch' },
         });
         const selectedEntries = input.handoff.context.entries;

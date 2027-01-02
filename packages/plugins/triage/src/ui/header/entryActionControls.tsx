@@ -92,6 +92,7 @@ export type TriageEntryActionRequestV1 = Readonly<{
   handover?: true;
   /** The words the editable request opens with, in place of the action's own prompt. */
   openingText?: string;
+  failedCheckRepair?: true;
   forgeEvidence?: import('@happier-dev/plugin-sdk/sessions').SessionInputForgeEvidenceV1;
 }>;
 

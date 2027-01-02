@@ -1,7 +1,9 @@
 import { isPluginError, type PluginCancellationOptions, type PluginError } from '@happier-dev/plugin-sdk';
+import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryLocatorV1, TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
+import type { TriageEntrySessionLinkDisplayV1Schema } from '../actions/sessionLinksProtocol.js';
 import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
 import { putCorpusRowOnce } from '../corpus/collections/putRowOnce.js';
 import { fromCorpusStoredRow } from '../corpus/collections/rowCodec.js';
@@ -51,12 +53,7 @@ type LinkCollections = Pick<CorpusCollectionsV1, 'sessionLinks'>;
  * They come from the caller's device-local projection of the entry it is
  * linking: no durable entry row exists to read one from.
  */
-export type TriageEntrySessionLinkDisplayV1 = Readonly<{
-    locator: TriageEntryLocatorV1;
-    scopeLabel: string;
-    title?: string;
-    designation?: string;
-}>;
+export type TriageEntrySessionLinkDisplayV1 = Readonly<ProtocolSchemaOutput<typeof TriageEntrySessionLinkDisplayV1Schema>>;
 
 /** The display facts of one present observation. */
 export function projectTriageEntrySessionLinkDisplay(present: Readonly<{

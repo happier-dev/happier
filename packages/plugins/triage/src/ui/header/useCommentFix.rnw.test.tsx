@@ -70,7 +70,8 @@ describe('the page\'s Fix for comments', () => {
         const { get, send, openChoice } = await mount({ linked: ['maker'] });
         await vi.waitFor(() => expect(get().recipient?.label).toBe('Maker Agent'));
         await React.act(async () => { await expect(get().send(fix)).resolves.toEqual({ status: 'done' }); });
-        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'maker', message: expect.stringContaining('src/pump.ts:42') }));
+        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'maker', message: fix.words,
+            forgeEvidence: { v: 1, items: [expect.objectContaining({ text: expect.stringContaining('src/pump.ts:42') })] } }));
         expect(openChoice).not.toHaveBeenCalled();
     });
 

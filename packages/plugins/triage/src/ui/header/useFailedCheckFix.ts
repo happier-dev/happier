@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import type { TriageEntryRefV1, TriageSourceInstanceIdV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageFailedPullRequestChecksV1 } from '@happier-dev/triage-sources/ui';
 import {
@@ -74,6 +74,7 @@ export function useTriageFailedCheckFixControl(): Control | null {
 /** The entry region keeps the press alive when the merge readiness disclosure closes. */
 export function useTriageFailedCheckFixOwner(offer: Offer | null): Owner | null {
     const host = usePluginHostApi();
+    const text = usePluginTranslation();
     const scope = useSurfaceContext().accountScope;
     const serverId = scope?.serverId;
     const entryRef = offer?.entryRef;
@@ -136,7 +137,7 @@ export function useTriageFailedCheckFixOwner(offer: Offer | null): Owner | null 
                     ? { kind: 'choiceNeeded' as const, seed: describeTriageFailedChecks(failure), reason: undefined }
                     // An admitted send settles under the start claim even if the check row disappears.
                     : await runTriageFailedCheckFix({
-                        failure, target: attempt.target, execute: host.executeAction.bind(host),
+                        failure, text, target: attempt.target, execute: host.executeAction.bind(host),
                         ...(serverId === undefined ? {} : { serverId }),
                     });
                 if (signal.aborted) return null;

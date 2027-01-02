@@ -2104,7 +2104,7 @@ describe('mounted pull-request Fix routing', () => {
         const { press, start, send, openNewSession } = await mountPullRequestFix({ red: true });
         await press('Fix with Maker Agent', 2);
         expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            sessionId: 'session-linked-001', message: failedCheckEvidence,
+            sessionId: 'session-linked-001', message: 'Fix these failed pull request checks.',
             forgeEvidence: { v: 1, items: [expect.objectContaining({ text: failedCheckEvidence })] },
         }));
         expect(start).not.toHaveBeenCalled();
@@ -2130,7 +2130,7 @@ describe('mounted pull-request Fix routing', () => {
             ?? await shell.getByRole('button', { name: 'Fix with Configured Agent' });
         await act(async () => { await shell.press(primary); });
         expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            sessionId: 'session-linked-001', message: failedCheckEvidence,
+            sessionId: 'session-linked-001', message: 'Fix these failed pull request checks.',
         }));
         expect(openNewSession).toHaveBeenCalledOnce();
         expect(start).not.toHaveBeenCalled();

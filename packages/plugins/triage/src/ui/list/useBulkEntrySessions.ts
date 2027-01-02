@@ -50,8 +50,11 @@ export function useTriageBulkEntrySessions(options?: TriageBulkSessionsOptionsV1
         try { await owner.getSnapshot().reset(); }
         catch (error) { await presentTriageMountedUiActionFailure(host, error, text); }
     }, [owner, host, text]);
+    const run = React.useCallback<TriageBulkSessionsUiControllerV1['run']>(request => {
+        owner.getSnapshot().run({ ...request, text });
+    }, [owner, text]);
     const settleAction = React.useCallback<PluginUiActionControlController['onSettled']>(execution => {
         owner.getSnapshot().settleAction(projectPluginActionControlExecutionV1(execution, text));
     }, [owner, text]);
-    return React.useMemo(() => ({ ...snapshot, settleAction, cancel, reset }), [snapshot, settleAction, cancel, reset]);
+    return React.useMemo(() => ({ ...snapshot, run, settleAction, cancel, reset }), [snapshot, run, settleAction, cancel, reset]);
 }

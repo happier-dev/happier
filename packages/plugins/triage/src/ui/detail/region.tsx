@@ -2,6 +2,7 @@ import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { TriageIssueCompletionScope } from './issueCompletion.js';
 import type { TriageIssueCommentOfferV1 } from '@happier-dev/triage-sources/ui';
 import * as React from 'react';
+import { presentTriageStartEntryV1, readTriageStartTaskSourceLabelV1 } from '../../sessions/startPresentation.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import type { TriageJobEditing } from './job/JobEditing.js';
@@ -805,7 +806,6 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         pageOwned: true as const,
         ...(props.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: props.startWorkspaceRefId }),
         ...(props.ownedTaskProject === undefined ? {} : { ownedTaskProject: props.ownedTaskProject }),
-        taskDefaultInstruction: text('happier.plugin-ui.newSession.taskInstructionsDefault') || undefined,
       } : workflowSubject === 'issue' || workflowSubject === 'errorIssue' ? { pageOwned: readTriageActionFieldHeadV1({
         action, entryRef: request.entryRef, workflowSubject, presentation: props.presentation,
         item: props.snapshot?.designation ?? props.presentation.label,
@@ -826,6 +826,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       action,
       ...(action.target.kind === 'reviewStart' && props.owningTask ? { owningTask: props.owningTask } : {}),
       savedAction: executable.action,
+      text,
+      ...(request.failedCheckRepair === true ? { failedCheckRepair: true as const } : {}),
       workflowSubject,
       ...(request.forgeEvidence === undefined ? {} : { forgeEvidence: request.forgeEvidence }),
       entryRef: request.entryRef,
@@ -848,7 +850,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       ...(comparisonSource === undefined ? {} : { comparisonSource }),
       ...(teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId }),
     };
-    return { kind: 'ready' as const, request: startRequest,
+    return { kind: 'ready' as const, request: presentTriageStartEntryV1(startRequest, readTriageStartTaskSourceLabelV1(text)),
       handedOver: plannedTake != null && 'expectedVersion' in plannedTake
         && plannedTake.replaceAttempt !== undefined && handover?.released === false };
   }, [host, props, readComparison, text]);
@@ -911,7 +913,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       if (props.startDisabledReason !== undefined) return props.startDisabledReason;
       return resolveEntryAction({
         action: fixAction, entryRef: fixTarget.entryRef, sourceInstanceId: fixTarget.sourceInstanceId,
-        launchMode: 'review', forgeEvidence: buildTriageFailedCheckEvidence(seed),
+        launchMode: 'review', failedCheckRepair: true, forgeEvidence: buildTriageFailedCheckEvidence(seed, text),
       }, signal);
     },
   });

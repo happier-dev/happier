@@ -123,6 +123,11 @@ const sendPresentation = defineProtocolObject({
     sessionTitle: text,
 }, { policy: 'closed' });
 
+const entryPresentation = defineProtocolObject({
+    instruction: defineProtocolObject({ seed: text, text }, { policy: 'closed' }).optional(),
+    taskSourceLabel: text.optional(),
+}, { policy: 'closed' });
+
 const taskTake = defineProtocolObject({
     take: TriageEntrySessionTakeV1Schema,
     delivery: TriageStartEntrySessionDeliveryV1Schema,
@@ -135,6 +140,7 @@ type ConfiguredActionInputMembers = {
     sendPresentation: ReturnType<typeof sendPresentation.optional>;
     singleIntent: ReturnType<typeof singleIntent.optional>;
     taskTake: ReturnType<typeof taskTake.optional>;
+    entryPresentation: ReturnType<typeof entryPresentation.optional>;
     drafts: ReturnType<ReturnType<typeof defineProtocolArray<typeof TriageStartEntrySessionSettledDraftV1Schema>>['optional']>;
     reviewChoices: ReturnType<typeof TriagePullRequestReviewChoiceV1Schema.optional>;
     resumeStart: ReturnType<typeof TriageConfiguredStartRecoveryV1Schema.optional>;
@@ -148,6 +154,7 @@ const configuredActionInputMembers: ConfiguredActionInputMembers = {
     sendPresentation: sendPresentation.optional(),
     singleIntent: singleIntent.optional(),
     taskTake: taskTake.optional(),
+    entryPresentation: entryPresentation.optional(),
     /** Shared destination uses one draft; per-entry destinations carry drafts in entry order. */
     drafts: defineProtocolArray(TriageStartEntrySessionSettledDraftV1Schema).optional(),
     /** Explicit engines and optional canonical launch selection for formal Review. */

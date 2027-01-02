@@ -90,7 +90,8 @@ export async function runTriageConfiguredHandoffV1(
     input: TriageSessionHandoffInputV1,
     options: Readonly<{ entries: HandoffEntries | (() => Promise<HandoffEntryRead>); signal: AbortSignal; session?: ActionSessionAddressV1;
         resumeStart?: TriageConfiguredStartRecoveryV1; mintCreationKey?: () => string;
-        taskTake?: TriageRunConfiguredActionInputV1['taskTake']; caller?: PluginAccountActionContext['caller']; backgroundSend?: true }>,
+        taskTake?: TriageRunConfiguredActionInputV1['taskTake']; caller?: PluginAccountActionContext['caller']; backgroundSend?: true;
+        translatedSeed?: NonNullable<TriageRunConfiguredActionInputV1['entryPresentation']>['instruction'] }>,
 ): Promise<TriageHandoffRunConfiguredActionResultV1> {
     const finish = (
         handoff: TriageSessionHandoffResultV1,
@@ -407,7 +408,8 @@ export async function runTriageConfiguredHandoffV1(
         }
     }
     const promptText = taskTake?.delivery.text ?? (databaseBrief === undefined
-        ? resolveTriageActionInstructionV1(action, references.prompt?.text ?? null, { task: input.task, context: input.context.kind })
+        ? resolveTriageActionInstructionV1(action, references.prompt?.text ?? null, { task: input.task, context: input.context.kind },
+            { translatedSeed: options.translatedSeed })
         : [references.prompt?.text, databaseBrief.text].filter(Boolean).join('\n\n'));
     const forgeEvidence = handoffForgeEvidence(input, healthRead, databaseBrief?.evidence);
     const attachment = forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(forgeEvidence)];

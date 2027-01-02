@@ -63,7 +63,7 @@ export function useTriageCommentFixOwner(offer: Offer | null): TriageCommentFixH
             const read = await (target.current?.key === key ? target.current.read : readTarget(key, from, new AbortController().signal));
             const maker = read !== null && 'sessionId' in read ? read : null;
             const sendKey = triageCommentFixKey(fix);
-            const outcome = await runTriageCommentFix({ fix, target: maker, execute: host.executeAction.bind(host), ...(serverId === undefined ? {} : { serverId }) });
+            const outcome = await runTriageCommentFix({ fix, text, target: maker, execute: host.executeAction.bind(host), ...(serverId === undefined ? {} : { serverId }) });
             if (outcome.kind === 'sent' || outcome.kind === 'atWork') {
                 unsettled.current.delete(sendKey);
                 result = { status: 'done' };
@@ -75,7 +75,7 @@ export function useTriageCommentFixOwner(offer: Offer | null): TriageCommentFixH
                 result = { status: 'uncertain', message: describeTriageFixDelivery({ reason: ('reason' in outcome ? outcome.reason : undefined) ?? 'unavailable', delivery }, maker?.agentLabel, text) };
                 return null;
             }
-            const choice = await from.resolveChoice(fix.words, buildTriageCommentFixEvidence(fix));
+            const choice = await from.resolveChoice(fix.words, buildTriageCommentFixEvidence(fix, text));
             if (typeof choice === 'string') { result = { status: 'failed', message: choice }; return null; }
             // The entry says by itself what stands in the way of a start, such as work already on it.
             result = choice === null || choice.kind === 'ready' ? { status: 'done' } : refused(choice.kind);

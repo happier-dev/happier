@@ -1051,6 +1051,24 @@ function canonicalSeedInstruction(
         : undefined;
 }
 
+const SEEDED_ACTION_INSTRUCTION_KEYS_V1: Readonly<Record<string, string>> = Object.freeze({
+    [TRIAGE_DEFAULT_FIX_ACTION_ID_V1]: 'plugins.triage.session.instructions.fix',
+    review: 'plugins.triage.session.instructions.review',
+    'explain-pr': 'plugins.triage.session.instructions.explainPr',
+    [TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1]: 'plugins.triage.session.instructions.investigate',
+    [DEPLOYMENT_FIX_DEPLOY_ACTION_ID_V1]: 'plugins.triage.session.instructions.fixDeployment',
+    [DEPLOYMENT_SET_UP_ACTION_ID_V1]: 'plugins.triage.session.instructions.setUpDeployment',
+    [WORKFLOW_INVESTIGATE_RUN_ACTION_ID_V1]: 'plugins.triage.session.instructions.investigateRun',
+});
+
+export function readTriageSeedInstructionKeyV1(action: Pick<TriageActionV1, 'actionId' | 'target'>, task: boolean): string | undefined {
+    if (canonicalSeedInstruction(action.actionId, action.target) === undefined) return undefined;
+    if (task && action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1) {
+        return 'happier.plugin-ui.newSession.taskInstructionsDefault';
+    }
+    return SEEDED_ACTION_INSTRUCTION_KEYS_V1[action.actionId];
+}
+
 export function usesTriageDefaultFixInstructionV1(action: TriageActionV1): boolean {
     return action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1
         && canonicalSeedInstruction(action.actionId, action.target) !== undefined;

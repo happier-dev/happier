@@ -128,7 +128,7 @@ export function planEntrySessionInput(
         const taken = entryKey !== undefined
             ? delivery.attachments.find(entry => deriveTriageComposerEntryAttachmentKey(entry.entryRef) === entryKey)
             : delivery.attachments.length === 1 ? delivery.attachments[0] : undefined;
-        const draft = buildClaimedTriageTaskAttachment(task, taken?.title);
+        const draft = buildClaimedTriageTaskAttachment(task, taken?.title, taken?.display.taskSourceLabel);
         if (draft === null || attachments.some(({ value }) => value.key === draft.value.key)) continue;
         const entryIndex = attachments.findIndex(({ value }) => value.key === entryKey);
         attachments.splice(entryIndex < 0 ? attachments.length : entryIndex + 1, 0, draft);

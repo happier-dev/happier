@@ -1,3 +1,4 @@
+import type { PluginTranslate } from '@happier-dev/plugin-ui/actionSettlement';
 import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
@@ -49,6 +50,7 @@ import {
 } from '../sessions/actionLaunch.js';
 import {
     resolveTriageActionInstructionV1,
+    readTriageTranslatedSeedV1,
     resolveTriageActionPlacementFromRegistryV1,
     resolveTriageActionReferencesV1,
     readTriageActionPlacementV1,
@@ -175,6 +177,8 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     openingText?: string;
     /** The App’s localized Task instructions for an immediate start. */
     taskDefaultInstruction?: string;
+    text?: PluginTranslate;
+    failedCheckRepair?: true;
     requestedTask?: TriageSessionHandoffInputV1['task'];
     investigationDefaults?: import('@happier-dev/triage-protocol/v1').TriageInvestigationDefaultsV1;
     forgeEvidence?: SessionInputForgeEvidenceV1;
@@ -619,7 +623,7 @@ function outsideTakeLaunch(request: TriageEntrySessionStartRequestV1, profileAge
 }
 
 function resolveEntrySessionInstruction(
-    request: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'comparisonDestination' | 'taskDefaultInstruction'>,
+    request: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'comparisonDestination' | 'taskDefaultInstruction' | 'text' | 'failedCheckRepair'>,
     action: TriageActionV1,
     authoredPrompt: string | null,
     task: TriageEntrySessionStartRequestV1['requestedTask'],
@@ -627,11 +631,13 @@ function resolveEntrySessionInstruction(
     const taskIntent = request.comparisonDestination === undefined && isInternalTaskReferenceV1(request.entryRef)
         ? readTriageActionIntentV1(action) : undefined;
     const usesStockFixInstruction = usesTriageDefaultFixInstructionV1(action)
-        && authoredPrompt === null && (task === undefined || task === 'fix');
+        && authoredPrompt === null && request.failedCheckRepair !== true && (task === undefined || task === 'fix');
     const useTaskDefault = taskIntent === 'fix' && usesStockFixInstruction;
     const text = useTaskDefault && request.taskDefaultInstruction !== undefined
         ? request.taskDefaultInstruction
-        : resolveTriageActionInstructionV1(action, authoredPrompt, task === undefined ? undefined : { task, context: 'entry' });
+        : resolveTriageActionInstructionV1(action, authoredPrompt, task === undefined ? undefined : { task, context: 'entry' }, {
+            text: request.text, internalTask: useTaskDefault, failedCheckRepair: request.failedCheckRepair,
+        });
     return { text, taskIntent, usesStockFixInstruction, useTaskDefault };
 }
 
@@ -1693,9 +1699,17 @@ export function createTriageEntrySessionStartController(
                     } };
                 }
             }
+            const instruction = taskTake === undefined && session !== undefined && request.text !== undefined
+                ? readTriageTranslatedSeedV1(request.action, request.text, isInternalTaskReferenceV1(request.entryRef))
+                : undefined;
+            const taskSourceLabel = request.display.taskSourceLabel;
+            const entryPresentation = configuredOutcomeUnknown || resumeStart !== undefined
+                ? preparedAction?.entryPresentation
+                : instruction !== undefined || taskSourceLabel !== undefined ? { instruction, taskSourceLabel } : undefined;
             if (!sameRequest) configuredResult = null;
             preparedAction = TriageRunConfiguredActionInputV1Schema.parse({ v: 1, handoff,
                 ...(taskTake === undefined ? {} : { taskTake }),
+                ...(entryPresentation === undefined ? {} : { entryPresentation }),
                 ...(singleIntent === undefined ? {} : { singleIntent }), ...(resumeStart === undefined ? {} : { resumeStart }) });
             preparedReviewContext = {
                 ...(request.comparisonSource === undefined ? {} : { comparisonSource: request.comparisonSource }),

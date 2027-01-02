@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import german from '../../../assets/i18n/de.json';
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -173,14 +174,14 @@ function MountedController(): React.ReactElement | null {
     return null;
 }
 
-async function mount(host: BoundaryHost, targetedContributions?: ReturnType<typeof createSurfaceContextFixture>['targetedContributions'], actions = [action(null)] as readonly import('../../settings/actions.js').TriageActionV1[]): Promise<void> {
+async function mount(host: BoundaryHost, targetedContributions?: ReturnType<typeof createSurfaceContextFixture>['targetedContributions'], actions = [action(null)] as readonly import('../../settings/actions.js').TriageActionV1[], locale?: 'de'): Promise<void> {
     const catalog = createTestkitAccountKv({ [TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1]: { v: 1, actions: [...actions] } });
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'bulk-controller-fixture', mountNonce: 'bulk-controller-mount' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
             surface: defineUiSurface(MountedController),
-            surfaceContext: createSurfaceContextFixture({ targetedContributions: targetedContributions ?? {
+            surfaceContext: createSurfaceContextFixture({ ...(locale === undefined ? {} : { locale, translations: german }), targetedContributions: targetedContributions ?? {
                 target: { pluginId: 'happier.triage', occurrenceId: 'triage-generation',
                     sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } },
                 points: [],
@@ -918,7 +919,7 @@ describe('shared Session from a mounted bulk work command', () => {
             ? TRIAGE_DEFAULT_ACTIONS_V1.find(candidate => candidate.actionId === 'review')!
             : { ...TRIAGE_DEFAULT_ACTIONS_V1.find(candidate => candidate.actionId === 'fix')!,
                 workspaceMode: 'reference_only' as const };
-        await mount(host, undefined, [configuredAction]);
+        await mount(host, undefined, [configuredAction], scenario === 'partly held' ? 'de' : undefined);
         await act(async () => { controller?.run({ action: configuredAction, destination: 'oneSessionForAllEntries', entries }); });
         await flush();
         if (scenario === 'review') {
@@ -1008,6 +1009,12 @@ describe('shared Session from a mounted bulk work command', () => {
             expect(events).not.toContain('open');
             expect(sends.size).toBe(1);
             const [sent] = sends.values();
+            if (scenario === 'partly held') {
+                expect(sent).toMatchObject({
+                    message: 'Behebe das.',
+                    attachments: [expect.anything(), { value: { presentation: { description: 'Happier-Aufgaben' } } }],
+                });
+            }
             // Each issue is followed by the Task taken for it, so the Agent can return the right one.
             expect(sent).toMatchObject({ sessionId: 'session-a', attachments: [{ value: { value: { entryRef: { entryId: '18' } } } }, { value: { value: { entryRef: { entryId: 'task-2' } } } }] });
             expect(JSON.stringify(sent)).toContain('"entryId":"18"');

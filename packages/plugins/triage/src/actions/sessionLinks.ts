@@ -57,7 +57,7 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
                     const message = result.status === 'refused' ? result.message : undefined;
                     throw new PluginError({ code, ...(message === undefined ? {} : { message }) });
                 }
-                const firstMessageAttachment = buildClaimedTriageTaskAttachment(result.receipt.task, input.take.title);
+                const firstMessageAttachment = buildClaimedTriageTaskAttachment(result.receipt.task, input.take.title, input.display.taskSourceLabel);
                 return { v: 1, status: 'linked',
                     ...(result.claimOwnedByCall === true ? { taskClaim: result.receipt } : {}),
                     ...(firstMessageAttachment === null ? {} : { firstMessageAttachment }) };

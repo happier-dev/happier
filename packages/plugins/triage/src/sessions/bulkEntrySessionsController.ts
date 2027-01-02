@@ -1,4 +1,6 @@
 import { readTriageAgentExecutionTargetV1 } from './agentTarget.js';
+import type { PluginTranslate } from '@happier-dev/plugin-ui/actionSettlement';
+import { presentTriageStartEntryV1, readTriageStartTaskSourceLabelV1 } from './startPresentation.js';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlController, PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
@@ -243,6 +245,7 @@ export type TriageBulkSessionsRequestV1 = Readonly<{
     settlementForEntries?: (entries: readonly TriageBulkSelectedEntryV1[]) => unknown;
     action: TriageActionV1;
     destination: TriageBulkSessionDestinationV1;
+    text?: PluginTranslate;
     /** The selection, already projected onto the loaded window, in reader order. */
     entries: readonly (TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'>)[];
     /** Selected keys the window could not answer for; reported, never hidden. */
@@ -826,10 +829,15 @@ export function createTriageBulkEntrySessionsController(
                     return;
                 }
                 const preferences = references.profile?.preferences;
-                const promptText = resolveTriageActionInstructionV1(
-                    action,
-                    references.prompt?.text ?? null,
+                const text = request.text;
+                const taskSourceLabel = text === undefined ? undefined : readTriageStartTaskSourceLabelV1(text);
+                const present = (entries: readonly TriageBulkSelectedEntryV1[]) => taskSourceLabel === undefined
+                    ? entries : entries.map(entry => presentTriageStartEntryV1(entry, taskSourceLabel));
+                const promptForEntries = (entries: readonly TriageBulkSelectedEntryV1[]) => resolveTriageActionInstructionV1(
+                    action, references.prompt?.text ?? null, undefined,
+                    { text, internalTask: entries.every(entry => isInternalTaskReferenceV1(entry.entryRef)) },
                 );
+                const promptText = resolveTriageActionInstructionV1(action, references.prompt?.text ?? null, undefined, { text });
 
                 // One registry read for the whole press. The placement owner is
                 // then applied to the entries of each resulting Session: once
@@ -926,8 +934,8 @@ export function createTriageBulkEntrySessionsController(
                         : { kind: 'saved' as const };
                     const seeded = await seedNewSession({
                         host,
-                        entries: plan.entries,
-                        promptText,
+                        entries: present(plan.entries),
+                        promptText: promptForEntries(plan.entries),
                         profileId: action.profileId,
                         actionDefault: triageActionDefaultSeedV1(action),
                         checkoutIntent: seedCheckout,
@@ -1077,9 +1085,9 @@ export function createTriageBulkEntrySessionsController(
                     }
                     inputs.push(Object.freeze({
                         creationKey: unit.creationKey,
-                        input: projectTriageBulkEntrySessionStartInputV1({ action, unit,
-                            destination: request.destination as Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>,
-                            sessionDestination: admitted.destination, promptText,
+                        input: projectTriageBulkEntrySessionStartInputV1({ action, unit: { ...unit, entries: present(unit.entries) },
+                            text, destination: request.destination as Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>,
+                            sessionDestination: admitted.destination, promptText: promptForEntries(unit.entries),
                             ...(take === undefined ? {} : { take }) }),
                     }));
                 }

@@ -30,13 +30,13 @@ describe('Triage Fix for pull request comments', () => {
         expect(() => parsePluginHostActionInvocation('session.message.send', sent)).not.toThrow();
         expect(sent).toMatchObject({
             sessionId: 'maker',
-            message: expect.stringMatching(/src\/pump\.ts:42[\s\S]*commented-head[\s\S]*Report bytes per file\.[\s\S]*Unused import\./),
+            message: fix.words,
             forgeEvidence: { v: 1, items: [
-                { source: { kind: 'pullRequest', url: 'https://example.test/pull/23#1' }, author: { kind: 'person', label: 'maya' } },
-                { author: { kind: 'bot', label: 'lint' } },
+                { source: { kind: 'pullRequest', url: 'https://example.test/pull/23#1' }, author: { kind: 'person', label: 'maya' },
+                    text: expect.stringMatching(/src\/pump\.ts:42[\s\S]*commented-head[\s\S]*Report bytes per file\./) },
+                { author: { kind: 'bot', label: 'lint' }, text: expect.stringContaining('Unused import.') },
             ] },
         });
-        expect(sent).toMatchObject({ message: expect.stringContaining('Please fix these.') });
         await runTriageCommentFix({ fix: { ...fix, comments: [...fix.comments].reverse() }, target, execute });
         const key = (call: number) => (execute.mock.calls[call]?.[1] as { idempotencyKey: string }).idempotencyKey;
         expect(key(1)).toBe(key(0));
@@ -73,8 +73,8 @@ describe('Triage failed-check Fix', () => {
             sessionId: 'maker',
             idempotencyKey: expect.any(String),
             forgeEvidence: { v: 1, items: [{ source: { kind: 'pullRequest', label: 'Failed pull request checks' }, author: { kind: 'unknown' },
-                text: expect.stringContaining('Expected one item') }] },
-            message: expect.stringMatching(/failed-head[\s\S]*Compile[\s\S]*run\/1[\s\S]*Checkout[\s\S]*run\/2[\s\S]*Expected one item/),
+                text: expect.stringMatching(/failed-head[\s\S]*Compile[\s\S]*run\/1[\s\S]*Checkout[\s\S]*run\/2[\s\S]*Expected one item/) }] },
+            message: 'Fix these failed pull request checks.',
         });
         await runTriageFailedCheckFix({ failure: { ...failure, checks: [...failure.checks].reverse() }, target, execute });
         expect(execute.mock.calls[1]?.[1]).toEqual(execute.mock.calls[0]?.[1]);

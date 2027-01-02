@@ -1,7 +1,10 @@
 import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
-import { deliverSessionInputV1, renderSessionInputContextPromptV1, type SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
+import { deliverSessionInputV1, type SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageFailedPullRequestChecksV1, TriagePullRequestCommentFixV1 } from '@happier-dev/triage-sources/ui';
+
+import type { PluginTranslate } from '@happier-dev/plugin-ui/actionSettlement';
+import { readTriageFailedCheckInstructionV1 } from './actionResolution.js';
 
 export type TriageFailedCheckFixTarget = Readonly<{
     sessionId: string;
@@ -47,15 +50,19 @@ export function describeTriageFailedChecks(failure: TriageFailedPullRequestCheck
     return [`Pull request #${failure.pullRequestNumber} in ${repository}`, `Failed head: ${failure.head}`, ...rows].join('\n\n');
 }
 
-export function buildTriageFailedCheckEvidence(seed: string): SessionInputForgeEvidenceV1 {
-    return { v: 1, items: [{ source: { kind: 'pullRequest', label: 'Failed pull request checks' }, author: { kind: 'unknown' }, text: seed }] };
+export function buildTriageFailedCheckEvidence(seed: string, text?: PluginTranslate): SessionInputForgeEvidenceV1 {
+    const fallback = 'Failed pull request checks';
+    const label = text?.('plugins.triage.session.instructions.failedChecksLabel', fallback) ?? fallback;
+    return { v: 1, items: [{ source: { kind: 'pullRequest', label }, author: { kind: 'unknown' }, text: seed }] };
 }
 
 /** The comments a person chose, each with its place, for the one message that asks for their fix. */
-export function buildTriageCommentFixEvidence(fix: TriagePullRequestCommentFixV1): SessionInputForgeEvidenceV1 {
+export function buildTriageCommentFixEvidence(fix: TriagePullRequestCommentFixV1, text?: PluginTranslate): SessionInputForgeEvidenceV1 {
     const repository = fix.repositoryLabel ?? fix.repository;
+    const fallback = `Comment on pull request #${fix.pullRequestNumber} in ${repository}`;
+    const label = text?.('plugins.triage.session.instructions.commentLabel', fallback, { number: fix.pullRequestNumber, repository }) ?? fallback;
     return { v: 1, items: fix.comments.map((comment) => ({
-        source: { kind: 'pullRequest', label: `Comment on pull request #${fix.pullRequestNumber} in ${repository}`,
+        source: { kind: 'pullRequest', label,
             ...(comment.link === undefined ? {} : { url: comment.link }) },
         author: { kind: comment.authorIsBot ? 'bot' : comment.author === undefined ? 'unknown' : 'person',
             ...(comment.author === undefined ? {} : { label: comment.author }) },
@@ -67,12 +74,13 @@ export function buildTriageCommentFixEvidence(fix: TriagePullRequestCommentFixV1
 /** One message to the Session behind the pull request. The same comments with the same words arrive once. */
 export function runTriageCommentFix(input: Readonly<{
     fix: TriagePullRequestCommentFixV1;
+    text?: PluginTranslate;
     target: TriageFailedCheckFixTarget | null;
     execute: Execute;
     serverId?: string;
 }>): Promise<TriageFailedCheckFixResult> {
     const { fix } = input;
-    return deliverTriagePullRequestFix({ ...input, seed: fix.words, instruction: fix.words, forgeEvidence: buildTriageCommentFixEvidence(fix),
+    return deliverTriagePullRequestFix({ ...input, seed: fix.words, instruction: fix.words, forgeEvidence: buildTriageCommentFixEvidence(fix, input.text),
         idempotencyKey: triageCommentFixKey(fix) });
 }
 
@@ -83,13 +91,14 @@ export function triageCommentFixKey(fix: TriagePullRequestCommentFixV1): string 
 
 export function runTriageFailedCheckFix(input: Readonly<{
     failure: TriageFailedPullRequestChecksV1;
+    text?: PluginTranslate;
     target: TriageFailedCheckFixTarget | null;
     execute: Execute;
     serverId?: string;
 }>): Promise<TriageFailedCheckFixResult> {
     const seed = describeTriageFailedChecks(input.failure);
-    return deliverTriagePullRequestFix({ ...input, seed, instruction: 'Fix these failed pull request checks.',
-        forgeEvidence: buildTriageFailedCheckEvidence(seed), idempotencyKey: triageFailedCheckFixKey(input.failure) });
+    return deliverTriagePullRequestFix({ ...input, seed, instruction: readTriageFailedCheckInstructionV1(input.text),
+        forgeEvidence: buildTriageFailedCheckEvidence(seed, input.text), idempotencyKey: triageFailedCheckFixKey(input.failure) });
 }
 
 async function deliverTriagePullRequestFix(input: Readonly<{
@@ -110,10 +119,7 @@ async function deliverTriagePullRequestFix(input: Readonly<{
         sessionId,
         ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
         idempotencyKey: input.idempotencyKey,
-        buildInput: () => ({ kind: 'input', attachments: [], forgeEvidence, text: renderSessionInputContextPromptV1({
-            transformedUserText: input.instruction,
-            forgeEvidence,
-        }) }),
+        buildInput: () => ({ kind: 'input', attachments: [], forgeEvidence, text: input.instruction }),
         onResult: (result) => {
             if ('code' in result && typeof result.code === 'string') diagnostic.reason = result.code;
             if ('startFailure' in result) diagnostic.startFailure = result.startFailure.kind;

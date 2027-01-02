@@ -51,6 +51,8 @@ const triageText = defineProtocolString({
 export const TriageEntrySessionLinkDisplayV1Schema = defineProtocolObject({
     locator: TriageEntryLocatorV1Schema,
     scopeLabel: triageText,
+    /** The localized attachment label for a Task taken from this entry. */
+    taskSourceLabel: triageText.optional(),
     /** What a Session made for this entry is called; the link itself keeps neither. */
     title: triageText.optional(),
     designation: triageText.optional(),
