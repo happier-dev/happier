@@ -896,5 +896,11 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         async settle(operationId: string, result: object) {
             await pool.query('UPDATE broker_operation SET result = $2 WHERE operation_id = $1 AND result IS NULL', [operationId, result]);
         },
+        async settleRecoveredOutcome(operationId: string, previous: { digest: string; result: unknown }, result: object) {
+            const updated = await pool.query(
+                'UPDATE broker_operation SET result = $4 WHERE operation_id = $1 AND digest = $2 AND result IS NOT DISTINCT FROM $3::jsonb',
+                [operationId, previous.digest, previous.result, result]);
+            return updated.rowCount === 1;
+        },
     };
 }

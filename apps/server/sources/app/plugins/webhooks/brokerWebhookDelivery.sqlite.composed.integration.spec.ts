@@ -165,6 +165,7 @@ describe("Broker webhook delivery through the App and Home", () => {
         const started = Promise.withResolvers<void>();
         const canComplete = Promise.withResolvers<void>();
         let loseResponseFor: string | undefined;
+        let providerStatus: 'READY' | 'UNRECOGNIZED' = 'READY';
         const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
             expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${providerToken}`);
             const { pathname, searchParams } = new URL(String(url));
@@ -194,7 +195,7 @@ describe("Broker webhook delivery through the App and Home", () => {
                     }
                 }
                 return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'backend',
-                    target: 'production', readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'] });
+                    target: 'production', readyState: providerStatus, aliasAssigned: providerStatus === 'READY', alias: ['backend.vercel.app'] });
             }
             if (pathname === '/v3/deployments/dpl_exact/events') {
                 return Response.json([{ type: 'stdout', text: `Push build output: ${providerToken}` }]);
@@ -603,9 +604,25 @@ describe("Broker webhook delivery through the App and Home", () => {
                 const cancelUnknown = await brokerPost(BROKER_JOBS_PATH_V1, { ...original, cancel: true });
                 expect(cancelUnknown.statusCode).toBe(403);
                 expect(fetchProvider.mock.calls).toHaveLength(callsAfterCreate);
-                const observed = await brokerPost(BROKER_JOBS_PATH_V1, { ...original, observe: true });
+                const checkStatus = () => brokerPost(BROKER_JOBS_PATH_V1, { ...original, observe: true });
+                providerStatus = 'UNRECOGNIZED';
+                const unknown = await checkStatus();
+                expect(unknown.statusCode, unknown.body).toBe(200);
+                const unknownOutcome = { ok: true, result: { providerDeploymentId: 'dpl_exact', state: 'outcome_unknown' } };
+                expect(unknown.json()).toMatchObject(unknownOutcome);
+                const { rows } = await storage.database.query(
+                    'SELECT result FROM broker_operation WHERE operation_id = $1', [lostDeployment.operationId]);
+                expect(rows).toMatchObject([{ result: { outcome: unknownOutcome } }]);
+
+                providerStatus = 'READY';
+                const callsBeforeReady = fetchProvider.mock.calls.length;
+                const observed = await checkStatus();
                 expect(observed.statusCode, observed.body).toBe(200);
-                expect(observed.json()).toMatchObject({ ok: true, result: { providerDeploymentId: 'dpl_exact', state: 'succeeded' } });
+                expect.soft(observed.json()).toMatchObject({ ok: true, result: { providerDeploymentId: 'dpl_exact', state: 'succeeded' } });
+                expect.soft(fetchProvider.mock.calls.slice(callsBeforeReady, callsBeforeReady + 1)
+                    .map(([url, init]) => [init?.method, new URL(String(url)).pathname])).toEqual([['GET', '/v13/deployments/dpl_exact']]);
+                expect(fetchProvider.mock.calls.filter(([url, init]) =>
+                    new URL(String(url)).pathname === '/v13/deployments' && init?.method === 'POST')).toHaveLength(1);
                 expect(fetchProvider.mock.calls.slice(callsAfterCreate).filter(([, init]) => init?.method !== 'GET')).toEqual([]);
                 expect(fetchProvider.mock.calls.slice(callsAfterCreate).filter(([url]) => new URL(String(url)).pathname === '/v7/deployments')).toHaveLength(1);
                 return;

@@ -151,6 +151,82 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
+  it.each(['accepted', 'refused', 'view-only'] as const)('guides a Team member through a failed hosted deployment (%s)', async scenario => {
+    const accepted = scenario !== 'refused';
+    const viewOnly = scenario === 'view-only';
+    const accountId = viewOnly ? 'account-reader' : 'account-owner';
+    const homeId = `srv_${'b'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Hosted log', serverUrl: 'https://receipt-hosted-log.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const base = createDeploymentEnvironmentDetailV1();
+    const [target] = base.targetLinks;
+    const plugin = { pluginId: 'acme.alpha', localId: 'deploy' };
+    const linkContent = {
+      credentialPrincipal: { kind: 'account' as const, accountId, purpose: { consumer: plugin, purpose: 'deploy' },
+        target: { kind: 'account' as const, account: { service: plugin, accountId: 'provider' } } },
+      providerIdentity: { providerAccountId: 'provider', providerResourceId: 'project', providerEnvironment: 'production' },
+      providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' } },
+    };
+    const environment = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId, owner: { kind: 'team', teamId: 'team' }, controllerMachineId: null,
+        ...(viewOnly ? { capabilities: { ...base.environment.capabilities, role: 'reader', deploy: false, manage: false, manageBindings: false, manageTargets: false } } : {}) }),
+      targetLinks: [{ content: linkContent, targetLink: { ...target!.targetLink, targetKind: 'acme',
+        machines: [], members: [], source: { kind: 'plugin', contribution: plugin } } }],
+    });
+    const link = environment.targetLinks[0]!.targetLink;
+    const deployment = createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', targetLinkId: link.id });
+    const receipt = createDeploymentReceiptDetailV1({ deployment, content: {
+      sourceMethod: 'gitIntegration', sourceIntent: { kind: 'repositoryRef', projectSourceId: 'source-app', sourceRevision: 1, branch: 'main' },
+      images: [], machines: [], machineResults: [], steps: [],
+      failure: { code: 'deployment_failed', phase: accepted ? 'observe' : 'admission' },
+      platform: { ...linkContent, targetLinkRevision: 1, observation: {
+        v: 1, state: 'failed', observedAtMs: 1, ...(accepted ? { providerDeploymentId: 'dpl_failed' } : {}),
+      } },
+    } });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const diagnostic = 'Fixture build failed during the compile step';
+    type ReadLogs = NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['readLogs']>;
+    const refusal = 'deployment_access_denied';
+    const readLogs = vi.fn<ReadLogs>(async input => viewOnly ? { ok: false, error: refusal } : ({
+      ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+        sourceRevision: 'hosted-log', text: `${diagnostic}\n[REDACTED]`, truncated: false, nextCursor: null,
+      } },
+    }));
+    const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+      deploymentId={deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+      accountId={accountId} serverId={serverId} readLogs={readLogs} onBack={() => {}} rollback={null}
+      cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+    try {
+      await act(async () => { await waitForTestEvent(screen.subscribe,
+        () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
+      if (viewOnly) {
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        await vi.waitFor(() => {
+          expect(readLogs).toHaveBeenCalled();
+          expect(screen.getTextContent()).toContain(t('deploymentRecovery.remedy.deployment_access_denied'));
+        });
+        expect(screen.findAllByType(SurfaceStateCard).some(card => card.props.diagnosticCode === refusal)).toBe(false);
+        expect(screen.getTextContent()).not.toContain(refusal);
+      } else if (accepted) {
+        const { NativeLogLines } = await import('@/components/machines/services/MachineServiceLogs');
+        await vi.waitFor(() => {
+          expect(readLogs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'build', deploymentId: deployment.id }));
+          const log = screen.findByType(NativeLogLines);
+          expect((log.props as React.ComponentProps<typeof NativeLogLines>).lines.map(line => line.plainText))
+            .toEqual([diagnostic, '[REDACTED]']);
+        });
+      } else {
+        expect(screen.getTextContent()).not.toContain(t('deploymentRecovery.remedy.deployment_failed'));
+        expect(readLogs).not.toHaveBeenCalled();
+      }
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it.each(['empty', 'ordinary output', 'refused', 'Error: migration table is missing'])(
     'keeps migration guidance after the failed step log settles (%s)', async log => {
       const accountId = 'account-owner';

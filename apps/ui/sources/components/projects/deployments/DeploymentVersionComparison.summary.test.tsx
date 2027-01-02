@@ -25,6 +25,14 @@ it('keeps the deployed Compose file one press away on the Overview, and open on 
   expect(detail.findAllByType(CodeBlockView)).toHaveLength(1);
 });
 
+it.each(['summary', 'detail'] as const)('shows the submitted branch when no exact commit is known in %s', async presentation => {
+  const branch = { kind: 'repositoryRef', projectSourceId: 'source', sourceRevision: 1, branch: 'main' } as const;
+  const screen = await renderScreen(<DeploymentVersionComparison source={branch} revision={null} current={null} presentation={presentation}
+    serverId="home" accountId="account" demand={{ mounted: true, visible: true, focused: true }} />);
+  expect(screen.getTextContent()).toContain('main');
+  expect(screen.findAllByTestId('project-deployments.comparison')).toHaveLength(0);
+});
+
 it.each(['summary', 'detail'] as const)('shows the captured folder version in %s without offering repository comparison', async presentation => {
   const folder: DeploymentSourceIntentV1 = {
     kind: 'folder', workspaceId: 'workspace', manifestFingerprint: `sha256:${'b'.repeat(64)}`,

@@ -51,6 +51,18 @@ describe('Vercel internal platform producer', () => {
     expect(h.requests).toHaveLength(2);
   });
 
+  it('publishes the assigned Production alias that shares the deployment hostname', async () => {
+    const deployment = { id: 'dpl_exact', readyState: 'READY', target: 'production',
+      url: 'app.vercel.app', aliasAssigned: true, alias: ['app.vercel.app'],
+      gitSource: { type: 'github', ref: 'main', sha: source.sha } };
+    const h = boundary([{ body: deployment }, { body: { ...project, targets: { production: deployment } } }]);
+    const result = await provider.observeVercelDeployment({ ...selection, providerDeploymentId: deployment.id }, h.context);
+    expect.soft(new URL(h.requests[0]!.url).searchParams.get('withGitRepoInfo')).toBe('true');
+    const observed = DeploymentTargetRoleResultV1Schema.parse(result);
+    expect.soft(observed.urls).toEqual(['https://app.vercel.app']);
+    expect(observed.builtSha).toBe(source.sha);
+  });
+
   it.each([
     { aliasState: { aliasAssigned: true, aliasError: { code: 'assignment_failed' } }, state: 'failed' },
     { aliasState: {}, state: 'running' },
@@ -138,7 +150,7 @@ describe('Vercel internal platform producer', () => {
         ...(readyState === 'READY' ? [{ body: serving }] : [])]);
       const result = await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context);
       expect(DeploymentTargetRoleResultV1Schema.parse(result)).toMatchObject({ state, providerDeploymentId: 'dpl_exact' });
-      expect(h.requests.map(r => r.url)).toEqual(['https://api.vercel.com/v13/deployments/dpl_exact?teamId=team_exact',
+      expect(h.requests.map(r => r.url)).toEqual(['https://api.vercel.com/v13/deployments/dpl_exact?teamId=team_exact&withGitRepoInfo=true',
         ...(readyState === 'READY' ? ['https://api.vercel.com/v9/projects/prj_exact?teamId=team_exact&rollbackInfo=true'] : [])]);
     });
 

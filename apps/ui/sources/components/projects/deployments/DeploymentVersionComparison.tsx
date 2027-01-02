@@ -40,9 +40,13 @@ export function DeploymentVersionComparison(props: Props) {
   if (props.source.kind === 'folder') return <ItemGroup title={t('projects.deployments.review.version')}>
     <Item title={props.revision ? deploymentRevisionLabelV1(props.revision) : t('common.unknown')} showChevron={false} />
   </ItemGroup>;
-  if (props.revision?.kind !== 'repository') return <ItemGroup title={t('projects.deployments.review.version')}>
-    <Item testID="project-deployments.comparison.status" title={t('common.unknown')} showChevron={false} />
-  </ItemGroup>;
+  if (props.revision?.kind !== 'repository') {
+    const branch = props.source.kind === 'repositoryRef' ? props.source.branch : undefined;
+    return <ItemGroup title={t('projects.deployments.review.version')}>
+      <Item testID="project-deployments.comparison.status" title={branch ? t('projects.deployments.branch') : t('common.unknown')}
+        detail={branch} showChevron={false} />
+    </ItemGroup>;
+  }
   return <RepositoryComparison key={`${props.serverId}:${props.accountId}:${props.source.projectSourceId}:${props.source.sourceRevision}:${props.revision.sha}:${props.workspaceRef?.id}:${props.workspaceRef?.source?.sourceId}:${props.workspaceRef?.source?.revision}:${props.current?.kind === 'repository' ? props.current.ref : ''}`}
     {...props} source={{ projectSourceId: props.source.projectSourceId, sourceRevision: props.source.sourceRevision, sha: props.revision.sha }} />;
 }

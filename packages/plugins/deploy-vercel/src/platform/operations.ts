@@ -10,6 +10,7 @@ import type {
   DeploymentTargetRoleFailureV1, DeploymentTargetRoleResultV1,
 } from '@happier-dev/plugin-sdk';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ScmCommitOidSchema } from '@happier-dev/plugin-sdk/scm';
 import type { HttpMethod, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
 import { projectVercelDeploymentAddresses, readVercelDeploymentUrl } from './addresses.js';
 import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
@@ -225,7 +226,9 @@ export async function sendVercelDeploymentMutation(context: VercelPlatformContex
 }
 
 export function requestVercelDeployment(providerIdentity: ProjectCoordinates, id: string, context: VercelPlatformContext, phase?: 'observe') {
-  return send(context, endpoint(`/v13/deployments/${encodeURIComponent(id)}`, providerIdentity.providerAccountId), ['read', 'GET'], undefined, phase);
+  const url = new URL(endpoint(`/v13/deployments/${encodeURIComponent(id)}`, providerIdentity.providerAccountId));
+  if (phase === 'observe') url.searchParams.set('withGitRepoInfo', 'true');
+  return send(context, url.href, ['read', 'GET'], undefined, phase);
 }
 function rejected(response: HttpResponse, phase: Phase): DeploymentTargetRoleFailureV1 | null {
   if (response.status >= 200 && response.status < 300) return null;
@@ -546,7 +549,9 @@ function observation(response: HttpResponse, context: VercelPlatformContext, pha
     default: state = 'outcome_unknown';
   }
   const reported = record(value.aliasError) ? value.aliasError.code : value.errorCode;
+  const commit = record(value.gitSource) ? ScmCommitOidSchema.safeParse(value.gitSource.sha) : undefined;
   return { v: 1, state, providerDeploymentId: value.id, observedAtMs: context.now(),
+    ...(commit?.success ? { builtSha: commit.data } : {}),
     ...(state === 'failed' ? { failureCause: { phase: 'deployment.vercel.observe', errorClass: 'Error', errorCode: 'deployment_failed',
       httpStatus: null, nativeErrorCode: text(reported) ? reported : String(value.readyState) } } : {}),
     ...projectVercelDeploymentAddresses(value, production) };

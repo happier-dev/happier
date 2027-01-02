@@ -696,9 +696,12 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const teamReceipt = owner.kind === 'team' && hostedAdmission?.authoredContent
         ? { owner, authentication, deploymentId: brokerOperationId ?? randomUUID() } : undefined;
     const deploymentId = teamReceipt?.deploymentId ?? brokerOperationId;
+    const actor = canAdmitHostedTeamDeployment(authentication) && !admittedBrokerPush && !executionBinding
+        ? { actorKind: 'person' as const, accountId: actorAccountId } : undefined;
     const content = hostedAdmission?.authoredContent
         ? await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
-            hostedAdmission.authoredContent, 'Hosted Git deployment', teamReceipt ? loaded.row.id : undefined, teamReceipt)
+            { ...hostedAdmission.authoredContent, ...(actor ? { actor } : {}) },
+            'Hosted Git deployment', teamReceipt ? loaded.row.id : undefined, teamReceipt)
         : prepared ? deploymentContentReference(prepared) : null;
     if (!content) throw new Error('Deployment admission did not produce its receipt content');
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: environmentRevision }, data: {

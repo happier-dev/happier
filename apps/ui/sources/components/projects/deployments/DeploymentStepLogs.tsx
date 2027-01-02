@@ -641,7 +641,7 @@ function StepLogBody(
           reason={machineName === null
             ? readDeploymentRefusalRecoveryText(first.error.code)?.remedy
             : machineServiceLogReadFailureReason(first.error, machineName)}
-          diagnosticCode={first.error.code}
+          diagnosticCode={first.error.code === 'deployment_access_denied' ? undefined : first.error.code}
           action={retry}
         />
       );

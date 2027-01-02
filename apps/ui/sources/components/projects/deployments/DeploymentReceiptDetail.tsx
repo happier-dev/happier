@@ -103,7 +103,6 @@ import {
   readDeploymentMachineOnline,
   deploymentRemovalVolumes,
   deploymentRemovalSteps,
-  isTeamPlatformWithoutMachine,
 } from './deploymentPresentation';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
@@ -422,9 +421,11 @@ export const DeploymentReceiptDetail = React.memo(
     // The canonical remedy and next action for the recorded cause (RECOVERY-COPY); no page-local copy.
     const railpackRecovery = deployment.state === 'failed'
       ? readDeploymentRailpackRecovery(facts.failure?.code) : null;
-    const recovery = deployment.state === 'failed' && facts.failure && !railpackRecovery
+    const recordedRecovery = deployment.state === 'failed' && facts.failure && !railpackRecovery
       ? readDeploymentRefusalRecovery(facts.failure.code, facts.failure, undefined, undefined,
         { machine: machineNames[content.buildMachineId ?? content.machines[0] ?? ''] ?? undefined }) : null;
+    const recovery = platform && facts.logs.length === 0 && recordedRecovery?.nextAction.destination === 'logs'
+      ? null : recordedRecovery;
     const failureCause = facts.failure?.failureCause;
     const failureCode = failureCause?.errorCode ?? facts.failure?.code;
     const failureDetails = [failureCode, rollbackFailureCode].filter(code => code !== undefined);
@@ -446,7 +447,7 @@ export const DeploymentReceiptDetail = React.memo(
       : t('workflows.recovery.causeNotRecorded'));
     // One Machine reads as one list of steps; several Machines each get their own section, in rollout order.
     const perMachine = content.machineResults.length > 1;
-    const readLogs = isTeamPlatformWithoutMachine(environmentValue) ? null : props.readLogs;
+    const readLogs = props.readLogs;
     // Wait for the failed step's log before showing a cause or remedy that it could replace.
     const causeInLog = deployment.state === 'failed' && recovery?.nextAction.destination === 'logs' && !nativeComposeCause
       && readLogs !== null && facts.steps.some(step =>

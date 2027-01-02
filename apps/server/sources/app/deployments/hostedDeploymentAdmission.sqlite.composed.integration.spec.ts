@@ -1127,6 +1127,12 @@ describe('hosted deployment admission', () => {
                 await worker.settled();
                 expect((await read(deploymentId, memberWithAccess)).json()).toMatchObject({ deployment: { state: 'succeeded' } });
                 const deployment = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                const { readAdmittedTeamHostedReceiptContentInTx } = await import('./deploymentStoredContent');
+                const reference = { contentArtifactId: deployment.contentArtifactId!,
+                    contentHeaderVersion: deployment.contentHeaderVersion!, contentBodyVersion: deployment.contentBodyVersion! };
+                const opened = await inTx(tx => readAdmittedTeamHostedReceiptContentInTx(tx,
+                    { teamId: team.id, environmentId, deploymentId }, reference));
+                expect.soft(opened).toMatchObject({ ok: true, content: { actor: { actorKind: 'person', accountId: account.id } } });
                 expect(await audit()).toEqual(expect.arrayContaining([expect.objectContaining({
                     summary: expect.objectContaining({ resourceId: intent.hostedCredential.resourceId, jobId: deployment.actionOperationId }),
                 })]));
@@ -1502,7 +1508,7 @@ describe('hosted deployment admission', () => {
                     matches: number;
                     refuse?: true;
                 } | undefined;
-                let providerStatus: 'unavailable' | 'BUILDING' | 'READY' | 'ERROR' = 'READY';
+                let providerStatus: 'unavailable' | 'BUILDING' | 'READY' | 'ERROR' | 'UNRECOGNIZED' = 'READY';
                 const variableWrites: { key: string; value: string; type: string; target: string[] }[] = [];
                 const vendorVariables = new Map<string, (typeof variableWrites)[number] & { id: string; updatedAt: number }>();
                 let disconnectBroker: (() => void) | undefined;
@@ -2640,11 +2646,26 @@ describe('hosted deployment admission', () => {
                                         .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
                                 }
                                 lostCreate.matches = 1;
+                                providerStatus = 'UNRECOGNIZED';
+                                expect(await checkStatus()).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                                expect((await ledger()).rows).toMatchObject([
+                                    { result: { ok: true, result: { providerDeploymentId: 'dpl_exact', state: 'outcome_unknown' } } },
+                                ]);
+                                providerStatus = 'READY';
                             }
-                            expect.soft(await checkStatus(), settlementLost ? 'claimed without settlement' : 'settled lost response')
+                            const readsBeforeReady = statusReads.length;
+                            expect.soft(await checkStatus(), settlementLost ? 'claimed without settlement' : 'recovered id becomes ready')
                                 .toMatchObject({ ok: true, deploymentId, state: 'succeeded' });
+                            expect.soft(statusReads.slice(readsBeforeReady)).toEqual(['/v13/deployments/dpl_exact']);
                             expect.soft(markerReads.filter(id => id === deploymentId)).toHaveLength(settlementLost ? 1 : 3);
-                            expect((await ledger()).rows).toEqual(afterLoss);
+                            expect.soft((await ledger()).rows).toMatchObject([
+                                { result: { ok: true, result: { providerDeploymentId: 'dpl_exact' } } },
+                            ]);
+                            const recoveredLog = await reopened.readLogs({ environmentId: env.environmentId,
+                                deploymentId, targetLinkId, kind: 'build', tail: true });
+                            expect.soft(recoveredLog, `build log after ${scenario} recovery`).toMatchObject({
+                                ok: true, kind: 'build', logs: { kind: 'page', page: { text: 'Build failed: [REDACTED]\n' } },
+                            });
                             expect(provider.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(beforeCreates + 1);
                         } finally {
                             reopenedAccount.dispose();

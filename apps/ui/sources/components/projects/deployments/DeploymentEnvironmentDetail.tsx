@@ -433,7 +433,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       : undefined, [detailEnvironmentId, serviceExports]);
     const runtime = detail?.runtimeTargetLink ?? null;
     const teamWithoutMachine = isTeamPlatformWithoutMachine(detail);
-    const readLogs = teamWithoutMachine ? null : props.readLogs ?? null;
+    const readLogs = props.readLogs ?? null;
     const activeId = runtime?.activeDeploymentId ?? null;
     // The address under the title (lab d1) and maintenance state apply to a serving Environment or the Domains tab;
     // an undeployed Overview defers the Domains read until the Domains tab is opened or a deployment is active.
@@ -612,7 +612,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const automationsReveal = useSettingReveal(tab === ENVIRONMENT_AUTOMATIONS_DESTINATION.tab
       && settingsSection === ENVIRONMENT_AUTOMATIONS_DESTINATION.section ? settingsSection : null, REVEAL_DELAY_MS);
     const buildDeploymentId = history.result.items.find(receipt => receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1)?.id ?? activeId;
-    const logsOffered = detail !== null && !teamWithoutMachine && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
+    const logsOffered = detail !== null && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
     const navigation = useEnvironmentNavigation({ scope: navigationScope, environmentId: props.environmentId,
       companions: logsOffered ? LOGS_COMPANION : NO_COMPANION,
       destination: props.destination ?? ownDestination, phone: props.phone,

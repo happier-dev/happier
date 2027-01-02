@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { log } from '@/utils/logging/log';
 import { BROKER_BUILD_LOG_ANSWER_KIND_V1, BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerBuildLogAnswerKeyV1Schema, computeBrokerBuildLogAnswerBindingV1,
     createBrokerBuildLogSealContextV1, createBrokerBuildLogSigningInputV1, readBrokerBuildLogReaderAddressV1,
     type BrokerBuildLogReadV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -85,6 +86,10 @@ function hostedPushOccurrence(
 }
 
 const hostedPushEffectOutcome = z.union([brokerDeploymentEffectResultV1, ActionExecuteFailureSchema]);
+function isFinalDeploymentOutcome(state: z.output<typeof brokerDeploymentEffectResultV1>['result']['state']): boolean {
+    return state === 'succeeded' || state === 'failed' || state === 'cancelled';
+}
+
 function isUncertainDeploymentFailure(failure: z.output<typeof ActionExecuteFailureSchema> | undefined): boolean {
     return failure !== undefined && failure.effectAttempted !== false
         && (isActionOutcomeUnknownErrorCodeV1(failure.errorCode) || failure.errorCode === brokerUncertain().errorCode);
@@ -381,6 +386,19 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         }
     }
 
+    async function settleRecoveredOutcome(
+        operationId: string, previous: { digest: string; result: unknown }, response: unknown,
+        retained?: z.output<typeof retainedHostedPushEffect>,
+    ) {
+        const observed = brokerDeploymentEffectResultV1.safeParse(response);
+        if (!observed.success || !observed.data.result.providerDeploymentId) return true;
+        const result = retained ? { ...retained, outcome: observed.data } : observed.data;
+        return store.settleRecoveredOutcome(operationId, previous, result).catch(() => {
+            log({ module: 'private-deployment-broker', level: 'error' }, 'Could not settle a recovered broker deployment');
+            return false;
+        });
+    }
+
     async function runHostedPush(job: BrokerHostedPushJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'], signal: AbortSignal) {
         const { operationId } = job;
         const homeId = settings.authenticatedHome(request);
@@ -389,7 +407,8 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const { row, retained } = pushed;
         const { effect, entryDigest, outcome } = retained;
         if (job.observe || job.cancel) {
-            const providerDeploymentId = outcome?.ok && isPrivateBrokerEffectPendingV1(outcome.result.state)
+            const pending = outcome?.ok && isPrivateBrokerEffectPendingV1(outcome.result.state);
+            const providerDeploymentId = outcome?.ok && (!job.cancel || pending)
                 ? outcome.result.providerDeploymentId : undefined;
             if (!providerDeploymentId && (job.cancel || retained.admission.credential.teamCredentialResourceId !== undefined
                 || !canObserveHostedDeploymentWithoutProviderId(effect.target, effect.role)
@@ -398,8 +417,14 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             }
             const [entry] = await store.readEntries([entryDigest]);
             if (!entry || entry.withdrawn) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
+            if (job.observe && !job.cancel && providerDeploymentId && outcome?.ok && isFinalDeploymentOutcome(outcome.result.state)) {
+                return outcome;
+            }
             const role = job.cancel && await platformTargetSupportsRole(effect.target, 'cancel') ? 'cancel' : 'observe';
             const result = await runLifecycle({ effect, operationId, providerDeploymentId }, entry, role, createRequestAbortSignal(reply), fetchProvider);
+            if (!providerDeploymentId && !await settleRecoveredOutcome(operationId, row, result, retained)) {
+                return reply.code(409).send(brokerUncertain());
+            }
             return reply.code(result.ok ? 200 : 409).send(result);
         }
         if (outcome) return reply.code(outcome.ok ? 200 : 409).send(outcome);
@@ -519,7 +544,11 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (!accepted.ok) return reply.code(403).send(accepted);
         const [entry] = await store.readEntries([accepted.entryDigest], { exactEntry: accepted.exactEntry });
         if (!entry || entry.withdrawn) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
+        if (accepted.settled) return accepted.settled;
         const result = await runLifecycle(accepted, entry, 'observe', createRequestAbortSignal(reply), fetchProvider);
+        if (!accepted.providerDeploymentId && !await settleRecoveredOutcome(accepted.operationId, accepted.outcome, result)) {
+            return reply.code(409).send(brokerUncertain());
+        }
         return reply.code(result.ok ? 200 : 409).send(result);
     }
 
@@ -568,8 +597,8 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const outcome = await store.readOutcome(operationId);
         if (!outcome || outcome.digest !== digest) return brokerUnavailable();
         const result = brokerDeploymentEffectResultV1.safeParse(outcome.result);
-        const providerDeploymentId = result.success
-            && (purpose === 'logs.build' || isPrivateBrokerEffectPendingV1(result.data.result.state))
+        const pending = result.success && isPrivateBrokerEffectPendingV1(result.data.result.state);
+        const providerDeploymentId = result.success && (purpose !== 'cancel' || pending)
             ? result.data.result.providerDeploymentId : undefined;
         const mayRecover = !providerDeploymentId && purpose === 'observe' && !('permission' in job)
             && (outcome.result === null || isUncertainDeploymentFailure(ActionExecuteFailureSchema.safeParse(outcome.result).data));
@@ -585,7 +614,9 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (!providerDeploymentId && (exactEntry || !canObserveHostedDeploymentWithoutProviderId(effect.target, effect.role))) {
             return brokerUnavailable();
         }
-        return { ok: true as const, effect, operationId, entryDigest: pin.entryDigest, exactEntry, providerDeploymentId };
+        const settled = purpose === 'observe' && result.success && isFinalDeploymentOutcome(result.data.result.state)
+            ? result.data : undefined;
+        return { ok: true as const, effect, operationId, entryDigest: pin.entryDigest, exactEntry, providerDeploymentId, outcome, settled };
     }
 
     async function runLifecycle(
