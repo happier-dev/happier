@@ -217,6 +217,7 @@ export function DiscussionComposer(props: Readonly<{
     focusOnOpen?: boolean;
 } & DiscussionComposerPresentation>): React.ReactElement {
     const { scope, availability, accountLifetime, externalComment } = props;
+    const textOnly = externalComment !== undefined;
     const disabled = externalComment === undefined && props.disabled;
     const controlsDisabled = disabled || (externalComment?.disabled ?? props.isSendDisabled === true);
     // In an open thread the next message is written while the last one is on its way, so its Send to line stays.
@@ -424,6 +425,8 @@ export function DiscussionComposer(props: Readonly<{
         const suggestions = await getSuggestions(null, query, {
             kinds: DISCUSSION_COMPOSER_SUGGESTION_KINDS,
             accountMentions,
+            // A source receives plain text, so only what the text itself can carry is offered there.
+            expressionAttachments: !textOnly,
             // The candidate owner supplies Sessions; do not fall back to Recent.
             catalogs: { sessions },
             accountLifetime,
@@ -472,7 +475,7 @@ export function DiscussionComposer(props: Readonly<{
             group: t('session.collaboration.discussion.participants.hereGroup'),
             ...(roster ? { agentKeys: rosterParticipants.map(discussionSuggestionKey) } : {}),
         });
-    }, [accountLifetime, availability, candidateRetry, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, props.ensureParticipantRoster, recordingVisibility, scope.serverId, scope.accountId]);
+    }, [accountLifetime, availability, candidateRetry, textOnly, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, props.ensureParticipantRoster, recordingVisibility, scope.serverId, scope.accountId]);
 
     const onSendProp = props.onSend;
     const prepareParticipantMentions = props.prepareParticipantMentions;

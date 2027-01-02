@@ -42,6 +42,7 @@ export function DesignSystemComments(props: Props) {
   const [loading, setLoading] = useState(true);
   const [opened, setOpened] = useState<OpenedThread>();
   const created = useRef<OpenedThread>(undefined);
+  const savedReactions = useRef(0);
   const posting = selection === 'new';
   const showingList = selection === null;
 
@@ -52,6 +53,7 @@ export function DesignSystemComments(props: Props) {
     const active = AbortSignal.any([signal, controller.signal]);
     setLoading(true);
     setError(undefined);
+    let invalidated = false;
     const read = async () => {
       if (!discussionId) {
         const next = await readDesignCanvasDiscussions(executeAction, { serverId, artifactId }, { state, cursor }, active);
@@ -67,9 +69,15 @@ export function DesignSystemComments(props: Props) {
       if (openedServer !== serverId || summary.id !== discussionId || ref?.serverId !== serverId || ref.artifactId !== artifactId)
         throw new Error(readError());
       const source = { id: discussionId, resolved: summary.archivedAt !== null, canReply: summary.capabilities.postMessages, encryptionMode: summary.encryptionMode };
+      const reactionsBefore = savedReactions.current;
       const result = await readDesignDiscussionMessages(executeAction, serverId, { discussionId }, active);
       if (!active.aborted) {
         if (!result?.messages.some(message => message.seq === 1)) throw new Error(readError());
+        if (reactionsBefore !== savedReactions.current) {
+          // A reaction saved during this read can be newer than its page: keep what is shown and read once more.
+          invalidated = true;
+          return;
+        }
         setOpened(current => {
           // A local reply acknowledged during this read can be newer than its snapshot.
           const newer = current?.source.id === source.id
@@ -79,7 +87,6 @@ export function DesignSystemComments(props: Props) {
       }
     };
     let reading = false;
-    let invalidated = false;
     const refresh = () => {
       if (active.aborted) return;
       if (reading) {
@@ -154,6 +161,7 @@ export function DesignSystemComments(props: Props) {
           const result = await mutateReaction({ discussionId, messageId, change }, { signal });
           if (signal.aborted) return;
           if (!result.ok) throw new PluginError({ code: result.errorCode });
+          savedReactions.current += 1;
           setOpened(current => current?.source.id === discussionId ? {
             ...current, messages: current.messages.map(message => message.id === messageId
               ? { ...message, reactions: result.reactions } : message),

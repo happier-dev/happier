@@ -2,7 +2,7 @@ import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
     HAPPIER_COMMUNITY_SOURCE_ID, isCommunityIndexCatalogUrlV1,
-    readRegistryPublishedAssetMemberAddressV1, readRegistryPublishedAssetReferenceV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
+    makeRegistryPublishedAssetPackIdV1, readRegistryPublishedAssetMemberAddressV1, readRegistryPublishedAssetReferenceV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
     decodeRegistryAssetPackBodyV1, readRegistryAssetArtifactVersionV1, readRegistryAssetMemberBytesV1,
     parseHappierCatalogV1, readInlineHappierCatalogItemV1, RegistryAssetMediaTypeV1Schema, RegistryFetchErrorV1,
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
@@ -101,6 +101,12 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
     } finally { transport.dispose(); }
 }
 
+/** The published pack a message names. An older reference has the Community listing's name alone. */
+function readPublishedPackId(reference: RegistryAssetMessageReferenceV1): string | null {
+    const publication = readRegistryPublishedAssetReferenceV1(reference);
+    return publication && makeRegistryPublishedAssetPackIdV1({ itemId: publication.itemId, sourceId: publication.sourceId ?? HAPPIER_COMMUNITY_SOURCE_ID });
+}
+
 // These reads share pending work within one credential binding. A later reopen
 // reacquires the exact contents, so withdrawal or purge is immediately visible.
 const privatePacks = createScopedResolutionSingleFlight<Awaited<ReturnType<typeof readPrivatePack>>>();
@@ -127,22 +133,32 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
     try {
         let held: ReturnType<typeof readLoadedInstalledAssetPacks> | undefined;
         let installed: ReturnType<typeof readInstalledAssetPacks> | undefined;
-        const packIds = references.filter(reference => !ArtifactCreateIdV1Schema.safeParse(reference.packId).success)
-            .map(reference => reference.packId);
+        const packIds = references.map(reference => readPublishedPackId(reference) ?? reference.packId);
         const readInstalledMember = (packs: Awaited<ReturnType<typeof readInstalledAssetPacks>>, reference: RegistryAssetMessageReferenceV1) => {
+            const publishedPackId = readPublishedPackId(reference);
             for (const entry of packs) {
-                if (entry.publishedPackId !== reference.packId) continue;
+                if (publishedPackId === null ? entry.packId !== reference.packId : entry.publishedPackId !== publishedPackId) continue;
                 const member = readRegistryAssetMemberBytesV1(entry.pack, reference);
                 if (member) return member;
             }
             return null;
         };
+        const readOfflineMember = async (error: unknown, reference: RegistryAssetMessageReferenceV1) => {
+            // What the owner answers always wins. The Account's copy is only an offline fallback.
+            const catalogUnavailable = error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable';
+            if (cancellation.signal.aborted || (!catalogUnavailable && !readServerUnreachableFetchCode(error))) return null;
+            held ??= readLoadedInstalledAssetPacks(lifetime, new Set(packIds));
+            const member = readInstalledMember(held, reference);
+            if (member) return member;
+            installed ??= readInstalledAssetPacks(cancellation.signal, undefined, packIds, lifetime);
+            return readInstalledMember(await installed, reference);
+        };
         return await Promise.all(references.map(async reference => {
             try {
                 if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) {
-                    const pack = await privatePacks.run(JSON.stringify([reference.packId, reference.version]),
-                        shared => readPrivatePack(scope, reference.packId, reference.version, shared), options);
-                    return readRegistryAssetMemberBytesV1(pack, reference);
+                    return await privatePacks.run(JSON.stringify([reference.packId, reference.version]),
+                        shared => readPrivatePack(scope, reference.packId, reference.version, shared), options)
+                        .then(pack => readRegistryAssetMemberBytesV1(pack, reference), error => readOfflineMember(error, reference));
                 }
                 const key = JSON.stringify([reference.packId, reference.version, reference.assetId]);
                 return await publicMembers.run(key, shared => readPublicMember(scope, reference,
@@ -153,16 +169,7 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
                         const result = await http.getJson(url);
                         if (!result.ok) throw new RegistryFetchErrorV1(result.status);
                         return { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt };
-                    }, { scope: lifetime, signal: shared }), shared), options).catch(async error => {
-                    // A publication answer always wins. The Account's copy is only an offline fallback.
-                    const catalogUnavailable = error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable';
-                    if (cancellation.signal.aborted || (!catalogUnavailable && !readServerUnreachableFetchCode(error))) return null;
-                    held ??= readLoadedInstalledAssetPacks(lifetime, new Set(packIds));
-                    const member = readInstalledMember(held, reference);
-                    if (member) return member;
-                    installed ??= readInstalledAssetPacks(cancellation.signal, undefined, packIds, lifetime);
-                    return readInstalledMember(await installed, reference);
-                });
+                    }, { scope: lifetime, signal: shared }), shared), options).catch(error => readOfflineMember(error, reference));
             } catch {
                 // The authored label stays readable when this exact member cannot be opened.
                 return null;

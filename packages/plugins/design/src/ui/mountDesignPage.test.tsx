@@ -585,6 +585,13 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
     const notify = vi.fn<PluginUiHostApi['notify']>(async () => {});
     const emoji = { kind: 'unicode', emoji: '👍' } as const;
     const reactions = () => [...facts].map(actorId => ({ actorId, equalityToken: 'A'.repeat(43), reaction: emoji }));
+    const watchers = new Set<(event: ResourceSubscriptionEvent) => void>();
+    const pushThread = () => act(async () => {
+        for (const listener of watchers) {
+            listener({ version: 1, subscriptionId: 'thread', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}` });
+        }
+    });
+    let heldPage: Promise<void> | undefined;
     async function mount(person: ReturnType<typeof studioFixture>, accountId: string) {
         const mutateDiscussionReaction = vi.fn<NonNullable<PluginUiHostApi['mutateDiscussionReaction']>>(async request => {
             expect(request).toMatchObject({ discussionId: thread.discussion.id, messageId: thread.firstMessage.id });
@@ -608,7 +615,13 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
                     const response = await home.executeNative(id, input);
                     if (id !== 'discussion.read') return response;
                     const page = DiscussionReadResultV1Schema.parse(response);
-                    return { ...page, messages: page.messages.map(row => ({ ...row, reactions: reactions() })) };
+                    const answer = { ...page, messages: page.messages.map(row => ({ ...row, reactions: reactions() })) };
+                    await heldPage;
+                    return answer;
+                },
+                async watchResource(resource: { hostRead: string }, listener: (event: ResourceSubscriptionEvent) => void) {
+                    if (resource.hostRead === 'discussion.get') watchers.add(listener);
+                    return { dispose() { watchers.delete(listener); } };
                 },
             },
         }));
@@ -660,6 +673,19 @@ it('lets signed-in readers toggle a System comment reaction and reopen its count
     await press(readerSheet, 'Remove reaction 👍, 2');
     expect(readerSheet.querySelector('button[aria-label="Add reaction 👍, 1"]')).not.toBeNull();
     expect([...facts]).toEqual(['owner']);
+
+    // A page read before the next reaction arrives after it was saved.
+    let deliverPage = () => {};
+    heldPage = new Promise(resolve => { deliverPage = resolve; });
+    await pushThread();
+    await press(readerSheet, 'Add reaction 👍, 1');
+    expect(readerSheet.querySelector('button[aria-label="Remove reaction 👍, 2"]')).not.toBeNull();
+    heldPage = undefined;
+    await act(async () => { deliverPage(); });
+    expect(readerSheet.querySelector('button[aria-label="Remove reaction 👍, 2"]')).not.toBeNull();
+    facts.delete('owner');
+    await pushThread();
+    expect(readerSheet.querySelector('button[aria-label="Remove reaction 👍, 1"]')).not.toBeNull();
 });
 
 it.each(['open thread', 'list push', 'archive before open', 'failed refresh'] as const)('follows System discussion changes (%s)', async scenario => {

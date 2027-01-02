@@ -232,15 +232,15 @@ export async function readInstalledAssetPackHeaders(lifetime: ServerAccountScope
 /** The foreground inventory is a held projection only of its own Account; another Home has no rows here. */
 export function readLoadedInstalledAssetPacks(
     lifetime: ServerAccountScopeLifetime,
-    publishedPackIds?: ReadonlySet<string>,
+    packIds?: ReadonlySet<string>,
 ): readonly InstalledAssetPackEntry[] {
     const state = getStorage().getState();
     if (!lifetime.isCurrent() || !areAccountSettingsScopesEqual(lifetime.scope, state.settingsScope)) return EMPTY_PACKS;
-    if (publishedPackIds === undefined) return readInstalledAssetPacksFromArtifacts(state.artifacts);
-    if (publishedPackIds.size === 0) return EMPTY_PACKS;
+    if (packIds === undefined) return readInstalledAssetPacksFromArtifacts(state.artifacts);
+    if (packIds.size === 0) return EMPTY_PACKS;
     return selectAssetPackArtifacts(state.artifacts).flatMap(artifact => {
-        const publication = projectInstalledAssetPackHeader(artifact).publication;
-        if (!publication?.packId || !publishedPackIds.has(publication.packId)) return [];
+        const { packId, publication } = projectInstalledAssetPackHeader(artifact);
+        if (!selectsInstalledPack(packId, publication?.packId, packIds)) return [];
         const entry = parseInstalledAssetPackArtifact(artifact);
         return entry ? [entry] : [];
     });

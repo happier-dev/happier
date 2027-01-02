@@ -131,9 +131,14 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const publicReads: string[] = [];
     let publication: number | 'offline' = 200;
+    let homeAnswer: number | 'offline' | 'served' = 'served';
     setRuntimeFetch((input, init) => {
         const url = new URL(String(input));
-        if (url.origin !== new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin) return homes.fetch(input, init);
+        if (url.origin !== new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin) {
+            if (homeAnswer === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
+            const pack = url.pathname.startsWith('/v1/artifacts') || url.pathname.startsWith(COMMUNITY_INDEX_HTTP_PATH_V1);
+            return homeAnswer === 'served' || !pack ? homes.fetch(input, init) : Promise.resolve(new Response(null, { status: homeAnswer }));
+        }
         publicReads.push(url.pathname);
         if (publication === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
         if (publication !== 200) return Promise.resolve(new Response(null, { status: publication }));
@@ -154,6 +159,16 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
     publication = 503;
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([exactMember]);
+    // The same installed pack under its private name, and the same listing under its older, unqualified name.
+    const privateSticker = { ...sticker, packId: privatePackId };
+    const oldSticker = { ...sticker, packId: publicPackId };
+    // The Home's own refusal wins while it answers.
+    homeAnswer = 403;
+    await expect(readDiscussionAssetMembers(scope, [privateSticker, oldSticker])).resolves.toEqual([null, null]);
+    homeAnswer = 'offline';
+    await expect(readDiscussionAssetMembers(scope, [privateSticker, oldSticker, { ...privateSticker, version: '2' }, { ...oldSticker, packId: 'another-pack' }]))
+        .resolves.toEqual([exactMember, exactMember, null, null]);
+    homeAnswer = 'served';
     publication = 403;
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
     publication = 404;

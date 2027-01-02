@@ -1,6 +1,7 @@
 import { ALL_SESSIONS_RECORDING_VISIBLE } from '@/sync/domains/session/listing/recordingPrivacy';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -249,6 +250,29 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         const screen = await render(<Harness initial={{ text: 'Rename @param and @DOCS-JOURNEY3 here', mentions: [] }} onSend={onSend} />);
         await screen.pressByTestIdAsync('new-session-composer-send');
         expect(onSend).toHaveBeenCalledWith({ v: 1, parts: [{ t: 'text', text: 'Rename @param and @DOCS-JOURNEY3 here' }] });
+    });
+
+    it.each(['GitHub', 'Discussion'] as const)('offers the pack emoji only where a comment can carry them (%s)', async target => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const before = storage.getState();
+        const header = { kind: 'asset_pack.v1', title: 'Team emoji' };
+        storage.setState({ settingsScope: accountLifetime.scope, artifacts: { pack: {
+            id: 'pack', title: header.title, header, rawHeader: header, isDecrypted: true, access: 'owner', storageMode: 'plain',
+            body: JSON.stringify({ kind: 'asset', version: '1', itemType: 'emoji',
+                items: [{ id: 'waver', label: 'wave team', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' }] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        } as DecryptedArtifact } });
+        const screen = await render(<Harness externalComment={target === 'GitHub'
+            ? { onSend: async () => true, disabled: false, pending: false, placeholder: 'Reply on GitHub…', sendLabel: 'Post to GitHub', fallback: null }
+            : undefined} />);
+        try {
+            const rows = await composer().autocompleteSuggestions(':wave', new AbortController().signal);
+            expect(rows.some(row => row.expressionRef === undefined)).toBe(true);
+            expect(rows.some(row => row.expressionRef !== undefined)).toBe(target === 'Discussion');
+        } finally {
+            await screen.unmount();
+            storage.setState(before, true);
+        }
     });
 
     it('filters the admitted page roster after ordinary edits and repeated demanded queries', async () => {
