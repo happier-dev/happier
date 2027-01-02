@@ -5747,6 +5747,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.viewerSlow'
     | 'plugins.documentPreviews.officePage.was'
     | 'plugins.documentPreviews.officePage.wholeSheet'
+    | 'plugins.documentPreviews.officePage.withoutPassword'
     | 'plugins.documentPreviews.officePage.wordsNotSaved'
     | 'plugins.documentPreviews.opening'
     | 'plugins.documentPreviews.partUnsupported'
@@ -5772,6 +5773,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.changedBy'
     | 'plugins.documentPreviews.typing.checkAgain'
     | 'plugins.documentPreviews.typing.clickPlace'
+    | 'plugins.documentPreviews.typing.countsAgain'
     | 'plugins.documentPreviews.typing.edit'
     | 'plugins.documentPreviews.typing.editing'
     | 'plugins.documentPreviews.typing.field'
@@ -5787,6 +5789,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.readOnly'
     | 'plugins.documentPreviews.typing.save'
     | 'plugins.documentPreviews.typing.saveCopy'
+    | 'plugins.documentPreviews.typing.saved'
     | 'plugins.documentPreviews.typing.savedBy'
     | 'plugins.documentPreviews.typing.savedCopy'
     | 'plugins.documentPreviews.typing.savedCopyTop'
@@ -18804,6 +18807,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.viewerSlow",
   "plugins.documentPreviews.officePage.was",
   "plugins.documentPreviews.officePage.wholeSheet",
+  "plugins.documentPreviews.officePage.withoutPassword",
   "plugins.documentPreviews.officePage.wordsNotSaved",
   "plugins.documentPreviews.opening",
   "plugins.documentPreviews.partUnsupported",
@@ -18829,6 +18833,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.changedBy",
   "plugins.documentPreviews.typing.checkAgain",
   "plugins.documentPreviews.typing.clickPlace",
+  "plugins.documentPreviews.typing.countsAgain",
   "plugins.documentPreviews.typing.edit",
   "plugins.documentPreviews.typing.editing",
   "plugins.documentPreviews.typing.field",
@@ -18844,6 +18849,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.readOnly",
   "plugins.documentPreviews.typing.save",
   "plugins.documentPreviews.typing.saveCopy",
+  "plugins.documentPreviews.typing.saved",
   "plugins.documentPreviews.typing.savedBy",
   "plugins.documentPreviews.typing.savedCopy",
   "plugins.documentPreviews.typing.savedCopyTop",
