@@ -21849,12 +21849,26 @@ describe('runHostSessionRuntime', () => {
       } } });
       const transcriptRead = vi.fn();
       let homeAway = scenario !== 'permanent refusal';
+      const interruptedRead = createDeferred<void>();
+      const releaseInterruptedRead = createDeferred<void>();
+      type HomeConnection = ApiSessionClient['homeReadConnection'];
+      const readHome: HomeConnection['read'] = () => homeAway
+        ? { phase: 'offline' } : { phase: 'online', lastConnectedAt: 1 };
+      const homeListeners = new Set<Parameters<HomeConnection['subscribe']>[0]>();
+      const returnHome = () => {
+        homeAway = false;
+        for (const listener of homeListeners) listener(readHome());
+      };
       const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         const request = new URL(String(url));
         const path = request.pathname;
         if (path === transcriptPath && request.searchParams.getAll('roles').some(roles => roles.includes('event'))) {
           const status = homeAway || scenario === 'permanent refusal' ? 503 : 200;
           transcriptRead(status);
+          if (homeAway && transcriptRead.mock.calls.length === 2) {
+            interruptedRead.resolve();
+            await releaseInterruptedRead.promise;
+          }
           return { status, data: status === 200 ? {
             messages: scenario === 'last Stop' ? [storedStop] : [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
           } : scenario === 'permanent refusal' ? { error: 'session_transcript_stored_content_unavailable' } : {} };
@@ -21869,6 +21883,14 @@ describe('runHostSessionRuntime', () => {
           },
         });
       onTestFinished(() => client.close());
+      // The socket may reconnect while Home's old HTTP response is still in flight.
+      Object.defineProperty(client, 'homeReadConnection', { value: {
+        read: readHome,
+        subscribe: (listener) => {
+          homeListeners.add(listener);
+          return () => { homeListeners.delete(listener); };
+        },
+      } satisfies HomeConnection });
       const initialize = harness.deps.initializeBackendRunSessionFn;
       harness.deps.initializeBackendRunSessionFn = async (options: InitializeBackendRunSessionOptions) => ({
         ...await initialize(options), attachedToExistingSession: true,
@@ -21932,30 +21954,32 @@ describe('runHostSessionRuntime', () => {
         await vi.waitFor(() => expect(transcriptRead).toHaveBeenCalledWith(503));
         await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
         if (scenario !== 'permanent refusal') {
-          // The second read is context preparation, still waiting while the native Agent is open.
-          await vi.waitFor(() => expect(transcriptRead.mock.calls.filter(([status]) => status === 503).length).toBeGreaterThan(1));
+          // Hold the context intake's old HTTP response while the native Agent is open.
+          await interruptedRead.promise;
           expect(answered).toEqual([]);
           if (scenario === 'local typing') {
             type('Can you answer while Home is away?');
             await vi.waitFor(() => expect(answered).toEqual([expect.stringContaining('Can you answer while Home is away?')]));
             expect(homeAway).toBe(true);
+            await retainReport();
           }
-          homeAway = false;
+          returnHome();
+          releaseInterruptedRead.resolve();
+          await vi.waitFor(() => expect(transcriptRead).toHaveBeenCalledWith(200), { timeout: 5_000 });
         }
         if (scenario === 'last Stop') {
-          await vi.waitFor(() => expect(transcriptRead).toHaveBeenCalledWith(200), { timeout: 5_000 });
           await vi.waitFor(() => expect(harness.session.takeExecutionRunWorkerUpdate).toHaveBeenCalled());
           expect(answered).toEqual([]);
           expect(await registry.readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { workerId: state.runId } }]);
           type('Please continue after Stop.');
-        } else if (scenario === 'local typing') await retainReport();
+        }
         await vi.waitFor(() => expect(answered).toContainEqual(expect.stringContaining('The helper checked the report.')),
           { timeout: 5_000 });
         if (scenario === 'last Stop') expect(answered[0]).toContain('Please continue after Stop.');
         if (scenario === 'permanent refusal') expect(transcriptRead.mock.calls).toEqual([[503]]);
         expect(answered.filter(prompt => prompt.includes('The helper checked the report.'))).toHaveLength(1);
       } finally {
-        homeAway = false;
+        releaseInterruptedRead.resolve();
         stop.abort();
         await running;
       }

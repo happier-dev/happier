@@ -14,7 +14,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function homeConnection() {
+function homeConnection({ replayCurrent = true } = {}) {
   type State = ReturnType<HomeReadConnection['read']>;
   let state: State = { phase: 'online', lastConnectedAt: 1 };
   const listeners = new Set<(state: State) => void>();
@@ -22,7 +22,7 @@ function homeConnection() {
     read: () => state,
     subscribe(listener) {
       listeners.add(listener);
-      listener(state);
+      if (replayCurrent) listener(state);
       return () => listeners.delete(listener);
     },
   };
@@ -97,6 +97,27 @@ describe.each([
     }
     throw new Error('Expected the Home response to fail currentness');
   }
+
+  it('repeats when Home reconnects before the interrupted response is read', async () => {
+    const home = homeConnection({ replayCurrent: false });
+    const firstResponse = Promise.withResolvers<string>();
+    const controller = new AbortController();
+    const request = vi.fn().mockReturnValueOnce(firstResponse.promise).mockResolvedValue('recorded');
+    const result = exchange(home.connection, controller.signal, request);
+    void result.catch(() => {});
+    try {
+      home.change({ phase: 'offline' });
+      home.change({ phase: 'online', lastConnectedAt: 2 });
+      firstResponse.reject(createHttpStatusError(503, 'Home unavailable'));
+
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(request).toHaveBeenCalledTimes(2);
+      await expect(result).resolves.toBe('recorded');
+    } finally {
+      controller.abort();
+      await result.catch(() => {});
+    }
+  });
 
   it.each([
     { name: 'saved Home reported that it was restarting', error: new SavedHttpHomeUnavailableError({

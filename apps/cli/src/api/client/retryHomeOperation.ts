@@ -142,7 +142,7 @@ async function runAfterHomeReconnect<T>(home: HomeReadConnection | null | undefi
       const onlineBackoff = new AbortController();
       const onSameConnection = (state: HomeReadConnectionState) => state.phase === 'online'
         && observed.phase === 'online' && state.lastConnectedAt === observed.lastConnectedAt;
-      const unsubscribe = home.subscribe(state => {
+      const onState = (state: HomeReadConnectionState) => {
         if (!onSameConnection(state)) onlineBackoff.abort();
         if (state.phase === 'auth_failed' || state.phase === 'shutting_down' || state.phase === 'idle'
           || (state.phase === 'offline' && state.failure?.retryable === false)) {
@@ -152,9 +152,13 @@ async function runAfterHomeReconnect<T>(home: HomeReadConnection | null | undefi
         } else if (state.phase === 'online' && onlineBackoff.signal.aborted) {
           reconnect.resolve();
         }
-      });
+      };
+      const unsubscribe = home.subscribe(onState);
       try {
-        if (!onlineBackoff.signal.aborted && onSameConnection(home.read())) {
+        // The socket can reconnect before the interrupted HTTP operation reports its failure.
+        const current = home.read();
+        if (current.phase === 'online') onState(current);
+        if (!onlineBackoff.signal.aborted && onSameConnection(current)) {
           void waitForHomeRetry(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs, onlineBackoff.signal).then(
             () => { if (!onlineBackoff.signal.aborted) reconnect.resolve(); },
             error => { if (!onlineBackoff.signal.aborted) reconnect.reject(error); },
