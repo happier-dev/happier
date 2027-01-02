@@ -935,20 +935,18 @@ export function createVoiceDictationController(deps: Readonly<{
             if (!attempt) {
                 return await start(sessionId, transcriptionSessionId);
             }
+            const startAfterTeardown = async (): Promise<VoiceDictationToggleResult> => {
+                // Another waiter can claim the released controller before this one resumes.
+                if (active !== null || canStartAfterHandoff?.() === false) return { kind: 'cancelled' };
+                return await start(sessionId, transcriptionSessionId);
+            };
             if (attempt.cancelled) {
                 // Cancellation is intentionally prompt while a
                 // recorder finalizes. A deliberate retry must instead wait
                 // for that same attempt-owned teardown before reacquiring the
                 // capture admission.
                 await cleanup(attempt);
-                // Another waiter can claim the now-released controller before
-                // this one resumes. The active attempt remains the one
-                // currentness fact for Dictation, so do not overwrite or
-                // retire that winner with a second start.
-                if (active !== null || canStartAfterHandoff?.() === false) {
-                    return { kind: 'cancelled' };
-                }
-                return await start(sessionId, transcriptionSessionId);
+                return await startAfterTeardown();
             }
             if (attempt.sessionId !== sessionId && (attempt.finishPromise || attempt.phase === 'transcribing')) {
                 // Finish hands back the microphone and the words before a new field starts.
@@ -964,7 +962,7 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             if (attempt.sessionId !== sessionId) {
                 await cancel(attempt.sessionId, { awaitTeardown: true });
-                return await start(sessionId, transcriptionSessionId);
+                return await startAfterTeardown();
             }
             if (snapshot.status === 'listening') {
                 return await finish(attempt, invocation);

@@ -1282,7 +1282,7 @@ describe('createVoiceDictationController', () => {
         }
     });
 
-    it.each(['switch', 'cancel then switch', 'cancel then withdraw switch'] as const)('handles the next field during cross-session teardown after %s', async transition => {
+    it.each(['switch', 'withdraw switch', 'cancel then switch', 'cancel then withdraw switch'] as const)('handles the next field during cross-session teardown after %s', async transition => {
         const teardownSettled = createDeferred<void>();
         let restoreEntered = false;
         const rawCaptureOwner = createRealCaptureBoundary({
@@ -1319,7 +1319,7 @@ describe('createVoiceDictationController', () => {
             await expect(controller.toggle('session-a')).resolves.toEqual({ kind: 'started' });
             expect(physicalRecognition.start).toHaveBeenCalledOnce();
 
-            const cancelling = transition === 'switch' ? null : controller.cancel('session-a');
+            const cancelling = transition.startsWith('cancel') ? controller.cancel('session-a') : null;
             let switchSettled = false;
             let replacementMounted = true;
             const switching = controller.toggle('session-b', undefined, () => replacementMounted).then(
@@ -1341,16 +1341,24 @@ describe('createVoiceDictationController', () => {
                 activeOwner: 'dictation',
             });
 
-            if (transition === 'cancel then withdraw switch') replacementMounted = false;
+            if (transition.includes('withdraw')) replacementMounted = false;
             teardownSettled.resolve();
             await cancelling;
 
             if (!replacementMounted) {
+                const deliver = vi.fn(() => true);
+                const detach = controller.attachComposer('session-b', deliver);
                 await expect(switching).resolves.toEqual({ status: 'resolved', result: { kind: 'cancelled' } });
                 expect(physicalRecognition.start).toHaveBeenCalledOnce();
                 const competing = admission.acquire('conversation');
                 expect(competing.status).toBe('acquired');
                 if (competing.status === 'acquired') competing.lease.release();
+                expect(deliver).not.toHaveBeenCalled();
+                physicalRecognition.text = () => 'Fresh words';
+                await expect(controller.toggle('session-b', undefined, () => true)).resolves.toEqual({ kind: 'started' });
+                await expect(controller.toggle('session-b')).resolves.toEqual({ kind: 'completed', text: 'Fresh words' });
+                expect(deliver).toHaveBeenCalledExactlyOnceWith({ kind: 'completed', text: 'Fresh words' });
+                detach();
                 return;
             }
             await expect(switching).resolves.toEqual({
