@@ -105,6 +105,8 @@ type ArtifactBinaryBodyProps = Readonly<{ artifactId: string; name: string; refe
     followsNewest?: true;
     officeWordReview?: unknown;
     previousPictureMayRemain?: true;
+    /** Bytes that are no saved version, such as an editor's refused save: read here, never quoted as the Document's. */
+    readOnlySnapshot?: true;
     filePosition?: ArtifactFilePosition;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
     /** Bytes opened by the parent view's completed finite Account operation. */
@@ -142,9 +144,9 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
         return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
             name: props.name, mime: reference.mime, reference, readBytes: props.readBytes, initialBytes: props.initialBytes,
             scope, projection, platform, formFactor, writableRevision: props.writableRevision, officeWordReview: props.officeWordReview,
-            previousPictureMayRemain: props.previousPictureMayRemain, filePosition: props.filePosition });
+            previousPictureMayRemain: props.previousPictureMayRemain, readOnlySnapshot: props.readOnlySnapshot, filePosition: props.filePosition });
     }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.writableRevision, props.readBytes,
-        props.initialBytes, reference, platform, formFactor, props.officeWordReview, props.previousPictureMayRemain, props.filePosition]);
+        props.initialBytes, reference, platform, formFactor, props.officeWordReview, props.previousPictureMayRemain, props.readOnlySnapshot, props.filePosition]);
     const [pages, setPages] = React.useState(0);
     const openAnotherPage = React.useCallback(() => setPages(count => count + 1), []);
     const edition = React.useMemo(() => props.followsNewest && props.bodyVersion !== undefined ? {
@@ -207,6 +209,8 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
     // Download reads the same bytes, so it is not offered once the read has failed for good.
     const hasBodyActions = (previewable || pluginViewer !== null) && !readFailedForGood;
     const [pointedAt] = React.useState(() => createPluginSurfaceHostedFileHead({ presses: false }));
+    const readEditing = () => { const head = pointedAt.read(); return head !== null && head.mode !== 'view'; };
+    const editing = React.useSyncExternalStore(pointedAt.subscribe, readEditing, readEditing);
     const viewerPluginId = pluginViewer?.placement.pluginId;
     const readSelection = React.useCallback(() => {
         const selection = pointedAt.read()?.selection;
@@ -214,7 +218,8 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
     }, [pointedAt, viewerPluginId]);
     const bodyActions = React.useMemo((): ArtifactBodyActions | null => hasBodyActions ? {
         facts: previewable ? facts : undefined, openFullScreen, download, downloading, previousPictureMayRemain, readSelection,
-    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading, previousPictureMayRemain, readSelection]);
+        ...(editing ? { editing } : {}),
+    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading, previousPictureMayRemain, readSelection, editing]);
     // In the Artifact view these sit in its action row beside Share; a History version keeps them under its body.
     const hosted = usePublishArtifactBodyActions(bodyActions);
     const scrollingWellHeight = useArtifactWorkHeight();

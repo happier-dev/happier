@@ -804,7 +804,7 @@ export interface PluginUiHostApi {
     setUnsavedChanges(isDirty: boolean, options?: PluginCancellationOptions): Promise<void>;
     /**
      * Publish or clear this mounted file's header. Without onHeadPress the App draws no header
-     * for the file and reads only `selection`.
+     * for the file and reads only `selection`, and from `mode` whether words still wait in it.
      */
     setHead?(head: HostedFileHead | null, options?: PluginCancellationOptions): Promise<void>;
     /** Observe user presses on this mounted file's own header. */

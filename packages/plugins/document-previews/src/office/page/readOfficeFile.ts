@@ -39,12 +39,13 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
     if (!launchInput || typeof launchInput !== 'object' || !('ref' in launchInput)) return null;
     const ref = OpenableContentRefV1Schema.safeParse(launchInput.ref);
     if (!ref.success) return null;
+    const readOnly = 'readOnlySnapshot' in launchInput && launchInput.readOnlySnapshot === true ? { readOnlySnapshot: true as const } : {};
     if (ref.data.kind === 'artifact' && 'source' in launchInput && 'format' in launchInput
         && (launchInput.format === 'pptx' || launchInput.format === 'xlsx')) {
         const source = OfficeSourceSchema.safeParse(launchInput.source);
         if (!source.success || source.data.kind !== 'artifact') return null;
         return {
-            ref: ref.data, source: source.data, format: launchInput.format,
+            ref: ref.data, source: source.data, format: launchInput.format, ...readOnly,
             ...('writable' in launchInput && launchInput.writable === true ? { inspectArtifactReview: true as const } : {}),
             ...('previousPictureMayRemain' in launchInput && launchInput.previousPictureMayRemain === true
                 ? { previousPictureMayRemain: true as const } : {}),
@@ -57,12 +58,11 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
         const source = OfficeSourceSchema.safeParse(launchInput.source);
         if (!source.success || source.data.kind !== 'artifact') return null;
         const review = OpenableContentRefV1Schema.safeParse('reviewRef' in launchInput ? launchInput.reviewRef : undefined);
-        return { ref: ref.data, source: source.data, format: 'docx' as const, ...author,
+        return { ref: ref.data, source: source.data, format: 'docx' as const, ...author, ...readOnly,
             ...(review.success && review.data.kind === 'artifact' ? { reviewRef: review.data } : {}),
             ...('writable' in launchInput && launchInput.writable === true ? { inspectArtifactReview: true as const } : {}),
         };
     }
-    const readOnly = 'readOnlySnapshot' in launchInput && launchInput.readOnlySnapshot === true ? { readOnlySnapshot: true as const } : {};
     const workspace = 'workspaceFile' in launchInput ? launchInput.workspaceFile : undefined;
     // A file without a Project address is there to read. Files opened this page for its kind of file.
     if (ref.data.kind === 'workspaceFile' && !workspace && pageFormat && readOnly.readOnlySnapshot) {

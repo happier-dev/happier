@@ -90,8 +90,8 @@ function mountedKey(input: ConnectedOfficeEditorInput | null): string {
     const { source } = input;
     const sourceIdentity = source.kind === 'workspaceFile'
         ? [source.kind, source.workspaceId, source.machineId, source.path]
-        : [source.kind, source.artifactId, source.revision];
-    // The Workspace can report a new edition after the holder saves and before it releases the lock.
+        : [source.kind, source.artifactId];
+    // The Workspace or the Home can report a new edition after the holder saves and before it releases the lock.
     return JSON.stringify([input.machineId, input.parentOrigin, sourceIdentity]);
 }
 

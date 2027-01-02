@@ -40,7 +40,8 @@ import { t } from '@/text';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { artifactEditRoute, artifactViewRoute } from './artifactViewRoute';
-import { ArtifactOfficeComputerAway } from './ArtifactOfficeComputerAway';
+import { ArtifactConnectedEditor, useArtifactConnectedEditor } from './ArtifactConnectedEditor';
+import { ArtifactOfficeComputerAway, readArtifactOfficeFormat } from './ArtifactOfficeComputerAway';
 import { ArtifactBodyReadFailure, readArtifactSignInTeamId } from './ArtifactBodyReadFailure';
 import { ArtifactNotFound } from './ArtifactNotFound';
 import { ReturnedItemAddress } from './ReturnedItemAddress';
@@ -75,6 +76,7 @@ import { useArtifactDownload } from './useArtifactDownload';
 import { useArtifactBinaryActions } from './ArtifactBinaryBody';
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { buildConnectedEditorRows } from '@/components/workspaces/files/file/FilePageHeader';
 import { useDocCollaboration, type DocCollaboration } from './useDocCollaboration';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { isReviewArtifact, ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
@@ -464,6 +466,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const unreachable = <>
         <DocHomeUnreachable serverId={addressedScope?.serverId} />
         {computerAway}
+        <ConnectedEditorNotice />
         {props.readFailure ? <ArtifactBodyReadFailure title={t('artifacts.browser.newerNotShown')} failure={props.readFailure.failure} onRetry={props.readFailure.retry} /> : null}
     </>;
     // Whether exactly this version was accepted, as its read says; the answer to a press stands until that read comes back.
@@ -500,7 +503,15 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // An opened result has those steps among its actions, which a Document on a phone pins at its foot; one request under way stands there everywhere.
     const foot = result && !steps.asking ? pinned ? resultActions : null : steps.bar;
     // The page keeps its place, and what is open in it, when its foot comes and goes.
-    const withFoot = (page: React.ReactElement) => <View style={styles.withFoot}>{page}{foot}</View>;
+    const withFoot = (page: React.ReactElement, head: React.ReactNode = null) => {
+        const whole = <View style={styles.withFoot}>{page}{foot}</View>;
+        const format = readArtifactOfficeFormat(artifact);
+        return format === null ? whole : <ArtifactConnectedEditor artifact={artifact} format={format} prepared={body.result} head={head}
+            requester={areServerAccountScopesEqual(officeScope, activeScope) ? activeLifetime : null} lifetime={props.lifetime} canEdit={operations.canEdit}
+            superseded={earlier !== null || props.readFailure !== undefined || (inventory?.bodyVersion ?? 0) > (artifact.bodyVersion ?? 0)}
+            onViewLatest={earlier?.onViewLatest} onRetry={body.retry} onDownload={bodyActions?.download ?? undefined}
+            editing={bodyActions?.editing === true}>{whole}</ArtifactConnectedEditor>;
+    };
     if (props.presentation === 'pane') {
         if (result) return withFoot(<ItemList testID="artifact:pane"><View style={styles.paneColumn}>{result}</View></ItemList>);
         return withFoot(
@@ -519,11 +530,12 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
             </ItemList>
         );
     }
+    const pageHead = <ArtifactPageHeader {...facts} result={openedVersion !== undefined} bodyState={body.state} openThreadList={openThreadList}
+        versionChoice={versionChoice} />;
     return withFoot(
         <ItemList testID="artifact:page" ref={scroller} pageColumn={docColumn ? 'wide' : 'reading'}
             onScroll={onScroll} scrollEventThrottle={64} onContentSizeChange={onContentSizeChange}>
-            <ArtifactPageHeader {...facts} result={openedVersion !== undefined} bodyState={body.state} openThreadList={openThreadList}
-                versionChoice={versionChoice} />
+            {pageHead}
             <ItemGroup surface="none">
                 {result ? <BareSectionContent>{result}</BareSectionContent> : <>
                     {/* The title keeps the whole column; the artifact's operations sit under its facts, as in the pane. */}
@@ -534,8 +546,13 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
                     {steps.end ? <BareSectionContent>{steps.end}</BareSectionContent> : null}
                 </>}
             </ItemGroup>
-        </ItemList>
+        </ItemList>, pageHead
     );
+}
+
+/** What came back from the person's own editor, over the file. */
+function ConnectedEditorNotice() {
+    return <>{useArtifactConnectedEditor().notice}</>;
 }
 
 function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, options: Readonly<{
@@ -747,12 +764,15 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         const subPath = design.resolveDesignStudioArtifactPath(kind, artifact.id);
         if (subPath) router.push(buildPluginAppPageRoutePath({ pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_STUDIO_ID, subPath }) as Href);
     };
+    // This menu is one ungrouped list: a group of its own would stand below Delete.
+    const editorRows = buildConnectedEditorRows(useArtifactConnectedEditor().reviews).map(row => ({ ...row, category: undefined }));
     const menu: PageHeaderMenuAction[] = [
         // What a saved HTML page may reach is changed here, as on its Board card (UD1028-03).
         ...(network.available ? [{ id: 'network', title: t('sessionBoard.item.actions.network'), loading: network.opening,
             testID: 'artifact:networkAction', onSelect: network.open }] : []),
         ...(saves && downloads === null ? [{ id: 'download', title: t('files.repositoryTree.actions.download'), loading: textDownload.downloading,
             testID: 'artifact:download', onSelect: textDownload.download }] : []),
+        ...editorRows,
         ...(canManage ? [{ id: 'delete', title: t('artifacts.delete'), destructive: true, loading: deleting, testID: 'artifact:delete',
             onSelect: async () => { await remove(); } }] : []),
     ];

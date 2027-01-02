@@ -210,6 +210,58 @@ it.each([undefined, 'Sam'])('publishes the Office typing journey and reopens the
     expect(reopened.element<HTMLInputElement>('office-typing-field')?.value).toBe('24');
 });
 
+it('says that words wait in a kept file to an App that draws no head for it, and keeps its own buttons', async () => {
+    const file = fileFixture(undefined, undefined, undefined, true);
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const page = await file.open({ setHead });
+    await page.press('office-edit');
+    await file.select();
+    await page.type('19');
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing', unsaved: true }));
+    expect(page.element('office-typing-cancel')).not.toBeNull();
+
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(setHead.mock.lastCall?.[0]?.mode ?? 'view').toBe('view'));
+    expect(file.saveOpenableContent).toHaveBeenCalledOnce();
+});
+
+it('still says that words wait in a kept file when its computer comes back and a change has to be answered first', async () => {
+    const waiting: Waiting = { opened: Promise.resolve(), change: {
+        changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' },
+        before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+        changes: [{ place, label: 'Prices', before: 11, after: 12 }], consequences: [], notices: [],
+    } };
+    const file = fileFixture(undefined, undefined, waiting, true);
+    const computerOff = createSurfaceContextFixture({ target: { kind: 'app' }, machineExecutionReady: false });
+    let publish: ((next: typeof computerOff) => void) | undefined;
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const waits = () => { const head = setHead.mock.lastCall?.[0]; return !!head && head.mode !== 'view' && head.unsaved === true; };
+    const page = await file.open({ setHead,
+        async watchContext(listener: NonNullable<typeof publish>) { publish = listener; return { async dispose() {} }; },
+    }, computerOff);
+    await page.press('office-edit');
+    await file.select();
+    await page.type('19');
+    expect(waits()).toBe(true);
+
+    await act(async () => { publish!(createSurfaceContextFixture({ target: { kind: 'app' }, machineExecutionReady: true })); });
+    await vi.waitFor(() => expect(page.element('office-change-card')).not.toBeNull());
+    expect(page.element('office-typing-field')).toBeNull();
+    expect(waits()).toBe(true);
+});
+
+it('edits and saves a kept file with its own buttons in an App that asks for no report', async () => {
+    const file = fileFixture(undefined, undefined, undefined, true);
+    const page = await file.open();
+    await page.press('office-edit');
+    await file.select();
+    await page.type('19');
+    expect(page.element('office-typing-cancel')).not.toBeNull();
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(page.element('office-edit')).not.toBeNull());
+    expect(file.saveOpenableContent).toHaveBeenCalledOnce();
+});
+
 it('shows a file without a Project address to read, without Edit and without asking about changes', async () => {
     const executeAction = vi.fn(async () => ({ kind: 'no_review' }));
     const setHead = vi.fn(async (_head: HostedFileHead | null) => {});

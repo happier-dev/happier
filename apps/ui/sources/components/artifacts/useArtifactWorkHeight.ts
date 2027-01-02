@@ -4,6 +4,10 @@ import { Dimensions, useWindowDimensions, type View } from 'react-native';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { measureInWindow } from '@/components/ui/popover/measure';
 
+const ArtifactWorkHeightContext = React.createContext<number | null>(null);
+/** A place with a height of its own, such as one of two versions beside each other. */
+export const ArtifactWorkHeightProvider = ArtifactWorkHeightContext.Provider;
+
 /**
  * How much of the window a page, a file or a long table takes in the scrolling Artifact page before it scrolls by itself.
  * On a phone it leaves out what the bottom bar covers, so the row of actions under it is free at rest.
@@ -11,6 +15,8 @@ import { measureInWindow } from '@/components/ui/popover/measure';
 export function useArtifactWorkHeight(): number {
     const most = Math.round(useWindowDimensions().height * 0.75);
     const covered = useFloatingChromeClearance();
+    const given = React.useContext(ArtifactWorkHeightContext);
+    if (given !== null) return given;
     return covered > 0 ? most - covered : Math.max(560, most);
 }
 

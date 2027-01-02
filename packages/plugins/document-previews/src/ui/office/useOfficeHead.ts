@@ -14,7 +14,7 @@ export function useOfficeHead(
     { waits, opening, computerAway, ownAnswers, say }: Readonly<{ waits: boolean; ownAnswers?: boolean; opening: boolean; computerAway?: boolean; say: (text: string) => void }>,
     openFind?: () => void,
     menu?: Readonly<{ rows: NonNullable<HostedFileHead['menu']>; press(id: string): void }>,
-): boolean {
+): Readonly<{ hosted: boolean; head: HostedFileHead | null }> {
     const copy = useDocumentPreviewCopy();
     const rows = menu?.rows.length ? menu.rows : undefined;
     const mode: HostedFileHead['mode'] | null = waits || computerAway ? 'view'
@@ -81,5 +81,5 @@ export function useOfficeHead(
         // While the next version opens, the head keeps what it shows: nothing leaves it and comes back.
         if (hosted && (!opening || computerAway)) void host.setHead?.(head).catch(() => undefined);
     }, [computerAway, head, host, hosted, opening]);
-    return hosted;
+    return { hosted, head };
 }

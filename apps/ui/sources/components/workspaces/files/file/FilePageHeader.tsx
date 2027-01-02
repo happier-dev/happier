@@ -72,6 +72,18 @@ export async function showFilePageConnectedEditorReview(review: FilePageConnecte
     });
 }
 
+/** Opens the file in the person's own editor; its question names the server first. Several editors are told apart by name. */
+export function buildConnectedEditorRows(editors: readonly FilePageConnectedEditorReview[]): PageHeaderMenuAction[] {
+    return editors.map((review): PageHeaderMenuAction => ({
+        id: `connected-editor-${review.id}`,
+        testID: `file-menu-connected-editor-${review.id}`,
+        title: editors.length === 1 ? t('files.pane.page.connectedEditorOpenInYours')
+            : `${t('files.pane.page.connectedEditorOpenIn', { editor: review.editor })}…`,
+        category: 'editor',
+        onSelect: () => showFilePageConnectedEditorReview(review),
+    }));
+}
+
 /**
  * The File page's `⋯` rows from the one item list (`fileMenus.ts`), for the built-in and plugin-viewer headers alike:
  * Background is a chooser (Checkerboard · Light · Dark, remembered per kind on the device, FV4s), Copy path
@@ -115,15 +127,7 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
     });
     const hosted = extras.hostedHead;
     // The saved file goes there: what is typed here is saved or cancelled first.
-    const editors = hosted && hosted.head.mode !== 'view' ? [] : extras.connectedEditors ?? [];
-    const editorRows = editors.map((review): PageHeaderMenuAction => ({
-        id: `connected-editor-${review.id}`,
-        testID: `file-menu-connected-editor-${review.id}`,
-        title: editors.length === 1 ? t('files.pane.page.connectedEditorOpenInYours')
-            : `${t('files.pane.page.connectedEditorOpenIn', { editor: review.editor })}…`,
-        category: 'editor',
-        onSelect: () => showFilePageConnectedEditorReview(review),
-    }));
+    const editorRows = buildConnectedEditorRows(hosted && hosted.head.mode !== 'view' ? [] : extras.connectedEditors ?? []);
     const hostedRows = hosted?.head.menu?.map((row): PageHeaderMenuAction => ({
         id: `hosted-file-${row.id}`,
         title: row.label,

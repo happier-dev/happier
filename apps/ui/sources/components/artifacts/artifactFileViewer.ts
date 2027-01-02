@@ -19,6 +19,7 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     writableRevision?: ArtifactRevisionV1;
     officeWordReview?: unknown;
     previousPictureMayRemain?: true;
+    readOnlySnapshot?: true;
     filePosition?: ArtifactFilePosition;
     projection: PluginUiProjectionModel;
     platform: PluginUiPlatformV1;
@@ -45,9 +46,9 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     return {
         placement,
         keptWord,
-        launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}), ...position }
+        launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}), ...(input.readOnlySnapshot ? { readOnlySnapshot: true } : {}), ...position }
             : keptFormat ? { format: keptFormat, writable: input.writableRevision !== undefined,
-            ...(input.previousPictureMayRemain ? { previousPictureMayRemain: input.previousPictureMayRemain } : {}), ...position } : position,
+            ...(input.previousPictureMayRemain ? { previousPictureMayRemain: input.previousPictureMayRemain } : {}), ...(input.readOnlySnapshot ? { readOnlySnapshot: true } : {}), ...position } : position,
         source: { kind: 'artifact' as const, artifactId: input.artifactId, revision: String(input.bodyVersion) },
         bind: (signal: AbortSignal) => {
             const content = createArtifactOpenableContentBinding({

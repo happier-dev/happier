@@ -11,6 +11,8 @@ export type ArtifactBodyActions = Readonly<{
   download: (() => void) | null;
   downloading: boolean;
   previousPictureMayRemain?: true;
+  /** Somebody types in the viewer, or what they typed still waits there. */
+  editing?: true;
   /** What the person points at in the file right now, asked when it is given to another computer. */
   readSelection?: () => KeptOfficeFileSelection | null;
 }>;

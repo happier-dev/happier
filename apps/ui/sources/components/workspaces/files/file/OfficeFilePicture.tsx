@@ -8,14 +8,16 @@ import { PluginPassiveDocumentFrame } from '@/components/plugins/surfaces/Plugin
 import { FileIcon } from '@/components/ui/media/FileIcon';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-export type OfficeFile = Readonly<{ name: string; format: OfficeFirstPageFormat; bytes: Uint8Array }>;
+export type OfficeFile = Readonly<{ name: string; format: OfficeFirstPageFormat;
+    /** What is here already, or the read that brings it once the picture is shown. */
+    bytes: Uint8Array | (() => Promise<Uint8Array>) }>;
 
 /** The page is laid out this wide (a sheet fills it) and drawn small, so its rows keep their shape. */
 const PAGE_WIDTH_PX = 560;
 const BORDER_PX = 1;
 const PICTURE = { wide: { width: 150, height: 100 }, phone: { width: 132, height: 88 } } as const;
 
-/** The file itself, small: its first page, read from the bytes already here. No viewer opens for it. */
+/** The file itself, small: its first page. No viewer opens for it. */
 export function OfficeFilePicture({ file, size }: Readonly<{ file: OfficeFile; size?: Readonly<{ width: number; height: number }> }>) {
     const phone = useDeviceType() === 'phone';
     const box = size ?? (phone ? PICTURE.phone : PICTURE.wide);
@@ -23,7 +25,8 @@ export function OfficeFilePicture({ file, size }: Readonly<{ file: OfficeFile; s
     React.useEffect(() => {
         const reading = new AbortController();
         void import('@happier-dev/plugins-document-previews/first-page')
-            .then(({ readOfficeFirstPage }) => readOfficeFirstPage(file.bytes, file.format, reading.signal))
+            .then(async ({ readOfficeFirstPage }) => readOfficeFirstPage(
+                typeof file.bytes === 'function' ? await file.bytes() : file.bytes, file.format, reading.signal))
             .then(first => { if (!reading.signal.aborted) setPage(first); }, () => {});
         return () => reading.abort();
     }, [file.bytes, file.format]);

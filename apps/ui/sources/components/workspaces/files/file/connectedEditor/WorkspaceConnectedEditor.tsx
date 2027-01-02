@@ -1,7 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
-import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { revisionFromWorkspaceStat } from '@happier-dev/protocol/plugins/openableContent';
 import { OFFICE_EDITOR_FORMATS } from '@happier-dev/plugins-office-editor';
 import { randomUUID } from '@/platform/randomUUID';
@@ -12,45 +10,28 @@ import {
     readMountedWorkspaceFileViewerLaunch,
     type PluginSurfaceOpenableContentBinding,
 } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
-import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { PluginSurfaceCompanionContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { resolvePluginSurfaceTarget, usePluginSurfaceProjectContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { WorkspaceFileOpenableContentViewerHost } from '@/components/workspaces/files/details/WorkspaceFileDetailsView';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { readSessionCheckoutLookup } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import { useStorage } from '@/sync/domains/state/storage';
 import { readProjectAccountCensusLookup } from '@/sync/domains/workspaces/projectAccountRows';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
-import { desktopHostKind } from '@/utils/platform/desktopHost';
 
 import { useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { OfficeComputerAwayLine, OfficeComputerAwayState } from '../OfficeComputerAway';
 import { OfficeFileLookupFailedState, OfficeFileToReadLine } from '../OfficeFileToRead';
 import { OfficeFileComputerAway } from '../OfficeFileComputerChoice';
-import { showFilePageConnectedEditorReview, type FilePageConnectedEditorReview } from '../FilePageHeader';
-import { useConnectedOfficeEditor, type ConnectedOfficeEditorSelection } from '../useConnectedOfficeEditor';
+import type { FilePageConnectedEditorReview } from '../FilePageHeader';
 import { ConnectedEditorPresenter } from './ConnectedEditorPresenter';
 import { ConnectedEditorTwoVersions } from './ConnectedEditorTwoVersions';
-import { ConnectedEditorNewsLine } from './ConnectedEditorNewsLine';
-import { useWorkspaceOfficeRecovery } from './useWorkspaceOfficeRecovery';
-import { useConnectedOfficeEditorConnections } from '../useConnectedOfficeEditorConnections';
+import { useConnectedEditorFile } from './useConnectedEditorFile';
 
 const noEdition = () => null;
 const noSubscription = () => () => {};
-
-function readParentOrigin(serverId: string): string | null {
-    if (Platform.OS === 'web' && desktopHostKind() === 'tauri' && globalThis.location?.protocol === 'tauri:') return 'tauri://localhost';
-    const address = Platform.OS === 'web' ? globalThis.location?.origin : getServerProfileById(serverId)?.serverUrl;
-    if (!address) return null;
-    try {
-        return new URL(address).origin;
-    } catch {
-        return null;
-    }
-}
 
 export function WorkspaceConnectedEditor(props: Readonly<{
     binding: PluginSurfaceOpenableContentBinding;
@@ -96,52 +77,19 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const withoutCheckout = source === null && active !== null && (onServer || reader === null || lookup === 'read');
     const lookupFailed = lookup === 'failed';
     const toRead = React.useMemo(() => withoutCheckout ? { binding: { ...binding, withoutCheckout } } : undefined, [binding, withoutCheckout]);
-    const origin = requester && readParentOrigin(requester.scope.serverId);
     const opened = React.useSyncExternalStore(binding.watchOpenedEdition ?? noSubscription, binding.readOpenedEdition ?? noEdition, noEdition);
     const edition = opened && { revision: revisionFromWorkspaceStat(opened.bytes.byteLength, opened.sha256), sha256: opened.sha256 };
     const reachability = useCheckoutReachability(scope);
-    const choices = useConnectedOfficeEditorConnections(source && requester ? requester.scope : null);
-    const author = useShareViewerProfile(choices.length && requester ? requester.scope : null);
-    // A phone's web view and the desktop App's keep no file that a frame offers.
-    const canDownload = Platform.OS === 'web' && desktopHostKind() !== 'tauri';
-    const authorName = author ? resolveAccountDisplayLabelV1(author) ?? undefined : undefined;
-    const editor = useConnectedOfficeEditor(requester && edition && origin && source ? {
-        ...requester.scope, machineId: source.machineId, source, edition, parentOrigin: origin, authorName, canDownload: canDownload || undefined,
-    } : null);
-    const [reviewed, setReviewed] = React.useState<{
-        requester: typeof requester;
-        connection: ConnectedOfficeEditorSelection;
-        initialDigest: string;
-    } | null>(null);
-    const currentReview = reviewed?.requester === requester ? reviewed : null;
     const [viewerEpoch, setViewerEpoch] = React.useState(0);
     const refresh = React.useCallback(async () => { setViewerEpoch(epoch => epoch + 1); }, []);
-    const terminal = editor.state.kind === 'ended' ? editor.state : null;
-    const pointer = terminal?.outcome.kind === 'refused' || terminal?.outcome.kind === 'stopped' ? terminal.outcome.recovery : undefined;
-    const recover = useWorkspaceOfficeRecovery({
-        requester: source ? requester : null, binding, source, machineId: source?.machineId ?? null,
-        hasEditorConnection: choices.length > 0, recoveryId: pointer?.id, onRefresh: refresh,
+    const { presenter, recover, recoveryNotice, choiceFailed, reviews, savedAt } = useConnectedEditorFile({
+        requester, machineId: source?.machineId ?? null, source, edition, binding,
+        file: opened && format ? { name: fileName, format, bytes: opened.bytes } : null,
+        onRefresh: refresh, onDownload: chrome.download,
     });
     const { recovery } = recover;
-    const pendingPointer = pointer && pointer.id !== recover.resolvedRecoveryId ? pointer : undefined;
     const draftId = recovery?.draft.id;
     const draftRef = React.useMemo(() => ({ kind: 'workspaceFile' as const, handle: `workspace_${randomUUID()}` }), [draftId]);
-    // A save's terminal result may arrive before the restored ordinary viewer reads the new bytes.
-    const writesSaved = terminal?.outcome.kind === 'saved' || (terminal?.outcome.kind === 'stopped' && terminal.outcome.lastSave === 'saved');
-    const waitingForEdition = writesSaved && currentReview?.initialDigest === edition?.sha256
-        && terminal?.outcome.edition.sha256 !== edition?.sha256;
-    const showsSaved = writesSaved && edition !== null && terminal?.outcome.edition?.sha256 === edition.sha256;
-    const savedAt = React.useMemo(() => showsSaved ? Date.now() : null, [showsSaved, terminal]);
-
-    const reviews: readonly FilePageConnectedEditorReview[] = source && origin && opened && edition && format && !waitingForEdition && !pendingPointer && !recovery
-        && editor.state.kind !== 'openElsewhere' && editor.state.kind !== 'cancelling' ? choices.map(choice => ({
-            id: JSON.stringify([choice.selection, choice.destination]), file: { name: fileName, format, bytes: opened.bytes }, editor: choice.label, server: choice.destination,
-            onOpen: () => {
-                const connection = { selection: choice.selection, title: choice.label, destination: choice.destination };
-                setReviewed({ requester, connection, initialDigest: edition.sha256 });
-                void editor.open(connection);
-            },
-        })) : [];
     const away = reachability.unreachable;
     // A file that wasn't open yet starts by itself once its computer is back. A removed computer keeps nothing on the page.
     const waits = away && binding.readOpenedEdition !== undefined && (opened === null || reachability.gone);
@@ -155,31 +103,9 @@ export function WorkspaceConnectedEditor(props: Readonly<{
             // The line above says it for the file; the viewer doesn't say it again.
             : <PluginSurfaceCompanionContext.Provider value={awayLine !== null}>{render.viewer(toRead, String(viewerEpoch), true)}</PluginSurfaceCompanionContext.Provider>,
     );
-    const choiceFailure = recover.error?.choiceFailure;
-    const recoveryNotice = recover.error && <ConnectedEditorNewsLine
-        news={choiceFailure ? { kind: 'choiceFailed', reason: choiceFailure } : { kind: 'notSaved' }}
-        onTryAgain={() => {}} onDownload={chrome.download} />;
-    const persistedReview = recovery?.draft.review;
-    const recovered = recovery && (editor.state.kind === 'idle' || editor.state.kind === 'ended') ? {
-        kind: 'ended' as const,
-        review: terminal?.review ?? persistedReview ?? { title: '', destination: '' },
-        outcome: terminal?.outcome.kind === 'stopped' && pointer?.id === draftId ? terminal.outcome : {
-            kind: 'refused' as const, edition: recovery.draft.opened, code: recovery.changed ? 'version_mismatch' : 'office_editor_save_refused',
-            recovery: { id: recovery.draft.id },
-        },
-    } : null;
-    const state = recovered ?? (pointer && pointer.id === recover.resolvedRecoveryId ? { kind: 'idle' as const } : editor.state);
-
     return <ConnectedEditorPresenter
-        fileName={fileName} state={state} selected={currentReview?.connection ?? null} readingSaved={waitingForEdition}
-        awayComputer={away && !reachability.gone ? reachability.machineName : undefined} canDownload={canDownload}
-        onClose={editor.close} onLeave={props.onLeave ?? editor.close} onFrameEvent={editor.reportFrameEvent}
-        onTryAgain={() => {
-            const review = reviews.find(row => row.editor === currentReview?.connection.title && row.server === currentReview?.connection.destination);
-            if (!review) return;
-            void showFilePageConnectedEditorReview(review);
-        }}
-        onDownload={chrome.download}
+        {...presenter} fileName={fileName} onLeave={props.onLeave ?? presenter.onClose}
+        awayComputer={away && !reachability.gone ? reachability.machineName : undefined}
         viewer={notice => ordinary(notice ?? recoveryNotice)}
         twoVersions={({ changed, stopped }) => {
             if (!recovery || !source) return ordinary(recoveryNotice);
@@ -195,7 +121,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
                     : sizeBytes > request.maxBytes ? { status: 'tooLarge', sizeBytes }
                         : { status: 'ready', revision, content: { kind: 'base64', base64: bytesBase64 } },
             };
-            return render.frame(<>{chrome.header([])}{choiceFailure && recoveryNotice}</>,
+            return render.frame(<>{chrome.header([])}{choiceFailed && recoveryNotice}</>,
                 <ConnectedEditorTwoVersions changed={changed} stopped={stopped}
                     yours={render.viewer({ binding: draft, launchInput: { ref: draftRef, workspaceFile: source, readOnlySnapshot: true } }, draftRef.handle)}
                     newest={render.viewer(undefined, String(viewerEpoch))}

@@ -64,3 +64,9 @@ test.each(['docx', 'xlsx'] as const)('mounts a writable kept %s review without a
     });
     expect(readOfficeFile({ launchInput: { ...launchInput, writable: false } })).toEqual({ format, ref, source });
 });
+
+test.each(['docx', 'xlsx', 'pptx'] as const)("reads a refused save of a kept %s as a draft, never as the Document's own version", format => {
+    const ref = { kind: 'artifact', handle: 'draft' } as const;
+    const source = { kind: 'artifact', artifactId: 'kept-file', revision: '6' } as const;
+    expect(readOfficeFile({ launchInput: { ref, source, format, readOnlySnapshot: true } })).toEqual({ format, ref, source, readOnlySnapshot: true });
+});

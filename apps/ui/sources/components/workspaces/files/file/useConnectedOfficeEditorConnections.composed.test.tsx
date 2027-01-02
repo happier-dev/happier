@@ -7,7 +7,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/hostApiRequests';
-import { OFFICE_EDITOR_RECOVERY_ACTIONS } from '@happier-dev/plugins-office-editor';
+import { OFFICE_EDITOR_OPEN, OFFICE_EDITOR_RECOVERY_ACTIONS } from '@happier-dev/plugins-office-editor';
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import {
     QualifiedConnectedAccountConfigurationSnapshotV4Schema,
@@ -17,6 +17,8 @@ import {
 import type { PluginDetailsFilePageRender } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import type { WorkspaceFileOpenableContentViewerHost } from '@/components/workspaces/files/details/WorkspaceFileDetailsView';
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -29,7 +31,8 @@ import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } f
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const navigation = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => navigation.params }).module);
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     const { lightTheme } = await import('@/theme');
@@ -39,6 +42,9 @@ vi.mock('react-native-unistyles', async () => {
 const daemonRpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
     (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(daemonRpc));
+
+// The editor's own page runs in the browser's frame; here the frame only stands there.
+vi.mock('./connectedEditor/ConnectedEditorFrame', () => ({ ConnectedEditorFrame: () => null }));
 
 const packaged = vi.hoisted(() => ({
     artifacts: [] as unknown[],
@@ -80,6 +86,7 @@ const [
     { createPluginUiCommonJsLoaderBackend },
     { getInstalledPluginUiClientExecutableComposition },
     { publishHomeAccountChange },
+    { createInstalledPluginUiReactNativeRuntimeProjectionSource },
 ] = await Promise.all([
     import('@happier-dev/plugins-office-editor/manifest'),
     import('../../../../../../../packages/plugins/office-editor/src/connection'),
@@ -90,6 +97,7 @@ const [
     import('@/components/plugins/reactNative/commonJsLoaderBackend'),
     import('@/components/plugins/reactNative/clientExecutableContributions'),
     import('@/sync/runtime/orchestration/homeAccountChange'),
+    import('@/components/plugins/reactNative/projectionInvalidation'),
 ]);
 
 const target = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(value => value.id === service.localId)?.authentication.account;
@@ -98,6 +106,36 @@ await prepareAuthenticationInventory(packaged, {
     manifest: PLUGIN_MANIFEST, target, projectPath: 'packages/plugins/office-editor',
     entryPath: 'packages/plugins/office-editor/src/account.ts', packageName: '@happier-dev/plugins-office-editor',
 });
+
+const keptFiles = {
+    Word: { title: 'Letter.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+    Excel: { title: 'Prices.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    PowerPoint: { title: 'Plan.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+};
+
+/** The packaged plugin that shows a kept workbook in a browser frame; its page's own code is not part of these tests. */
+async function packageKeptWorkbookViewer() {
+    const [{ manifest: source }, { PluginPortableReleaseManifestV1Schema }, { projectPluginPortableUiDeclarationsV1 },
+        { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema }] = await Promise.all([
+        import('../../../../../../../packages/plugins/document-previews/src/manifest'), import('@happier-dev/protocol/plugins/availability'),
+        import('@happier-dev/protocol/plugins/contributions/ui'), import('@happier-dev/protocol/plugins/ui'),
+    ]);
+    const { ui, openableContentViewers } = source.contributes;
+    const views = ui?.views?.filter(view => view.id === 'xlsx-app-file').map(({ fallbackRenderers: _fallbacks, ...view }) => view);
+    const renderers = ui?.renderers?.filter(renderer => views?.some(view => view.renderer === renderer.id));
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({ ...source, contributes: { ui: { views, renderers },
+        openableContentViewers: openableContentViewers?.filter(viewer => viewer.destination === 'xlsx-app-file') } });
+    const entry = 'hosted-web/office-xlsx/index.html';
+    const html = new TextEncoder().encode('<!doctype html><main>Office</main>');
+    const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'office-xlsx', tier: 'hostedWeb', entry,
+        files: [{ relativePath: entry, digest: computePluginUiArtifactSha256DigestV1(html), byteSize: html.byteLength }],
+        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes: html }]),
+        builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0' });
+    packaged.declarations.push({ pluginId: manifest.id, pluginVersion: manifest.version, packageName: '@happier-dev/plugins-document-previews',
+        displayName: 'Document previews', normalizedManifest: manifest, artifactGraphs: [graph],
+        entriesById: projectPluginPortableUiDeclarationsV1(manifest, [graph]) });
+}
+await packageKeptWorkbookViewer();
 
 const ownerId = 'office-editor-owner';
 const otherId = 'office-editor-other';
@@ -137,6 +175,10 @@ async function prepareAccount() {
     expect((await reader.ensureCurrentAccountExecution(service.pluginId)).kind).toBe('available');
     const projection = reader.readAccountUiProjection();
     if (!projection) throw new Error('The Office editor has no Account projection');
+    // As the App's shell does: once a viewer has been on a page, only code of a plugin in use is kept.
+    const inUse = createInstalledPluginUiReactNativeRuntimeProjectionSource();
+    onTestFinished(inUse.dispose);
+    inUse.update({ projection, accountLifetime: lifetime, isCurrent: lifetime.isCurrent });
     await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web',
         reader, accountLifetime: lifetime, loaderBackend: createPluginUiCommonJsLoaderBackend() });
     return lifetime.scope;
@@ -250,11 +292,11 @@ const retainedDraft = {
     bytesBase64: 'AQID',
 };
 
-async function openRetainedOfficeDraft({ failRead = false }: { failRead?: boolean } = {}) {
-    const { scope } = await restoreHome(true);
-    const machineId = 'office-machine';
+const machineId = 'office-machine';
+
+/** The person's own computer with the editor on it: what it holds of a refused save, and what it answers to Open. */
+async function answerOfficeComputer(scope: ServerAccountScope, held: Readonly<{ draft: boolean; open?: (input: unknown) => unknown }>) {
     const installationId = 'office-machine-installation';
-    const path = 'Board notes.docx';
     const { inspect } = OFFICE_EDITOR_RECOVERY_ACTIONS;
     homes.answer(scope.serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
         body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] },
@@ -265,7 +307,7 @@ async function openRetainedOfficeDraft({ failRead = false }: { failRead?: boolea
                 intent: null, release: null, uiArtifacts: [], packageAssets: [] },
         }] },
     });
-    const actionsById = Object.fromEntries(Object.values(OFFICE_EDITOR_RECOVERY_ACTIONS).map(action => {
+    const actionsById = Object.fromEntries([...Object.values(OFFICE_EDITOR_RECOVERY_ACTIONS), OFFICE_EDITOR_OPEN].map(action => {
         const isInspect = action === inspect;
         const declaration = PluginProjectedActionV2Schema.parse({
             id: action.localId, pluginId: action.pluginId, title: action.localId,
@@ -287,20 +329,28 @@ async function openRetainedOfficeDraft({ failRead = false }: { failRead?: boolea
         throw new Error(`Unanswered Machine request: ${request.method}`);
     });
     onTestFinished(() => daemonRpc.mockReset());
-    let retained = true;
-    const discard = vi.fn<() => boolean>(() => true);
+    let retained = held.draft;
+    const discard = vi.fn<(input?: unknown) => boolean>(() => true);
     await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
         machineId, installationId, async execute(input) {
             const { action } = ActionInvokeInputSchema.parse(input);
             if (action.localId === inspect.localId) {
                 return retained ? { kind: 'connected_recovery', recovery: retainedDraft } : { kind: 'no_connected_recovery' };
             }
+            if (action.localId === OFFICE_EDITOR_OPEN.localId) return held.open?.(input);
             expect(action).toEqual(OFFICE_EDITOR_RECOVERY_ACTIONS.discard);
-            if (!discard()) return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+            if (!discard(input)) return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
             retained = false;
             return { kind: 'connected_recovery_discarded' };
         },
     });
+    return discard;
+}
+
+async function openRetainedOfficeDraft({ failRead = false }: { failRead?: boolean } = {}) {
+    const { scope } = await restoreHome(true);
+    const path = 'Board notes.docx';
+    const discard = await answerOfficeComputer(scope, { draft: true });
     await publishMachineInventoryForTest(scope, [
         createHydratedPlainMachineFixture({ id: machineId, accountId: ownerId, machine: { active: true, activeAt: Date.now() } }),
     ]);
@@ -430,4 +480,182 @@ it('mounts the retained draft through the viewer host with a readable, watchable
     });
     await expect(handlers.readOpenableContent?.(request('readOpenableContent', { ref, expectedRevision: retainedDraft.id, maxBytes: 3 }), {}))
         .resolves.toMatchObject({ status: 'ready', content: { kind: 'base64', base64: retainedDraft.bytesBase64 } });
+});
+
+const keptId = 'kept-prices';
+
+/** A kept file, a workbook unless the test names another, on its own page, with two versions; the test says who reads it, which version, and which computers are on. */
+async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = 'owner', bodyVersion, own = true, shared = false, draft = false, open }: Readonly<{
+    file?: Readonly<{ title: string; mime: string }>; viewer?: boolean;
+    access?: 'owner' | 'edit' | 'view'; bodyVersion?: number; own?: boolean; shared?: boolean; draft?: boolean; open?: (input: unknown) => unknown;
+}> = {}) {
+    const { scope } = await restoreHome(true);
+    const discard = await answerOfficeComputer(scope, { draft, open });
+    const [
+        { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER }, { hashArtifactBinaryContent, sealArtifactBinaryContent },
+        { getActiveServerSnapshot }, { publishAppliedActiveServerSnapshot }, { publishCommittedAppShellPluginUiProjection }, { EMPTY_PLUGIN_UI_PROJECTION },
+        { ArtifactDetailScreen }, { ModalProvider }, { storage }, { AppShellPluginUiProjectionValueProvider }, { PluginSurfacePlacementHost },
+    ] = await Promise.all([
+        import('@happier-dev/protocol/storage/artifactStoredContent'), import('@/sync/domains/artifacts/artifactBinaryContent'),
+        import('@/sync/domains/server/serverRuntime'), import('@/sync/runtime/orchestration/appliedActiveServerRuntime'),
+        import('@/components/appShell/plugins/committedPluginUiProjection'), import('@/sync/domains/plugins/ui/projection'),
+        import('@/app/(app)/artifacts/[id]'), import('@/modal/ModalProvider'), import('@/sync/domains/state/storage'),
+        import('@/components/appShell/plugins/AppShellPluginUiProjection'), import('@/components/plugins/surfaces/LazyPluginSurfaceHost'),
+    ]);
+    const path = `/v1/artifacts/${keptId}`;
+    const editions = await Promise.all([2, 3, 4].map(async version => {
+        const bytes = new Uint8Array([version, 5, 6]);
+        const reference = { blobId: `4a294370-7575-4e56-9220-ea2c06025f3${version}`, sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes), mime: file.mime };
+        homes.answer(scope.serverId, `GET ${path}/blobs/${reference.blobId}`, { body: { blobId: reference.blobId,
+            content: await sealArtifactBinaryContent(bytes, 'plain', null) } });
+        const body = encodePlainArtifactStoredContent({ body: reference });
+        homes.answer(scope.serverId, `GET ${path}/revisions/${version}`, { body: { bodyVersion: version, body, sizeBytes: bytes.length, createdAt: version * 1_000 } });
+        const row: Artifact = { id: keptId, ownerAccountId: access === 'owner' ? scope.accountId : 'colleague', access, publicAudience: 'none', encryptionMode: 'plain',
+            header: encodePlainArtifactStoredContent({ kind: 'artifact.legacy', title: file.title }), body, headerVersion: version, bodyVersion: version,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: version, createdAt: 1, updatedAt: version * 1_000 };
+        return { row, sha256: reference.sha256 };
+    }));
+    const [, current, next] = editions;
+    if (!current || !next) throw new Error('Expected the kept editions');
+    const artifacts = homes.artifacts(scope.serverId);
+    artifacts.replaceStoredRow(current.row);
+    if (access !== 'owner') artifacts.seedAccountGrant(keptId, scope.accountId, access);
+    const colleague = { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
+    const publishComputers = (on: boolean) => publishMachineInventoryForTest(scope, [
+        createHydratedPlainMachineFixture({ id: machineId, accountId: ownerId, machine: { active: on, activeAt: on ? Date.now() : 1 } }),
+        ...(shared ? [{ ...createHydratedPlainMachineFixture({ id: 'colleague-machine', accountId: 'colleague', machine: { active: true, activeAt: Date.now() } }),
+            isShared: true, access: colleague }] : []),
+    ]);
+    await publishComputers(own);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    if (!viewer) onTestFinished(publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION));
+    navigation.params = { id: keptId, ...(bodyVersion === undefined ? {} : { bodyVersion: String(bodyVersion) }) };
+    const page = <ModalProvider><ArtifactDetailScreen /></ModalProvider>;
+    const screen = await renderScreen(viewer ? <AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection: readPluginAccountAvailability(scope).readAccountUiProjection(), pluginBrowserProjection: null,
+        phase: 'current', interactionEnabled: true, machineId: null, serverId: scope.serverId, platform: 'web',
+        accountLifetime: captureActiveServerAccountScopeLifetime(), reloadConnectedAccountProjection: () => {},
+        clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+    }}>{page}</AppShellPluginUiProjectionValueProvider> : page);
+    onTestFinished(() => screen.unmount());
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(file.title));
+    const row = `file-menu-connected-editor-${JSON.stringify([ref, destination])}`;
+    return {
+        screen, current, next, publishComputers, row, discard, artifacts,
+        async pressOpen() {
+            await waitForHomeGovernance(async () => {
+                if (!screen.findByTestId(row)) await screen.pressByTestIdAsync('artifact:more.trigger');
+                expect(screen.findByTestId(row), screen.getTextContent()).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(row);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('connected-editor-open'), screen.getTextContent()).not.toBeNull());
+        },
+        /** What the viewer in its browser frame asks the App for when somebody types there, and when the words are saved. */
+        async viewerReports() {
+            await waitForHomeGovernance(() => expect(screen.findAllByType(PluginSurfacePlacementHost), screen.getTextContent()).toHaveLength(1));
+            const head = screen.findByType(PluginSurfacePlacementHost).props.binding?.fileHead?.bind(() => true, () => true);
+            if (!head) throw new Error('The viewer has no way to say that somebody types');
+            return (reported: object) => act(async () => { await head.handlers.setHead({ version: 1, requestId: 'head', method: 'setHead', payload: { head: reported },
+                surface: { pluginId: 'happier.document-previews', contributionId: 'xlsx-app-file', surfaceId: 'kept-xlsx',
+                    placement: 'detailsTab', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } }); });
+        },
+        /** The editor's save reaches the Home, and the Home says so. */
+        async saves() {
+            artifacts.replaceStoredRow(next.row);
+            const known = storage.getState().artifacts[keptId];
+            if (!known?.isDecrypted) throw new Error('The opened file is in the inventory');
+            await act(async () => { storage.getState().updateArtifact({ ...known, headerVersion: next.row.headerVersion, bodyVersion: next.row.bodyVersion,
+                seq: next.row.seq, updatedAt: next.row.updatedAt, body: undefined }); });
+        },
+    };
+}
+
+it.each(['Word', 'Excel', 'PowerPoint'] as const)('opens a kept %s file in the connected editor on the own computer, after naming where it goes', async program => {
+    const requests: unknown[] = [];
+    const launch = { editorUrl: `${destination}edit`, form: { access_token: 'frame', access_token_ttl: '300', ui_defaults: 'x' } };
+    const kept = await openKeptFile({ file: keptFiles[program], open: input => { requests.push(input); return launch; } });
+    await kept.pressOpen();
+    expect(kept.screen.findByTestId('connected-editor-server')?.props.children).toBe('collabora.test');
+    expect(requests).toEqual([]);
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor'), kept.screen.getTextContent()).not.toBeNull());
+    expect(requests).toMatchObject([{ input: { title: label, destination, selection: ref,
+        source: { kind: 'artifact', artifactId: keptId, revision: '3' }, edition: { revision: '3', sha256: kept.current.sha256 } } }]);
+    // The file's newer version is the editor's own save: it goes on.
+    await kept.saves();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(kept.screen.findByTestId('connected-editor')).not.toBeNull();
+});
+
+it('offers no editor while words typed in the viewer wait unsaved, and offers it again once they are saved', async () => {
+    const kept = await openKeptFile({ viewer: true });
+    const report = await kept.viewerReports();
+    const offered = () => kept.screen.findByTestId(kept.row) !== null;
+    await waitForHomeGovernance(async () => {
+        if (!offered()) await kept.screen.pressByTestIdAsync('artifact:more.trigger');
+        // Also beside a page from before this report, which says nothing.
+        expect(offered(), kept.screen.getTextContent()).toBe(true);
+    });
+    for (const waiting of [{ mode: 'editing' }, { mode: 'editing', unsaved: true }, { mode: 'saving', unsaved: true }, { mode: 'asks', unsaved: true }]) {
+        await report(waiting);
+        expect(offered(), JSON.stringify(waiting)).toBe(false);
+    }
+    await report({ mode: 'view' });
+    await kept.pressOpen();
+});
+
+it.each([
+    ['somebody who may only read the file', { access: 'view' }],
+    ['an earlier version', { bodyVersion: 2 }],
+    ['a person whose computers are off while a colleague shares one', { own: false, shared: true }],
+] as const)('offers no editor to %s', async (_name, page) => {
+    const kept = await openKeptFile(page);
+    const away = 'own' in page;
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off') !== null, kept.screen.getTextContent()).toBe(away));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    // A page with nothing more to offer has no menu.
+    if (kept.screen.findByTestId('artifact:more.trigger')) await kept.screen.pressByTestIdAsync('artifact:more.trigger');
+    expect(kept.screen.findByTestId(kept.row)).toBeNull();
+    expect(kept.screen.findByTestId('office-computer-off') !== null).toBe(away);
+});
+
+it('comes back from the editor to the version it saved', async () => {
+    const review = { title: label, destination };
+    let saved: unknown;
+    const kept = await openKeptFile({ access: 'edit', open: () => saved });
+    saved = { kind: 'saved', edition: { revision: '4', sha256: kept.next.sha256 }, review };
+    await kept.pressOpen();
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor')).toBeNull());
+    // The page still shows the version from before; it says nothing of the save until the new one is there.
+    expect(kept.screen.findByTestId('connected-editor-saved')).toBeNull();
+    await kept.saves();
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-saved'), kept.screen.getTextContent()).not.toBeNull());
+});
+
+it('offers the editor as soon as the own computer is back', async () => {
+    const kept = await openKeptFile({ own: false });
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off'), kept.screen.getTextContent()).not.toBeNull());
+    await act(async () => { await kept.publishComputers(true); });
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off')).toBeNull());
+    await kept.pressOpen();
+});
+
+it("says in words that the editor couldn't open a kept file its computer refuses", async () => {
+    const kept = await openKeptFile({ open: () => ({ kind: 'refused', code: 'office_editor_artifact_source_unavailable',
+        edition: { revision: '3', sha256: 'c'.repeat(64) }, review: { title: label, destination } }) });
+    await kept.pressOpen();
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-cannotLoad'), kept.screen.getTextContent()).not.toBeNull());
+    expect(kept.screen.getTextContent()).not.toContain('office_editor_artifact_source_unavailable');
+});
+
+it('shows a refused save of a kept workbook beside its newest version and lets the person take the newest', async () => {
+    const { screen, current, discard } = await openKeptFile({ draft: true });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('connected-editor-two-versions'), screen.getTextContent()).not.toBeNull());
+    await screen.pressByTestIdAsync('connected-editor-use-newest');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('connected-editor-two-versions')).toBeNull());
+    expect(screen.findByTestId('artifact:more.trigger')).not.toBeNull();
+    expect(discard.mock.calls).toMatchObject([[{ input: { source: { kind: 'artifact', artifactId: keptId, revision: '3' },
+        discardRecovery: { id: retainedDraft.id }, observedRevision: '3', observedSha256: current.sha256 } }]]);
 });

@@ -4,6 +4,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecu
 import {
     HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
     OpenableContentSaveRequestV1Schema,
+    readArtifactOpenableContentBodyVersion,
     type OpenableContentBodyV1,
     type OpenableContentStatReadyV1,
 } from '@happier-dev/protocol/plugins/openableContent';
@@ -25,7 +26,7 @@ import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/a
 
 import type { ConnectedEditorChoiceFailure } from './connectedEditorView';
 
-type WorkspaceSource = Extract<OfficeEditorOpenInput['source'], { kind: 'workspaceFile' }>;
+type Source = OfficeEditorOpenInput['source'];
 type Binding = PluginSurfaceOpenableContentBinding;
 type Step = 'stat' | 'inspect' | 'read' | 'copy' | 'discard' | 'refresh';
 type RecoveryError = Readonly<{ step: Step; code: string; choiceFailure?: ConnectedEditorChoiceFailure }>;
@@ -46,7 +47,7 @@ type Mount = Readonly<{
     binding: Binding;
     requester: ServerAccountScopeLifetime;
     machineId: string;
-    source: WorkspaceSource;
+    source: Source;
     recoveryId: string | undefined;
 }>;
 
@@ -62,18 +63,25 @@ const empty: Presentation = { recovery: null, error: null, resolvedRecoveryId: n
 const execute = createFrontDoorActionExecute();
 const failed = (code: string) => Object.assign(new Error(code), { code });
 
+/** A kept file's computer knows an edition by its version; the App's own revision carries the bytes' hash beside it. */
+function readObservedEdition(revision: string) {
+    const version = readArtifactOpenableContentBodyVersion(revision);
+    return version ? { observedRevision: version, observedSha256: revision.slice(revision.lastIndexOf(':') + 1) }
+        : { observedRevision: revision, observedSha256: readWorkspaceOpenableContentRevisionSha256(revision) };
+}
+
 async function observeLatest(binding: Binding, signal: AbortSignal) {
     const stat = await binding.stat({ signal });
     signal.throwIfAborted();
     if (stat.status !== 'ready') throw failed(('errorCode' in stat && stat.errorCode) || stat.status);
-    const observedSha256 = readWorkspaceOpenableContentRevisionSha256(stat.revision);
+    const { observedRevision, observedSha256 } = readObservedEdition(stat.revision);
     if (!observedSha256) throw failed('invalid_openable_content_revision');
-    return { stat, observedRevision: stat.revision, observedSha256 };
+    return { stat, observedRevision, observedSha256 };
 }
 
 async function readLatest(binding: Binding, observed: Awaited<ReturnType<typeof observeLatest>>, signal: AbortSignal) {
     const latest = await binding.read({
-        ref: binding.ref, expectedRevision: observed.observedRevision, maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+        ref: binding.ref, expectedRevision: observed.stat.revision, maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
     }, { signal });
     signal.throwIfAborted();
     if (latest.status !== 'ready') throw failed(('errorCode' in latest && latest.errorCode) || latest.status);
@@ -110,10 +118,10 @@ async function discard(mount: Mount, observed: Awaited<ReturnType<typeof observe
     if (!ConnectedOfficeRecoveryDiscardResultSchema.safeParse(result.result).success) throw failed('invalid_action_output');
 }
 
-/** Whole-file recovery for the same selected Workspace file and requester as Open. */
+/** Whole-file recovery for the same selected Project or kept file and requester as Open. */
 export function useWorkspaceOfficeRecovery(input: Readonly<{
     binding: Binding | null;
-    source: WorkspaceSource | null;
+    source: Source | null;
     requester: ServerAccountScopeLifetime | null;
     machineId: string | null;
     hasEditorConnection: boolean;
@@ -121,14 +129,12 @@ export function useWorkspaceOfficeRecovery(input: Readonly<{
     onRefresh(): Promise<void>;
 }>) {
     const { binding, machineId, requester, recoveryId, hasEditorConnection } = input;
-    const workspaceId = input.source?.workspaceId;
-    const path = input.source?.path;
-    const sourceMachineId = input.source?.machineId;
-    const mount = useMemo<Mount | null>(() =>
-        hasEditorConnection && binding && requester && machineId && workspaceId && sourceMachineId && path
-            ? { binding, requester, machineId, recoveryId, source: { kind: 'workspaceFile', workspaceId, machineId: sourceMachineId, path } }
-            : null,
-    [hasEditorConnection, binding, requester, machineId, recoveryId, workspaceId, sourceMachineId, path]);
+    const sourceKey = input.source && JSON.stringify(input.source);
+    // The same file in a new object is no other file.
+    const source = useMemo(() => input.source, [sourceKey]);
+    const mount = useMemo<Mount | null>(() => hasEditorConnection && binding && requester && machineId && source
+        ? { binding, requester, machineId, recoveryId, source } : null,
+    [hasEditorConnection, binding, requester, machineId, recoveryId, source]);
 
     const current = useRef<Run | null>(null);
     const [view, setView] = useState<{ run: Run; presentation: Presentation } | null>(null);
@@ -212,7 +218,7 @@ export function useWorkspaceOfficeRecovery(input: Readonly<{
                     step = 'copy';
                     if (!binding.save) throw failed('unsupported');
                     const request = OpenableContentSaveRequestV1Schema.safeParse({
-                        ref: binding.ref, expectedRevision: observed.observedRevision, base64: held.bytesBase64, as: 'copy',
+                        ref: binding.ref, expectedRevision: observed.stat.revision, base64: held.bytesBase64, as: 'copy',
                     });
                     if (!request.success) throw failed('invalid_openable_content_copy');
                     const saved = await binding.save(request.data, { signal });

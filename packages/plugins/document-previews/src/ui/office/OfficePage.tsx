@@ -277,7 +277,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const find = ready && !(file.format === 'xlsx' && viewer.opening) ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
     const wordMenu = useWordMenu(office, say);
-    const hostedHead = useOfficeHead(context.hostApi, typing, review?.refusal ? null : typeable, { computerAway, ownAnswers: narrow, say, waits: reviewBlocksTyping, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
+    const { hosted: hostedHead, head } = useOfficeHead(context.hostApi, typing, review?.refusal ? null : typeable, { computerAway, ownAnswers: narrow, say, waits: reviewBlocksTyping, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
     } : undefined, wordMenu);
@@ -358,7 +358,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         setMessage({ of: pointed, adding: false, status: copy(result.status === 'composerUnavailable' ? 'officePage.noMessage' : 'officePage.notAdded') });
     };
 
-    usePointedPlaceForHost(context.hostApi, office.source && pointed && !fromLayout && content.status === 'ready' ? {
+    usePointedPlaceForHost(context.hostApi, head, !!typeable?.drafts.length, office.source && pointed && !fromLayout && content.status === 'ready' ? {
         source: office.source, sha256: content.sha256, pointed, outline: parts?.labels,
         label: officePlaceWords(copy, pointed.place, pointed.kind, pointed.paragraph),
     } : null);

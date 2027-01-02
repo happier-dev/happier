@@ -22,6 +22,15 @@ import { ArtifactProseBody } from './ArtifactProseBody';
 import { ArtifactTableBody } from './ArtifactTableBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 
+/** Reads a file's bytes with the Account the page reads with. */
+export function useArtifactBytesReader(lifetime: ServerAccountScopeLifetime | undefined) {
+    return React.useCallback<typeof sync.fetchArtifactBinary>(async (artifactId, reference, signal) => {
+        if (!lifetime) return sync.fetchArtifactBinary(artifactId, reference, signal);
+        const { readArtifactBinaryForAccount } = await import('@/sync/ops/actions/actionAccountContext');
+        return readArtifactBinaryForAccount(lifetime.scope, artifactId, reference, signal);
+    }, [lifetime]);
+}
+
 /** Dispatch the opened body through its one kind-specific renderer. */
 type ArtifactBodyProps = Readonly<{
     artifact: DecryptedArtifact;
@@ -42,12 +51,7 @@ export function ArtifactBody(props: ArtifactBodyProps) {
 
 function ArtifactBodyFallback(props: ArtifactBodyProps) {
     const artifact = props.artifact;
-    const lifetime = props.lifetime;
-    const readBytes = React.useCallback<typeof sync.fetchArtifactBinary>(async (artifactId, reference, signal) => {
-        if (!lifetime) return sync.fetchArtifactBinary(artifactId, reference, signal);
-        const { readArtifactBinaryForAccount } = await import('@/sync/ops/actions/actionAccountContext');
-        return readArtifactBinaryForAccount(lifetime.scope, artifactId, reference, signal);
-    }, [lifetime]);
+    const readBytes = useArtifactBytesReader(props.lifetime);
     const writableRevision = React.useMemo(() => props.canEdit && artifact.bodyVersion !== undefined
         ? { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } : undefined,
     [props.canEdit, artifact.headerVersion, artifact.bodyVersion]);
