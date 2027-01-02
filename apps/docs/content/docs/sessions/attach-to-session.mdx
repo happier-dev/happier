@@ -212,7 +212,9 @@ See also: [OpenCode](/agents/opencode)
 
 In unreleased 0.3 development builds, Pi can share control between its own terminal and the app.
 
-- Turn on [Use Pi’s native terminal](/agents/pi#use-pis-native-terminal), then start the session with `happier pi`. The option is off by default.
+- To start in the terminal, turn on [Use Pi’s native terminal](/agents/pi#use-pis-native-terminal), then run `happier pi`. The option is off by default. To use your connected Muse account, its model must be the session’s selected model; `happier pi` on its own doesn’t guarantee that.
+- To open an app-started session that uses [your own connected Muse account](/agents/pi#use-your-connected-muse-account), turn on the same option before you start the session. Wait until Pi has finished answering, then run `happier attach <session-id>` on the machine running it. The same session continues with the same account.
+- A Muse account someone else shares with you, and other connected sign-ins that Pi’s native terminal can’t use, stay in Happier’s view.
 - The app follows the conversation and can send messages while the terminal stays open. One Pi process owns the session.
 - While Pi is answering, queued app messages run next. The Session owner can also [steer the current turn from the app](/agents/pi#use-pis-native-terminal).
 - MCP permission prompts are answered in the terminal.

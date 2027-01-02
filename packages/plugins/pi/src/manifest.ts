@@ -32,7 +32,7 @@ import {
 import { piTerminalAttach } from './agent/runtime/terminal/attachDescriptor.js';
 import { readPiTerminalNoticeLanguage, readPiTerminalNotices } from './agent/runtime/terminal/notices.js';
 import { createPiAgentRuntime } from './agent/runtime/engine.js';
-import { PI_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
+import { PI_AGENT_SETTINGS_CONTRIBUTION, PI_NATIVE_TERMINAL_SETTING } from './agentSettings/definition.js';
 
 
 export {
@@ -236,7 +236,7 @@ export const PI_PLUGIN = definePlugin({
             environment,
             cwd: parsed.directory,
           });
-          const nativeTerminal = pluginSettings.account?.piNativeTerminalEnabled === true;
+          const nativeTerminal = pluginSettings.account?.[PI_NATIVE_TERMINAL_SETTING] === true;
           const options = nativeTerminal && startOrigin === 'terminal' ? {
             ...preferences,
             startingMode: parsed.startingMode ?? 'terminal',

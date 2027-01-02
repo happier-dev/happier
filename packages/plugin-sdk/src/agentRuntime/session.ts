@@ -1015,6 +1015,8 @@ export interface AgentSessionRuntime extends Disposable {
     | Readonly<{
         kind: 'provider_attach';
         metadata: AttachSessionMetadataV1;
+        /** Private inputs for the host-owned launch. Never publish these as attach metadata. */
+        launchInputs?: Pick<AgentTerminalLaunchPlan, 'environment' | 'requiredFiles'>;
         /** May refuse takeover or replacement while the presentation owns the native writer. */
         checkRemoteHandoff?(reason?: 'runtime_replacement'): Promise<Readonly<{ code: string; message: string }> | null>;
       }>

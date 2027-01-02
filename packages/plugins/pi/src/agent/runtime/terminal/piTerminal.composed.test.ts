@@ -18,7 +18,8 @@ import { createStablePluginExecService } from '@/plugins/runtime/invocation/serv
 import { expect, it, vi } from 'vitest';
 
 import { PI_PLUGIN } from '../../../manifest.js';
-import { resolvePiSessionRuntimePreferences } from '../../launchEnvironment.js';
+import { PI_PROVIDER_SECRET_ENV_KEY, resolvePiSessionRuntimePreferences } from '../../launchEnvironment.js';
+import { PI_PROVIDER_ID, PI_PROVIDER_MODELS_FILE } from '../../providerBinding.js';
 import { createPiRuntimeOperations } from '../rpc/operations.js';
 import { piTerminalAttach } from './attachDescriptor.js';
 
@@ -51,25 +52,32 @@ sys.exit(os.waitstatus_to_exitcode(status))
 it.skipIf(process.platform === 'win32').each([
   { version: '0.82.1', packageName: 'pi-coding-agent-0821', entrypoint: 'dist/cli.js' },
   { version: '1.8.0', packageName: 'pi-coding-agent-180', entrypoint: 'dist/bundle/cli.js' },
-].flatMap(pi => ['default', 'configured'].map(folder => ({ ...pi, folder }))))(
+].flatMap(pi => (pi.version === '1.8.0' ? ['default', 'configured', 'bound'] : ['default', 'configured'])
+  .map(folder => ({ ...pi, folder }))))(
   'keeps one writer and ordered terminal → App → terminal turns with Pi $version ($folder folder)',
   async ({ version, packageName, entrypoint, folder }) => {
     const cli = require.resolve.paths(packageName)?.map(root => join(root, packageName, entrypoint)).find(existsSync);
     if (!cli) throw new Error(`Fixture Pi ${version} is missing: ${packageName}`);
     const home = await mkdtemp(join(tmpdir(), 'happier-pi-terminal-test-'));
     const control = new AbortController();
-    const hostEnvironment = { HOME: home, USERPROFILE: home, PATH: '/usr/bin:/bin', TERM: 'xterm', PI_OFFLINE: '1' };
-    const agentDir = folder === 'configured' ? join(home, 'personal-pi-agent') : join(home, '.pi', 'agent');
+    const bound = folder === 'bound';
+    const routeCredential = 'fixture-provider-route';
+    const hostEnvironment = { HOME: home, USERPROFILE: home, PATH: '/usr/bin:/bin', TERM: 'xterm', PI_OFFLINE: '1',
+      ...(bound ? { ANTHROPIC_API_KEY: 'fixture-wrong-account' } : {}) };
+    const agentDir = folder === 'default' ? join(home, '.pi', 'agent') : join(home, 'personal-pi-agent');
     await mkdir(agentDir, { recursive: true });
     await writeFile(join(agentDir, 'settings.json'),
       JSON.stringify({ compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 1_000 } }));
     const preferences = resolvePiSessionRuntimePreferences({
-      settings: folder === 'configured' ? { piAgentDir: agentDir } : {},
+      settings: folder !== 'default' ? { piAgentDir: agentDir } : {},
       environment: hostEnvironment,
       cwd: home,
     });
-    const env: Readonly<Record<string, string>> = { ...hostEnvironment, ...preferences.environmentVariables };
+    const env: Readonly<Record<string, string>> = bound
+      ? { PI_CODING_AGENT_DIR: agentDir, [PI_PROVIDER_SECRET_ENV_KEY]: routeCredential, PI_OFFLINE: '1' }
+      : { ...hostEnvironment, ...preferences.environmentVariables };
     const prompts: string[] = [];
+    const observedCredentials: Array<string | string[] | undefined> = [];
     const notices: string[] = [];
     let releaseFourthAnswer!: () => void;
     const fourthAnswer = new Promise<void>(resolve => { releaseFourthAnswer = resolve; });
@@ -86,6 +94,7 @@ it.skipIf(process.platform === 'win32').each([
     let releaseCompaction!: () => void;
     const compactionAnswer = new Promise<void>(resolve => { releaseCompaction = resolve; });
     const model = createServer(async (req, res) => {
+      if (bound) observedCredentials.push(req.headers['x-api-key']);
       let body = '';
       for await (const chunk of req) body += String(chunk);
       const request = JSON.parse(body);
@@ -125,9 +134,16 @@ it.skipIf(process.platform === 'win32').each([
       models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 10000, maxTokens: 1000 }]
     });`);
-    const prefix = [cli, '--extension', provider, '--provider', 'fixture', '--model', 'fixture'];
+    if (bound) {
+      await writeFile(join(agentDir, PI_PROVIDER_MODELS_FILE), JSON.stringify({ providers: { [PI_PROVIDER_ID]: {
+        baseUrl: `http://127.0.0.1:${address.port}`, api: 'anthropic-messages',
+        apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', models: [{ id: 'fixture', name: 'fixture', reasoning: false,
+          input: ['text'], contextWindow: 10000, maxTokens: 1000 }],
+      } } }));
+    }
+    const prefix = bound ? [cli] : [cli, '--extension', provider, '--provider', 'fixture', '--model', 'fixture'];
     const exec = createStablePluginExecService({
-      environment: env, inheritedEnvironment: env, signal: control.signal, isOccurrenceCurrent: () => true,
+      environment: { ...hostEnvironment, ...env }, inheritedEnvironment: hostEnvironment, signal: control.signal, isOccurrenceCurrent: () => true,
       resolveExecutable: async () => ({ command: process.execPath, args: prefix }),
       resolvePath: async () => home,
     });
@@ -162,6 +178,7 @@ it.skipIf(process.platform === 'win32').each([
           publishStatus(status) { steerAvailability.push(status.steerAvailable); },
         },
         cwd: home, env, sessionId: 'happier-pi-terminal-test', eagerStart: true, nativeTerminal: true,
+        ...(bound ? { providerModelId: 'fixture', unsetEnvKeys: ['ANTHROPIC_API_KEY'] } : {}),
         async publishTerminalWriterNotice(message) { notices.push(message); },
       });
       const snapshots: AgentSessionRuntimeEvent[] = [];
@@ -227,12 +244,25 @@ it.skipIf(process.platform === 'win32').each([
           sessionId: 'happier-pi-terminal-test',
           metadata: presentation.metadata,
           workingDirectory: home,
+          ...(presentation.launchInputs ? {
+            launchInputs: presentation.launchInputs,
+            nativeLaunchAuthority: {
+              signal: control.signal,
+              async admit() {},
+              async authorize() { throw new Error('The local PTY fixture supplies the process boundary'); },
+              async resolveSystemTool() { throw new Error('The fixture resolves Pi explicitly'); },
+            },
+          } : {}),
           readSessionLaunchEnvironment: keys => Object.fromEntries(
             keys.filter(key => Object.hasOwn(env, key)).map(key => [key, env[key]]),
           ),
         }));
         if (!prepared.ok) throw new Error(prepared.message);
         const { invocation, childEnv } = prepared.value;
+        if (bound) {
+          expect(childEnv).not.toHaveProperty('ANTHROPIC_API_KEY');
+          expect(invocation.args).not.toContain(routeCredential);
+        }
         const args = fixtureAfterBridge ? [...invocation.args, '--extension', fixture] : invocation.args;
         const shell = spawn('python3', ['-c', terminalRelay, invocation.command, ...args], { cwd: home, env: childEnv });
         children.push(shell);
@@ -540,6 +570,11 @@ it.skipIf(process.platform === 'win32').each([
         expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-progress', typedInTerminal: true }));
       }, { timeout: 8_000 });
+      if (bound) {
+        expect(observedCredentials.length).toBeGreaterThan(0);
+        expect(new Set(observedCredentials)).toEqual(new Set([routeCredential]));
+        expect(third.output()).not.toContain(routeCredential);
+      }
       await third.quit({ clearComposer: folder === 'default' });
     } finally {
       releaseFourthAnswer();

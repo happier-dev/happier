@@ -177,7 +177,7 @@ export function buildPiRpcLaunch(opts?: PiRpcArgsOptions): Readonly<{ args: read
       ]
       : []),
     ...(opts?.terminal
-      ? (opts.terminal.model ? ['--provider', opts.terminal.model.provider, '--model', opts.terminal.model.id] : [])
+      ? (!launchSelection && opts.terminal.model ? ['--provider', opts.terminal.model.provider, '--model', opts.terminal.model.id] : [])
       : ['--mode', 'rpc']),
     '--approve',
   ];
@@ -193,6 +193,7 @@ export function buildPiRpcLaunch(opts?: PiRpcArgsOptions): Readonly<{ args: read
     : '';
   if (resumeSessionId) args.push('--session', resumeSessionId);
   return { args, requiredFiles: [
+    ...(opts?.terminal ? [opts.terminal.extensionPath] : []),
     // The bound Provider is registered by this private native catalog, including
     // brokered relay bindings prepared after the member's home snapshot.
     ...(opts?.providerModelId && opts.env?.PI_CODING_AGENT_DIR

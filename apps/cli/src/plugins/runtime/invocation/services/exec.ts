@@ -195,19 +195,22 @@ type HostResolvedAgentLaunchAuthorizer = (
     agentLaunchKind?: HostAgentIsolationLaunchKind,
     mcpLaunchMaterial?: McpLaunchMaterial,
 ) => Promise<HostAuthorizedPluginExecLaunch>;
+type AgentChildLaunchEnvironmentTransformer = (environment: Readonly<Record<string, string>>) => Readonly<Record<string, string>>;
 const INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS = new WeakMap<ExecService, Readonly<{
     signal: AbortSignal;
     nativeMcpPlacement?: true;
     admit(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<HostAgentNativeMcpPlacement | null | undefined>;
     prepareProject?(project: AgentProjectLaunch, signal?: AbortSignal, nativeLaunch?: AgentNativeLaunchQualifier): Promise<AgentProjectPreparation>;
     authorize: HostResolvedAgentLaunchAuthorizer;
+    transformAgentChildLaunchEnvironment?: AgentChildLaunchEnvironmentTransformer;
 }>>();
 
 /** A captured incarnation's host-only native authority, never an SDK grant. */
 export type HostAgentNativeLaunchAuthority = Readonly<{
     signal: AbortSignal;
     admit(signal?: AbortSignal): Promise<void>;
-    authorize(launch: ResolvedAgentExecLaunch, signal?: AbortSignal): Promise<HostAuthorizedPluginExecLaunch>;
+    authorize(launch: ResolvedAgentExecLaunch, signal?: AbortSignal,
+        options?: Readonly<{ materializeAgentEnvironment: true }>): Promise<HostAuthorizedPluginExecLaunch>;
     /** Finds a program as the Session's own user, who may not be the user this process runs as. */
     resolveSystemTool(request: Parameters<PluginSystemToolsService['resolve']>[0]): Promise<HostResolvedSystemToolExecutable>;
 }>;
@@ -231,10 +234,32 @@ export function captureAgentNativeLaunchAuthorityForHost(service: ExecService,
     const combined = (signal?: AbortSignal) => signal ? AbortSignal.any([capturedSignal, signal]) : capturedSignal;
     return Object.freeze({ signal: capturedSignal,
         admit: async signal => { await authority.admit(kind, combined(signal)); },
-        authorize: (launch, signal) => authorizeResolvedAgentNativeExecLaunchForHost(service, launch, combined(signal), nativeLaunch, kind,
-            readMcpLaunchMaterial?.()),
+        async authorize(launch, signal, options) {
+            const launchSignal = combined(signal);
+            const authorized = await authorizeResolvedAgentNativeExecLaunchForHost(service, launch, launchSignal, nativeLaunch, kind,
+                readMcpLaunchMaterial?.());
+            if (!options?.materializeAgentEnvironment) return authorized;
+            try {
+                launchSignal.throwIfAborted();
+                return materializeAgentChildLaunch(authorized, authority.transformAgentChildLaunchEnvironment);
+            } catch (error) {
+                try { await authorized.release(); }
+                catch { logger.infoFile('[PluginExec] Managed Agent launch cleanup failed'); }
+                throw withExecLaunchNotStarted(error);
+            }
+        },
         resolveSystemTool: request => resolvePluginExecSystemToolForHost(service, { ...request, signal: combined(request.signal) }),
     });
+}
+
+function materializeAgentChildLaunch(launch: HostAuthorizedPluginExecLaunch,
+    transform: AgentChildLaunchEnvironmentTransformer | undefined): HostAuthorizedPluginExecLaunch {
+    if (!transform) return launch;
+    // RunAs carries the Agent environment in its frame and keeps credentials out of the wrapper environment.
+    const frame = launch.stdinPreamble ? transformAgentLaunchFrameEnvironment(launch.stdinPreamble, transform) : null;
+    return frame
+        ? Object.freeze({ ...launch, stdinPreamble: new Uint8Array(frame) })
+        : Object.freeze({ ...launch, env: transform(launch.env) });
 }
 
 /** Project an existing invocation's admitted placement without selecting another requester. */
@@ -957,7 +982,8 @@ export function createStableRunnerPluginExecService(
         inheritedEnvironment,
         processOwner: owner, signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal }));
     INTERNAL_NATIVE_LAUNCH_QUALIFIERS.set(service, INTERNAL_NATIVE_LAUNCH_QUALIFIERS.get(base)!);
-    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, { signal: params.signal, async admit(kind, signal) {
+    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, { signal: params.signal,
+        transformAgentChildLaunchEnvironment: params.transformAgentChildLaunchEnvironment, async admit(kind, signal) {
         if (params.signal.aborted || signal?.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
         if (!params.isOccurrenceCurrent()) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
         if (!params.admitAgentNativeLaunch) fail('plugin_exec_native_launch_unavailable', 'Daemon native Agent launch authority is unavailable');
@@ -2429,13 +2455,8 @@ export function createStablePluginExecService(params: Readonly<{
             let linuxLauncherUnit: string | undefined;
             try {
                 try {
-                    const transform = openAccess ? params.transformAgentChildLaunchEnvironment : undefined;
-                    // A RunAs launch carries the Agent environment in its frame; the
-                    // wrapper's own environment never holds an Agent credential slot.
-                    const framed = transform && authorized.stdinPreamble
-                        ? transformAgentLaunchFrameEnvironment(authorized.stdinPreamble, transform) : null;
-                    if (framed) launch = Object.freeze({ ...authorized, stdinPreamble: new Uint8Array(framed) });
-                    environment = transform && !framed ? transform(authorized.env) : authorized.env;
+                    launch = materializeAgentChildLaunch(authorized, openAccess ? params.transformAgentChildLaunchEnvironment : undefined);
+                    environment = launch.env;
                 } catch (error) {
                     fail('plugin_exec_spawn_failed', 'Process could not be started', error);
                 }
@@ -3045,7 +3066,8 @@ export function createStablePluginExecService(params: Readonly<{
     });
     INTERNAL_PREAUTHORIZED_SPAWNS.set(service, preauthorizedSpawns);
     INTERNAL_NATIVE_LAUNCH_QUALIFIERS.set(service, nativeLaunchQualifiers);
-    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, { signal: params.signal, nativeMcpPlacement: true, async admit(kind, signal) {
+    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, { signal: params.signal, nativeMcpPlacement: true,
+        transformAgentChildLaunchEnvironment: params.transformAgentChildLaunchEnvironment, async admit(kind, signal) {
         const combinedSignal = signal ? AbortSignal.any([params.signal, signal]) : params.signal;
         guard(combinedSignal);
         const identity = await resolveHostRequesterExecutionIdentityForLaunch({ context: params.agentIsolation,

@@ -27,11 +27,12 @@ import {
   preparePiHappierToolsExtension,
   type PreparedPiHappierToolsExtension,
 } from '../tools/assets.js';
-import { PI_NATIVE_TERMINAL_ENV, PI_NATIVE_TERMINAL_LANGUAGE_ENV } from '../launchEnvironment.js';
+import { PI_NATIVE_TERMINAL_ENV, PI_NATIVE_TERMINAL_LANGUAGE_ENV, PI_PROVIDER_SECRET_ENV_KEY } from '../launchEnvironment.js';
 import { readPiConnectedServiceIdFromEnv } from './rpc/args.js';
 import { readPiToolListRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
 import { readPiNativeTurnFork } from './rpc/turnFork.js';
 import { readPiTerminalNotices } from './terminal/notices.js';
+import { PI_NATIVE_TERMINAL_SETTING } from '../../agentSettings/definition.js';
 import { disposeFailedPiOpenResource } from './failedOpenCleanup.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
@@ -180,18 +181,30 @@ async function openPiConversation(
       const notices = readPiTerminalNotices(launchEnvironment[PI_NATIVE_TERMINAL_LANGUAGE_ENV]);
       const hasConnectedSignIn = Boolean(request.connectedAccounts?.length
         || readPiConnectedServiceIdFromEnv(launchEnvironment));
+      const hasPreparedProviderAttach = request.providerBinding?.materialization.kind === 'configFile'
+        && request.providerBinding.source?.kind !== 'team_resource'
+        && Boolean(common.env.PI_CODING_AGENT_DIR && common.env[PI_PROVIDER_SECRET_ENV_KEY]);
       const hasTerminal = process.stdin.isTTY === true && process.stdout.isTTY === true;
-      const fallbackNotice = !wantsNativeTerminal ? null : hasConnectedSignIn
+      const unavailable = services.adoptsHeldAgent || request.kind === 'fork';
+      let allowsPreparedProviderAttach = !unavailable && hasPreparedProviderAttach && wantsNativeTerminal;
+      if (!unavailable && hasPreparedProviderAttach && !wantsNativeTerminal) {
+        try {
+          allowsPreparedProviderAttach = await context.services.settings.forScope({ kind: 'account' }).get(PI_NATIVE_TERMINAL_SETTING) === true;
+        } catch {
+          context.services.logger.warn('[PiRuntime] Could not read the native terminal preference');
+        }
+      }
+      const fallbackNotice = !wantsNativeTerminal ? null : hasConnectedSignIn && !hasPreparedProviderAttach
         ? notices.connectedSignIn
-        : !hasTerminal
+        : !hasTerminal && !hasPreparedProviderAttach
           ? notices.noTerminal
-          : request.providerBinding || services.adoptsHeldAgent || request.kind === 'fork'
+          : (request.providerBinding && !hasPreparedProviderAttach) || unavailable
             ? notices.unavailable
             : null;
       if (fallbackNotice) await services.transcripts.publishSessionEvent({ type: 'message', message: fallbackNotice });
       const sessionRuntime = await lifecycle.waitFor(createPiRuntimeOperations({
         ...common,
-        nativeTerminal: wantsNativeTerminal && fallbackNotice === null,
+        nativeTerminal: allowsPreparedProviderAttach || (!unavailable && wantsNativeTerminal && fallbackNotice === null),
         terminalWriterNotice: notices.writerOpen,
         models: services.models,
         activeInput: services.activeInput,

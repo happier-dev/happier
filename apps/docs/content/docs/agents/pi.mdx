@@ -64,8 +64,8 @@ If a Pi extension takes time to process a steering message, the current turn can
 end first. Pi then runs the message once as the next turn, but the App may show
 it with the previous one.
 
-Quitting Pi in the foreground ends the Session. Happier can then reopen the same
-conversation, and you continue from the App alone.
+Quitting Pi after you start it with `happier pi` ends the Session. Happier can
+then reopen the same conversation, and you continue from the App alone.
 
 If Happier loses its connection to the terminal while Pi is still running there,
 it won’t start a second Pi. The App says Pi is still open in the terminal, and
@@ -74,7 +74,30 @@ connects to Happier, you can continue the conversation by sending a message in
 the App.
 
 Pi uses your configured agent directory in both views. Happier uses its own
-view with a connected sign-in or when you start without a terminal.
+view when you start without a terminal, or with a connected sign-in that Pi’s
+native terminal can’t use.
+
+### Use your connected Muse account
+
+Pi’s native terminal also works with your own
+[connected Muse account](/accounts/connected-services#muse-accounts-in-03-development)
+when Happier manages it for Pi. Turn on **Use Pi’s native terminal** first, then
+open it in one of two ways:
+
+- **Start in a terminal:** run `happier pi` with your connected Muse model as
+  the Session’s selected model. `happier pi` on its own doesn’t guarantee that
+  the selected model is Muse.
+- **Attach to a Session you started in the App:** turn on the setting before you
+  start the Session. Once Pi has finished answering, run
+  `happier attach <session-id>` on the machine running the Session.
+
+Attaching continues the same Session with the account you chose for it. You can
+keep sending messages from the App while Pi is open in the terminal, and they
+queue or steer as described above. Quitting Pi after attaching closes only the
+terminal view, so you can continue from the App.
+
+A Muse account someone else shares with you, and other connected sign-ins that
+Pi’s native terminal can’t use, still open in Happier’s view.
 
 ## Rewind a conversation
 

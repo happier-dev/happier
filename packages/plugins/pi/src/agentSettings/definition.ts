@@ -1,5 +1,7 @@
 import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
 
+export const PI_NATIVE_TERMINAL_SETTING = 'piNativeTerminalEnabled';
+
 export const PI_AGENT_SETTINGS_CONTRIBUTION = {
   id: 'agent-settings',
   version: 1,
@@ -17,7 +19,7 @@ export const PI_AGENT_SETTINGS_CONTRIBUTION = {
     default: '',
     presentation: { control: 'text' },
   }, {
-    id: 'piNativeTerminalEnabled',
+    id: PI_NATIVE_TERMINAL_SETTING,
     title: { key: 'settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title', fallback: "Use Pi's native terminal" },
     description: {
       key: 'settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle',
@@ -41,7 +43,7 @@ export const PI_AGENT_SETTINGS_CONTRIBUTION = {
     }, {
       id: 'pi-terminal',
       title: { key: 'settingsAgents.plugins.pi.sections.terminal.title', fallback: 'Terminal' },
-      fields: ['piNativeTerminalEnabled'],
+      fields: [PI_NATIVE_TERMINAL_SETTING],
     }],
   },
 } satisfies PluginSettingsContribution;

@@ -1890,8 +1890,11 @@ their own scope. This applies to bundled and installed Agents.
 Provider CLI attach can request the non-secret environment names the Agent
 declares for its native CLI. The live Session launch supplies those values
 after configuration and launch preparation. The same names go through the
-launch authority for Separate users. Sign-in material keeps its dedicated
-launch path. An exclusive provider attachment can carry a remote handover
+launch authority for Separate users. The runtime can also pass its prepared
+environment, unsets, and required files directly to that authority for a managed
+attach. Pi uses these inputs to keep the selected Provider binding when it
+reopens the conversation in its terminal. Attach metadata carries none of
+these private inputs. An exclusive provider attachment can carry a remote handover
 check on its prepared presentation. The switch handler runs it before retiring
 the terminal. A refusal keeps pending App input queued and leaves the terminal
 attached. Pi uses this check when its known writer loses the bridge connection

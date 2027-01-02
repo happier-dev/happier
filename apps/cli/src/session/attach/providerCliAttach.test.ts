@@ -6,7 +6,8 @@ import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
-import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
+import { authorizeResolvedProjectExecLaunchForHost, captureAgentNativeLaunchAuthorityForHost, createStablePluginExecService, createStableRunnerPluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { createRunnerManagedProviderBindingLaunchEnvironmentTransformer } from '@/agent/runtime/session/process/runnerManagedProviderBindingMaterialization';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { createManagedServiceDurabilityOwner } from '@/plugins/runtime/invocation/services/managedServiceDurability';
@@ -34,6 +35,44 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('createProviderCliAttachSurface', () => {
+    it.each(['current', 'retired'] as const)('materializes a %s managed Provider binding only for the native attach child', async state => {
+        const key = 'VENDOR_ROUTE_KEY';
+        const placeholder = `happier_consumer_${'a'.repeat(64)}`;
+        const credential = 'fixture-child-credential';
+        const controller = new AbortController();
+        const material = createRunnerManagedProviderBindingLaunchEnvironmentTransformer({
+            materialization: { v: 1, kind: 'configFile', files: [{ relativePath: 'models.json', utf8: '{}' }],
+                env: [{ name: key, value: placeholder, source: 'provider' }] },
+            placeholder, credential, renderedPlaceholder: `Bearer ${placeholder}`, renderedCredential: `Bearer ${credential}`,
+            isCurrent: () => state === 'current',
+        });
+        const exec = createStablePluginExecService({
+            signal: controller.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => process.cwd(),
+            requesterIdentity: { kind: 'isolated', separationRequired: false,
+                requester: { serverId: 'home', accountId: 'person', machineId: 'machine', installationId: 'installation' } },
+            transformAgentChildLaunchEnvironment: material.transform,
+        });
+        const fixture = createTerminalLauncherFixture();
+        fixture.child.once('message', () => setImmediate(() => fixture.child.emit('exit', 0, null)));
+        const surface = createProviderCliAttachSurface({
+            agentId: 'pi', resolveTarget: () => ({ ok: true, value: {} }),
+            createArgs: () => ['fixture'], resolveLaunchSpec: () => ({ command: process.execPath, args: [] }),
+            env: {}, spawnProcess: fixture.spawnProcess,
+        });
+        const launchInputs = { environment: { values: { [key]: placeholder }, unset: [] } };
+        const attach = surface.attachManaged({ sessionId: 'provider-session', metadata: {}, launchInputs,
+            async onAttached() {}, nativeLaunchAuthority: captureAgentNativeLaunchAuthorityForHost(exec, 'attach')! });
+        if (state === 'retired') {
+            await expect(attach).rejects.toThrow();
+            expect(fixture.spawnProcess).not.toHaveBeenCalled();
+        } else {
+            await expect(attach).resolves.toMatchObject({ ok: true, value: { exitCode: 0 } });
+            expect(fixture.readSpec()).toMatchObject({ env: { [key]: credential } });
+            expect(launchInputs.environment.values[key]).toBe(placeholder);
+        }
+    });
+
     it.skipIf(process.platform !== 'linux')('delivers the declared Session directory through Separate users launch authority', async () => {
         await withTempDir('happier-attach-isolated-', async cwd => {
             const agentUid = process.getuid!();
@@ -41,6 +80,15 @@ describe('createProviderCliAttachSurface', () => {
             const controller = new AbortController();
             const folderKey = 'VENDOR_AGENT_DIR';
             const folder = join(cwd, 'configured agent directory');
+            const routeKey = 'VENDOR_ROUTE_KEY';
+            const ambientKey = 'VENDOR_DIRECT_KEY';
+            const placeholder = `happier_consumer_${'b'.repeat(64)}`;
+            const material = createRunnerManagedProviderBindingLaunchEnvironmentTransformer({
+                materialization: { v: 1, kind: 'configFile', files: [{ relativePath: 'models.json', utf8: '{}' }],
+                    env: [{ name: routeKey, value: placeholder, source: 'provider' }] },
+                placeholder, credential: 'session-route', renderedPlaceholder: `Bearer ${placeholder}`,
+                renderedCredential: 'Bearer session-route', isCurrent: () => !controller.signal.aborted,
+            });
             const fixture = createTerminalLauncherFixture();
             fixture.child.once('message', () => setImmediate(() => fixture.child.emit('exit', 0, null)));
             const surface = createProviderCliAttachSurface({
@@ -49,37 +97,49 @@ describe('createProviderCliAttachSurface', () => {
                 createArgs: () => ['attach'],
                 resolveLaunchSpec: () => ({ command: '/managed/agent', args: [] }),
                 nonSecretLaunchEnvironmentKeys: [folderKey],
-                env: { [folderKey]: join(cwd, 'attach-default') },
+                env: { [folderKey]: join(cwd, 'attach-default'), [ambientKey]: 'ambient-direct' },
                 spawnProcess: fixture.spawnProcess,
             });
             let nativeEnvironment: Readonly<Record<string, string>> | undefined;
             try {
+                const exec = createStableRunnerPluginExecService({
+                    signal: controller.signal, isOccurrenceCurrent: () => true,
+                    agentCli: { checkReadiness: async () => ({ launchable: [] }) },
+                    async resolveExecutable() { throw new Error('Already resolved'); },
+                    async resolveSystemTool() { throw new Error('Already resolved'); },
+                    async authorizeLaunch() { throw new Error('Expected resolved Agent launch'); },
+                    async admitAgentNativeLaunch() {},
+                    transformAgentChildLaunchEnvironment: material.transform,
+                    async authorizeResolvedAgentNativeLaunch(launch) {
+                        if (!launch.cwd) throw new Error('Expected the Session workspace');
+                        return await authorizeResolvedProjectExecLaunchForHost({
+                            launch: { ...launch, cwd: launch.cwd },
+                            signal: controller.signal, assertCurrent() {}, agentNativeLaunch: true,
+                            // Supply the OS observation and decode the real launch frame without starting sudo.
+                            agentIsolation: { read: () => ({
+                                enabled: true,
+                                status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
+                                workspaceRoots: [cwd],
+                                localTransport: { agentUid },
+                                launch: { managedHappierBinaryPath: '/opt/happier/cli/current/happier',
+                                    runtimeHome: join(cwd, 'runtime'), selectedEnvironmentKeys: [], selectedMaterials: [],
+                                    sessionMcpContext: transport.localContext },
+                            }) },
+                        });
+                    },
+                });
+                const authority = captureAgentNativeLaunchAuthorityForHost(exec, 'attach')!;
                 const result = await surface.attachManaged({
                     sessionId: 'member-session', metadata: {}, workingDirectory: cwd,
                     readSessionLaunchEnvironment: keys => Object.fromEntries(
                         keys.filter(key => key === folderKey).map(key => [key, folder]),
                     ),
+                    launchInputs: { environment: { values: { [routeKey]: placeholder }, unset: [ambientKey] } },
                     async onAttached() {},
                     nativeLaunchAuthority: {
-                        signal: controller.signal,
-                        async admit() {},
-                        async resolveSystemTool() { throw new Error('Already resolved'); },
-                        async authorize(launch) {
-                            if (!launch.cwd) throw new Error('Expected the Session workspace');
-                            const authorized = await authorizeResolvedProjectExecLaunchForHost({
-                                launch: { ...launch, cwd: launch.cwd },
-                                signal: controller.signal, assertCurrent() {}, agentNativeLaunch: true,
-                                // Supply the OS observation and decode the real launch frame without starting sudo.
-                                agentIsolation: { read: () => ({
-                                    enabled: true,
-                                    status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
-                                    workspaceRoots: [cwd],
-                                    localTransport: { agentUid },
-                                    launch: { managedHappierBinaryPath: '/opt/happier/cli/current/happier',
-                                        runtimeHome: join(cwd, 'runtime'), selectedEnvironmentKeys: [], selectedMaterials: [],
-                                        sessionMcpContext: transport.localContext },
-                                }) },
-                            });
+                        ...authority,
+                        async authorize(...args) {
+                            const authorized = await authority.authorize(...args);
                             if (!authorized.stdinPreamble) throw new Error('Expected a Separate users launch frame');
                             const frame = await readAgentLaunchFrame(Readable.from([authorized.stdinPreamble], { objectMode: false }));
                             nativeEnvironment = frame.environment;
@@ -89,6 +149,9 @@ describe('createProviderCliAttachSurface', () => {
                 });
                 expect(result).toMatchObject({ ok: true });
                 expect(nativeEnvironment).toHaveProperty(folderKey, folder);
+                expect(nativeEnvironment).toHaveProperty(routeKey, 'session-route');
+                expect(nativeEnvironment).not.toHaveProperty(ambientKey);
+                expect(fixture.readSpec()).not.toMatchObject({ env: { [routeKey]: 'session-route' } });
             } finally {
                 controller.abort();
                 await transport.retire();

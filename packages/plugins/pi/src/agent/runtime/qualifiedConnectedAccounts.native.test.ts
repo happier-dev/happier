@@ -16,6 +16,7 @@ import { buildPiRpcArgs } from './rpc/args.js';
 import { createPiAgentRuntime } from './engine.js';
 import { hostBoundaries } from './nativeProcess.test-support.js';
 import { qualifyPiModelId } from '../models/catalog.js';
+import { PI_NATIVE_TERMINAL_ENV } from '../launchEnvironment.js';
 
 type Accounts = AgentRuntimeContext['services']['connectedAccounts'];
 const cases = [
@@ -53,7 +54,11 @@ async function prepare(input: AccountCase, directory: string, model = `${input.p
 }
 
 describe('Pi native selected accounts through service materialization and launch', () => {
-  it.each(['create', 'resume'] as const)('keeps managed Muse Provider authority through native %s without reading raw account credentials', async kind => {
+  it.each([
+    { kind: 'create', foreground: true, enabled: true },
+    { kind: 'resume', foreground: false, enabled: true },
+    { kind: 'resume', foreground: false, enabled: false },
+  ] as const)('keeps managed Muse Provider authority through $kind with the terminal setting $enabled', async ({ kind, foreground, enabled }) => {
     const directory = await mkdtemp(join(tmpdir(), 'PI-MANAGED-MUSE-'));
     const boundary = hostBoundaries();
     const models = JSON.stringify({ providers: { 'happier-provider': {
@@ -67,10 +72,16 @@ describe('Pi native selected accounts through service materialization and launch
     const session = await createPiAgentRuntime().sessions.open({
       kind, ...(kind === 'resume' ? { providerSessionId: 'pi-shared' } : {}), sessionId: 'managed-muse', cwd: directory,
       providerBinding: { connectionId: ProviderConnectionIdSchema.parse('pc_managed_muse'),
+        upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8317/v1', credential: 'apiKey' },
         model: { id: 'muse-spark-1.3-contributor', name: 'Muse Spark' },
         materialization: { v: 1, kind: 'configFile', rootPath: directory, relativePaths: ['models.json'] } },
-      launchEnvironment: { values: { PI_CODING_AGENT_DIR: directory, HAPPIER_PI_PROVIDER_API_KEY: 'fake-route-secret' }, unset: ['META_API_KEY'] },
-    }, { ...boundary.context, services: { ...boundary.context.services,
+      launchEnvironment: { values: { PI_CODING_AGENT_DIR: directory, HAPPIER_PI_PROVIDER_API_KEY: 'fake-route-secret',
+        ...(foreground ? { [PI_NATIVE_TERMINAL_ENV]: '1' } : {}) }, unset: ['META_API_KEY'] },
+    }, { ...boundary.context, session: { ...boundary.context.session, services: {
+      ...boundary.context.session.services,
+      transcripts: { ...boundary.context.session.services.transcripts, async publishSessionEvent() {} },
+    } }, services: { ...boundary.context.services,
+      settings: { ...boundary.context.services.settings, forScope: () => ({ get: async () => enabled }) } as typeof boundary.context.services.settings,
       connectedAccounts: { ...boundary.context.services.connectedAccounts, ...accounts,
         async getBinding() { throw new Error('An admitted Provider must not acquire native account authority'); },
       } } });
@@ -79,6 +90,23 @@ describe('Pi native selected accounts through service materialization and launch
       expect(launch.args).toEqual(expect.arrayContaining(['happier-provider', 'muse-spark-1.3-contributor']));
       expect(launch.env).toMatchObject({ HAPPIER_PI_PROVIDER_API_KEY: 'fake-route-secret' });
       expect(launch.env).not.toHaveProperty('META_API_KEY');
+      if (!enabled) {
+        expect(session.prepareTerminalPresentation).toBeUndefined();
+        return;
+      }
+      expect(session.prepareTerminalPresentation).toBeDefined();
+      const presentation = await session.prepareTerminalPresentation!({ providerAttachLifetime: new AbortController().signal });
+      expect(presentation).toMatchObject({
+        kind: 'provider_attach',
+        launchInputs: {
+          environment: { values: { PI_CODING_AGENT_DIR: directory, HAPPIER_PI_PROVIDER_API_KEY: 'fake-route-secret' },
+            unset: ['META_API_KEY'] },
+          requiredFiles: expect.arrayContaining([join(directory, 'models.json')]),
+        },
+      });
+      if (presentation.kind !== 'provider_attach') throw new Error('Expected Pi provider attach');
+      expect(JSON.stringify(presentation.metadata)).not.toContain('fake-route-secret');
+      expect(JSON.stringify(presentation.metadata)).toContain('muse-spark-1.3-contributor');
       expect(await readFile(join(directory, 'models.json'), 'utf8')).toBe(models);
       await expect(readFile(join(directory, 'auth.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await session.dispose(); await rm(directory, { recursive: true, force: true }); }

@@ -2564,8 +2564,10 @@ async function createPiConversationRuntimeOperations(
         bridge.dispose();
         throw error;
       }
-      const { args } = buildPiRpcLaunch({
+      const providerAttach = params.providerModelId !== undefined;
+      const { args, requiredFiles } = buildPiRpcLaunch({
         terminal: { extensionPath: bridge.extensionPath, model },
+        ...(providerAttach ? { providerModelId: params.providerModelId, env: normalizedEnv } : {}),
         nativeVersion: managedVersion,
         sessionDirectory,
         resumeSessionId: sessionFile,
@@ -2576,6 +2578,9 @@ async function createPiConversationRuntimeOperations(
       });
       return {
         ...piTerminalPresentation(params.cwd, args),
+        ...(providerAttach ? {
+          launchInputs: { requiredFiles, environment: { values: normalizedEnv, unset: params.unsetEnvKeys ?? [] } },
+        } : {}),
         async checkRemoteHandoff(reason?: 'runtime_replacement') {
           if (reason === 'runtime_replacement') {
             try {

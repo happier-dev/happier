@@ -479,6 +479,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 checkRemoteHandoff = presentation.checkRemoteHandoff;
                 const attaching = params.attach.attachManaged({
                     ...(params.readSessionLaunchEnvironment ? { readSessionLaunchEnvironment: params.readSessionLaunchEnvironment } : {}),
+                    ...(presentation.launchInputs ? { launchInputs: presentation.launchInputs } : {}),
                     nativeLaunchAuthority: authority,
                     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
                     sessionId: params.session.sessionId,
