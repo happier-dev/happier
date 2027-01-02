@@ -34,6 +34,7 @@ import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { layout } from '@/components/ui/layout/layout';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -526,6 +527,8 @@ function AutomationRunDetailPrivateContent(props: Readonly<{
     );
 }
 
+const NO_VIEWS: readonly string[] = [];
+
 /**
  * The detail route reads direct detail only to retain the freshest safe Run
  * status alongside the incumbent bounded cache. It opens private envelopes
@@ -548,7 +551,6 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const detail = useWorkflowOccurrenceRunDetail(props);
     const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, readinessHold, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
     const unknownDate = t('automations.detail.unknownDate');
-    const title = runId ? t('runs.runLabel', { runId }) : t('runs.title');
     const canCancel = run?.state === 'queued' || run?.state === 'claimed' || run?.state === 'running';
     // A Run that produced a Session is the user's only pointer back to the
     // work it started, so the detail keeps that reachable rather than leaving
@@ -561,6 +563,9 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const nativeExecutionSidechainId = currentDetail?.detail.executionNativeSidechainId ?? null;
     const runHistory = currentDetail?.detail.events ?? [];
     const hostedViewArtifactId = currentDetail?.detail.hostedDataViewArtifactId;
+    const [viewTitle] = useArtifactTitleProjections(accountLifetime?.scope ?? null, hostedViewArtifactId ? [hostedViewArtifactId] : NO_VIEWS,
+        hostedViewArtifactId !== undefined, null, accountLifetime ?? undefined);
+    const title = viewTitle ?? (runId ? t('runs.runLabel', { runId }) : t('runs.title'));
     const hostedRenewalReason = run?.state === 'failed' ? getHostedDataViewRenewalReason(run.errorCode) : null;
     const hostedViewRenewal = props.workflowsEnabled !== false && automationId && hostedViewArtifactId && run && hostedRenewalReason
         ? { automationId, artifactId: hostedViewArtifactId,

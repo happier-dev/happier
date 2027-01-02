@@ -615,6 +615,13 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
+    it('names a report after its View', async () => {
+        const { row, view } = await seedHostedViewOccurrence('data_view_revision_invalidated');
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(view.title));
+        expect(screen.getTextContent()).not.toContain(`run ${row.id}`);
+    });
+
     it('opens the preceding successful projection for the same hosted View across history pages', async () => {
         const artifactId = '11c490a5-79b2-4c64-be98-5fae7ad9e093';
         const row = run({ createdAt: 20, updatedAt: 21, errorCode: 'data_view_revision_invalidated' });
