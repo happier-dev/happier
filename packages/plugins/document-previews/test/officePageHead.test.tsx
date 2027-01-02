@@ -105,6 +105,8 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         arrive: (text: string) => act(async () => { unreadable = false; bytes = workbook(text); revision = 'changed'; changed?.(); }),
         /** Somebody else wrote it, and it can't be read from here. */
         arriveUnreadable: () => act(async () => { unreadable = true; changed?.(); }),
+        /** The same file can be read from here again. */
+        comeBack: () => act(async () => { unreadable = false; changed?.(); }),
         select: (range: string = place.range) => act(async () => { at = { kind: 'cells', place: { ...place, range }, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
         showSheet: (index: number) => act(async () => { showSheet(index); }),
         /** Somebody presses words that others commented. */
@@ -248,6 +250,26 @@ it('still says that words wait in a kept file when its computer comes back and a
     await vi.waitFor(() => expect(page.element('office-change-card')).not.toBeNull());
     expect(page.element('office-typing-field')).toBeNull();
     expect(waits()).toBe(true);
+});
+
+it('still says that words are unsaved while the computer is off, without Save, until it is back', async () => {
+    const file = fileFixture();
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, async onHeadPress(listener: (press: HostedFileHeadPress) => void) { receive = listener; return { dispose() {} }; } });
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await file.arriveUnreadable();
+    expect(setHead.mock.lastCall?.[0]?.unsaved).toBeUndefined();
+    await file.comeBack();
+    await page.type('19');
+
+    await file.arriveUnreadable();
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', unsaved: true }));
+    expect(setHead.mock.lastCall?.[0]?.edit).toBeUndefined();
+
+    await file.comeBack();
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing', unsaved: true }));
 });
 
 it('edits and saves a kept file with its own buttons in an App that asks for no report', async () => {
