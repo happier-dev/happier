@@ -2,22 +2,30 @@ import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/con
 import * as tailscaleCommands from '@happier-dev/cli-common/tailscale';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from "@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator";
 import { randomBytes } from 'node:crypto';
-import { AxiosError } from 'axios';
+import axios, { AxiosError } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { startDaemonRuntimeBootstrap } from './startDaemonRuntimeBootstrap';
+import { startDaemonConnectedServiceRuntime, startDaemonRuntimeBootstrap } from './startDaemonRuntimeBootstrap';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { startConnectedServiceQuotasLoop } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import { startConnectedServiceRefreshLoop } from '../connectedServices/refresh/startConnectedServiceRefreshLoop';
 import {
+  AccountSettingsSchema,
+  buildProviderAccountUsageRecordId,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
+  sealSavedSecretResourceStoredContentV1,
   sealQualifiedConnectedAccountContentEnvelope,
   type QualifiedConnectedAccountProfileV4,
   type QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
-import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import {
   buildConnectedServiceAuthGroupCommittedGenerationFact,
@@ -51,8 +59,8 @@ const qualifiedConnectedAccountApi = vi.hoisted(() => ({
     accounts: [] as QualifiedConnectedAccountProfileV4[],
   })),
   listGroups: vi.fn(async () => ({ groups: [] })),
-  resolveUsageSource: vi.fn(async () => null),
-  readUsageRecord: vi.fn(async () => null),
+  resolveUsageSource: vi.fn<typeof import('@/api/client/qualifiedConnectedAccountApi')['resolveQualifiedProviderAccountUsageSourceV4']>(),
+  readUsageRecord: vi.fn<typeof import('@/api/client/qualifiedConnectedAccountApi')['readQualifiedProviderAccountUsageRecordV4']>(),
   readCredential: vi.fn<typeof import('@/api/client/qualifiedConnectedAccountApi')['readQualifiedConnectedAccountCredentialV4']>(),
 }));
 
@@ -236,6 +244,84 @@ describe('startDaemonRuntimeBootstrap', () => {
       await result.stopDirectPeerServer();
       expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 100 });
     } finally { await result.stopDirectPeerServer(); await result.stopTailscaleTransferServeLifecycle(); inventory.dispose(); }
+  });
+
+  it('restores a guest’s saved-key quota from Home when the requester runtime starts', async () => {
+    stubQuotaFeatureHttp(true);
+    const credentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.s`, encryption: null };
+    const settings = { scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network' as const,
+      settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] };
+    const savedSecrets = createInvocationSavedSecretOperationContextV1({
+      credentials, snapshot: settings, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'machine-owner', role: 'use' }, isCurrent: async () => true,
+    });
+    const resourceId = 'guest-quota-key';
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    const materialReaders: unknown[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const { pathname } = new URL(url);
+      if (pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      }
+      if (pathname !== SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1) throw new Error(`Unexpected Home read ${pathname}`);
+      materialReaders.push(config?.headers?.Authorization);
+      return { status: 200, data: { resources: [{
+        resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref, name: 'Quota key', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',
+          ownerAccountId: 'guest', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+          content: { v: 1, name: 'Quota key', kind: 'apiKey', value: 'synthetic-guest-key' } }),
+      }] } };
+    });
+    const profile = { ...codexQuotaProfile, authenticationModeId: 'token',
+      ref: { service: { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }, accountId: 'work' } };
+    const serviceId = 'happier.provider.openrouter/openrouter-api-key';
+    const source = { ref: profile.ref, bindingKind: 'account' as const };
+    const recordKey = { providerId: serviceId, accountSubjectId: 'acct-work', subjectKind: 'account' as const, quotaScope: 'account' as const };
+    const recordId = buildProviderAccountUsageRecordId(recordKey);
+    const now = Date.now();
+    const metadata = { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' as const };
+    qualifiedConnectedAccountApi.listAccounts.mockResolvedValue({ service: profile.ref.service, accounts: [profile] });
+    qualifiedConnectedAccountApi.resolveUsageSource.mockResolvedValue({ source, recordId, providerAccountId: 'acct-work',
+      fetchedAt: now, staleAfterMs: metadata.staleAfterMs });
+    qualifiedConnectedAccountApi.readUsageRecord.mockResolvedValue({ metadata, sources: [source], content: { t: 'plain', v: {
+      v: 1, recordId, recordKey, providerId: serviceId, accountSubject: { kind: 'providerSubject', id: 'acct-work' },
+      observedAtMs: now, fetchedAtMs: now, staleAfterMs: metadata.staleAfterMs, source: 'connectedServiceProbe',
+      confidence: 'confirmed', state: 'loaded_data', planLabel: null, accountLabel: null, meters: [],
+    } } });
+    qualifiedConnectedAccountApi.readCredential.mockResolvedValue(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: profile.ref, authenticationModeId: profile.authenticationModeId, revisionSemantics: profile.revisionSemantics,
+      credentialRevision: profile.credentialRevision, configurationRevision: null,
+      metadata: { kind: 'token', scopes: [], providerIdentity: profile.providerIdentity },
+      content: { t: 'plain', v: { v: 1, values: {}, secretRefs: { token: ref } } },
+    }));
+    const store = createProviderAccountUsageStore();
+    const result = await startDaemonConnectedServiceRuntime({
+      ...createQualifiedV4RuntimeFixture(), credentials, savedSecretOperationContext: savedSecrets,
+      accountSettingsSnapshot: savedSecrets.readSnapshot,
+      api: { getAccountEncryptionMode: async () => 'plain' } as never,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
+      activeServerDir: '/tmp/happy-active-server', happyHomeDir: '/tmp/happy-home',
+      machineId: 'machine-1', machineIdProvider: () => 'machine-1', runtimeId: 'runtime-1', trackedSessionsByKey: new Map(),
+      connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
+        switchBeforeTurn: async () => ({ status: 'session_not_found' }),
+        applyCommittedGeneration: async () => ({ reconciliationDisposition: 'failed', errorCode: 'session_not_found' }),
+        applyCredentialUpdate: async () => ({ status: 'failed', errorCode: 'session_not_found' }),
+      },
+      connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
+      providerAccountUsageStore: store, listScheduledQualifiedConnectedAccounts: async () => [profile],
+    });
+    try {
+      expect(await result.quotaAutomationStatus).toBeNull();
+      expect(store.resolveBySource({ serviceId, profileId: 'work', bindingKind: 'profile' })?.recordId).toBe(recordId);
+      expect(materialReaders).toEqual([`Bearer ${credentials.token}`]);
+    } finally {
+      result.connectedServiceQuotasLoopHandle?.stop();
+      result.connectedServiceQuotaRuntime?.disposeInBandQuotaPersistence();
+    }
   });
 
   it.each(['settings', 'Home inventory', 'mixed stored inventory', 'quota loop startup', 'Home timeout then reconnect',

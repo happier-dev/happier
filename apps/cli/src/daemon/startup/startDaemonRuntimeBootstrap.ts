@@ -890,6 +890,7 @@ export async function startDaemonConnectedServiceRuntime(
             const material = await readQualifiedConnectedAccountCredentialMaterial({
               credentials: params.credentials, account: source.ref,
               requestPurpose: 'connected-accounts:startup-hydration',
+              savedSecretOperationContext: params.savedSecretOperationContext,
               signal,
               getAccountEncryptionMode: (signal) => params.api.getAccountEncryptionMode({ signal }),
             });
