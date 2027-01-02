@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { decodeVoiceAssistantActions, getVoiceActionFunctionTool } from './actions.js';
+import { createVoiceSendRecipientRepair, decodeVoiceAssistantActions, getVoiceActionFunctionTool } from './actions.js';
 import { getActionSpec, listVoiceActionBlockSpecs } from '../actions/actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 
@@ -23,6 +23,76 @@ describe('Voice carrier advertisement cost', () => {
       { t: getActionSpec('action.spec.get').bindings!.voiceClientToolName, args: { id: 'session.spawn_new' } },
       { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Continue.' } },
     ]) expect(decodeVoiceAssistantActions([action]).actions).toEqual([action]);
+  });
+});
+
+describe('Voice Session send recipient repair', () => {
+  const send = (args: Record<string, unknown>, message: unknown = 'Read the report.') =>
+    ({ t: 'sendSessionMessage', args: { ...args, message } });
+
+  it('keeps three refusals independently, including equal titles on different Homes and a held picture', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const north = { sessionTitle: 'Willow', serverId: 'north', heldItem: { kind: 'picture' } };
+    const south = { sessionTitle: 'Willow', serverId: 'south' };
+    const birch = { sessionTitle: 'Birch' };
+    expect(decode(send(north, 17), send(south, 19), send(birch, 23)).actions).toEqual([]);
+    expect(decode(send(north)).actions).toEqual([send(north)]);
+    expect(decode(send({ ...south, serverId: 'north' }), send(birch)).actions).toEqual([]);
+    expect(decode(send({ sessionTitle: null }), send(birch)).actions).toEqual([]);
+    expect(decode(send({}), send(birch)).actions).toEqual([]);
+    expect(decode(send(south), send(birch)).actions).toEqual([send(south), send(birch)]);
+    expect(decode(send({ sessionTitle: null })).actions).toEqual([send({ sessionTitle: null })]);
+  });
+
+  it('keeps an independent recipient refused during a later repair wave', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    const birch = { sessionTitle: 'Birch' };
+    expect(decode(send(willow, 17)).actions).toEqual([]);
+    expect(decode(send(willow), send(birch, 19)).actions).toEqual([]);
+    expect(decode(send(willow), send({ sessionTitle: null })).actions).toEqual([]);
+    expect(decode(send(willow), send(birch)).actions).toEqual([send(willow), send(birch)]);
+  });
+
+  it('admits each remaining send with its original recipient, including the open message', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = send({ sessionTitle: 'Willow' });
+    const birch = send({ sessionTitle: 'Birch' }, 'Run checks.');
+    const notes = send({ sessionTitle: null }, 'Check notes.');
+    expect(decode(send({ sessionTitle: 'Willow' }, 17), birch, notes).actions).toEqual([]);
+    expect(decode(notes).actions).toEqual([notes]);
+    expect(decode(willow).actions).toEqual([willow]);
+    expect(decode(birch).actions).toEqual([birch]);
+    const independent = send({ sessionTitle: null }, 'Start over.');
+    expect(decode(independent).actions).toEqual([independent]);
+  });
+
+  it('keeps the words of an open send refused for another field', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const birch = send({ sessionTitle: 'Birch' }, 'Run checks.');
+    const open = send({ sessionTitle: null }, 'Check notes.');
+    expect(decode(birch, send({ sessionTitle: null, reply: 'later' }, 'Check notes.')).actions).toEqual([]);
+    expect(decode(send({ sessionTitle: null }, 'Run checks.')).actions).toEqual([]);
+    expect(decode(birch, open).actions).toEqual([birch, open]);
+  });
+
+  it('distinguishes a missing title from the explicit open recipient across a refused group', () => {
+    const repair = createVoiceSendRecipientRepair();
+    const decode = (...calls: ReturnType<typeof send>[]) =>
+      decodeVoiceAssistantActions(calls, '', undefined, undefined, repair);
+    const willow = { sessionTitle: 'Willow' };
+    expect(decode(send(willow, 17), send({}, 19)).actions).toEqual([]);
+    expect(decode(send(willow), send({ sessionTitle: null })).actions).toEqual([]);
+    const birch = { sessionTitle: 'Birch' };
+    expect(decode(send(willow), send(birch)).actions).toEqual([send(willow), send(birch)]);
   });
 });
 

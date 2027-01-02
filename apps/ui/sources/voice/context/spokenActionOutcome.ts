@@ -4,6 +4,7 @@ import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/action
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { INVALID_VOICE_ACTION_MESSAGE } from '@happier-dev/protocol/voice/actions';
 import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -134,6 +135,7 @@ function readTurnStopContinuingHelpers(body: Record<string, unknown>): number | 
 
 /** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
+  if (readVoiceSendPreflightNextStep(result)) return 'end';
   if (readReplyFailureReceipt(result)) return 'told';
   if (describeUnconfirmedBrowserInput(result)) return 'end';
   const envelope = record(result);
@@ -258,6 +260,14 @@ export function isUnconfirmedVoiceSendResult(result: unknown): boolean {
 
 type SendPresentationPrefs = Parameters<typeof resolveVoiceSessionLabel>[1];
 
+/** Only a stop from the shared decoder ends Hosted repair before executing Actions. */
+function readVoiceSendPreflightNextStep(result: unknown) {
+  const envelope = record(result);
+  if (envelope?.ok !== false || envelope.errorCode !== 'invalid_tool_call') return;
+  const nextStep = record(envelope.details)?.nextStep;
+  if (nextStep === voiceSendAskWhichSession || nextStep === INVALID_VOICE_ACTION_MESSAGE) return nextStep;
+}
+
 /** A recipient refusal with this recovery asks the person to identify the Session. */
 export function isVoiceSendRecipientQuestion(result: unknown): boolean {
   const refusal = parseActionExecuteFailure(result);
@@ -272,6 +282,7 @@ export function resolveSpokenActionOutcome(
   entry: LocalVoiceAgentToolResultEntry,
   prefs?: SendPresentationPrefs,
 ): SpokenActionOutcome | null {
+  if (readVoiceSendPreflightNextStep(entry.result) === INVALID_VOICE_ACTION_MESSAGE) return INVALID_VOICE_ACTION_MESSAGE;
   if (isHeldApprovalToolResult(entry.result)) return t('voiceSurface.approvalResultHeld');
   const memoryOff = resolveSessionMemoryOffSpokenOutcome(entry.result);
   if (memoryOff) return memoryOff;

@@ -1,4 +1,5 @@
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, ActionMachineRuntimeDemandV1, ActionSessionAddress, ActionSessionReferenceResolution } from './types.js';
+import { voiceSendAskWhichSession } from '../actionInputVoiceGuidance.js';
 import { normalizeId } from './inputReading.js';
 import { readRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { readWidgetDefinitionActionSessionV1 } from '../../widgets/definitionActionsV1.js';
@@ -70,7 +71,7 @@ const sessionReferenceNextStep = {
   none: 'Nothing was done, because no Session fits. If the person named it, use listSessions to check how the name is written, then ask which Session they mean if it is still unclear. Do not start one they did not ask for.',
 };
 
-export const voiceSendAskWhichSession = 'This message was not sent. Ask which Session the person means and wait for their answer.';
+export { voiceSendAskWhichSession };
 
 export function projectSessionReferenceFailure(
   resolution: Exclude<ActionSessionReferenceResolution, Readonly<{ kind: 'unique'; address: ActionSessionAddress }>>,

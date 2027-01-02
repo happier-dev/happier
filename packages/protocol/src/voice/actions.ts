@@ -1,4 +1,4 @@
-import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../actions/actionInputVoiceGuidance.js';
+import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE, voiceSendAskWhichSession } from '../actions/actionInputVoiceGuidance.js';
 import { loadActionSpecsModuleFromNodeSync } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ActionSpec } from '../actions/specs/definition.js';
@@ -36,7 +36,9 @@ import { actionInputIssueFailure, actionInputValidationFailure } from '../action
 
 export { getVoiceActionToolName };
 
-type VoiceActionInputFailure = ReturnType<typeof actionInputValidationFailure>;
+type VoiceActionInputFailure = ReturnType<typeof actionInputValidationFailure> & Readonly<{
+  details?: Readonly<{ nextStep?: typeof voiceSendAskWhichSession | typeof INVALID_VOICE_ACTION_MESSAGE }>;
+}>;
 
 function readVoiceSendRecipient(input: unknown) {
   const { sessionTitle, serverId, sessionId } = readRecord(input);
@@ -49,43 +51,108 @@ function readVoiceSendRecipient(input: unknown) {
 
 type VoiceSendRecipient = ReturnType<typeof readVoiceSendRecipient>;
 
+type VoiceSendTarget = Readonly<{ recipient: VoiceSendRecipient; openMessage?: string }>;
+type VoiceSendAttempt = VoiceSendTarget & Readonly<{ index: number; failure?: VoiceActionInputFailure }>;
+type HeldVoiceSend = VoiceSendTarget & Readonly<{ issueCount?: number; corrected?: boolean }>;
+
+function readVoiceSendTarget(input: unknown): VoiceSendTarget {
+  const recipient = readVoiceSendRecipient(input);
+  const { message } = readRecord(input);
+  return recipient.sessionTitle === null && typeof message === 'string'
+    ? { recipient, openMessage: message } : { recipient };
+}
+
 function recipientMismatch(first: VoiceSendRecipient, repair: VoiceSendRecipient) {
-  if (first.sessionTitle === undefined
-    ? typeof repair.sessionTitle !== 'string'
-    : first.sessionTitle !== repair.sessionTitle) return 'sessionTitle';
+  if (first.sessionTitle !== repair.sessionTitle) return 'sessionTitle';
   if (first.serverId !== repair.serverId) return 'serverId';
   if (first.sessionId !== repair.sessionId) return 'sessionId';
 }
 
-/** Keep the recipient of a malformed send until its repair is admitted or the person speaks again. */
+function canNameMissingRecipient(first: VoiceSendRecipient, repair: VoiceSendRecipient) {
+  return first.sessionTitle === undefined && typeof repair.sessionTitle === 'string'
+    && recipientMismatch({ ...first, sessionTitle: repair.sessionTitle }, repair) === undefined;
+}
+
+function finishVoiceSendRepair(
+  failure: VoiceActionInputFailure,
+  nextStep: NonNullable<VoiceActionInputFailure['details']>['nextStep'],
+): VoiceActionInputFailure {
+  return failure.details ? { ...failure, details: { ...failure.details, nextStep } } : failure;
+}
+
+/** Keep all sends in a refused batch until each is admitted or the person speaks again. */
 export function createVoiceSendRecipientRepair() {
-  let refused: VoiceSendRecipient | undefined;
+  let held: HeldVoiceSend[] = [];
+  let refusedWrongRecipient = false;
   return {
-    recordRefusal(input: unknown) {
-      refused ??= readVoiceSendRecipient(input);
-    },
-    admit(inputs: readonly unknown[]): VoiceActionInputFailure | undefined {
-      if (!refused) return;
-      let firstMismatch: ReturnType<typeof recipientMismatch>;
-      for (const input of inputs) {
-        const mismatch = recipientMismatch(refused, readVoiceSendRecipient(input));
-        if (mismatch === undefined) {
-          refused = undefined;
-          return;
-        }
-        firstMismatch ??= mismatch;
+    admit(attempts: readonly VoiceSendAttempt[], batchFailed: boolean):
+      Readonly<{ index?: number; failure: VoiceActionInputFailure }> | undefined {
+      if (!attempts.length) return;
+      const remaining = [...held];
+      const take = (matches: (entry: HeldVoiceSend) => boolean) => {
+        const index = remaining.findIndex(matches);
+        return index === -1 ? undefined : remaining.splice(index, 1)[0];
+      };
+      // Reserve exact addresses (and an already valid open message) before naming an omitted recipient.
+      const paired = attempts.map(({ recipient, openMessage }) =>
+        (openMessage === undefined ? undefined : take(entry => entry.openMessage === openMessage
+          && recipientMismatch(entry.recipient, recipient) === undefined))
+        ?? take(entry => entry.openMessage === undefined && recipientMismatch(entry.recipient, recipient) === undefined));
+      for (const [index, { recipient }] of attempts.entries()) {
+        paired[index] ??= take(entry => canNameMissingRecipient(entry.recipient, recipient));
       }
-      if (!firstMismatch) return;
-      return actionInputIssueFailure({
-        code: 'custom',
-        path: [firstMismatch],
-        message: refused.sessionTitle === undefined
-          ? "The refused call didn't say which Session. Use the name the person said; if they meant the open Session or you aren't sure, ask them."
-          : 'Keep the recipient of the refused call. To message another Session, ask the person first.',
-      });
+      const unpaired = attempts.find((_, index) => !paired[index]);
+      if (remaining.length && unpaired) {
+        const { recipient } = remaining.find(entry => entry.recipient.sessionTitle === undefined) ?? remaining[0];
+        const missing = recipient.sessionTitle === undefined;
+        const mismatch = recipientMismatch(recipient, unpaired.recipient);
+        const failure = actionInputIssueFailure({
+          code: 'custom',
+          path: [mismatch ?? 'message'],
+          message: missing
+            ? "The refused call didn't say which Session. Use the name the person said; if they meant the open Session or you aren't sure, ask them."
+            : mismatch === undefined
+              ? 'Keep the message of the refused call to the open Session.'
+              : 'Keep the recipient of the refused call. To message another Session, ask the person first.',
+        });
+        const ask = missing || refusedWrongRecipient;
+        refusedWrongRecipient = true;
+        return { failure: ask ? finishVoiceSendRepair(failure, voiceSendAskWhichSession) : failure };
+      }
+      if (!batchFailed) {
+        held = remaining;
+        return;
+      }
+
+      let stalled: { index: number; failure: VoiceActionInputFailure } | undefined;
+      let firstRefusalOrCorrection = false;
+      held = remaining.concat(attempts.map(({ index, recipient, openMessage, failure }, position) => {
+        const previous = paired[position];
+        const issueCount = failure ? failure.details?.issues.length ?? 0 : previous?.issueCount;
+        if (failure) {
+          if (previous?.issueCount === undefined) firstRefusalOrCorrection = true;
+          else if (issueCount !== undefined && issueCount >= previous.issueCount) {
+            stalled ??= { index, failure: finishVoiceSendRepair(failure,
+              recipient.sessionTitle === undefined ? voiceSendAskWhichSession : INVALID_VOICE_ACTION_MESSAGE) };
+          }
+        }
+        // Finishing a sibling's repair earns one continuation while the batch is still withheld.
+        const correctedNow = !failure && previous?.issueCount !== undefined && !previous.corrected;
+        if (correctedNow) firstRefusalOrCorrection = true;
+        return {
+          recipient,
+          // A refused text can't identify its repair; a refusal about anything else leaves the text known.
+          openMessage: previous?.openMessage
+            ?? (failure?.details?.issues.some(issue => issue.path[0] === 'message') ? undefined : openMessage),
+          issueCount,
+          corrected: previous?.corrected || correctedNow,
+        };
+      }));
+      return firstRefusalOrCorrection ? undefined : stalled;
     },
     complete() {
-      refused = undefined;
+      held = [];
+      refusedWrongRecipient = false;
     },
   };
 }
@@ -331,16 +398,10 @@ export function decodeVoiceActionRequestForSpec(rawAction: unknown, spec: Action
 type DecodedVoiceAction = Readonly<{ actionId: ActionId; input: unknown; action: VoiceAssistantAction }>;
 type VoiceActionDecodeResult = DecodedVoiceAction | VoiceActionInputFailure;
 
-function isDecodedSessionSend(entry: VoiceActionDecodeResult): entry is DecodedVoiceAction & {
-  actionId: typeof SESSION_MESSAGE_SEND_ACTION_ID_V1;
-} {
-  return 'actionId' in entry && entry.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;
-}
-
 function decodeWithVoiceActionRoute(
   rawAction: unknown,
   resolveRoute: (name: string, input: unknown) => ReturnType<typeof resolveVoiceActionRouteWith>,
-  sendRepair?: VoiceSendRecipientRepair,
+  noteSend?: (target: VoiceSendTarget, failure?: VoiceActionInputFailure) => void,
 ): VoiceActionDecodeResult {
   const name = rawAction && typeof rawAction === 'object' && 't' in rawAction && typeof rawAction.t === 'string'
     ? rawAction.t.trim() : '';
@@ -357,10 +418,12 @@ function decodeWithVoiceActionRoute(
     ? inputSchema.safeParse(coerceVoiceActionValueForSchema(candidate, inputSchema)) : direct;
   const actionId = route.spec.id as ActionId;
   if (!parsed.success) {
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) sendRepair?.recordRefusal(candidate);
-    return actionInputValidationFailure(parsed.error);
+    const failure = actionInputValidationFailure(parsed.error);
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) noteSend?.(readVoiceSendTarget(candidate), failure);
+    return failure;
   }
   const input = parsed.data;
+  if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) noteSend?.(readVoiceSendTarget(input));
   const action = route.wrapped || !route.toolName
     ? { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId, input } }
     : { t: route.toolName, args: input };
@@ -370,20 +433,39 @@ function decodeWithVoiceActionRoute(
 /** Validate a whole provider answer before admitting a recipient repair and its sibling sends. */
 export function decodeVoiceActionRequests(
   rawActions: readonly unknown[],
-  transport: VoiceActionTransport = 'mounted_client',
+  transport?: VoiceActionTransport,
   sendRepair?: VoiceSendRecipientRepair,
 ): readonly VoiceActionDecodeResult[] {
-  const parsed = rawActions.map(raw => decodeWithVoiceActionRoute(
-    raw, (name, input) => resolveVoiceActionRoute(name, input, transport), sendRepair,
-  ));
-  if (!sendRepair || parsed.some(entry => 'ok' in entry)) return parsed;
-  const refusal = sendRepair.admit(parsed.filter(isDecodedSessionSend).map(entry => entry.input));
-  return refusal ? parsed.map(entry => isDecodedSessionSend(entry) ? refusal : entry) : parsed;
+  return decodeVoiceActionBatch(rawActions, transport, sendRepair).parsed;
 }
+
+function decodeVoiceActionBatch(
+  rawActions: readonly unknown[],
+  transport: VoiceActionTransport = 'mounted_client',
+  sendRepair?: VoiceSendRecipientRepair,
+): Readonly<{ parsed: readonly VoiceActionDecodeResult[]; refusedSessionSend: boolean }> {
+  const sends: VoiceSendAttempt[] = [];
+  const parsed = rawActions.map((raw, index) => decodeWithVoiceActionRoute(
+    raw, (name, input) => resolveVoiceActionRoute(name, input, transport),
+    sendRepair ? (target, failure) => sends.push({ ...target, index, failure }) : undefined,
+  ));
+  const refusal = sendRepair?.admit(sends, parsed.some(entry => 'ok' in entry));
+  if (refusal) {
+    if (refusal.index === undefined) {
+      for (const { index } of sends) parsed[index] = refusal.failure;
+    } else {
+      parsed[refusal.index] = refusal.failure;
+    }
+  }
+  return { parsed, refusedSessionSend: refusal !== undefined || sends.some(({ failure }) => failure !== undefined) };
+}
+
+// Reuse the Session question from Action input hints.
+const VOICE_SEND_RECIPIENT_QUESTION = 'Which session?';
 
 // This pre-execution refusal belongs here: no executable Action exists for the
 // client tool-result presenter. Validator diagnostics never become speech.
-const INVALID_VOICE_ACTION_MESSAGE = "I couldn't run that action because its request was invalid. Please try again.";
+export const INVALID_VOICE_ACTION_MESSAGE = "I couldn't run that action because its request was invalid. Please try again.";
 
 /** Decode structured requests at the existing Voice Action boundary, independent of transport. */
 export function decodeVoiceAssistantActions(
@@ -393,17 +475,27 @@ export function decodeVoiceAssistantActions(
   transport?: VoiceActionTransport,
   sendRepair?: VoiceSendRecipientRepair,
 ): Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }> & (
-  Readonly<{ invalidActionBlock: true; failure: VoiceActionInputFailure; callFailures: readonly (VoiceActionInputFailure | null)[] }>
+  Readonly<{
+    invalidActionBlock: true;
+    failure: VoiceActionInputFailure;
+    callFailures: readonly (VoiceActionInputFailure | null)[];
+    stopRepair: boolean;
+    refusedSessionSend: boolean;
+  }>
   | Readonly<{ invalidActionBlock?: never; failure?: never }>
 ) {
-  const parsed = decodeVoiceActionRequests(rawActions, transport, sendRepair);
+  const { parsed, refusedSessionSend } = decodeVoiceActionBatch(rawActions, transport, sendRepair);
   const actions = parsed.flatMap(entry => 'ok' in entry ? [] : [entry.action]);
   const failure = parsed.find((entry): entry is VoiceActionInputFailure => 'ok' in entry)
     ?? (actions.length === 0 ? priorFailure : undefined);
   // Preserve the existing all-or-nothing request decoding.
   if (failure) {
+    const nextStep = parsed.find((entry): entry is VoiceActionInputFailure => 'ok' in entry && entry.details?.nextStep !== undefined)
+      ?.details?.nextStep;
     return {
-      assistantText: INVALID_VOICE_ACTION_MESSAGE,
+      assistantText: nextStep === voiceSendAskWhichSession ? VOICE_SEND_RECIPIENT_QUESTION : INVALID_VOICE_ACTION_MESSAGE,
+      stopRepair: nextStep !== undefined,
+      refusedSessionSend,
       actions: [],
       invalidActionBlock: true,
       failure,

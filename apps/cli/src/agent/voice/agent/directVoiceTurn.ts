@@ -71,7 +71,8 @@ export function bindDirectVoiceTurn(
       sendRepair.complete();
     }
     const sentPreparedPrompt = 'text' in turn;
-    const rejectedBatches: { calls: { name: string; args: unknown }[]; refusal: string }[] = [];
+    const rejectedBatches: { name: string; args: unknown }[][] = [];
+    let lastRefusal: string | undefined;
     while (true) {
       const result = await stream(turn).catch(error => {
         if (signal.aborted) pending = undefined;
@@ -86,22 +87,28 @@ export function bindDirectVoiceTurn(
           firstEffectId,
           calls: decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action })),
         } : undefined;
-        const rejection = rejectedBatches.at(-1);
-        const text = rejection && !decoded.actions.length && !result.text.trim() ? rejection.refusal : result.text;
-        if (rejection && text) onTextDelta?.(text);
+        const text = lastRefusal && !decoded.actions.length && !result.text.trim() ? lastRefusal : result.text;
+        if (lastRefusal && text) onTextDelta?.(text);
         return { text, actions: decoded.actions, sentPreparedPrompt };
       }
 
       // No Action of a refused answer reaches the App. Reply to every provider
       // call before allowing the model to send a repaired answer.
       pending = undefined;
-      // Provider call IDs can change even when a repair repeats the same inputs.
-      const rejectedBatch = result.toolCalls.map(({ name, args }) => ({ name, args }));
-      if (rejectedBatches.some(previous => isDeepStrictEqual(rejectedBatch, previous.calls))) {
+      if (decoded.stopRepair) {
         onTextDelta?.(decoded.assistantText);
-        return { text: decoded.assistantText, actions: decoded.actions, sentPreparedPrompt };
+        return { text: decoded.assistantText, actions: [], sentPreparedPrompt };
       }
-      rejectedBatches.push({ calls: rejectedBatch, refusal: decoded.assistantText });
+      // Other Action retries still use the existing exact-call fallback.
+      if (!decoded.refusedSessionSend) {
+        const rejectedBatch = result.toolCalls.map(({ name, args }) => ({ name, args }));
+        if (rejectedBatches.some(previous => isDeepStrictEqual(rejectedBatch, previous))) {
+          onTextDelta?.(decoded.assistantText);
+          return { text: decoded.assistantText, actions: decoded.actions, sentPreparedPrompt };
+        }
+        rejectedBatches.push(rejectedBatch);
+      }
+      lastRefusal = decoded.assistantText;
       const toolResults = result.toolCalls.map(({ id }, index) => ({
         id,
         output: JSON.stringify(decoded.callFailures[index] ?? {

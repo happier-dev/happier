@@ -354,3 +354,6 @@ export function describeActionInputFieldForVoice(
 
   return joinSentences([baseDescription, optionDescription, conditionSentence, ...notes]);
 }
+
+/** What Voice does when a send has no clear recipient. */
+export const voiceSendAskWhichSession = 'This message was not sent. Ask which Session the person means and wait for their answer.';
