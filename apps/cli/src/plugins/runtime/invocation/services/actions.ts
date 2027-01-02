@@ -1,5 +1,7 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
-import { ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
@@ -62,7 +64,7 @@ import { arePluginMachineMaterializationRefsEqual, getPluginMachineExecutionRout
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readPluginActionFailureAuthorPayload, readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { QualifiedConnectedAccountRef, PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
+import { DEFAULT_ACTIONS_SETTINGS_V1, type QualifiedConnectedAccountRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
 import type { PluginUiSelectedActionInputCarrierV1, PluginUiTargetedContributionOperationV1 } from '@happier-dev/protocol/plugins/ui';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
@@ -414,11 +416,11 @@ function resolveInvocationActionCaller(
 /** "Ask first" saved for this host step, for the surface the person used or for plugin callers. */
 async function hasSavedAsk(actionId: ActionId, input: unknown, source: ActionExecutorContext | undefined,
     context: ActionExecutorContext, readApprovalScope: PluginActionsHostExecutor['readApprovalScope']): Promise<boolean> {
-    if (!source?.actionsSettings) return false;
+    if (!source || (!source.actionsSettings && !source.approvalProfile)) return false;
     const credentialSurface = readWorkflowTokenApprovalSurface(source, 'saved_approval');
     const pluginContext = { ...source, surface: 'plugin' as const };
     const personsYes = credentialSurface ? readPersonsYesV1(pluginContext, actionId, input, undefined, 'saved_approval') : undefined;
-    const { settings } = resolveProfiledActionsSettingsV1(source.actionsSettings, source.approvalProfileId, { actionId,
+    const { settings } = resolveProfiledActionsSettingsV1(source.actionsSettings ?? DEFAULT_ACTIONS_SETTINGS_V1, source.approvalProfileId, { actionId,
         boundProfile: source.approvalProfile ?? null, context: source, credentialSurface,
         ...(credentialSurface ? { credentialActionPolicy: source.externalActionCredential?.grant.actionPolicy } : {}),
         approvalProfileTeamOrGroupDerived: source.approvalProfileTeamOrGroupDerived });
@@ -429,6 +431,20 @@ async function hasSavedAsk(actionId: ActionId, input: unknown, source: ActionExe
     if (scope && 'ok' in scope) return true;
     return readExplicitActionApprovalPreferenceV1(actionId, settings, pluginContext, scope?.approvalScope, personsYes) === true
         || (!credentialSurface && readExplicitActionApprovalPreferenceV1(actionId, settings, source, scope?.approvalScope) === true);
+}
+
+function matchesReviewedDesignSave(reviewedInput: JsonValue | undefined, input: unknown, designUpload: boolean): boolean {
+    if (!isJsonObject(reviewedInput)) return false;
+    // The host has already parsed the Artifact input against its strict schema.
+    const save = readRecord(input);
+    const filing = reviewedInput.projectKey === undefined && reviewedInput.projectSourceId === undefined ? undefined
+        : { projectKey: reviewedInput.projectKey, projectSourceId: reviewedInput.projectSourceId };
+    return save.checks === undefined && save.visualSnapshot === undefined
+        && sameStrictJsonValue(save.header, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: reviewedInput.title })
+        && sameStrictJsonValue(save.owner, reviewedInput.owner)
+        && sameStrictJsonValue(save.filing, filing, { omitUndefinedObjectMembers: true })
+        && (Array.isArray(reviewedInput.images) ? designUpload
+            : typeof save.body === 'string' && save.artifactId === undefined);
 }
 
 function executorFailure(
@@ -541,6 +557,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
     // This is invocation-local transit state, not a registry or durable
     // receipt. A fresh outer Action invocation receives a fresh service seed.
     const selectedActionInputClaimed = { current: false };
+    let reviewedDesignSaveClaimed = false;
+    const isDesignCreation = isActionContribution && contribution.pluginId === DESIGN_PLUGIN_ID
+        && contribution.localId === DESIGN_ACTION_IDS.create;
     const confirmedSource = params.seed.approvalContext;
     const confirmedTargets = confirmedSource?.sessionTargetsV1?.targets;
     // A contributed child can inherit the UI origin for its own approval
@@ -1111,6 +1130,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             && isJsonObject(parentOperands) && typeof parentOperands.repository === 'string'
             && sameStrictJsonValue(input, { repository: parentOperands.repository, credentialRef: selected.data });
         const confirmedParent = params.seed.currentIntentParent;
+        const designParent = confirmedParent ?? (params.seed.reviewedParentByPress ? params.seed.reviewedParent : undefined);
+        const designParentInput = designParent?.input;
         const confirmedInput = confirmedParent?.input;
         const confirmedOperands = isJsonObject(confirmedInput) ? confirmedInput.input : undefined;
         const confirmedTaskDelete = actionId === 'tasks.internal.delete'
@@ -1126,7 +1147,10 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const scopedArtifactId = params.seed.scopedArtifactId;
         const scopedHostEffect = scopedArtifactId !== undefined && confirmedParent !== undefined
             && actionId === ARTIFACT_UPDATE_ACTION_ID_V1 && readRecord(parsedPluginInput.data).artifactId === scopedArtifactId;
-        const confirmedHostEffect = scopedArtifactId !== undefined ? scopedHostEffect
+        const confirmedHostEffect = isDesignCreation
+            ? actionId === ARTIFACT_CREATE_ACTION_ID_V1 && isJsonObject(designParentInput)
+                && matchesReviewedDesignSave(designParentInput.input, parsedPluginInput.data, designUpload)
+            : scopedArtifactId !== undefined ? scopedHostEffect
             : confirmedTaskDelete ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
         // The host stamps only its own signed, mounted Action after admitting the exact input.
@@ -1149,19 +1173,21 @@ export function createPluginInvocationActionsService(params: Readonly<{
             }).parent : undefined;
         // The press, typed command or approval of the parent answers the default questions of its own host steps.
         const candidateReviewedParent = confirmedHostEffect
-            ? confirmedParent
-            : (!(params.seed.reviewedParentByPress && (actionId === ACTION_INVOKE_ACTION_ID_V1
+            ? isDesignCreation ? designParent : confirmedParent
+            : !isDesignCreation && (!(params.seed.reviewedParentByPress && (actionId === ACTION_INVOKE_ACTION_ID_V1
                 // Typed itself, this step would still ask; so it does here.
                 || source?.surface === 'cli' && asksAfterTypedCommandV1(spec))) || isDeploymentRepositoryLookup)
                 ? params.seed.reviewedParent ?? mountedTriggerParent : undefined;
         // A mounted press can carry its own reviewed parent into the daemon. It never answers an "Ask first" that the
         // person, their Team or the profile saved for the step. The same applies to a saved Artifact Allow.
-        const savedAsk = (!confirmedHostEffect || scopedHostEffect) && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
+        const savedAsk = (!confirmedHostEffect || scopedHostEffect || isDesignCreation) && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
             && (await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope)
                 // The maintenance switch follows the choice saved for changing a Domain.
                 || spec.id === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 && await hasSavedAsk(DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
                     parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope));
-        const reviewedParent = savedAsk ? undefined : candidateReviewedParent;
+        const reviewedParent = savedAsk || (isDesignCreation && reviewedDesignSaveClaimed) ? undefined : candidateReviewedParent;
+        // Claim after the policy read, before any await can let a sibling save use the same review.
+        if (isDesignCreation && reviewedParent) reviewedDesignSaveClaimed = true;
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.
         const executeLocalServiceDetail = executionMachineId && spec.bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL

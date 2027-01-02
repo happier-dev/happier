@@ -1,4 +1,5 @@
 import { admitSessionAllowedActionHistory, omitChildSessionAllowedActionHistory, publishSettledSessionAllowedAction, type AdmittedSessionAllowedAction } from '@happier-dev/protocol/actions/executor/coreInvocation';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { withActionFailureDiagnostic, carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { randomUUID } from 'node:crypto';
 import { CHANNELS_PLUGIN_ID, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1/action-ids';
@@ -38,6 +39,7 @@ import type { ActionExecuteResult, ActionOperationCredentialUseV1 } from '@happi
 import { parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { consumeApprovedEnvironmentApprovalScopeV1, readPersonsYesV1,
     type ActionApprovalRoutingDecision, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -131,6 +133,7 @@ import {
 } from '@/agent/runtime/state/currentSessionUiTypes';
 
 const DESIGN_BUILD_SAVE_ID = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave });
+const DESIGN_CREATE_ID = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.create });
 
 export type DesignBuildHostScope = Pick<PluginInvocationServicesSeed,
     'audienceApproval' | 'audienceApprovalAuthorization' | 'readAdmittedBuildImage'> & Readonly<{
@@ -1999,10 +2002,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         // action.invoke) admitted these operands instead of a current-intent round.
                         sharedSaveAdmission ?? (args.reviewedChild
                             ? readReviewedSharedSaveAdmission(preparedInput.input, assertSharedSaveCurrent) : undefined),
-                        // A saved Allow is the same yes as an answered question.
+                        // A Session's standing allowance also covers the matching personal Design save.
                         args.currentIntentAdmitted ?? (invocation.callerApprovedBy
                             ? { approvedBy: invocation.callerApprovedBy } : action.answeredBySavedAllow
-                            ? { scopedArtifactId: artifactApprovalScope?.artifactId } : undefined),
+                            ? { scopedArtifactId: artifactApprovalScope?.artifactId }
+                            : args.allowedInSession && current.invocation.qualifiedId === DESIGN_CREATE_ID
+                                && readRecord(readRecord(preparedInput.input).owner).kind !== 'team' ? {} : undefined),
                         approvedCollections,
                         approvedResult,
                         reviewedCreate,
@@ -2125,7 +2130,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         let retainObservation = false;
                         try {
                             const result = await settleAutomation(await prepared.run());
-                            if (sessionAllowedAction && result.status === 'executed' && result.allowedInSession) {
+                            if (sessionAllowedAction && result.status === 'executed' && result.allowedInSession
+                                && !ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.value).success) {
                                 await publishSettledSessionAllowedAction(sessionAllowedAction, qualifiedActionId, 'done', true, operationAcceptance);
                             }
                             retainObservation = Boolean(invocation.readObservation
