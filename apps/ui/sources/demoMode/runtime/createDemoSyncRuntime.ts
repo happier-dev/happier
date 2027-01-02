@@ -207,6 +207,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         hasDeferredNewerMessages: () => false,
         maybeDrainDeferredNewerMessages: noop,
         retireLocalSession: noop,
+        markRetainedTranscriptsAfterSecondarySocketGap: noop,
         onSessionLiveConsumptionAdmittedForHome: noop,
         getSessionOlderMessagesAvailability: () => false,
         commitAckedOutboundUserMessage: noop,
