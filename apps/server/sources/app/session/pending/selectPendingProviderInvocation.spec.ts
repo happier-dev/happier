@@ -9,6 +9,51 @@ const row = (localId: string, kind: 'enqueue' | 'steer_if_active' | 'steer_now' 
 });
 
 describe('selectPendingProviderInvocation', () => {
+    const personReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account-1',
+        sessionRelationship: 'owner', verifiedPresentUser: true };
+    const reportReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account-1', sessionRelationship: 'owner', followDeliveryV1: {
+        v: 1, delivery: 'wake', event: { kind: 'finished' },
+        original: { sourceSessionId: 'helper-1', sourceTurn: { id: 'turn-1', status: 'completed' } },
+    } };
+    const report = { ...row('report', 'enqueue', 1), autonomousExchangeCause: 'agent_session', inputAdmissionReceipt: reportReceipt };
+    const person = { ...row('person', 'enqueue', 3), messageRole: 'user', inputAdmissionReceipt: personReceipt };
+    const selectFifo = (rows: Parameters<typeof selectPendingProviderInvocation>[0]['rows'], allowPersonBeforeReports = true) => selectPendingProviderInvocation({
+        rows, foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle', allowPersonBeforeReports,
+    });
+
+    it('sends the first person input ahead of an unclaimed prefix of Follow reports', () => {
+        const workflowReport = { ...row('workflow-report', 'enqueue', 2), autonomousExchangeCause: null,
+            inputAdmissionReceipt: { ...reportReceipt, followDeliveryV1: { ...reportReceipt.followDeliveryV1,
+                original: { source: { kind: 'workflow_run', runId: 'workflow-run-1' }, revision: 1 } } } };
+        expect(selectFifo([{ ...person, localId: 'second-person', position: 4 }, workflowReport, person, report]))
+            .toEqual({ localId: 'person', providerAction: 'send' });
+        expect(selectFifo([workflowReport, report])).toEqual({ localId: 'report', providerAction: 'send' });
+        expect(selectFifo([report, workflowReport, person], false)).toEqual({ localId: 'report', providerAction: 'send' });
+    });
+
+    it('sends a machine-admitted person input before helper finishes and quiet Follow context', () => {
+        const quiet = { ...row('quiet', 'enqueue', 2), inputAdmissionReceipt: { ...reportReceipt, followDeliveryV1: {
+            v: 1, delivery: 'next_turn', event: { kind: 'person_wrote' },
+            original: { sourceSessionId: 'helper-1', sourceMessage: { localId: 'original', seq: 1 } },
+        } } };
+        const machineAdmittedPerson = { ...person, inputAdmissionReceipt: { ...personReceipt, issuer: 'authenticatedMachine',
+            admittedTarget: { homeId: 'home', accountId: 'account-1', sessionId: 'session', machineId: 'machine', installationId: 'installation' },
+        } };
+        expect(selectFifo([report, quiet, machineAdmittedPerson]))
+            .toEqual({ localId: 'person', providerAction: 'send' });
+        expect(selectFifo([quiet, machineAdmittedPerson])).toEqual({ localId: 'quiet', providerAction: 'send' });
+    });
+
+    it.each([
+        { ...row('agent-question', 'enqueue', 2), messageRole: 'user', autonomousExchangeCause: 'agent_session',
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } },
+        { ...report, localId: 'already-claimed', position: 2, deliveryState: 'delivering', providerAction: 'send' },
+        { ...report, localId: 'blocked-report', position: 2, deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in' },
+        { ...row('reaction', 'enqueue', 2), messageRole: 'user', inputAdmissionReceipt: { ...personReceipt, eventKind: 'reaction' } },
+    ])('keeps the person behind a report followed by $localId', predecessor => {
+        expect(selectFifo([report, predecessor, person])).toEqual({ localId: 'report', providerAction: 'send' });
+    });
+
     it.each([
         ['provider_rejected_before_acceptance', 'input_stopped_before_read'],
         ['delivery_outcome_uncertain', 'input_stopped_delivery_uncertain'],

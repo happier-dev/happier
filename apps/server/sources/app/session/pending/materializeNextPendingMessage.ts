@@ -54,6 +54,7 @@ import {
     RETURNED_CONDITIONAL_STEER_REASON,
     isReleasedCredentialInput,
     isUnavailablePendingProviderPredecessor,
+    selectPendingPersonBeforeReports,
     selectPendingProviderInvocation,
     wasRefusedInputSentAgain,
     type PendingClaimForegroundState,
@@ -742,6 +743,10 @@ async function materializePendingTargetInTx(
                 ] : [])],
             };
             const ordinarySessionClaim = params.targetExecutionRunId === null && params.retainedContext === undefined;
+            // Retained quiet context leaves the next opener free. A held wake or an exact
+            // collection continuation still owns its next claim.
+            const allowPersonBeforeReports = params.targetExecutionRunId === null && foregroundState === 'ready'
+                && !retainedCollectionRights && retainedFollowWakeSource === undefined;
             const targetCandidates = ordinarySessionClaim && !collectionEnabled ? null : await tx.sessionPendingMessage.findMany({
                 where: candidateScope,
                 select: pendingClaimCandidateSelect,
@@ -927,7 +932,7 @@ async function materializePendingTargetInTx(
                     select: pendingClaimCandidateSelect,
                 }) : [];
                 pendingCandidates = visibleCandidates(headCandidates);
-                let needsFifoSuccessors = earliest !== null && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates);
+                let needsFifoSuccessors = earliest !== null && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates, allowPersonBeforeReports);
                 const blockedPredecessors = earliestExact && !explicitActionsOnly && (sessionBefore.pendingBlockedCount ?? 0) > 0
                     ? visibleCandidates(await tx.sessionPendingMessage.findMany({
                         where: { ...candidateScope, deliveryState: 'blocked', position: { lte: earliestExact.position } },
@@ -943,7 +948,7 @@ async function materializePendingTargetInTx(
                             where: { ...fifoScope, position: fifo.position },
                             select: pendingClaimCandidateSelect,
                         }));
-                        needsFifoSuccessors = pendingFifoNeedsSuccessors(head);
+                        needsFifoSuccessors = pendingFifoNeedsSuccessors(head, allowPersonBeforeReports);
                         pendingCandidates.push(...head.filter(row => !seen.has(row.localId)));
                     }
                 }
@@ -1003,6 +1008,7 @@ async function materializePendingTargetInTx(
                 allowConditionalSteerPriority: params.targetExecutionRunId !== null,
                 allowBackgroundSteering: ordinarySessionClaim,
                 allowReleasedCredentialInput: ordinarySessionClaim,
+                allowPersonBeforeReports,
                 waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,
                 canSteerWaitingInput,
                 readRuntimeActivity,
@@ -1028,7 +1034,7 @@ async function materializePendingTargetInTx(
                     && ordered.slice(0, priorityIndex).every(row => {
                         const earlier = candidates.get(row.localId);
                         return earlier?.mayWait && samePendingCollectionRights(earlier.rights, priority.rights);
-                    })))) {
+                    }))) && (!allowPersonBeforeReports || selectPendingPersonBeforeReports(ordered)?.localId !== selectedId)) {
                     const fifoSelection = selectInvocation(ordered.slice(0, drainReleasedHead ? 1 : priorityIndex));
                     if ('localId' in fifoSelection && fifoSelection.providerAction === 'send') {
                         invocationSelection = fifoSelection;

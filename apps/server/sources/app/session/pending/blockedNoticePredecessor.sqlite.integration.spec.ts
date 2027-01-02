@@ -3,7 +3,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema, type SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -17,8 +17,10 @@ const authentication = createPresentUserSessionAccessAuthentication({ env: {} })
 
 describe('a blocked Pending input and the messages behind it', () => {
     let harness: LightSqliteHarness;
+    let observeStatement: ((sql: string) => void) | undefined;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-blocked-notice-', initAuth: true, initEncrypt: true,
+            onSqliteStatementAttempt: sql => observeStatement?.(sql),
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
@@ -36,8 +38,16 @@ describe('a blocked Pending input and the messages behind it', () => {
             data: encryptionMode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : 'encrypted' } });
         await db.session.update({ where: { id: lead.id }, data: { runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(),
             accountId: account.id, sessionId: lead.id, machineId: machine.id, installationId: machine.installationId! } } });
-        expect(await setSessionManager({ accountId: account.id, sessionId: member.id, managerSessionId: lead.id,
-            expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
+        const attach = (sessionId: string) => setSessionManager({ accountId: account.id, sessionId, managerSessionId: lead.id,
+            expectedManagerSessionId: null, authentication,
+            policy: { preset: 'custom', events: { finished: { delivery: 'interrupt' }, failed_or_stopped: { delivery: 'interrupt' },
+                update_posted: { delivery: 'quiet' } } } });
+        expect(await attach(member.id)).toMatchObject({ ok: true });
+        const addMember = async () => {
+            const added = await createSession();
+            expect(await attach(added.id)).toMatchObject({ ok: true });
+            return added.id;
+        };
         const binding = { accountId: account.id, machineId: machine.id, sessionId: lead.id };
         const open = async () => {
             const publisher = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
@@ -49,10 +59,21 @@ describe('a blocked Pending input and the messages behind it', () => {
         const actor = { actorUserId: account.id, sessionId: lead.id };
         const content = (text: string) => encryptionMode === 'plain'
             ? { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text } } } : { t: 'encrypted' as const, c: text };
+        const enqueueFollow = async (sourceSessionId: string, followDeliveryV1: SessionFollowInputV1) => {
+            const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: sourceSessionId } });
+            const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: lead.id, original: followDeliveryV1.original });
+            expect(await enqueuePendingMessage({ ...actor, authentication, targetMachineId: machine.id, localId, content: content('Followed source changed.'),
+                requestedAction: { v: 1, kind: 'enqueue' }, followDeliveryV1,
+                followRelations: [{ relation: 'manager', attachedAt: manager.attachedAt.getTime() }] })).toMatchObject({ ok: true });
+            return localId;
+        };
         return {
             reopen: async () => { publisherAuthority = await open(); },
-            claimNext: (foregroundState: 'ready' | 'active_steerable' = 'ready') => materializeNextPendingMessage({
+            addMember,
+            claimNext: (foregroundState: 'ready' | 'active_steerable' = 'ready', collectAfterMinutes?: number,
+                retainedContext?: Parameters<typeof materializeNextPendingMessage>[0]['retainedContext']) => materializeNextPendingMessage({
                 ...actor, publisherAuthority, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState,
+                collectAfterMinutes, retainedContext,
             }),
             block: async (localId: string, runtimeIssueV1?: SessionRuntimeIssueV1) => expect(await blockPendingDelivery({ ...actor, publisherAuthority, localId,
                 reason: 'provider_unavailable_before_acceptance', runtimeIssueV1 })).toMatchObject({ ok: true }),
@@ -70,29 +91,96 @@ describe('a blocked Pending input and the messages behind it', () => {
                 .toMatchObject({ ok: true, didResolve: true }),
             replyOf: async (localId: string) => (await db.sessionMessage.findUniqueOrThrow({
                 where: { sessionId_localId: { sessionId: lead.id, localId } }, select: { replyProgress: true } })).replyProgress,
-            write: async (text: string, reply?: { mode: 'wait' }, kind: 'enqueue' | 'steer_if_active' = 'enqueue') => {
+            write: async (text: string, reply?: { mode: 'wait' }, kind: 'enqueue' | 'steer_if_active' = 'enqueue', verified = false) => {
                 const localId = randomUUID();
-                expect(await enqueuePendingMessage({ ...actor, authentication, targetMachineId: machine.id, localId, content: content(text),
+                expect(await enqueuePendingMessage({ ...actor,
+                    authentication: verified ? { ...authentication, verifiedPresentAccountCredential: true } : authentication,
+                    targetMachineId: machine.id, localId, content: content(text),
+                    ...(verified ? { messageRole: 'user' } : {}),
                     requestedAction: { v: 1, kind }, ...(reply ? { reply } : {}) })).toMatchObject({ ok: true });
                 return localId;
             },
-            memberEnds: async () => {
-                const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: member.id } });
+            memberEnds: async (sourceSessionId = member.id, status: 'failed' | 'completed' = 'failed') => {
                 const terminalAt = BigInt(Date.now());
-                const sourceTurn = { id: randomUUID(), status: 'failed' as const };
-                await db.sessionTurn.create({ data: { sessionId: member.id, turnId: sourceTurn.id, status: sourceTurn.status,
-                    startedAt: terminalAt, updatedAt: terminalAt, terminalAt } });
+                const sourceTurn = { id: randomUUID(), status };
+                await db.sessionTurn.create({ data: { sessionId: sourceSessionId, turnId: sourceTurn.id, status,
+                    startedAt: terminalAt, updatedAt: terminalAt, terminalAt, initiator: 'host' } });
+                await db.session.update({ where: { id: sourceSessionId }, data: { latestTurnId: sourceTurn.id, latestTurnStatus: status } });
                 const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
-                    original: { sourceSessionId: member.id, sourceTurn }, event: { kind: 'failed_or_stopped' } });
-                const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: lead.id, original: followDeliveryV1.original });
-                expect(await enqueuePendingMessage({ ...actor, authentication, targetMachineId: machine.id, localId, content: content('Followed source changed.'),
-                    requestedAction: { v: 1, kind: 'enqueue' }, followDeliveryV1,
-                    followRelations: [{ relation: 'manager', attachedAt: manager.attachedAt.getTime() }] })).toMatchObject({ ok: true });
-                return localId;
+                    original: { sourceSessionId, sourceTurn }, event: { kind: status === 'completed' ? 'finished' : 'failed_or_stopped' } });
+                return enqueueFollow(sourceSessionId, followDeliveryV1);
+            },
+            memberReports: async () => {
+                const sourceMessage = { localId: randomUUID(), seq: 1 };
+                await db.session.update({ where: { id: member.id }, data: { seq: sourceMessage.seq } });
+                await db.sessionMessage.create({ data: { sessionId: member.id, ...sourceMessage, messageRole: 'agent',
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'Progress update' } } } } } });
+                return enqueueFollow(member.id, SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn',
+                    original: { sourceSessionId: member.id, sourceMessage }, event: { kind: 'update_posted' } }));
             },
             row: (localId: string) => db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: lead.id, localId } } }),
         };
     }
+
+    it.each([
+        { encryptionMode: 'plain', collectAfterMinutes: undefined },
+        { encryptionMode: 'e2ee', collectAfterMinutes: undefined },
+        { encryptionMode: 'plain', collectAfterMinutes: 0 },
+        { encryptionMode: 'e2ee', collectAfterMinutes: 0 },
+    ] as const)('sends a person input before two earlier helper finishes ($encryptionMode, collect: $collectAfterMinutes)', async ({
+        encryptionMode, collectAfterMinutes,
+    }) => {
+        const f = await fixture(encryptionMode);
+        const first = await f.memberEnds(undefined, 'completed');
+        const second = await f.memberEnds(await f.addMember(), 'completed');
+        const person = await f.write('Please verify the orange card.', undefined, 'enqueue', true);
+        expect(await f.row(first)).toMatchObject({ inputAdmissionReceipt: { followDeliveryV1: { event: { kind: 'finished' } } } });
+        expect(await f.row(second)).toMatchObject({ inputAdmissionReceipt: { followDeliveryV1: { event: { kind: 'finished' } } } });
+        expect(await f.row(person)).toMatchObject({ messageRole: 'user', inputAdmissionReceipt: { verifiedPresentUser: true } });
+
+        for (const localId of [person, first, second]) {
+            expect(await f.claimNext('ready', collectAfterMinutes)).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            await f.answer(localId);
+        }
+        expect(await f.claimNext('ready', collectAfterMinutes)).toMatchObject({ ok: true, didMaterialize: false });
+    });
+
+    it('sends the person first while the host holds already-claimed quiet Follow context', async () => {
+        const f = await fixture('plain');
+        const quiet = await f.memberReports();
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: quiet } });
+        const report = await f.memberEnds(await f.addMember(), 'completed');
+        const person = await f.write('Please verify the orange card.', undefined, 'enqueue', true);
+
+        expect(await f.claimNext('ready', 0, { localIds: [quiet], quietReportLocalIds: [quiet] }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId: person } });
+        await f.settleWithoutTurn(quiet);
+        await f.answer(person);
+        expect(await f.claimNext('ready', 0)).toMatchObject({ ok: true, didMaterialize: true, message: { localId: report } });
+        await f.answer(report);
+        expect(await f.claimNext('ready', 0)).toMatchObject({ ok: true, didMaterialize: false });
+    });
+
+    it('reads report successors in one additional SQL select for two or twenty reports', async () => {
+        async function countClaimReads(reportCount: number) {
+            const f = await fixture('plain');
+            for (let index = 0; index < reportCount; index++) await f.memberEnds(undefined, 'completed');
+            const person = await f.write('Please verify the orange card.', undefined, 'enqueue', true);
+            const statements: string[] = [];
+            observeStatement = sql => statements.push(sql);
+            try {
+                expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: person } });
+            } finally {
+                observeStatement = undefined;
+            }
+            return statements.filter(sql => /^SELECT\b/i.test(sql.trimStart())).length;
+        }
+        const baseline = await countClaimReads(0);
+        const twoReports = await countClaimReads(2);
+        const twentyReports = await countClaimReads(20);
+        expect(baseline).toBeGreaterThan(0);
+        expect({ twoReports, twentyReports }).toEqual({ twoReports: baseline + 1, twentyReports: baseline + 1 });
+    });
 
     it.each([
         { encryptionMode: 'plain', reopened: false }, { encryptionMode: 'plain', reopened: true },

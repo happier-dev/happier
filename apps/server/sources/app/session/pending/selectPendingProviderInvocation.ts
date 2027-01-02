@@ -118,6 +118,7 @@ type PendingInvocationCandidate = Readonly<{
     requestedAction: PendingRequestedActionV1 | unknown;
     messageRole?: string | null;
     inputAdmissionReceipt?: unknown;
+    autonomousExchangeCause?: string | null;
     deliveryState?: string | null;
     deliveryBlockedReason?: string | null;
     deliveryFailure?: unknown;
@@ -155,14 +156,50 @@ export function orderedPendingCandidates<T extends PendingInvocationCandidate>(r
     return rows.filter(row => !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)).sort(compareRows);
 }
 
-export function pendingFifoNeedsSuccessors(rows: readonly PendingInvocationCandidate[]): boolean {
-    const [head] = orderedPendingCandidates(rows);
-    return !head || isAutonomousCheckInHold(head);
+function isUnclaimedInput(row: PendingInvocationCandidate): boolean {
+    return row.deliveryState == null && row.providerAction == null
+        && row.deliveryBlockedReason == null && row.deliveryFailure == null;
 }
 
-function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[]): PendingInvocationCandidate {
+function isAutomaticFollowReport(row: PendingInvocationCandidate, receipt: ReturnType<typeof readStoredSessionInputAdmissionReceipt>): boolean {
+    const follow = receipt?.followDeliveryV1;
+    if (!follow || !('event' in follow) || row.autonomousExchangeCause === 'returned_answer') return false;
+    const kind = follow.event.kind;
+    return kind === 'finished' || kind === 'failed_or_stopped' || kind === 'update_posted';
+}
+
+export function pendingFifoNeedsSuccessors(rows: readonly PendingInvocationCandidate[], allowPersonBeforeReports = false): boolean {
+    const [head] = orderedPendingCandidates(rows);
+    return !head || isAutonomousCheckInHold(head) || (allowPersonBeforeReports && isUnclaimedInput(head)
+        && isAutomaticFollowReport(head, readStoredSessionInputAdmissionReceipt(head.inputAdmissionReceipt)));
+}
+
+/** At a ready Session boundary, a person's own message can open before waiting reports. */
+export function selectPendingPersonBeforeReports(ordered: readonly PendingInvocationCandidate[]): PendingInvocationCandidate | undefined {
+    const head = ordered[0];
+    if (!head || !isUnclaimedInput(head)
+        || !isAutomaticFollowReport(head, readStoredSessionInputAdmissionReceipt(head.inputAdmissionReceipt))) return;
+    for (let index = 1; index < ordered.length; index += 1) {
+        const row = ordered[index]!;
+        if (!isUnclaimedInput(row)) return;
+        const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+        if (isAutomaticFollowReport(row, receipt)) continue;
+        const follow = receipt?.followDeliveryV1;
+        // A quiet copy of what someone wrote in a followed Session is context, not another opener.
+        if (row.autonomousExchangeCause == null && follow?.delivery === 'next_turn'
+            && 'event' in follow && follow.event.kind === 'person_wrote') continue;
+        if (row.messageRole === 'user' && row.autonomousExchangeCause == null && receipt?.verifiedPresentUser === true
+            && !receipt.nextTurnNote && (receipt.issuer !== 'authenticatedAccount' || !receipt.eventKind)
+            && isDirectAutonomousExchangeRootReceipt(receipt, row.localId)) return row;
+        return;
+    }
+}
+
+function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[], allowPersonBeforeReports: boolean): PendingInvocationCandidate {
     const head = ordered[0]!;
-    if (!isAutonomousCheckInHold(head)) return head;
+    if (!isAutonomousCheckInHold(head)) {
+        return (allowPersonBeforeReports ? selectPendingPersonBeforeReports(ordered) : undefined) ?? head;
+    }
 
     // Person intervention can start a fresh exchange while the previous
     // autonomous original stays under its own check-in controls.
@@ -261,6 +298,7 @@ export function selectPendingProviderInvocation<T extends PendingInvocationCandi
     allowConditionalSteerPriority?: boolean;
     allowBackgroundSteering?: boolean;
     allowReleasedCredentialInput?: boolean;
+    allowPersonBeforeReports?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
     sendAsNewHeadLocalId?: string;
     canSteerWaitingInput?: (candidate: T) => boolean;
@@ -346,7 +384,7 @@ export function selectPendingProviderInvocation<T extends PendingInvocationCandi
         }
     }
 
-    const candidate = selectFifoCandidate(ordered);
+    const candidate = selectFifoCandidate(ordered, params.allowPersonBeforeReports === true && params.foregroundState === 'ready');
     if (candidate.deliveryState !== null && candidate.deliveryState !== undefined) {
         return { deferredReason: 'waiting_for_predecessor' };
     }
