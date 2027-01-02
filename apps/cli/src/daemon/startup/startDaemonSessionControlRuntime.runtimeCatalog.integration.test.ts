@@ -12625,6 +12625,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         value: { reviewId: '42' },
                     }],
                 },
+                withRequesterAccount: expect.any(Function),
                 signal,
             });
             expect(release).toHaveBeenCalledTimes(2);
@@ -12957,6 +12958,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         value: { reviewId: '42' },
                     }],
                 },
+                withRequesterAccount: expect.any(Function),
                 signal: expect.any(AbortSignal),
             });
             expect(admit).toHaveBeenNthCalledWith(1, {
@@ -16898,6 +16900,7 @@ describe('startDaemonSessionControlRuntime', () => {
             type: 'error',
             errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
             errorMessage: 'Daemon is shutting down',
+            effectAttempted: false,
             errorDetail: { kind: 'launch_error', code: 'daemon_shutting_down', message: 'Daemon is shutting down' },
         });
         expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
