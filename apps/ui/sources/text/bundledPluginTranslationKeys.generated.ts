@@ -12377,7 +12377,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.moveWhichIssue'
     | 'plugins.triage.tasks.job.moveWhichPullRequest'
     | 'plugins.triage.tasks.job.needs'
-    | 'plugins.triage.tasks.job.needsNothing'
     | 'plugins.triage.tasks.job.needsYou'
     | 'plugins.triage.tasks.job.newName'
     | 'plugins.triage.tasks.job.newNamed'
@@ -25388,7 +25387,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.moveWhichIssue",
   "plugins.triage.tasks.job.moveWhichPullRequest",
   "plugins.triage.tasks.job.needs",
-  "plugins.triage.tasks.job.needsNothing",
   "plugins.triage.tasks.job.needsYou",
   "plugins.triage.tasks.job.newName",
   "plugins.triage.tasks.job.newNamed",
