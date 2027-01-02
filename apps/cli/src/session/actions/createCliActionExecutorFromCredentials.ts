@@ -2308,8 +2308,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (actionId === SESSION_OPEN_ACTION_ID_V1 && isHeadlessSessionOpenResumeInputV1(admittedInput)
           && presentRequester && sessionRole === 'owner' && !requireDaemonIngress && !pinnedMachineId
           && (!selectedTarget || selectedTarget.kind === 'session' && selectedTarget.sessionId === transport.sessionId)
-          && transport.rawSession.replacementContinuation) {
-          // Inactive Resume owns both the Home's replacement answer and the launch.
+          && (transport.rawSession.replacementContinuation || machineCliSignIn)) {
+          // Inactive Resume owns the replacement answer and launch. The terminal's Home relay would
+          // otherwise reduce a person's explicit Resume to automation.
           return { context: { ...context, authority: 'present_user' },
             preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
         }
