@@ -307,6 +307,43 @@ test('reads the selected cells each time, however they are selected and also whe
     });
 }, 120_000);
 
+test('says of one selected cell that a formula works it out', async () => {
+    await withWorkbook(await readFile(workbook), `
+        window.now = null;
+        office.onSelect(value => { window.now = value?.cells ? { range: value.place.range, reason: value.readOnlyReason ?? null } : null; });`, async page => {
+        const now = () => page.evaluate(() => (window as unknown as { now: { range: string; reason: string | null } | null }).now);
+        const press = async (column: number, row: number) => {
+            const across = (await page.getByTestId('xlsx-column-headers').locator(`[data-col="${column}"]`).boundingBox())!;
+            const down = (await page.getByTestId('xlsx-row-headers').locator(`[data-row="${row}"]`).boundingBox())!;
+            await page.mouse.click(across.x + across.width / 2, down.y + down.height / 2);
+        };
+        await press(1, 3);
+        await expect.poll(now).toEqual({ range: 'B4', reason: null });
+        await press(3, 3);
+        await expect.poll(now).toEqual({ range: 'D4', reason: 'formula' });
+        await press(1, 3);
+        await expect.poll(now).toEqual({ range: 'B4', reason: null });
+    });
+}, 60_000);
+
+test('takes merged cells for the one cell they are', async () => {
+    const files = unzipSync(await readFile(workbook));
+    const sheet = 'xl/worksheets/sheet1.xml';
+    files[sheet] = new TextEncoder().encode(new TextDecoder().decode(files[sheet])
+        .replace('</sheetData>', '</sheetData><mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells>'));
+    await withWorkbook(zipSync(files), `
+        window.now = null;
+        window.read = () => office.read(window.now);
+        office.onSelect(value => { window.now = value?.cells ? value.place : null; });`, async page => {
+        const across = (await page.getByTestId('xlsx-column-headers').locator('[data-col="2"]').boundingBox())!;
+        const down = (await page.getByTestId('xlsx-row-headers').locator('[data-row="0"]').boundingBox())!;
+        await page.mouse.click(across.x + across.width / 2, down.y + down.height / 2);
+        await expect.poll(() => page.evaluate(() => (window as unknown as { now: { range: string } | null }).now?.range)).toBe('A1');
+        expect(await page.evaluate(() => (window as unknown as { read(): Promise<unknown> }).read()))
+            .toMatchObject({ ok: true, typed: 'Riverbank Clay' });
+    });
+}, 60_000);
+
 test('opens the next version while a whole column is selected, and goes to a place that is one', async () => {
     await withWorkbook(await readFile(workbook), `
         window.now = null;

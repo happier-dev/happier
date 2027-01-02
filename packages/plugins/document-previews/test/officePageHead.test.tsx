@@ -96,7 +96,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         arrive: (text: string) => act(async () => { unreadable = false; bytes = workbook(text); revision = 'changed'; changed?.(); }),
         /** Somebody else wrote it, and it can't be read from here. */
         arriveUnreadable: () => act(async () => { unreadable = true; changed?.(); }),
-        select: () => act(async () => { at = { kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
+        select: (range: string = place.range) => act(async () => { at = { kind: 'cells', place: { ...place, range }, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
         /** Somebody presses words that others commented. */
         pressComment: (pressed: OfficeRemarks) => act(async () => { comment?.(pressed, false); }),
         /** None of the letter's comments has a place to press. */
@@ -301,6 +301,17 @@ it("opens the pointed place for typing from a phone's bar", async () => {
     expect(page.element('office-type')?.textContent).toBe('');
     await page.press('office-type');
     await vi.waitFor(() => expect(page.element<HTMLInputElement>('office-typing-field')?.value).toBe('12'));
+});
+
+it.each(['wide', 'narrow'] as const)('offers to type into one cell, not into several (%s)', async width => {
+    pageIs(width);
+    const file = fileFixture();
+    const page = await file.open();
+    await file.select('B4:B9');
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    expect(page.element('office-type')).toBeNull();
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-type')).not.toBeNull());
 });
 
 it("leaves a phone's bar to Copy once the pencil beside the file's name types at the pointed cell", async () => {

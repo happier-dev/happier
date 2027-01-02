@@ -232,6 +232,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     } : undefined, wordMenu);
     // On a phone the pencil beside the file's name types here; the bar keeps its room for Copy. A letter's bar keeps the pencil, as its words are mostly typed.
     const typesFromHead = narrow && hostedHead && file.format !== 'docx';
+    // Somebody types into one cell; several are for a message.
+    const severalCells = pointed?.place.format === 'xlsx' && pointed.place.range.includes(':');
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
@@ -359,7 +361,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 {choice && narrow ? choice
                     : wording && wording === picturePointed && !review && !computerAway ? <OfficePictureWords read={() => pictures.description(wording.place)}
                         onSave={text => pictures.describe(wording.place, text)} onClose={() => setWording(null)} /> : <OfficeSelectionBar place={ready && pointed && !editing ? officePlaceWords(copy, narrow ? briefly(pointed.place) : pointed.place, pointed.kind, pointed.paragraph) : null} adding={current?.adding ?? false}
-                    actions={picturePointed ? review || computerAway || file.readOnlySnapshot ? [] : pictureActions : typed && typing && pointed && !pointed.readOnlyReason && !typesFromHead ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type', ...narrow && { presentation: 'glyph' },
+                    actions={picturePointed ? review || computerAway || file.readOnlySnapshot ? [] : pictureActions : typed && typing && pointed && !pointed.readOnlyReason && !typesFromHead && !severalCells ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type', ...narrow && { presentation: 'glyph' },
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
                     status={fromLayout ?? pictureSaid ?? current?.status}

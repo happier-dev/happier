@@ -89,6 +89,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let selectionGeometry: OfficeSelection | null = null;
     let selectionKey: string | undefined;
     let selectionCells: OfficeSelection['cells'];
+    /** The one selected cell is worked out by a formula: nobody types into it. */
+    let selectionFormula = false;
     let edition: AbortController | undefined;
     let viewWidth = container.clientWidth;
     let phoneSheet: { index: number; width: Promise<number> } | undefined;
@@ -177,7 +179,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
 
     function publishSelection() {
         // The bar over the lower rows steps aside while a corner is pulled.
-        selection = pulling ? null : selectionGeometry && { ...selectionGeometry, ...(selectionCells ? { cells: selectionCells } : {}) };
+        selection = pulling ? null : selectionGeometry && { ...selectionGeometry, ...(selectionCells ? { cells: selectionCells } : {}),
+            ...(selectionFormula ? { readOnlyReason: 'formula' } : {}) };
         for (const listener of selectionListeners) listener(selection);
     }
 
@@ -207,7 +210,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             }
         }
         if (!cells.length && top === bottom && left === right) cells.push({ ref: cellAddress(top, left), value: null, text: '' });
-        return cells;
+        const single = top === bottom && left === right ? cellAddress(top, left) : null;
+        return { cells, formula: exported.content.sheets[0]?.cells.some(cell => cell.anchor.kind === 'cell'
+            && cell.anchor.a1 === single && cell.formula !== null) ?? false };
     }
 
     function update(ctx: XlsxPluginContext<null>) {
@@ -237,6 +242,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (changed) {
             selectionKey = key;
             selectionCells = undefined;
+            selectionFormula = false;
             // The same cells pointed at again are read again.
             pendingSelection = undefined;
         }
@@ -247,9 +253,10 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (api && range && !pressed && !selectionCells && key !== pendingSelection) {
             const opening = edition?.signal;
             pendingSelection = key;
-            void readSelection(api, index, bounds(range)).then(cells => {
+            void readSelection(api, index, bounds(range)).then(read => {
                 if (!opening?.aborted && key === selectionKey) {
-                    selectionCells = cells;
+                    selectionCells = read?.cells;
+                    selectionFormula = read?.formula ?? false;
                     publishSelection();
                 }
             }, () => {});
@@ -439,6 +446,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             selectionKey = undefined;
             pendingSelection = undefined;
             selectionCells = undefined;
+            selectionFormula = false;
             marks = marks.map(({ mark, range }) => ({ mark, range }));
             const missingFonts = new Set<string>();
             const plugins = [defineXlsxPlugin({
