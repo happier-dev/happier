@@ -34,7 +34,7 @@ import { waitForSessionActive } from '../../src/testkit/providers/scenarios/sess
 import { waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'codex-api-key-limit' });
-const serviceId = 'openai';
+const serviceId = 'openai' as const;
 const service = ConnectedAccountServiceKeyIngressSchema.parse(serviceId);
 const features = {
   HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED: '1',
