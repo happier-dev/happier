@@ -4681,7 +4681,7 @@ describe('Account Workflow Library and settings', () => {
                     deferredLink: {
                         subject: { kind: 'environment', serverId, environmentId }, serverId, binding: account.accountLifetime,
                         accountLifetime: account.accountLifetime, demanded: true, catalogDemanded: false,
-                        actionCatalog: { specs: [], phase: 'idle', computerUnreachable: false, machineId: null, sessionId: null, serverId, retry: () => {} },
+                        actionCatalog: { specs: [], pluginIdsOff: [], phase: 'idle', computerUnreachable: false, machineId: null, sessionId: null, serverId, retry: () => {} },
                         eventCatalog: { events: [], status: 'idle', readSelectedEvent: () => ({ option: null, failure: null }), retry: () => {} },
                         editor: { ...stableEditorCallbacks, pending: pendingSet },
                         setOpen: contentSetOpen,
