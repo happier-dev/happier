@@ -30,6 +30,17 @@ export function readCurrentSessionGoalConditionAnswersV1(goal: Pick<SessionWorkS
   return goal.conditionAnswers?.filter(answer => answer.revision === goal.revision);
 }
 
+function readSessionGoalPersonAnswersV1(answers: ReturnType<typeof readCurrentSessionGoalConditionAnswersV1>) {
+  return new Map(answers?.filter(answer => 'person' in answer).map(answer => [answer.conditionId, answer.person]));
+}
+
+export function readPendingSessionGoalPersonConditionIdsV1(goal: SessionWorkStateItemV1 | null): readonly string[] {
+  if (!goal?.conditions?.length || goal.status === 'complete' || goal.status === 'cancelled') return [];
+  const people = readSessionGoalPersonAnswersV1(readCurrentSessionGoalConditionAnswersV1(goal));
+  return goal.conditions.filter(condition => condition.proof === 'person' && people.get(condition.id)?.answer !== 'yes')
+    .map(condition => condition.id);
+}
+
 export function areSessionGoalConditionsMetV1(
   goal: Pick<SessionWorkStateItemV1, 'revision' | 'conditions' | 'conditionAnswers'>,
   metReviewConditionIds?: readonly string[],
@@ -37,7 +48,7 @@ export function areSessionGoalConditionsMetV1(
   if (!goal.conditions?.length) return true;
   const answers = readCurrentSessionGoalConditionAnswersV1(goal);
   const checks = new Map(answers?.filter(answer => 'invocation' in answer).map(answer => [answer.conditionId, answer]));
-  const people = new Map(answers?.filter(answer => 'person' in answer).map(answer => [answer.conditionId, answer.person]));
+  const people = readSessionGoalPersonAnswersV1(answers);
   return goal.conditions.every(condition => {
     // An addressed Review is assessed from a fresh read. A saved check cannot settle it.
     if (readWorkflowGoalReviewSourceV1(condition)) return metReviewConditionIds?.includes(condition.id) ?? false;

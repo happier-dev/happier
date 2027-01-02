@@ -147,6 +147,16 @@ export const SessionGoalSetInputSchema = lazyZodSchema(() => z.looseObject({
 }).check(z.refine(value => sessionGoalMutationHasNativeField(value) || hasSessionGoalConditionMutationV1(value),
   { message: 'At least one goal mutation field is required' })));
 
+const SessionGoalClearInputSchema = lazyZodSchema(() => z.looseObject({
+  ...SessionTargetRequiredInputSchema.shape,
+  expectedRevision: SessionGoalSetRequestV1Schema.shape.expectedRevision,
+}));
+
+const GOAL_PERSON_APPROVAL_GUIDANCE =
+  'For a change that drops a condition still waiting for the person, carry it out directly if the person clearly instructed you to make that exact change. '
+  + 'Otherwise call approval.request.create once with this actionId, the full actionArgs, a summary, and createdBy { surface: "agent" }. '
+  + 'Keep its artifactId and use approval.request.get for the outcome. Approval runs the change, so do not issue it again.';
+
 /** A goal's status in words, keyed by the work-state owner's statuses so a new status cannot go unnamed. */
 const SESSION_GOAL_STATUS_OPTION_LABELS: Readonly<Record<SessionWorkStateStatusV1, string>> = {
   pending: 'Pending',
@@ -746,7 +756,8 @@ function createSessionStateActionSpecs() {
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get Session goal',
-    description: 'Get the editable session goal when the provider supports native goals.',
+    description: 'Get the current Session Goal, including its revision and pendingPersonConditionIds. '
+      + 'Those IDs identify open conditions that still need the person’s yes for this revision.',
     safety: 'safe',
         placements: [],
     bindings: { mcpToolName: 'session_goal_get' },
@@ -775,7 +786,12 @@ function createSessionStateActionSpecs() {
     sideEffectClass: 'write', changesAccount: goalChangesAccount,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set Session goal',
-    description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start. For a qualitative condition answered by a Review, use proof "independent" and conditions[].source { kind: "review", round: { reviewId, roundOrdinal } }.',
+    description: 'Save or update a Session Goal. Saving leaves an idle Session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start. '
+      + 'For a qualitative condition answered by a Review, use proof "independent" and conditions[].source { kind: "review", round: { reviewId, roundOrdinal } }. '
+      + 'Before changing a Goal’s conditions, read session.goal.get and use the Goal’s revision as expectedRevision (null for a Goal without a revision). '
+      + 'Removing or replacing any pendingPersonConditionIds is a scope change. This includes emptying the list, replacing a condition under the same ID, '
+      + 'or changing its proof away from "person". Keep the current conditions while awaiting approval, including if you intend to finish the Goal. '
+      + GOAL_PERSON_APPROVAL_GUIDANCE,
     safety: 'safe',
         placements: [],
     bindings: { mcpToolName: 'session_goal_set', rpcMethod: SESSION_RPC_METHODS.SESSION_GOAL_SET },
@@ -823,7 +839,8 @@ function createSessionStateActionSpecs() {
     sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Clear Session goal',
-    description: 'Clear the native session goal.',
+    description: 'Clear the Session Goal. First read session.goal.get. If pendingPersonConditionIds is nonempty, use the Goal’s revision as expectedRevision '
+      + '(use null if the Goal has no revision). ' + GOAL_PERSON_APPROVAL_GUIDANCE,
     safety: 'safe',
         placements: [],
     bindings: { mcpToolName: 'session_goal_clear' },
@@ -844,7 +861,7 @@ function createSessionStateActionSpecs() {
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }],
     },
     outputSchema: StrictJsonValueSchema,
-    inputSchema: SessionTargetRequiredInputSchema,
+    inputSchema: SessionGoalClearInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

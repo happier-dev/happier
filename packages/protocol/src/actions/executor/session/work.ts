@@ -20,6 +20,11 @@ import {
 } from '../../../sessions/control/contract.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
+import {
+  matchesSessionGoalRevisionV1, readPendingSessionGoalPersonConditionIdsV1, readSessionWorkStatePrimaryGoalV1,
+  SESSION_GOAL_REVISION_CONFLICT,
+} from '../../../sessions/work/state/sessionWorkStatePrimary.js';
+import { SessionGoalGetResponseV1Schema } from '../../../sessions/work/state/sessionWorkStateRpc.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
@@ -170,7 +175,14 @@ export async function dispatchSessionWork(
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const res = await deps.sessionGoalGet({ sessionId, ...(serverId ? { serverId } : {}),
             ...(ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
-          return completeActionResult(res);
+          const result = completeActionResult(res);
+          if (!result.ok) return result;
+          const goal = SessionGoalGetResponseV1Schema.safeParse(result.result);
+          if (!goal.success) return result;
+          return { ...result, result: {
+            ...readRecord(result.result),
+            pendingPersonConditionIds: readPendingSessionGoalPersonConditionIdsV1(readSessionWorkStatePrimaryGoalV1(goal.data.workState)),
+          } };
         }
 
         if (actionId === 'session.goal.set') {
@@ -233,8 +245,22 @@ export async function dispatchSessionWork(
           const listResult = completeActionResult(listed);
           if (!listResult.ok) return listResult;
           const sets = WorkflowTriggerListResultV1Schema.parse(listed).sets;
-          const cleared = completeActionResult(await deps.sessionGoalClear({ sessionId, ...(serverId ? { serverId } : {}),
-            ...(ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
+          const request = { sessionId, ...(serverId ? { serverId } : {}), ...requesterContext,
+            ...(ctx.signal ? { signal: ctx.signal } : {}) };
+          const expectedRevision = data.expectedRevision;
+          if (typeof expectedRevision === 'string' || expectedRevision === null) {
+            if (!deps.sessionGoalGet) {
+              return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.goal.get' };
+            }
+            const current = completeActionResult(await deps.sessionGoalGet(request));
+            if (!current.ok) return current;
+            const goal = SessionGoalGetResponseV1Schema.safeParse(current.result);
+            if (!goal.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+            if (!matchesSessionGoalRevisionV1(goal.data.workState, expectedRevision)) {
+              return { ok: false, errorCode: SESSION_GOAL_REVISION_CONFLICT, error: SESSION_GOAL_REVISION_CONFLICT };
+            }
+          }
+          const cleared = completeActionResult(await deps.sessionGoalClear(request));
           if (!cleared.ok) return cleared;
           // Preserve a refused Goal mutation's continuation. A later detach failure is
           // returned honestly; retrying Clear can finish the retained attachment.
