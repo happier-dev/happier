@@ -16424,7 +16424,8 @@ class Sync {
 		          });
 
           // Subscribe to connection state changes
-          apiSocket.onReconnected(() => {
+          apiSocket.onReconnected((replacedConnectedSocket) => {
+              if (replacedConnectedSocket) this.liveRevisionsMissedSinceMs = Date.now();
               this.pendingSendConnection.abort();
               this.pendingSendConnection = new AbortController();
               if (!this.embedSessionScope) {

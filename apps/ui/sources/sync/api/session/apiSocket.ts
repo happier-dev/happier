@@ -426,7 +426,7 @@ class ApiSocket {
     private liveStreamTransport: ReturnType<typeof createMachineLiveStreamSocketTransport> | null = null;
     private messageHandlers: Map<string, Set<SyncSocketMessageHandler>> = new Map();
     private messageHandlerSnapshots: Map<string, readonly SyncSocketMessageHandler[]> = new Map();
-    private reconnectedListeners: Set<() => void | Promise<unknown>> = new Set();
+    private reconnectedListeners: Set<(replacedConnectedSocket: boolean) => void | Promise<unknown>> = new Set();
     private readonly borrowedAccountSocketRetirementListeners = new Set<() => void>();
     private sessionConsumptionAdmittedListeners = new Set<(event: Readonly<{ serverId: string; sessionIds: readonly string[] }>) => void>();
     private statusListeners: Set<(status: ApiSocketStatus) => void> = new Set();
@@ -848,7 +848,7 @@ class ApiSocket {
     // Listener Management
     //
 
-    onReconnected = (listener: () => void | Promise<unknown>) => {
+    onReconnected = (listener: (replacedConnectedSocket: boolean) => void | Promise<unknown>) => {
         this.reconnectedListeners.add(listener);
         return () => this.reconnectedListeners.delete(listener);
     };
@@ -2281,7 +2281,7 @@ class ApiSocket {
                 : null);
         this.accountEncryptionObservation = accountEncryptionObservation;
         const consumptionServerId = transportConfig.serverId ?? getActiveServerSnapshot().serverId;
-        const onConnected = () => {
+        const onConnected = (replacedConnectedSocket: boolean) => {
             if (this.socket !== socket || this.config !== transportConfig || transportConfig.isCurrent?.() === false) return;
             if (candidate) candidate.observation.publish();
             else if (accountEncryptionObservation) accountEncryptionObservation.connected();
@@ -2301,10 +2301,10 @@ class ApiSocket {
                 }
             }
             statusDemandTransport?.resend();
-            if (this.hasConnectedOnce && (this.pendingReconnectNotification || candidate)) {
+            if (this.hasConnectedOnce && (this.pendingReconnectNotification || replacedConnectedSocket)) {
                 if (accountScoped) reconnectUiActionAutomationsV1({ serverId: consumptionServerId,
                     accountId: parseToken(transportConfig.token) });
-                this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));
+                this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener(replacedConnectedSocket)));
             } else if (accountScoped) {
                 // A baseline connect (cold open, or a Retry that re-initialized the socket) has nothing to
                 // catch up, but a read that failed before it has no other retry. It must not reuse the
@@ -2334,7 +2334,7 @@ class ApiSocket {
                     for (const listener of this.sessionConsumptionAdmittedListeners) listener(event);
                 },
             })] : []),
-            transport.onConnected(onConnected),
+            transport.onConnected(() => onConnected(false)),
             transport.onDisconnected((event: TransportDisconnectEvent) => {
                 if (this.socket !== socket || this.config !== transportConfig || transportConfig?.isCurrent?.() === false) return;
                 const visibilityPause = this.visibilityPauseOnDetach || this.pausedSockets.has(transport);
@@ -2362,7 +2362,7 @@ class ApiSocket {
             }),
             () => statusDemandTransport?.dispose(),
         ];
-        if (candidate) onConnected();
+        if (candidate) onConnected(true);
     }
 
     private installSocketEventHandlers(

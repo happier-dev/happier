@@ -1,6 +1,6 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { openSession } from './revisedMessagesCatchUpTestFixture';
-import { ACCOUNT_ID } from './accountChangeCatchUpTestFixture';
+import { ACCOUNT_ID, configureNextTestSocket, sockets } from './accountChangeCatchUpTestFixture';
 import { mergeSessionCoalescedHint } from '../../../server/sources/app/changes/sessionProjectionChangeHint';
 import { describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
@@ -35,6 +35,74 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             await session.catchUp(9, { updatedMessageSeq: 3, updatedMessageId: 'm3', updatedMessageUpdatedAt: 31, transcriptRevisedAtCursor: 9 });
             expect(session.texts()).toEqual(['row 1 done', 'row 2', 'the whole answer']);
         } finally { session.hide(); }
+    });
+
+    it('repairs both old edits when foreground verification replaces the still-connected socket', async () => {
+        const session = await openSession({ rowCount: 301 });
+        const { apiSocket } = await import('./api/session/apiSocket');
+        const { storage } = await import('./domains/state/storage');
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const incumbent = sockets.find(socket => socket.connected
+            && typeof socket.auth === 'object' && socket.auth.clientType === 'user-scoped');
+        if (!incumbent) throw new Error('Expected the incumbent Account socket');
+        const reconnect = createDeferred<void>();
+        const stopReconnect = apiSocket.onReconnected(() => { reconnect.resolve(); });
+        const statuses: string[] = [];
+        const stopStatus = apiSocket.onStatusChange(status => { statuses.push(status); });
+        try {
+            const baselineCursor = '10';
+            await session.catchUp(Number(baselineCursor), { metadataVersion: 10 });
+            expect(session.runtime.changesCursor).toBe(baselineCursor);
+            const baselineSyncAt = storage.getState().lastSyncAt ?? 0;
+            session.reads.length = 0;
+            statuses.length = 0;
+            const dialCount = sockets.length;
+            const answerIncumbent = incumbent.emitWithAck.bind(incumbent);
+            const heldPing = createDeferred<object>();
+            const ping = vi.fn(async () => ({}));
+            const candidatePing = vi.fn(async () => ({}));
+            incumbent.emitWithAck = async (event, ...args) =>
+                event === 'ping' ? ping() : answerIncumbent(event, ...args);
+            apiSocket.connect({ verifyExisting: true });
+            await vi.waitFor(() => expect(ping).toHaveBeenCalledTimes(1));
+            expect(sockets).toHaveLength(dialCount);
+
+            incumbent.emitWithAck = async (event, ...args) =>
+                event === 'ping' ? heldPing.promise : answerIncumbent(event, ...args);
+            configureNextTestSocket(socket => {
+                const answer = socket.emitWithAck.bind(socket);
+                socket.emitWithAck = async (event, ...args) => event === 'ping' ? candidatePing() : answer(event, ...args);
+            });
+            session.revise(2, 'earlier edit', 310);
+            session.revise(300, 'later edit', 320);
+            const earlier = mergeSessionCoalescedHint(null, { updatedMessageSeq: 2, updatedMessageId: 'm2', updatedMessageUpdatedAt: 310 }, 11);
+            const merged = mergeSessionCoalescedHint({ cursor: 11, hint: earlier },
+                { updatedMessageSeq: 300, updatedMessageId: 'm300', updatedMessageUpdatedAt: 320 }, 12);
+            session.publishChanges(12, merged);
+
+            apiSocket.connect({ verifyExisting: true });
+            await vi.waitFor(() => expect(candidatePing).toHaveBeenCalledTimes(1));
+            await reconnect.promise;
+            expect(statuses.every(status => status === 'connected')).toBe(true);
+            expect(incumbent.connected).toBe(false);
+            expect(sockets).toHaveLength(dialCount + 1);
+            await vi.waitFor(() => expect(session.runtime.changesCursor).toBe('12'));
+            await vi.waitFor(() => expect(storage.getState().lastSyncAt).toBeGreaterThan(baselineSyncAt));
+            expect(session.texts()[299]).toBe('later edit');
+
+            expect(session.texts()[1]).toBe('earlier edit');
+            expect(session.reads.map(query => new URLSearchParams(query).get('afterSeq')))
+                .toEqual(expect.arrayContaining(['0', '150', '300']));
+            expect(session.reads).toHaveLength(3);
+            await session.push(302, 'later append');
+            expect(session.texts().at(-1)).toBe('later append');
+            expect(session.texts()[1]).toBe('earlier edit');
+        } finally {
+            configureNextTestSocket(undefined);
+            stopReconnect();
+            stopStatus();
+            session.hide();
+        }
     });
 
     it('shows changed and new messages after a long absence, reading each range once', async () => {

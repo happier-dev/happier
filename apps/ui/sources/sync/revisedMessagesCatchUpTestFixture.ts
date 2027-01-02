@@ -99,7 +99,14 @@ export async function openSession(options: { rowCount?: number; initialReaction?
     }
     await expect.poll(texts).toEqual([...rows.values()].map(row => row.text));
     reads.length = 0;
+    const publishChanges = (cursor: number, hint: Record<string, unknown>) => {
+        changesResponse.mockImplementation(async ({ url }) => {
+            const pending = Number(new URL(url).searchParams.get('after')) < cursor;
+            return { changes: pending ? [{ cursor, changedAt: cursor, kind: 'session', entityId: id, hint }] : [], nextCursor: cursor };
+        });
+    };
     return {
+        publishChanges,
         id, reads, texts, runtime, serverId,
         setReaction: (seq: number, fact: ReactionFactV1 | null) => {
             const row = rows.get(seq);
@@ -166,10 +173,7 @@ export async function openSession(options: { rowCount?: number; initialReaction?
         },
         /** The Home keeps one coalesced change per Session: its latest write and the last revision's cursor. */
         catchUp: async (cursor: number, hint: Record<string, unknown>) => {
-            changesResponse.mockImplementation(async ({ url }) => {
-                const pending = Number(new URL(url).searchParams.get('after')) < cursor;
-                return { changes: pending ? [{ cursor, changedAt: cursor, kind: 'session', entityId: id, hint }] : [], nextCursor: cursor };
-            });
+            publishChanges(cursor, hint);
             return await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         },
     };
