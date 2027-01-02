@@ -155,8 +155,11 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         stop(current);
     };
 
-    const open = async ({ title, destination, selection }: ConnectedOfficeEditorSelection) => {
-        if (!input || !mount || mounted.current !== mount || !mount.lifetime.isCurrent()) return;
+    /** `asked` is the file as the person was shown it when they were asked. */
+    const open = async ({ title, destination, selection }: ConnectedOfficeEditorSelection,
+        asked: Pick<ConnectedOfficeEditorInput, 'source' | 'edition'> | null = input) => {
+        if (!input || !asked || !mount || mounted.current !== mount || !mount.lifetime.isCurrent()
+            || mountedKey({ ...input, ...asked }) !== mount.key) return;
         const previous = attempt.current;
         // An opening that its computer never recorded may be asked for again; a recorded one is still being followed.
         if (previous && ((previous.watching && previous.operation)
@@ -174,7 +177,8 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         publish(current, current.state);
 
         const { serverId, accountId } = mount.lifetime.scope;
-        const { machineId, source, edition, parentOrigin, authorName, canDownload } = input;
+        const { machineId, parentOrigin, authorName, canDownload } = input;
+        const { source, edition } = asked;
         const signal = current.controller.signal;
         // Only an admitted opening is observed; every refusal before that is a document that never opened.
         let observed = false;

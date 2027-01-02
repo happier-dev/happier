@@ -5,6 +5,7 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpc/errors';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/hostApiRequests';
 import { OFFICE_EDITOR_OPEN, OFFICE_EDITOR_RECOVERY_ACTIONS } from '@happier-dev/plugins-office-editor';
@@ -20,6 +21,8 @@ import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/s
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { openOfficeDocument } from '../../../../../../../packages/plugins/office-editor/src/openAction';
+import { officeEditorOpenInput } from '../../../../../../../packages/plugins/office-editor/src/openContract';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -294,9 +297,15 @@ const retainedDraft = {
 };
 
 const machineId = 'office-machine';
+const secondMachineId = 'second-office-machine';
+/** The Home itself says whether a computer is on; a report older than the last one counts for nothing. */
+const ownMachine = (on: boolean): Partial<Machine> => ({ active: on, activeAt: Date.now(), presenceProtocolVersion: 1 });
+
+const secondComputer = (accessClass?: Machine['accessClass']) => createHydratedPlainMachineFixture({ id: secondMachineId, accountId: ownerId,
+    machine: { ...ownMachine(true), accessClass } });
 
 /** The person's own computer with the editor on it: what it holds of a refused save, and what it answers to Open. */
-async function answerOfficeComputer(scope: ServerAccountScope, held: Readonly<{ draft: boolean; open?: (input: unknown) => unknown }>) {
+async function answerOfficeComputer(scope: ServerAccountScope, held: Readonly<{ draft: boolean; open?: (input: unknown, on: string) => unknown }>) {
     const installationId = 'office-machine-installation';
     const { inspect } = OFFICE_EDITOR_RECOVERY_ACTIONS;
     homes.answer(scope.serverId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
@@ -308,7 +317,7 @@ async function answerOfficeComputer(scope: ServerAccountScope, held: Readonly<{ 
                 intent: null, release: null, uiArtifacts: [], packageAssets: [] },
         }] },
     });
-    const actionsById = Object.fromEntries([...Object.values(OFFICE_EDITOR_RECOVERY_ACTIONS), OFFICE_EDITOR_OPEN].map(action => {
+    const actionsOn = (computer: string) => Object.fromEntries([...Object.values(OFFICE_EDITOR_RECOVERY_ACTIONS), OFFICE_EDITOR_OPEN].map(action => {
         const isInspect = action === inspect;
         const declaration = PluginProjectedActionV2Schema.parse({
             id: action.localId, pluginId: action.pluginId, title: action.localId,
@@ -318,11 +327,11 @@ async function answerOfficeComputer(scope: ServerAccountScope, held: Readonly<{ 
             returnsContent: isInspect ? 'files' : 'none', occurrenceId: 'office:draft', available: true,
         });
         return [buildQualifiedPluginContributionKey(action), { ...declaration, executionOrigin: { serverIdentityId,
-            materializationRef: { machineId, pluginId: action.pluginId, materializationId: 'current' } } }];
+            materializationRef: { machineId: computer, pluginId: action.pluginId, materializationId: 'current' } } }];
     }));
-    daemonRpc.mockImplementation(async (request: { method: string }) => {
+    daemonRpc.mockImplementation(async (request: { machineId: string; method: string }) => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
-            return { protocolVersion: 1, projection: { v: 2, generation: 1, actionsById } };
+            return { protocolVersion: 1, projection: { v: 2, generation: 1, actionsById: actionsOn(request.machineId) } };
         }
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
             return { ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
@@ -333,12 +342,13 @@ async function answerOfficeComputer(scope: ServerAccountScope, held: Readonly<{ 
     let retained = held.draft;
     const discard = vi.fn<(input?: unknown) => boolean>(() => true);
     await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
-        machineId, installationId, async execute(input) {
+        machineId, installationId, additionalMachines: [{ machineId: secondMachineId, installationId: 'second-installation' }],
+        async execute(input, { target: computer }) {
             const { action } = ActionInvokeInputSchema.parse(input);
             if (action.localId === inspect.localId) {
                 return retained ? { kind: 'connected_recovery', recovery: retainedDraft } : { kind: 'no_connected_recovery' };
             }
-            if (action.localId === OFFICE_EDITOR_OPEN.localId) return held.open?.(input);
+            if (action.localId === OFFICE_EDITOR_OPEN.localId) return held.open?.(input, computer.machineId);
             expect(action).toEqual(OFFICE_EDITOR_RECOVERY_ACTIONS.discard);
             if (!discard(input)) return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
             retained = false;
@@ -483,15 +493,68 @@ it('mounts the retained draft through the viewer host with a readable, watchable
         .resolves.toMatchObject({ status: 'ready', content: { kind: 'base64', base64: retainedDraft.bytesBase64 } });
 });
 
+const officeLaunch = { editorUrl: `${destination}edit`, form: { access_token: 'frame', access_token_ttl: '300', ui_defaults: 'x' } };
+
+/** A Project's Word file with the head's own rows on the page; the test says what its computer answers to Open. */
+async function openProjectFile(open: (input: unknown) => unknown) {
+    const { scope } = await restoreHome(true);
+    await answerOfficeComputer(scope, { draft: false, open });
+    const publishComputer = (on: boolean) => publishMachineInventoryForTest(scope, [
+        createHydratedPlainMachineFixture({ id: machineId, accountId: ownerId, machine: ownMachine(on) }),
+    ]);
+    await publishComputer(true);
+    const [
+        { WorkspaceConnectedEditor }, { createPluginProjectContextFixture }, { getActiveServerSnapshot }, { publishAppliedActiveServerSnapshot },
+        { publishCommittedAppShellPluginUiProjection }, { EMPTY_PLUGIN_UI_PROJECTION }, { ModalProvider }, { buildConnectedEditorRows }, { RoundButton },
+        { hashArtifactBinaryContent },
+    ] = await Promise.all([
+        import('./connectedEditor/WorkspaceConnectedEditor'), import('@/dev/testkit/fixtures/pluginSurfaceContextFixture'),
+        import('@/sync/domains/server/serverRuntime'), import('@/sync/runtime/orchestration/appliedActiveServerRuntime'),
+        import('@/components/appShell/plugins/committedPluginUiProjection'), import('@/sync/domains/plugins/ui/projection'),
+        import('@/modal/ModalProvider'), import('./FilePageHeader'), import('@/components/ui/buttons/RoundButton'),
+        import('@/sync/domains/artifacts/artifactBinaryContent'),
+    ]);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION));
+    const target = { serverId: scope.serverId, machineId, rootPath: '/repo' };
+    const projectContext = createPluginProjectContextFixture({ ...target, id: 'office-checkout', projectKey: 'office-project' });
+    const bytes = new Uint8Array([4, 5, 6]);
+    const sha256 = hashArtifactBinaryContent(bytes);
+    const revision = `workspace-file:3:${sha256}`;
+    const opened = { bytes, sha256, mimeType: keptFiles.Word.mime };
+    const bind = (path: string): PluginSurfaceOpenableContentBinding => ({
+        ref: { kind: 'workspaceFile', handle: 'workspace_office' }, workspaceFile: { target, path },
+        stat: async () => ({ status: 'ready', sizeBytes: 3, revision, extension: 'docx', contentClass: 'binary', mimeType: keptFiles.Word.mime }),
+        read: async () => ({ status: 'ready', revision, content: { kind: 'base64', base64: 'BAUG' } }),
+        save: async () => ({ status: 'unavailable' }),
+        watchOpenedEdition: () => () => {}, readOpenedEdition: () => opened,
+    });
+    const page = (path: string | null) => <ModalProvider>{path && <WorkspaceConnectedEditor scope={target} filePath={path} binding={bind(path)}
+        host={{ targetKind: 'project', projectContext } as WorkspaceFileOpenableContentViewerHost}
+        render={{ viewer: () => null, frame: (header, body) => <>{header}{body}</> }}
+        chrome={{ download: () => {}, header: editors => <>{buildConnectedEditorRows(editors).map(row =>
+            <RoundButton key={row.id} testID="open-in-editor" title={row.title} onPress={() => { void row.onSelect(); }} />)}</> }} />}</ModalProvider>;
+    const screen = await renderScreen(page('Board notes.docx'));
+    onTestFinished(() => screen.unmount());
+    return {
+        screen, publishComputer, show: (path: string | null) => screen.update(page(path)),
+        async pressOpen() {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('open-in-editor'), screen.getTextContent()).not.toBeNull());
+            await screen.pressByTestIdAsync('open-in-editor');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('connected-editor-open'), screen.getTextContent()).not.toBeNull());
+        },
+    };
+}
+
 const keptId = 'kept-prices';
 
 /** A kept file, a workbook unless the test names another, on its own page, with two versions; the test says who reads it, which version, and which computers are on. */
 async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = 'owner', bodyVersion, own = true, shared = false, draft = false, open, computerAccessClass }: Readonly<{
     file?: Readonly<{ title: string; mime: string }>; viewer?: boolean;
     computerAccessClass?: Machine['accessClass'];
-    access?: 'owner' | 'edit' | 'view'; bodyVersion?: number; own?: boolean; shared?: boolean; draft?: boolean; open?: (input: unknown) => unknown;
+    access?: 'owner' | 'edit' | 'view'; bodyVersion?: number; own?: boolean; shared?: boolean; draft?: boolean; open?: (input: unknown, on: string) => unknown;
 }> = {}) {
-    const { scope } = await restoreHome(true);
+    const { scope, switchToOtherAccount, setConnected } = await restoreHome(true);
     const discard = await answerOfficeComputer(scope, { draft, open });
     const [
         { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER }, { hashArtifactBinaryContent, sealArtifactBinaryContent },
@@ -524,7 +587,7 @@ async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = '
     if (access !== 'owner') artifacts.seedAccountGrant(keptId, scope.accountId, access);
     const colleague = { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
     const publishComputers = (on: boolean, otherOwn: readonly Machine[] = []) => publishMachineInventoryForTest(scope, [
-        createHydratedPlainMachineFixture({ id: machineId, accountId: ownerId, machine: { active: on, activeAt: on ? Date.now() : 1, accessClass: computerAccessClass } }),
+        createHydratedPlainMachineFixture({ id: machineId, accountId: ownerId, machine: { ...ownMachine(on), accessClass: computerAccessClass } }),
         ...otherOwn,
         ...(shared ? [{ ...createHydratedPlainMachineFixture({ id: 'colleague-machine', accountId: 'colleague', machine: { active: true, activeAt: Date.now() } }),
             isShared: true, access: colleague }] : []),
@@ -544,7 +607,7 @@ async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = '
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(file.title));
     const row = `file-menu-connected-editor-${JSON.stringify([ref, destination])}`;
     return {
-        screen, current, next, publishComputers, row, discard, artifacts,
+        screen, current, next, publishComputers, switchToOtherAccount, setConnected, row, discard, artifacts,
         async pressOpen() {
             await waitForHomeGovernance(async () => {
                 if (!screen.findByTestId(row)) await screen.pressByTestIdAsync('artifact:more.trigger');
@@ -575,8 +638,7 @@ async function openKeptFile({ file = keptFiles.Excel, viewer = false, access = '
 
 it.each(['Word', 'Excel', 'PowerPoint'] as const)('opens a kept %s file in the connected editor on the own computer, after naming where it goes', async program => {
     const requests: unknown[] = [];
-    const launch = { editorUrl: `${destination}edit`, form: { access_token: 'frame', access_token_ttl: '300', ui_defaults: 'x' } };
-    const kept = await openKeptFile({ file: keptFiles[program], open: input => { requests.push(input); return launch; } });
+    const kept = await openKeptFile({ file: keptFiles[program], open: input => { requests.push(input); return officeLaunch; } });
     await kept.pressOpen();
     expect(kept.screen.findByTestId('connected-editor-server')?.props.children).toBe('collabora.test');
     expect(requests).toEqual([]);
@@ -642,6 +704,126 @@ it('offers the editor as soon as the own computer is back', async () => {
     await act(async () => { await kept.publishComputers(true); });
     await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off')).toBeNull());
     await kept.pressOpen();
+});
+
+it('says the own computer is off when it went off while the question stood, and opens once it is back', async () => {
+    const requests: unknown[] = [];
+    const kept = await openKeptFile({ open: input => { requests.push(input); return officeLaunch; } });
+    await kept.pressOpen();
+    await act(async () => { await kept.publishComputers(false); });
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off'), kept.screen.getTextContent()).not.toBeNull());
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-open')).toBeNull());
+    expect(requests).toEqual([]);
+
+    await act(async () => { await kept.publishComputers(true); });
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off')).toBeNull());
+    await kept.pressOpen();
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor'), kept.screen.getTextContent()).not.toBeNull());
+});
+
+it('opens the version the question showed when the own computer went off and came back meanwhile', async () => {
+    const requests: unknown[] = [];
+    const kept = await openKeptFile({ open: input => { requests.push(input); return officeLaunch; } });
+    await kept.pressOpen();
+    await act(async () => { await kept.publishComputers(false); });
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off'), kept.screen.getTextContent()).not.toBeNull());
+    await act(async () => { await kept.publishComputers(true); });
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('office-computer-off')).toBeNull());
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor'), kept.screen.getTextContent()).not.toBeNull());
+    await waitForHomeGovernance(() => expect(requests).toMatchObject([{ input: { edition: { revision: '3', sha256: kept.current.sha256 } } }]));
+});
+
+it.each([
+    ['took over from the one that went off', undefined, false],
+    ['came on with Full access beside a Restricted one', 'restricted', true],
+] as const)('opens on another own computer that %s while the question stood, at the same destination', async (_name, computerAccessClass, firstOn) => {
+    const requests: unknown[] = [];
+    const kept = await openKeptFile({ computerAccessClass, open: (input, on) => { requests.push([on, input]); return officeLaunch; } });
+    await kept.pressOpen();
+    await act(async () => { await kept.publishComputers(firstOn, [secondComputer(firstOn ? 'full' : undefined)]); });
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(requests, kept.screen.getTextContent())
+        .toMatchObject([[secondMachineId, { input: { destination, selection: ref, edition: { revision: '3', sha256: kept.current.sha256 } } }]]));
+    expect(kept.screen.findByTestId('connected-editor')).not.toBeNull();
+});
+
+it.each([
+    ['connected to another destination', 'https://other-collabora.test/'],
+    ['no longer connected', null],
+])('sends nothing when the own computer that took over is %s, and says so', async (_name, connectedTo) => {
+    const asked: string[] = [];
+    const readFile = vi.fn();
+    const publish = vi.fn();
+    const accept = vi.fn();
+    const kept = await openKeptFile({ open: (input, on) => {
+        asked.push(on);
+        // The computer's own Open decides, with the accounts that are connected there.
+        return openOfficeDocument(officeEditorOpenInput.parse(ActionInvokeInputSchema.parse(input).input), {
+            signal: new AbortController().signal, surface: 'ui', requesterAccount: { accountId: ownerId },
+            chosenMachine: { machineId: on, installationId: 'second', serverIdentityId, requesterOwned: true },
+            operation: { accept, update: () => {}, documentListener: { isRequesterCurrent: async () => true, publish } },
+            services: {
+                logger: { warn: () => {} }, actions: { execute: readFile },
+                connectedAccounts: { listAccounts: async () => ({ status: 'complete', accounts: !connectedTo ? [] : [{
+                    account: { service, accountId: connectedTo }, state: 'connected',
+                    connectedAccountBases: [], connectedAccountOrigins: [], displayName: label,
+                }] }) },
+            },
+        } as unknown as Parameters<typeof openOfficeDocument>[1]); // Only what the real Open handler gets from outside its process.
+    } });
+    await kept.pressOpen();
+    await act(async () => { await kept.publishComputers(false, [secondComputer()]); });
+    if (!connectedTo) await act(async () => { kept.setConnected(false); });
+    await kept.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-signedOut'), kept.screen.getTextContent()).not.toBeNull());
+    expect(kept.screen.findByTestId('connected-editor')).toBeNull();
+    expect(asked).toEqual([secondMachineId]);
+    for (const sending of [readFile, publish, accept]) expect(sending).not.toHaveBeenCalled();
+});
+
+it('closes the question when somebody else signs in on the page', async () => {
+    const requests: unknown[] = [];
+    const kept = await openKeptFile({ open: input => { requests.push(input); return officeLaunch; } });
+    await kept.pressOpen();
+    await act(async () => { await kept.switchToOtherAccount(); });
+    await waitForHomeGovernance(() => expect(kept.screen.findByTestId('connected-editor-open')).toBeNull());
+    expect(requests).toEqual([]);
+});
+
+it.each([['shows another file', 'Other notes.docx'], ['is gone', null]])('closes the question when its page %s', async (_name, next) => {
+    const requests: unknown[] = [];
+    const project = await openProjectFile(input => { requests.push(input); return officeLaunch; });
+    await project.pressOpen();
+    await project.show(next);
+    await waitForHomeGovernance(() => expect(project.screen.findByTestId('connected-editor-open')).toBeNull());
+    expect(requests).toEqual([]);
+});
+
+it("says a Project file's computer is off when it went off while the question stood, and opens once it is back", async () => {
+    let on = true;
+    const requests: unknown[] = [];
+    const project = await openProjectFile(input => {
+        requests.push(input);
+        return on ? officeLaunch : { ok: false, errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE, error: MACHINE_RPC_UNREACHABLE_ERROR_CODE };
+    });
+    await project.pressOpen();
+    on = false;
+    await act(async () => { await project.publishComputer(false); });
+    await project.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(project.screen.findByTestId('office-computer-off'), project.screen.getTextContent()).not.toBeNull());
+    await waitForHomeGovernance(() => expect(project.screen.findByTestId('connected-editor-open')).toBeNull());
+
+    on = true;
+    await act(async () => { await project.publishComputer(true); });
+    await waitForHomeGovernance(() => expect(project.screen.findByTestId('office-computer-off')).toBeNull());
+    requests.length = 0;
+    await project.pressOpen();
+    await project.screen.pressByTestIdAsync('connected-editor-open');
+    await waitForHomeGovernance(() => expect(project.screen.findByTestId('connected-editor'), project.screen.getTextContent()).not.toBeNull());
+    await waitForHomeGovernance(() => expect(requests).toHaveLength(1));
 });
 
 it("says in words that the editor couldn't open a kept file its computer refuses", async () => {

@@ -5,6 +5,7 @@ import type { OfficeEditorOpenInput } from '@happier-dev/plugins-office-editor';
 
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
@@ -72,14 +73,25 @@ export function useConnectedEditorFile(input: Readonly<{
     const showsSaved = writesSaved && edition !== null && terminal?.outcome.edition?.sha256 === edition.sha256;
     const savedAt = React.useMemo(() => showsSaved ? Date.now() : null, [showsSaved, terminal]);
 
+    const askedFor = React.useRef<AbortController | null>(null);
+    const shownFile = source && edition && JSON.stringify(source.kind === 'artifact'
+        ? [source.artifactId] : [source.workspaceId, source.machineId, source.path]);
+    React.useEffect(() => {
+        const shown = new AbortController();
+        askedFor.current = shown;
+        return () => shown.abort();
+    }, [requester, shownFile]);
+    // The question can stand while the computer goes off and comes back: its answer meets the editor as it is by then.
+    const answer = useEventCallback((asker: typeof requester, connection: ConnectedOfficeEditorSelection, asked: Pick<OfficeEditorOpenInput, 'source' | 'edition'>) => {
+        if (asker !== requester) return;
+        setReviewed({ requester, connection, initialDigest: asked.edition.sha256 });
+        void editor.open(connection, asked);
+    });
     const reviews: readonly FilePageConnectedEditorReview[] = source && machineId && origin && edition && file && !waitingForEdition && !pendingPointer && !recovery
         && editor.state.kind !== 'openElsewhere' && editor.state.kind !== 'cancelling' ? choices.map(choice => ({
             id: JSON.stringify([choice.selection, choice.destination]), file, editor: choice.label, server: choice.destination,
-            onOpen: () => {
-                const connection = { selection: choice.selection, title: choice.label, destination: choice.destination };
-                setReviewed({ requester, connection, initialDigest: edition.sha256 });
-                void editor.open(connection);
-            },
+            readAskedFor: () => askedFor.current?.signal,
+            onOpen: () => answer(requester, { selection: choice.selection, title: choice.label, destination: choice.destination }, { source, edition }),
         })) : [];
     const choiceFailure = recover.error?.choiceFailure;
     const recoveryNotice = recover.error && <ConnectedEditorNewsLine

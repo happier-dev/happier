@@ -53,6 +53,8 @@ export type FilePageConnectedEditorReview = CustomModalCallerProps<ConnectedEdit
     id: string;
     /** The name the person gave the connection; it tells several apart in the menu. */
     editor: string;
+    /** Ends when the page shows another file, belongs to another Account or is gone: a question still standing then closes. */
+    readAskedFor?: () => AbortSignal | undefined;
 }>;
 
 export type HostedFileHeadControls = Readonly<{
@@ -61,8 +63,10 @@ export type HostedFileHeadControls = Readonly<{
 }>;
 
 export async function showFilePageConnectedEditorReview(review: FilePageConnectedEditorReview): Promise<void> {
+    const askedFor = review.readAskedFor?.();
     const [{ Modal }, { ConnectedEditorDialog }] = await Promise.all([import('@/modal'), import('./ConnectedEditorDialog')]);
-    Modal.show({
+    if (askedFor?.aborted) return;
+    const id = Modal.show({
         component: ConnectedEditorDialog, webPlacement: 'top',
         chrome: {
             kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
@@ -70,6 +74,7 @@ export async function showFilePageConnectedEditorReview(review: FilePageConnecte
         },
         props: { file: review.file, server: review.server, onOpen: review.onOpen },
     });
+    askedFor?.addEventListener('abort', () => Modal.hide(id), { once: true });
 }
 
 /** Opens the file in the person's own editor; its question names the server first. Several editors are told apart by name. */
