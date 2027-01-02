@@ -336,6 +336,10 @@ it.each([
             let beforeBrokerWithdrawal: ((permission: BrokerPermissionRefV1) => Promise<void>) | undefined;
             let lostSuccessor: BrokerPermissionRefV1 | undefined;
             const lostBrokerAnswers: number[] = [];
+            home.answer(serverId, `POST ${HOME_BROKER_ENTRIES_PATH_V1}`, { select: async input => {
+                const response = await relay(BROKER_ENTRIES_PATH_V1, input);
+                return { status: response.statusCode, body: response.json() };
+            } });
             for (const [homePath, brokerPath] of [
                 [HOME_BROKER_PERMISSIONS_PATH_V1, BROKER_PERMISSIONS_PATH_V1],
                 [HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1],
@@ -409,10 +413,6 @@ it.each([
                     formatQualifiedPluginActionId(DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1),
                 ], 'ui', 'allowed');
                 const entryRequestPath = HOME_BROKER_ENTRIES_PATH_V1;
-                home.answer(serverId, `POST ${entryRequestPath}`, { select: async input => {
-                    const response = await relay(BROKER_ENTRIES_PATH_V1, input);
-                    return { status: response.statusCode, body: response.json() };
-                } });
                 const creates: SharedSavedSecretCreateInputV1[] = [];
                 const createPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
                 home.answer(serverId, `POST ${createPath}`, { select: input => {
@@ -619,10 +619,6 @@ it.each([
                     await expect(saveHostedDataViewAutomation(keptDraft, trigger, accountLifetime, name)).resolves.toBe(true);
                     const publication = target;
                     const { automationId } = privateIdentity;
-                    home.answer(serverId, `POST ${HOME_BROKER_ENTRIES_PATH_V1}`, { select: async input => {
-                        const reply = await relay(BROKER_ENTRIES_PATH_V1, input);
-                        return { status: reply.statusCode, body: reply.json() };
-                    } });
                     const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
                     try {
                         const binding = bindUiBrokerAccount(account, signal);

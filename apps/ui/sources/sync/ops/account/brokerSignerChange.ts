@@ -129,8 +129,8 @@ async function withCurrentSigner<T>(account: LazyActionAccountContext, signal: A
     const binding = bindUiBrokerAccount(account, signal);
     if (binding.kind !== 'bound') return connectedAccountBrokerFailure('broker_operation_unavailable');
     const { broker } = binding;
-    return await withInstalledBrokerJobSigningSeed(await broker.authority(), false, (_homeId, seed) => use(broker, seed))
-        ?? connectedAccountBrokerFailure('broker_signer_unavailable');
+    const result = await withInstalledBrokerJobSigningSeed(await broker.authority(), false, (_homeId, seed) => use(broker, seed));
+    return result === null ? connectedAccountBrokerFailure('broker_signer_unavailable') : result;
 }
 
 /** A saved permission can be reused while the current Broker still holds it, including an Allow again candidate. */
