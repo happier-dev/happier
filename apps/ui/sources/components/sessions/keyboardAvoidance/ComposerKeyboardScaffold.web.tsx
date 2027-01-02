@@ -71,6 +71,7 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     // it off the window edge. Measured at rest — the keyboard lift is the keyboard owner's fact.
     const composerRef = React.useRef<View | null>(null);
     const composerHeightRef = React.useRef<number | null>(null);
+    const scaffoldLayoutRef = React.useRef<Readonly<{ height: number; element: unknown }> | null>(null);
     const publishComposerBand = React.useCallback(() => {
         const height = composerHeightRef.current;
         if (!reportPageComposerChrome || height === null) return;
@@ -83,8 +84,9 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
             if (composerHeightRef.current !== height) return;
             // A composer in a display:none screen measures 0×0 at the window origin: it is not on
             // screen, so it is no obstacle. Publishing its "top" (the whole window) would lift every
-            // shell overlay placed above composers onto the title strip.
-            if (!(width > 0 && measuredHeight > 0)) {
+            // shell overlay placed above composers onto the title strip. The same goes for a page still being
+            // built: until it has a height its composer hangs under the head, and its own layout publishes again.
+            if (!(width > 0 && measuredHeight > 0 && (scaffoldLayoutRef.current?.height ?? 0) > 0)) {
                 reportComposerChromeHeight(null);
                 return;
             }
@@ -98,7 +100,6 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
         });
     }, [layout, reportComposerChromeHeight, reportPageComposerChrome, safeAreaBottom]);
     const { height: windowHeight } = useWindowDimensions();
-    const scaffoldLayoutRef = React.useRef<Readonly<{ height: number; element: unknown }> | null>(null);
     const publishAvailablePanelMaxHeight = React.useCallback(() => {
         const scaffoldLayout = scaffoldLayoutRef.current;
         if (!scaffoldLayout) return;

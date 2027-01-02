@@ -206,6 +206,7 @@ describe('ComposerKeyboardScaffold web', () => {
             <SessionCockpitChromeRegistryProvider>
                 <ComposerKeyboardScaffold
                     mode="session"
+                    testID="scaffold"
                     safeAreaBottom={20}
                     composer={<React.Fragment>composer</React.Fragment>}
                     composerTestID="composer"
@@ -222,6 +223,7 @@ describe('ComposerKeyboardScaffold web', () => {
         );
 
         await act(async () => {
+            screen.findByTestId('scaffold')!.props.onLayout({ nativeEvent: { layout: { height: 260 } } });
             screen.findByTestId('composer')!.props.onLayout({ nativeEvent: { layout: { height: 120 } } });
         });
         expect(screen.getTextContent()).toContain('top=160 height=120');
@@ -243,10 +245,10 @@ describe('ComposerKeyboardScaffold web', () => {
         }
         const screen = await renderScreen(
             <SessionCockpitChromeRegistryProvider>
-                <ComposerKeyboardScaffold mode="session" safeAreaBottom={20} composer={<React.Fragment>visible</React.Fragment>} composerTestID="composer-visible">
+                <ComposerKeyboardScaffold mode="session" testID="scaffold-visible" safeAreaBottom={20} composer={<React.Fragment>visible</React.Fragment>} composerTestID="composer-visible">
                     <React.Fragment>content</React.Fragment>
                 </ComposerKeyboardScaffold>
-                <ComposerKeyboardScaffold mode="session" safeAreaBottom={20} composer={<React.Fragment>hidden</React.Fragment>} composerTestID="composer-hidden">
+                <ComposerKeyboardScaffold mode="session" testID="scaffold-hidden" safeAreaBottom={20} composer={<React.Fragment>hidden</React.Fragment>} composerTestID="composer-hidden">
                     <React.Fragment>content</React.Fragment>
                 </ComposerKeyboardScaffold>
                 <Probe />
@@ -262,9 +264,50 @@ describe('ComposerKeyboardScaffold web', () => {
         );
 
         await act(async () => {
+            screen.findByTestId('scaffold-visible')!.props.onLayout({ nativeEvent: { layout: { height: 260 } } });
+            screen.findByTestId('scaffold-hidden')!.props.onLayout({ nativeEvent: { layout: { height: 260 } } });
             screen.findByTestId('composer-visible')!.props.onLayout({ nativeEvent: { layout: { height: 120 } } });
             screen.findByTestId('composer-hidden')!.props.onLayout({ nativeEvent: { layout: { height: 150 } } });
         });
         expect(screen.getTextContent()).toContain('top=160 height=120');
+    });
+
+    it.each(['composer', 'scaffold'] as const)('publishes a composer only where its page has a height, with the %s laid out first', async (first) => {
+        // While a phone builds the Session page, its box has no height yet and the composer hangs right under the head.
+        const { ComposerKeyboardScaffold } = await import('./ComposerKeyboardScaffold.web');
+        const {
+            SessionCockpitChromeRegistryProvider,
+            useSessionCockpitComposerChromeHeight,
+            useSessionCockpitComposerChromeTop,
+        } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const seen: string[] = [];
+        function Probe() {
+            seen.push(`top=${useSessionCockpitComposerChromeTop()} height=${useSessionCockpitComposerChromeHeight()}`);
+            return null;
+        }
+        let composerY = 102;
+        const screen = await renderScreen(
+            <SessionCockpitChromeRegistryProvider>
+                <ComposerKeyboardScaffold mode="session" testID="scaffold" composer={<React.Fragment>composer</React.Fragment>} composerTestID="composer">
+                    <React.Fragment>content</React.Fragment>
+                </ComposerKeyboardScaffold>
+                <Probe />
+            </SessionCockpitChromeRegistryProvider>,
+            {
+                createNodeMock: (element) => (element.props as { testID?: string }).testID === 'composer'
+                    ? { measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, composerY, 390, 147) }
+                    : null,
+            },
+        );
+        const layOut = (testID: 'composer' | 'scaffold', height: number) => act(async () => {
+            screen.findByTestId(testID)!.props.onLayout({ nativeEvent: { layout: { height } } });
+        });
+        const heights = { composer: 147, scaffold: 0 };
+        for (const testID of first === 'composer' ? ['composer', 'scaffold'] as const : ['scaffold', 'composer'] as const) await layOut(testID, heights[testID]);
+        expect(new Set(seen)).toEqual(new Set(['top=0 height=0']));
+
+        composerY = 397;
+        await layOut('scaffold', 442);
+        expect(new Set(seen)).toEqual(new Set(['top=0 height=0', 'top=203 height=147']));
     });
 });

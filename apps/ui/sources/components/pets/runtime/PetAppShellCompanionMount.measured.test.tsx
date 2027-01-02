@@ -94,7 +94,7 @@ async function renderPetOverComposer(input: Readonly<{ width: number; height: nu
         vi.stubGlobal('document', Object.assign(new EventTarget(), { activeElement: { tagName: 'TEXTAREA' } }));
     }
     const scene = (composer: boolean) => <SessionCockpitChromeRegistryProvider>
-        {composer ? <ComposerKeyboardScaffold mode="session" composerTestID="composer" composer={<View />}><View /></ComposerKeyboardScaffold> : null}
+        {composer ? <ComposerKeyboardScaffold mode="session" testID="page" composerTestID="composer" composer={<View />}><View /></ComposerKeyboardScaffold> : null}
         <WebPetMount /><PetRectProbe /><TranscriptRoomProbe />
     </SessionCockpitChromeRegistryProvider>;
     const screen = await renderScreen(scene(true), {
@@ -104,7 +104,10 @@ async function renderPetOverComposer(input: Readonly<{ width: number; height: nu
     });
     const layOut = async (next: FrameRect) => {
         band = next;
-        await act(async () => { screen.findByTestId('composer')!.props.onLayout({ nativeEvent: { layout: { width: next.width, height: next.height } } }); });
+        // The composer stands inside its page, so a layout pass gives both a size.
+        for (const box of ['page', 'composer']) {
+            await act(async () => { screen.findByTestId(box)!.props.onLayout({ nativeEvent: { layout: { width: next.width, height: next.height } } }); });
+        }
     };
     await layOut(band);
     const pet = () => readRect(screen)!;
