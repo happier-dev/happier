@@ -65,6 +65,8 @@
     .office-page[data-format=docx] .office-document:has(.office-selection-seat[data-shown]) .office-viewer { bottom: 64px; }
     .office-page[data-format=docx] .office-typing-seat { border-top: 0; background: none; }
     .office-viewer .docx-editor__scroll-container { scrollbar-gutter: auto !important; scrollbar-width: none !important; }
+    /* Android's WebView knows no scrollbar-width: the viewer's own bars would stand there and make the letter wider than its frame. */
+    .office-viewer .docx-editor__scroll-container::-webkit-scrollbar { display: none; }
     .office-viewer .docx-editor__scroll-container div:has(> .docx-plugin-overlays) { padding-top: 0 !important; }
     .office-viewer .docx-editor__scroll-container canvas { box-shadow: none !important; }
 }

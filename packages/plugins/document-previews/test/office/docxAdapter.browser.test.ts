@@ -35,6 +35,7 @@ async function withWordBrowser(
     run: (page: WordBrowser, external: readonly string[]) => Promise<void>,
     hostedReview = false,
     rejectWordFormatting = false,
+    launch: Parameters<typeof chromium.launch>[0] = {},
 ) {
     const adapterFile = fileURLToPath(new URL('../../src/office/viewer/docx.ts', import.meta.url));
     const typingField = fileURLToPath(new URL('../../src/ui/office/lineStyle.ts', import.meta.url));
@@ -159,7 +160,7 @@ async function withWordBrowser(
     await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {
-        browser = await chromium.launch({ chromiumSandbox: true });
+        browser = await chromium.launch({ chromiumSandbox: true, ...launch });
         const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('Word test server unavailable');
@@ -222,6 +223,36 @@ test('a phone shows the letter in its own size, opens it without pointing at any
         expect(new TextDecoder().decode(unzipSync(saved)['word/document.xml'])).toContain('27 March');
     });
 }, 60_000);
+
+test('on a phone whose browser knows no scrollbar-width a letter fits its frame, and a wide table can still be moved sideways', async () => {
+    const line = '<w:p><w:r><w:t>The garden opens at nine and closes when the last visitor has gone home.</w:t></w:r></w:p>';
+    const cell = '<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Price</w:t></w:r></w:p></w:tc>';
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell}${cell}</w:tr></w:tbl>`;
+    for (const [width, body, wide] of [[390, '', false], [422, '', false], [390, table, true]] as const) {
+        await withWordBrowser({ 'letter.docx': await wordFixture(line.repeat(40) + body + line) }, async page => {
+            await page.setViewportSize({ width, height: 780 });
+            // Android's WebView switches both off (android_webview/browser/aw_field_trials.cc); the viewer's own bars then stand.
+            expect(await page.evaluate(() => ['scrollbar-width: auto', 'scrollbar-color: auto'].some(rule => CSS.supports(rule)))).toBe(false);
+            await page.evaluate(() => window.openWordReview({ kind: 'review', state: 'prepared', change: {
+                changeId: 'c0d0e0f0-1234-1234-1234-123456789012',
+                source: { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'letter.docx' },
+                before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) }, changes: [], consequences: [], notices: [],
+            } }, 'open'));
+            await page.locator('.office-viewer[data-ready] .layout-run-text').first().waitFor({ state: 'attached' });
+            const frame = () => page.locator('.office-viewer .docx-editor__scroll-container').evaluate(scroll => ({
+                down: scroll.scrollHeight > scroll.clientHeight, sideways: scroll.scrollWidth - scroll.clientWidth,
+                bars: [(scroll as HTMLElement).offsetWidth - scroll.clientWidth, (scroll as HTMLElement).offsetHeight - scroll.clientHeight],
+            }));
+            await expect.poll(async () => (await frame()).down).toBe(true);
+            expect(await frame()).toEqual({ down: true, sideways: wide ? expect.any(Number) : 0, bars: [0, 0] });
+            if (wide) {
+                await page.mouse.move(width / 2, 400);
+                await page.mouse.wheel(20, 0);
+                await expect.poll(() => page.locator('.office-viewer .docx-editor__scroll-container').evaluate(scroll => scroll.scrollLeft)).toBeGreaterThan(0);
+            }
+        }, true, false, { ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--disable-blink-features=ScrollbarWidth,ScrollbarColor'] });
+    }
+}, 120_000);
 
 test('tracked changes and comments stay in the text without boxes beside the paper, and pressing the marked words gives the whole comment', async () => {
     const by = (name: string, day: number) => `w:author="${name}" w:date="2026-03-0${day}T09:00:00Z"`;
