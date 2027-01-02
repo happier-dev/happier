@@ -22578,6 +22578,7 @@ const spanish: TeamsTranslationRoot = {
                 againGroup: "Pendientes de ti",
                 againNewAccounts: ({ names }: { names: string }) => `Aún sin compartir: ${names}`,
                 againWaiting: "Tu equipo no puede usarla ahora mismo.",
+                againUnfinished: "Tu equipo aún no puede usarla. Vuelve a compartirla para terminar de configurar el acceso.",
                 valueWaiting: ({ count }: { count: number }) => count === 1 ? "1 persona espera que la compartas" : `${count} personas esperan que la compartas`,
                 valueMissing: "Ahora mismo no puedes usarla.",
                 askAgain: "Pide a quien la compartió que vuelva a compartirla.",

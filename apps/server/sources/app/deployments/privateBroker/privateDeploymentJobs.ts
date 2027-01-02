@@ -414,10 +414,13 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             settle: settled => store.settle(operationId, { ...retained, outcome: settled }),
             run: async claimed => {
                 if (claimed.permission_withdrawn) return brokerFailure('broker_credential_withdrawn');
-                const [entry] = await store.readEntries([entryDigest]);
                 const { credential } = retained.admission;
+                const exactEntry = credential.teamCredentialResourceId !== undefined;
+                const [entry] = await store.readEntries([entryDigest], { exactEntry });
                 if (!entry || entry.withdrawn || !matchesSavedSecretPin(entry, credential.resourceId)
-                    || !('savedSecret' in entry.scope.ref) || entry.scope.ref.revision !== credential.resourceRevision) {
+                    || !('savedSecret' in entry.scope.ref)
+                    || (exactEntry ? entry.scope.ref.revision > credential.resourceRevision
+                        : entry.scope.ref.revision !== credential.resourceRevision)) {
                     return brokerFailure(entry?.credential_failure ?? 'broker_credential_withdrawn');
                 }
                 return runEffect(effect, entry, operationId, signal, fetchProvider);
@@ -453,8 +456,12 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             || principal.target.kind !== 'hosted') return reply.code(403).send(brokerUnavailable());
         const pin = principal.target.hostedCredential;
         const exactEntry = pin.teamCredentialResourceId !== undefined;
-        if ((person && pin.teamCredentialResourceId !== person.teamCredentialResourceId)
-            || (exactEntry && job.press.request.schedulePermission)) return reply.code(403).send(brokerUnavailable());
+        if (person && (pin.teamCredentialResourceId !== person.teamCredentialResourceId
+            || person.subject.savedSecret?.resourceId !== pin.resourceId
+            || person.subject.savedSecret.resourceRevision !== pin.resourceRevision)) {
+            return reply.code(403).send(brokerUnavailable());
+        }
+        if (exactEntry && job.press.request.schedulePermission) return reply.code(403).send(brokerUnavailable());
         const authority = await admitBrokerPress({
             job, store: exactEntry ? { readEntries: digests => store.readEntries(digests, { exactEntry }) } : store,
             settings, authenticatedHome: settings.authenticatedHome(request), admittedPermission: person,
@@ -463,7 +470,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (!authority.ok) return reply.code(403).send(authority);
         const [entry] = authority.entries;
         if (!matchesSavedSecretPin(entry, pin.resourceId)
-            || (exactEntry && (!('savedSecret' in entry.scope.ref) || entry.scope.ref.revision !== pin.resourceRevision))) {
+            || (exactEntry && (!('savedSecret' in entry.scope.ref) || entry.scope.ref.revision > pin.resourceRevision))) {
             return reply.code(403).send(brokerUnavailable());
         }
         if (!await platformTargetSupportsRole(target, role)) return reply.code(403).send(brokerFailure('target_unavailable'));

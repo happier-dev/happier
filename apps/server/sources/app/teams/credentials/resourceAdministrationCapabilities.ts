@@ -1,8 +1,10 @@
 import { TeamCredentialResourceAdministrationCapabilitiesV1Schema, type TeamCredentialDeliveryPolicyV1, type TeamCredentialResourceAdministrationCapabilitiesV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 
 type AdministrationCapabilityInput = Readonly<{
     resource: Readonly<{
         enabled: boolean;
+        sourceKind?: TeamCredentialSourceBindingV1['kind'];
         deliveryPolicy: TeamCredentialDeliveryPolicyV1;
     }>;
     isSourceCustodian: boolean;
@@ -32,7 +34,7 @@ export function projectTeamCredentialResourceAdministrationCapabilities(
         manageLimits: manager,
         // Retargeting and widening are current custodian consent; withdrawal
         // stays with the source custodian after leaving the Team.
-        updateBrokerPlacement: custodian && mayActAsCustodian,
+        updateBrokerPlacement: custodian && mayActAsCustodian && input.resource.sourceKind !== 'saved_secret',
         updateDeliveryPolicy: custodian,
         narrowDisclosure: custodian && input.resource.deliveryPolicy.preferredAllowedModes.some(route => route !== 'brokered'),
         widenDisclosure: custodian

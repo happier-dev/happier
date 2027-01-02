@@ -552,7 +552,7 @@ it.each(['Bob', 'everyone', 'Share Again for Bob and Lee', 'Share Again failure'
             }
             await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1)).toHaveLength(1));
             await vi.waitFor(() => expect(screen.findByTestId(recoveryId)).toBeNull());
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('teams.credentials.errors.brokerUnavailable')));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('teams.credentials.share.againUnfinished')));
             expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1);
             expect(routerBack).not.toHaveBeenCalled();
             return;

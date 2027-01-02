@@ -22519,6 +22519,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 againGroup: "等待你处理",
                 againNewAccounts: ({ names }: { names: string }) => `尚未共享：${names}`,
                 againWaiting: "你的团队目前无法使用它。",
+                againUnfinished: "你的团队还无法使用它。再次共享即可完成访问权限设置。",
                 valueWaiting: ({ count }: { count: number }) => `${count} 人正在等待你共享`,
                 valueMissing: "你目前无法使用它。",
                 askAgain: "请让共享者再次共享。",

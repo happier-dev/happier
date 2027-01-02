@@ -94,6 +94,8 @@ import { createCliDeploymentActionDeps } from '../../../../cli/src/deployments/c
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { readDeploymentReceipt } from './deploymentReadService';
 import { claimHostedDeploymentInTx, settleHostedDeploymentInTx } from './deploymentService';
+import { registerTeamCredentialResourceRoutes } from '../teams/credentials/registerTeamCredentialResourceRoutes';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
@@ -1454,6 +1456,8 @@ describe('hosted deployment admission', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('uses the owner’s broker consent through deployment in a %s Account', async mode => {
+        vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
         const recoverySecret = randomBytes(32);
         const brokerPlatformKey = 'fixture-token-kept-by-the-private-broker';
         let disconnectApp: (() => void) | undefined;
@@ -1748,6 +1752,7 @@ describe('hosted deployment admission', () => {
                     let variableExchange: { route: string; method: string; request: string; response: string }[] | undefined;
                     let disconnectOperationId: string | undefined;
                     let refuseUnexpectedDeploy = false;
+                    let refuseRecipientMaterial = false;
                     const homeRequests: string[] = [];
                     const connection = await restoreServerAccountForTest({
                         serverUrl: homeOrigin, serverIdentityId: serverId, accountId: account.id, credentials: authority.credentials,
@@ -1759,7 +1764,8 @@ describe('hosted deployment admission', () => {
                             }
                             const artifactRoute = address.pathname === '/v1/artifacts' || address.pathname.startsWith('/v1/artifacts/');
                             if (!artifactRoute && address.pathname !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1
-                                && !['/v1/deployments/', '/v1/account/saved-secrets/'].some(prefix => address.pathname.startsWith(prefix))) {
+                                && !['/v1/deployments/', '/v1/account/saved-secrets/', '/v1/teams/', '/v2/teams/', '/v1/kv',
+                                    '/v1/account/private-labels/', '/v1/broker/'].some(prefix => address.pathname.startsWith(prefix))) {
                                 return homes.request(url, init);
                             }
                             if (init?.body && address.pathname.startsWith(path)) {
@@ -1773,8 +1779,12 @@ describe('hosted deployment admission', () => {
                                 && disconnectOperationId && effectRequests.get(address.pathname)?.actionOperationId === disconnectOperationId) {
                                 headers.set('x-test-variable-disconnect', '1');
                             }
+                            if (refuseRecipientMaterial && init?.method === 'PUT' && address.pathname.endsWith('/direct-material')) {
+                                refuseRecipientMaterial = false;
+                                return Response.json({ error: 'broker_unavailable' }, { status: 503 });
+                            }
                             const answer = await app.inject({
-                                method: (init?.method ?? 'GET') as 'GET' | 'POST', url: address.pathname + address.search,
+                                method: (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT', url: address.pathname + address.search,
                                 headers: Object.fromEntries(headers), payload: init?.body ? String(init.body) : undefined,
                             });
                             variableExchange?.push({ route: address.pathname, method: init?.method ?? 'GET',
@@ -1800,6 +1810,60 @@ describe('hosted deployment admission', () => {
                     const appConfig = vi.spyOn(config, 'loadAppConfig').mockReturnValue(installedConfig);
                     const appAccount = await accountModule.captureLazyActionAccountContext(connection.serverId);
                     onTestFinished(() => appAccount.dispose());
+                    const team = await db.team.create({ data: { name: 'Deployment key recipients' } });
+                    const { createEnrolledE2eeFixtureAccount } = await import('@/testkit/accountEncryption');
+                    const member = await createEnrolledE2eeFixtureAccount();
+                    await db.teamMembership.createMany({ data: [
+                        { teamId: team.id, accountId: account.id, role: 'owner' },
+                        { teamId: team.id, accountId: member.id, role: 'member' },
+                    ] });
+                    const teamScope = { serverId: connection.serverId, accountId: account.id };
+                    const address = { serverId: connection.serverId, teamId: team.id };
+                    const { listTeamCredentialSourceCandidates, getTeamCredentialResource } =
+                        await import('../../../../ui/sources/sync/ops/teams/teamCredentialOperations');
+                    const { submitTeamCredentialOffer } =
+                        await import('../../../../ui/sources/components/settings/teams/credentials/teamCredentialOfferSubmit');
+                    const candidates = await listTeamCredentialSourceCandidates({ scope: teamScope, address });
+                    if (candidates.kind !== 'succeeded') throw new Error(JSON.stringify(candidates));
+                    const candidate = candidates.value.candidates.find(({ source }) => source.kind === 'saved_secret'
+                        && source.resourceId === credential.resourceId);
+                    expect(candidate?.source).toMatchObject(credential);
+                    if (candidate?.secretLocation !== 'broker') throw new Error('Expected the renamed Broker key in the Team picker');
+                    const offerInput = {
+                        scope: teamScope, address, name: renamed.name, attempt: { resourceId: randomUUID() },
+                        source: candidate.source, secretLocation: candidate.secretLocation, confirmedByPresentUser: true,
+                        share: {}, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+                        sessionUsePolicy: 'personal_allowed', brokerPlacement: null, requestPolicy: null,
+                        allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [], usageLimits: [],
+                    } satisfies Parameters<typeof submitTeamCredentialOffer>[0];
+                    const offer = await submitTeamCredentialOffer(offerInput);
+                    if (offer.kind !== 'succeeded') {
+                        throw new Error(JSON.stringify({ offer, requests: homeRequests.slice(-12) }));
+                    }
+                    const { readHostedDeploymentCredentialUseInTx } = await import('../teams/credentials/privateBrokerRecipient');
+                    const permission = await inTx(tx => readHostedDeploymentCredentialUseInTx(tx, {
+                        homeId: serverId, requesterAccountId: member.id, authentication: {},
+                        environment: { id: env.environmentId, owner: { kind: 'team', teamId: team.id } },
+                        credential: { ...credential, teamCredentialResourceId: offer.value.id },
+                    }));
+                    expect(permission).toMatchObject({ ok: true });
+                    const detail = await getTeamCredentialResource({ scope: teamScope, resourceId: offer.value.id });
+                    expect(detail).toMatchObject({ kind: 'succeeded', value: { readiness: { kind: 'available' } } });
+
+                    const retryInput = { ...offerInput, attempt: { resourceId: randomUUID() } };
+                    refuseRecipientMaterial = true;
+                    expect(await submitTeamCredentialOffer(retryInput)).toMatchObject({
+                        kind: 'failed', failure: { code: 'broker_unavailable' },
+                    });
+                    const reopened = await getTeamCredentialResource({ scope: teamScope, resourceId: retryInput.attempt.resourceId });
+                    expect(reopened).toMatchObject({ kind: 'succeeded', value: {
+                        brokerPlacement: null, readiness: { kind: 'source_unavailable', reason: 'share_again_required' },
+                    } });
+                    expect(await submitTeamCredentialOffer(retryInput)).toMatchObject({
+                        kind: 'succeeded', value: { id: retryInput.attempt.resourceId },
+                    });
+                    expect(await getTeamCredentialResource({ scope: teamScope, resourceId: retryInput.attempt.resourceId }))
+                        .toMatchObject({ kind: 'succeeded', value: { readiness: { kind: 'available' } } });
                     const appDeploy = appActions.createUiDeploymentActionDeps(appAccount).deploymentAction!;
                     const appUi = appUiActions.createDeploymentActions(appAccount.accountLifetime);
                     const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
@@ -2664,6 +2728,8 @@ describe('hosted deployment admission', () => {
                 } finally { await broker.close(); }
             } finally { await storage.close(); }
         }, mode, recoverySecret, false, brokerPlatformKey, app => {
+            registerTeamCredentialResourceRoutes(app);
+            kvRoutes(app);
             app.addHook('preHandler', (request, reply, done) => {
                 if (request.headers['x-test-variable-disconnect']) {
                     disconnectApp = captureRequestClose(reply);

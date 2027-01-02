@@ -22643,6 +22643,7 @@ const italian: TeamsTranslationRoot = {
                 againGroup: "In attesa di te",
                 againNewAccounts: ({ names }: { names: string }) => `Non ancora condivisi: ${names}`,
                 againWaiting: "Il tuo team non può usarla in questo momento.",
+                againUnfinished: "Il tuo team non può ancora usarla. Condividila di nuovo per completare la configurazione dell’accesso.",
                 valueWaiting: ({ count }: { count: number }) => count === 1 ? "1 persona aspetta che tu la condivida" : `${count} persone aspettano che tu la condivida`,
                 valueMissing: "Non puoi usarla in questo momento.",
                 askAgain: "Chiedi a chi l’ha condivisa di condividerla di nuovo.",

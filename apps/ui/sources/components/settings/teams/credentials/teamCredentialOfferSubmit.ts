@@ -1,11 +1,9 @@
-import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions';
-import { BROKER_PERMISSION_UNCONFIRMED_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { TeamCredentialResourceCreateInputV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 
-import type { HomeDomainErrorCode, HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import type { TeamCredentialShareInput } from '@/sync/domains/teams/teamCredentialShareContract';
@@ -39,7 +37,7 @@ export type TeamCredentialOfferInput = Readonly<{
 
 export type TeamCredentialOfferOutcome =
     | TeamCredentialOutcome<TeamCredentialResourceSummaryV1>
-    | Readonly<{ kind: 'failed'; failure: HomeDomainFailure<HomeDomainErrorCode | 'encryption_unavailable' | 'outcome_unknown' | 'recipient_binding_changed'> }>
+    | Readonly<{ kind: 'failed'; failure: HomeDomainFailure<string> }>
     | Readonly<{ kind: 'name_unsealed' }>;
 
 export async function submitTeamCredentialBrokerShare(input: Readonly<{
@@ -52,7 +50,7 @@ export async function submitTeamCredentialBrokerShare(input: Readonly<{
     giveValue?: Readonly<{ resourceRevision: number }>;
     /** An existing offer does not project the custodian’s secret location. */
     existingOffer?: true;
-}>): Promise<HomeDomainFailure<HomeDomainErrorCode | 'outcome_unknown' | 'recipient_binding_changed'> | null> {
+}>): Promise<HomeDomainFailure<string> | null> {
     const { scope, existingOffer, ...share } = input;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
@@ -67,18 +65,17 @@ export async function submitTeamCredentialBrokerShare(input: Readonly<{
                 const row = await createUiConnectedAccountCredentialPersistence(account).readCredential(share.source.target.account);
                 if (row?.metadata.secretLocation !== 'broker') return null;
             }
-            return { kind: 'conflict', code: 'broker_unavailable', retryable: true };
+            return { kind: 'unreachable', code: 'broker_unavailable', retryable: true };
         }
         await createBoundUiConnectedAccountBroker(binding.broker).share(share, existingOffer);
         return null;
     } catch (error) {
         const refusal = parseActionExecuteFailure(error);
         if (!refusal) return { kind: 'unreachable', code: null, retryable: true };
-        const { errorCode } = refusal;
-        const code = errorCode === 'outcome_unknown' || errorCode === 'recipient_binding_changed'
-            || errorCode === 'broker_credential_withdrawn' || errorCode === BROKER_PERMISSION_UNCONFIRMED_V1
-            ? errorCode : readHomeDomainActionErrorV1({ error: errorCode })?.code ?? null;
-        return { kind: code === 'outcome_unknown' ? 'outcome_unknown' : 'conflict',
+        const { errorCode: code } = refusal;
+        const kind = code === 'outcome_unknown' ? 'outcome_unknown' : code === 'resource_changed' ? 'conflict'
+            : code === 'broker_unavailable' ? 'unreachable' : 'unknown';
+        return { kind,
             code, retryable: code === 'broker_unavailable', details: refusal,
             requestId: refusal.requestId, effectAttempted: refusal.effectAttempted, failureCause: refusal.failureCause };
     } finally { account?.dispose(); }

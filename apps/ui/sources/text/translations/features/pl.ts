@@ -22671,6 +22671,7 @@ const polish: TeamsTranslationRoot = {
                 againGroup: "Czeka na Ciebie",
                 againNewAccounts: ({ names }: { names: string }) => `Jeszcze nieudostępnione: ${names}`,
                 againWaiting: "Twój zespół nie może teraz z tego korzystać.",
+                againUnfinished: "Twój zespół nie może jeszcze z tego korzystać. Udostępnij to ponownie, aby dokończyć konfigurowanie dostępu.",
                 valueWaiting: ({ count }: { count: number }) => count === 1 ? "1 osoba czeka, aż to udostępnisz" : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} osoby czekają, aż to udostępnisz` : `${count} osób czeka, aż to udostępnisz`,
                 valueMissing: "Nie możesz teraz z tego korzystać.",
                 askAgain: "Poproś osobę, która to udostępniła, o ponowne udostępnienie.",

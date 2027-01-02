@@ -390,6 +390,9 @@ async function resolveProjectionStatusInTx(
         return { readiness: { kind: "resource_corrupt" } as const, recoveryAction: "source_owner_action" as const };
     }
     if (placement.placement === null) {
+        if (projectTeamCredentialBrokerPersonSource(resolved)) {
+            return { readiness: { kind: "available" } as const, recoveryAction: null };
+        }
         return { readiness: { kind: "broker_unavailable" } as const, recoveryAction: "select_broker" as const };
     }
     if (placement.placement.kind === "machine_pool") {
@@ -572,9 +575,11 @@ async function projectSummary(
             ? parsedSessionPolicy.data
             : "personal_allowed",
         source: sourceOwnerView ? source : null,
-        sourcePresentation: source === null || source.kind === "provider_connection" || source.kind === "saved_secret"
+        sourcePresentation: source === null || source.kind === "provider_connection"
             ? null
-            : {
+            : source.kind === "saved_secret"
+                ? { kind: "saved_secret" }
+                : {
                 kind: "connected_service",
                 service: source.kind === "connected_account" ? source.target.account.service : source.target.service,
             },
@@ -611,6 +616,7 @@ async function projectSummary(
         capabilities: projectTeamCredentialResourceAdministrationCapabilities({
             resource: {
                 enabled: row.enabled,
+                ...(source ? { sourceKind: source.kind } : {}),
                 deliveryPolicy: parsedCeiling.success ? parsedCeiling.data.policy : { preferredAllowedModes: ['brokered'] },
             },
             isSourceCustodian: sourceOwnerView,
@@ -622,7 +628,10 @@ async function projectSummary(
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
     });
-    return result.success ? { ok: true as const, resource: result.data } : { ok: false as const, issues: result.error.issues };
+    return result.success
+        ? { ok: true as const, resource: result.data,
+            hostedBroker: sourceResolution !== null && projectTeamCredentialBrokerPersonSource(sourceResolution) !== null }
+        : { ok: false as const, issues: result.error.issues };
 }
 
 export async function projectTeamCredentialResourceSummaryInTx(

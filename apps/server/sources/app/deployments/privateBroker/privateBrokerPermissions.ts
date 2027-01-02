@@ -502,7 +502,10 @@ export async function enrollPrivateBrokerPersonPermissions(store: Store, setting
             });
             const savedRef = savedRefs[0];
             if (savedRef ? entries.length !== 1 || permission.computerStart
-                || subject.savedSecret?.resourceId !== savedRef.savedSecret || subject.savedSecret.resourceRevision !== savedRef.revision
+                || subject.savedSecret?.resourceId !== savedRef.savedSecret
+                // The permission signs the current Saved Secret row and the exact entry digest.
+                // Metadata updates may advance the row beyond the entry's issuance revision.
+                || subject.savedSecret.resourceRevision < savedRef.revision
                 || readBrokerSavedSecretConsentV1(savedRef).purpose !== HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose
                 : subject.savedSecret !== undefined) {
                 return reject(brokerUnavailable());
@@ -1199,14 +1202,14 @@ export async function admitPrivateBrokerPersonPermission(
         verifyRecipient: publicKey => verifyBrokerOwnerSignatureV1(publicKey, signature, signingInput),
     });
     if (!grant.ok) return grant;
-    const { withdrawal, ownerAccountId, permissionResourceId: resourceId } = grant;
+    const { withdrawal, ownerAccountId, permissionResourceId: resourceId, subject } = grant;
     if (!hasValidBrokerPressTime(request, now, settings)) return brokerUnavailable();
     const operand = await openPrivateBrokerPersonInput(job, settings);
     const answerKey = operand && decodeCanonicalBase64UrlFixedLength(operand.answerKey, 32);
     if (!operand || !answerKey) return brokerUnavailable();
     return {
         ok: true as const, answerKey, input: operand.input, now, signingInput,
-        ownerAccountId, permissionResourceId: resourceId, withdrawal,
+        ownerAccountId, permissionResourceId: resourceId, withdrawal, subject,
     };
 }
 

@@ -268,7 +268,7 @@ async function readTeamCredentialCensusPageInTx(
     basis: Extract<Awaited<ReturnType<typeof readTeamCredentialCensusBasisInTx>>, { ok: true }>,
     cursor: string | null,
 ) {
-    const { resource, published, sourceVersions } = basis;
+    const { resource, published, sourceVersions, brokerSource } = basis;
     const candidateRows = await readCredentialRecipientCandidatesInTx(tx, resource, cursor);
     const page = candidateRows.slice(0, 100);
     const memberKeys = [...sourceVersions].map(([key, member]) => teamCredentialDirectRowSourceKey(key, member.brokerHeld));
@@ -332,20 +332,25 @@ async function readTeamCredentialCensusPageInTx(
             readiness: ready ? "ready" as const : "preparing" as const,
         });
     }
+    const directByAccount = new Map(recipients.map(recipient => [recipient.recipientAccountId, recipient.readiness]));
+    const brokerRecipients = brokerSource ? page.flatMap(({ accountId }) => {
+        if (accountId === resource.custodianAccountId) return [];
+        const entitlement = entitlements.get(accountId);
+        return entitlement?.ok && entitlement.mayBroker ? [{
+            recipientAccountId: accountId, readiness: directByAccount.get(accountId) ?? "ready" as const,
+        }] : [];
+    }) : [];
+    const pendingDirect = recipients.filter(({ recipientAccountId, readiness }) => {
+        const entitlement = entitlements.get(recipientAccountId);
+        if (!brokerHeld) return readiness !== "ready" && (!brokerSource || !entitlement?.ok || !entitlement.mayBroker);
+        return entitlement?.ok === true && !entitlement.mayBroker && readiness === "preparing";
+    }).length;
     return {
         ok: true as const,
         resourceRevision: resource.revision,
         sourceOwner: true as const,
         recipients,
-        pending: brokerHeld
-            ? recipients.filter(({ recipientAccountId, readiness }) => {
-                const entitlement = entitlements.get(recipientAccountId);
-                return entitlement?.ok === true && !entitlement.mayBroker && readiness === "preparing";
-            }).length + await countTeamCredentialBrokerShareWaitersInTx(tx, basis, recipients.filter(({ recipientAccountId }) => {
-                const entitlement = entitlements.get(recipientAccountId);
-                return entitlement?.ok === true && entitlement.mayBroker;
-            }))
-            : recipients.filter(({ readiness }) => readiness !== "ready").length,
+        pending: pendingDirect + await countTeamCredentialBrokerShareWaitersInTx(tx, basis, brokerRecipients),
         nextCursor: candidateRows.length > 100 ? page.at(-1)?.id ?? null : null,
     };
 }

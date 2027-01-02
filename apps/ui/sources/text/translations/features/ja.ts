@@ -22579,6 +22579,7 @@ const japanese: TeamsTranslationRoot = {
                 againGroup: "あなたの対応待ち",
                 againNewAccounts: ({ names }: { names: string }) => `まだ共有されていません：${names}`,
                 againWaiting: "現在、チームはこれを使えません。",
+                againUnfinished: "チームはまだこれを使えません。アクセスの設定を完了するには、もう一度共有してください。",
                 valueWaiting: ({ count }: { count: number }) => `${count} 人があなたの共有を待っています`,
                 valueMissing: "現在、あなたはこれを使えません。",
                 askAgain: "共有した人に、もう一度共有するよう依頼してください。",

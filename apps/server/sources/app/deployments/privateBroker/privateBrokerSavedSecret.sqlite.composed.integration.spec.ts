@@ -90,7 +90,12 @@ vi.mock('@react-native-async-storage/async-storage', () => {
     } };
 });
 
-it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts for its sharer and authorized members until withdrawal', async (encryptionMode) => {
+it.each([
+    { encryptionMode: 'e2ee', edit: 'none' },
+    { encryptionMode: 'plain', edit: 'none' },
+    { encryptionMode: 'plain', edit: 'rename' },
+    { encryptionMode: 'plain', edit: 'replace' },
+] as const)('uses the pinned Saved Secret until withdrawal ($encryptionMode, edit=$edit)', async ({ encryptionMode, edit }) => {
     const submitToken = randomBytes(32).toString('base64url');
     const origin = 'https://broker.example.test';
     const home = await createLightSqliteHarness({
@@ -139,13 +144,14 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
             credentials: encryptionMode === 'plain' ? { token } : { token, secret: encodeBase64(recoverySecret, 'base64url') },
         };
         const resourceId = randomUUID();
-        const prepare = (revision: number, id = resourceId) => prepareInstalledBrokerEntry(authority, {
+        const prepare = (revision: number, id = resourceId, secret = tokenValue, renews = false) => prepareInstalledBrokerEntry(authority, {
             brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+            renews,
             entry: {
                 entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'savedSecret',
                 ref: { savedSecret: id, revision }, settings: {}, destination: null,
             },
-            secret: tokenValue,
+            secret,
         });
         const original = await prepare(1);
         const rotated = await prepare(2);
@@ -220,8 +226,12 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                 const teamCredentialResourceId = randomUUID();
                 const wrappingKey = { keyId, publicKey: encodeBase64(publicKey, 'base64url') };
                 const sharedSavedSecretId = randomUUID();
-                const sharedRevision = encryptionMode === 'plain' ? 1 : 2;
-                const sharedEntry = await prepare(sharedRevision, sharedSavedSecretId);
+                const initialRevision = encryptionMode === 'plain' ? 1 : 2;
+                const sharedRevision = edit === 'none' ? initialRevision : initialRevision + 1;
+                const initialEntry = await prepare(initialRevision, sharedSavedSecretId,
+                    edit === 'replace' ? 'retired-provider-key' : tokenValue);
+                const sharedEntry = edit === 'replace'
+                    ? await prepare(sharedRevision, sharedSavedSecretId, tokenValue, true) : initialEntry;
                 const memberOwnedId = randomUUID();
                 const memberAuthority = {
                     homeId, accountId: otherAccountId, encryptionMode, isCurrent: () => true,
@@ -239,8 +249,9 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                     await db.account.update({ where: { id: otherAccountId },
                         data: { plainBrokerSigningPublicKey: Buffer.from(decodeBase64(memberSigningPublicKey, 'base64url')) } });
                 }
+                if (!initialEntry) throw new Error('Expected the App to sign the original key');
                 for (const [id, ownerAccountId, revision, entry, value] of [
-                    [sharedSavedSecretId, accountId, sharedRevision, sharedEntry, tokenValue],
+                    [sharedSavedSecretId, accountId, initialRevision, initialEntry, tokenValue],
                     [memberOwnedId, otherAccountId, 1, ownEntry, 'member-owned-key'],
                 ] as const) {
                     const brokerEntry = { signedEntry: entry.signedEntry, entryDigest: entry.entryDigest };
@@ -252,6 +263,30 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                         });
                         expect(saved.statusCode, saved.body).toBe(200);
                         expect(saved.json()).toMatchObject({ resourceId: id, revision });
+                        if (edit !== 'none') {
+                            const name = edit === 'rename' ? 'Renamed deployment key' : secret.name;
+                            const nextBrokerEntry = { signedEntry: sharedEntry.signedEntry, entryDigest: sharedEntry.entryDigest };
+                            const storedContent = sealSavedSecretResourceStoredContentV1({
+                                mode: 'plain', resourceId: id, content: { ...secret, v: 4, name, brokerEntry: nextBrokerEntry },
+                            });
+                            let withdrawal;
+                            if (edit === 'replace') {
+                                for (const { enrollment } of [initialEntry, sharedEntry]) {
+                                    expect((await send(HOME_BROKER_ENTRIES_PATH_V1, enrollment)).statusCode).toBe(201);
+                                }
+                                withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+                                    brokerId, wrappingKey, proofLifetimeMs, entry: initialEntry,
+                                    replacementEntryDigest: sharedEntry.entryDigest,
+                                });
+                                if (!withdrawal) throw new Error('Expected the App to sign retirement of the first key');
+                            }
+                            const updated = await send(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], {
+                                resourceId: id, expectedRevision: initialRevision, displayName: name, kind: 'token', storedContent,
+                                ...(withdrawal ? { brokerWithdrawal: withdrawal } : {}),
+                            });
+                            expect(updated.statusCode, updated.body).toBe(200);
+                            expect(updated.json()).toMatchObject({ resourceId: id, revision: sharedRevision });
+                        }
                         continue;
                     }
                     const content = sealSavedSecretResourceStoredContentV1(encryptionMode === 'plain'
@@ -265,7 +300,9 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                             contentSchema: SavedSecretResourceStoredContentV1Schema }),
                     } });
                 }
-                expect((await send(HOME_BROKER_ENTRIES_PATH_V1, sharedEntry.enrollment)).statusCode).toBe(201);
+                if (edit !== 'replace') {
+                    expect((await send(HOME_BROKER_ENTRIES_PATH_V1, sharedEntry.enrollment)).statusCode).toBe(201);
+                }
                 const source = { v: 1, kind: 'saved_secret', resourceId: sharedSavedSecretId, resourceRevision: sharedRevision } as const;
                 const { v: _sourceVersion, kind: _sourceKind, ...pin } = source;
                 const sharedPin: DeploymentHostedCredentialPinV1 = { ...pin, teamCredentialResourceId };

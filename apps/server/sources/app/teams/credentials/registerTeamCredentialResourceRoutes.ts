@@ -195,7 +195,10 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
 ): Promise<TeamCredentialResourceSummary[]> {
     const sourceViews = resources.flatMap(resource => {
         const sourceView = privateReadinessResources.get(resource.id);
-        return sourceView && sourceView.source?.kind !== 'saved_secret'
+        // With only the Broker route and no placement, the source projection owns readiness.
+        const hosted = sourceView?.brokerPlacement === null && sourceView.readiness.kind === 'available'
+            && sourceView.deliveryPolicy.preferredAllowedModes.every(route => route === 'brokered');
+        return sourceView && sourceView.source?.kind !== 'saved_secret' && !hosted
             ? [{ visible: resource, sourceView, revealPlacement: resource.custodianAccountId === viewerAccountId }]
             : [];
     });
@@ -1001,12 +1004,28 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialResourceGetInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inReadSnapshot(tx => readTeamCredentialResourceAdministrationInTx(tx, {
-            resourceId: body.data.resourceId,
-            includeAutomationScopes: body.data.includeAutomationScopes,
-            actorAccountId: request.userId,
-            authentication: readTeamOperationAuthenticationFromRequest(request),
-        }));
+        const authentication = readTeamOperationAuthenticationFromRequest(request);
+        const result = await inReadSnapshot(async tx => {
+            const detail = await readTeamCredentialResourceAdministrationInTx(tx, {
+                resourceId: body.data.resourceId,
+                includeAutomationScopes: body.data.includeAutomationScopes,
+                actorAccountId: request.userId,
+                authentication,
+            });
+            if (!detail.ok) return detail;
+            const { resource } = detail;
+            if (!detail.hostedBroker || resource.readiness.kind !== 'available' || resource.teamId === null
+                || resource.custodianAccountId !== request.userId || resource.brokerPlacement !== null
+                || resource.deliveryPolicy.preferredAllowedModes.some(route => route !== 'brokered')) return detail;
+            const preparation = await readTeamCredentialPreparationInTx(tx, {
+                teamId: resource.teamId, resourceId: resource.id, actorAccountId: request.userId, authentication,
+            });
+            if (!preparation.ok || preparation.status !== 'not_ready') return detail;
+            return { ...detail, resource: {
+                ...resource, readiness: { kind: 'source_unavailable', reason: 'share_again_required' },
+                recoveryAction: 'source_owner_action',
+            } satisfies TeamCredentialResourceSummary };
+        });
         if (!result.ok) return fail(reply, result.error);
         const [resource] = await projectTeamCredentialBrokerAdministrationReadiness(app, request.userId,
             [result.resource], new Map([[result.resource.id, result.readinessResource]]));

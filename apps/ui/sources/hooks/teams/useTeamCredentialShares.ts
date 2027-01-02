@@ -99,10 +99,15 @@ export function useTeamCredentialShareStates(
     if (value) last.current = { scope: scopeKey, states: value };
     const states = value ?? (last.current?.scope === scopeKey ? last.current.states : null);
     const { serverId, accountId } = scope;
-    const stateFor = React.useCallback((resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1) =>
-        ownShare({ serverId, accountId }, resource) === null ? null
-            : states?.get(resource.id) ?? (value || failed ? UNAVAILABLE : LOADING),
-    [accountId, failed, serverId, states, value]);
+    const stateFor = React.useCallback((resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1): TeamCredentialShareState | null => {
+        if (!ownShare({ serverId, accountId }, resource)) return null;
+        const state = states?.get(resource.id) ?? (value || failed ? UNAVAILABLE : LOADING);
+        if ((state.kind === 'shared' || state.kind === 'plain') && resource.readiness.kind === 'source_unavailable'
+            && resource.readiness.reason === 'share_again_required') {
+            return { kind: 'share_again', usable: false, recorded: state.kind === 'shared' ? state.recorded : null, newPoolAccountIds: [] };
+        }
+        return state;
+    }, [accountId, failed, serverId, states, value]);
     return React.useMemo(() => ({
         stateFor,
         failed: failed || (value !== null && [...value.values()].some(state => state.kind === 'unavailable')),

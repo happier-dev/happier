@@ -22628,6 +22628,7 @@ const portuguese: TeamsTranslationRoot = {
                 againGroup: "À sua espera",
                 againNewAccounts: ({ names }: { names: string }) => `Ainda não partilhadas: ${names}`,
                 againWaiting: "A sua equipa não pode usar esta credencial neste momento.",
+                againUnfinished: "A sua equipa ainda não pode usar esta credencial. Partilhe-a novamente para concluir a configuração do acesso.",
                 valueWaiting: ({ count }: { count: number }) => count === 1 ? "1 pessoa à espera de que a partilhe" : `${count} pessoas à espera de que a partilhe`,
                 valueMissing: "Não pode usar esta credencial neste momento.",
                 askAgain: "Peça a quem a partilhou para a partilhar novamente.",

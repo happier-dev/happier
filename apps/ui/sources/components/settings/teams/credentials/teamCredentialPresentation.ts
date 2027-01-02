@@ -361,7 +361,9 @@ export function brokerPlacementLabel(
     }>,
 ): string {
     // A value, never the action's own label: the owner's "Choose a broker location" button sits beside it.
-    if (resource.brokerPlacement === null) return t('teams.credentials.detail.brokerNotChosen');
+    if (resource.brokerPlacement === null) {
+        return resource.source?.kind === 'saved_secret' ? deliveryModeLabel('brokered') : t('teams.credentials.detail.brokerNotChosen');
+    }
     // A placement the Home did not name says so; a missing name is not an availability fact, which
     // belongs to readiness on the state row.
     const unnamedPlacement = resource.capabilities.updateBrokerPlacement
@@ -546,7 +548,11 @@ export function credentialFailureMessage(
             return t('teams.credentials.edit.conflict');
         case 'model_not_allowed':
             return t('session.startFailure.teamCredentialBinding.model_not_allowed');
+        case 'broker_operation_unavailable':
+            return t('teams.credentials.share.againUnfinished');
         case 'broker_unavailable':
+            // Only the share's second step answers `unreachable`; the Home's own refusal is about the machine.
+            if (!brokerPlacement && failure.kind === 'unreachable') return t('teams.credentials.share.againUnfinished');
             if (brokerPlacement === null) return `${t('teams.credentials.detail.brokerLabel')}: ${t('teams.credentials.detail.brokerNotChosen')}`;
             return t('teams.credentials.errors.brokerUnavailable');
         case 'broker_signer_unavailable':

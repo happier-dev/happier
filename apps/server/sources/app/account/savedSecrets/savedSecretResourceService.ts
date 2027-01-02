@@ -1995,8 +1995,9 @@ export async function readHostedDeploymentBrokerSavedSecretPinsInTx(
         const signed = content?.t === 'plain' && content.v.v === 4 ? content.v.brokerEntry?.signedEntry : null;
         if (!signed) return null;
         const { entry, signature } = signed;
+        // Metadata edits advance the row while leaving the exact signed Broker entry in place.
         if (entry.accountId !== row.ownerAccountId || !('savedSecret' in entry.ref) || entry.ref.savedSecret !== row.id
-            || entry.ref.revision !== row.revision || computeBrokerEntryDigestV1(entry) !== entryDigest
+            || entry.ref.revision > row.revision || computeBrokerEntryDigestV1(entry) !== entryDigest
             || !await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
         return { entryDigest, plainOwner: { signingPublicKey: entry.ownerSigningPublicKey, brokerId: entry.brokerId, homeId: entry.homeId } };
     }));

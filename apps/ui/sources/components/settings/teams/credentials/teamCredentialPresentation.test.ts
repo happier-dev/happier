@@ -41,6 +41,17 @@ describe('teamCredentialPresentation', () => {
             .toBe(t('teams.credentials.forbidden'));
     });
 
+    it('shows a private Broker refusal without asking for a computer', () => {
+        expect(credentialFailureMessage({
+            kind: 'unknown', retryable: false, code: 'broker_operation_unavailable',
+        }, null)).toBe(t('teams.credentials.share.againUnfinished'));
+        expect(credentialApprovalFailureMessage('broker_operation_unavailable', null))
+            .toBe(t('teams.credentials.share.againUnfinished'));
+        expect(credentialFailureMessage({
+            kind: 'unreachable', retryable: true, code: 'broker_unavailable',
+        })).toBe(t('teams.credentials.share.againUnfinished'));
+    });
+
     it('explains the declared native-login constraint without a hardcoded compatible Agent roster', () => {
         const message = credentialBrokeredSourceUseMessage({ pluginId: 'happier.agent.muse', localId: 'muse-account' });
         expect(message).toContain('Muse');
