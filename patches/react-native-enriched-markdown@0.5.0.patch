@@ -4526,10 +4526,9 @@ index d5629f6e0baf9b7adfb2e92049bf0fbb36a3d69f..2e100d7666c787f28ef5256a5d22fcd0
      h2: CSSProperties;
      h3: CSSProperties;
 diff --git a/lib/typescript/src/web/types.d.ts b/lib/typescript/src/web/types.d.ts
-index 5bf4501..ff732cc 100644
 --- a/lib/typescript/src/web/types.d.ts
 +++ b/lib/typescript/src/web/types.d.ts
-@@ -1,8 +1,10 @@
+@@ -1,8 +1,11 @@
  import type { ComponentType, ReactNode } from 'react';
  import type { MarkdownStyleInternal } from '../types/MarkdownStyleInternal';
 +import type { EnrichedMarkdownTextProps } from '../types/MarkdownTextProps.web';
@@ -4540,7 +4539,8 @@ index 5bf4501..ff732cc 100644
  export type NodeType = 'Document' | 'Paragraph' | 'Text' | 'Link' | 'Heading' | 'LineBreak' | 'Strong' | 'Emphasis' | 'Strikethrough' | 'Underline' | 'Code' | 'Image' | 'Blockquote' | 'UnorderedList' | 'OrderedList' | 'ListItem' | 'CodeBlock' | 'ThematicBreak' | 'Table' | 'TableHead' | 'TableBody' | 'TableRow' | 'TableHeaderCell' | 'TableCell' | 'LatexMathInline' | 'LatexMathDisplay';
  export interface NodeAttributes {
      level?: string;
-@@ -29,6 +31,10 @@ export interface ASTNode {
++    start?: string;
+@@ -29,6 +32,10 @@ export interface ASTNode {
      attributes?: NodeAttributes;
      /** Child nodes; absent on leaf nodes (Text, LineBreak, ThematicBreak). */
      children?: ASTNode[];
@@ -4551,7 +4551,7 @@ index 5bf4501..ff732cc 100644
  }
  export interface RendererCallbacks {
      onLinkPress?: (event: LinkPressEvent) => void;
-@@ -36,13 +42,18 @@ export interface RendererCallbacks {
+@@ -36,13 +43,18 @@ export interface RendererCallbacks {
      onTaskListItemPress?: (event: TaskListItemPressEvent) => void;
  }
  export interface RenderCapabilities {
