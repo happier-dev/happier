@@ -43,6 +43,7 @@ import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/a
 import { readWaitingTurnFromQuestionReply } from '@/agent/permissions/readWaitingTurnFromQuestionReply';
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
+import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { normalizePermissionModeToIntent } from './modeCanonical';
 import { readPermissionModeAdmissionFromMetadataSnapshot, readWorkStartPlanModeUpdatedAt } from './modeFromMetadata';
 import { narrowWorkAuthority } from '../bridges/executionRun/takeExecutionRunInput';
@@ -90,6 +91,8 @@ export type InFlightInterruptOutcome = Readonly<
 export type InFlightSteerController = Readonly<{
   /** Current turn mode, which may differ from the Session's owner baseline. */
   readActivePermissionMode?: () => PermissionMode;
+  /** The mode the running turn works in, which may differ from the Session's present one. Null: unknown. */
+  readRunningPermissionMode?: () => PermissionMode | null;
   /** Exact running-session selection; null means the owner is not yet provable. */
   readActiveModelSelection?: () => SessionModelRef | null;
   isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
@@ -438,9 +441,19 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       }
       return true;
     }
+    // The running turn may work in another mode than the Session's present one.
+    // The person's own typing in their own Session follows the Session.
+    const needsOwnTurn = (): boolean => {
+      const readRunningMode = opts.inFlightSteer?.readRunningPermissionMode;
+      if (!causalPermissionAuthority || followsSessionPolicy || !readRunningMode) return false;
+      const running = resolvePermissionPrivilegeOrdinal(readRunningMode());
+      const admitted = resolvePermissionPrivilegeOrdinal(causalPermissionAuthority.admittedPermissionCeiling);
+      return running === null || admitted === null || admitted < running;
+    };
     // Alias-normalized change signal (ported S-6): a raw compare against the previous mode reads
     // an alias respelling ('acceptEdits' vs 'safe-yolo') as a change and wrongly blocks steering.
     const didChangePermissionMode = (): boolean => {
+      if (needsOwnTurn()) return true;
       const activeMode = normalizePermissionModeToIntent(opts.inFlightSteer?.readActivePermissionMode?.());
       return activeMode ? activeMode !== resolvedMode.queuePermissionMode : resolvedMode.didChange;
     };

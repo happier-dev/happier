@@ -577,6 +577,7 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
   isTurnInFlight?: () => boolean;
   canSteerPrompt?: InFlightSteerController['canSteerPrompt'];
+  readRunningPermissionMode?: InFlightSteerController['readRunningPermissionMode'];
   canInterruptForPendingInput?: () => boolean;
   steerPrompt?: (
     prompt: string,
@@ -3001,6 +3002,7 @@ async function runHostedSessionRuntime(
   let inputConsumer: SessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt> | null = null;
   const inFlightSteerController: InFlightSteerController = {
     readActivePermissionMode: () => permissionHandler.getPermissionMode(),
+    readRunningPermissionMode: () => runtimeForInFlightSteer?.readRunningPermissionMode?.() ?? null,
     readActiveModelSelection: () =>
       modelTransitionCoordinator?.readEffectiveModelSelection() ?? null,
     isActivePromptModelSelection: selection =>

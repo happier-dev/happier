@@ -556,6 +556,18 @@ afterAll(async () => {
 /** Names the process that made a private folder; it lies beside the folder. */
 const MARKER = '.owner.json';
 
+/** Whether the Agent still works as it was opened: by its launch arguments, or the mode or profile it was given last. */
+const keepsOpeningMode = (engine: SimulatedEngine) => {
+  const { vendor } = engine;
+  const launch = 'readLaunchArguments' in engine && typeof engine.readLaunchArguments === 'function'
+    ? JSON.stringify(engine.readLaunchArguments()) : '';
+  const mode = 'modeRequests' in vendor && Array.isArray(vendor.modeRequests) ? vendor.modeRequests.at(-1) : undefined;
+  const profile = 'readPermissionProfile' in vendor && typeof vendor.readPermissionProfile === 'function'
+    ? vendor.readPermissionProfile() : undefined;
+  return /"--yolo"|"--permission-mode","auto"|"--approval-mode","yolo"/.test(launch)
+    || mode === 'accept-edits' || profile === ':unrestricted' || vendor.prompts.at(-1)?.readOnlyWorkspace === false;
+};
+
 /** The folders in the temporary one. Happier's own folder for local connections stays; what is in it must go. */
 const readTemporaryFolders = () => {
   const own = basename(getHappierTempRoot());
@@ -903,6 +915,43 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
 
     scenario('adds a message to the running turn', (engine, conversation) => joinsTurn(engine, conversation, 'add to turn'),
       async engine => !(await canSteer(engine)) && 'this Agent takes nothing into a running turn');
+
+    for (const textOnly of surface === 'Session' ? [false, true] : []) {
+      check(`compares an addition with the mode of the running turn (text only: ${textOnly})`, async (engine, notApplicable) => {
+        if (!(await canSteer(engine))) return notApplicable('this Agent takes nothing into a running turn');
+        const { vendor } = engine;
+        const session = await openSession(engine, 'First message', undefined, undefined, undefined, 'yolo');
+        try {
+          await waitFor(() => expect(vendor.prompts).toHaveLength(1));
+          await waitFor(() => expect(session.working).toBe(true));
+          await session.choosePermission('read-only');
+          // The choice reaches the Agent a moment later; an addition before its answer waits for every Agent.
+          await session.updateConfiguration({ permissionMode: 'read-only' });
+          const sent = session.sendWhileBusy('Also this', 'add to turn', undefined, undefined, { permissionModes: ['read-only'], textOnly });
+          void sent.catch(() => undefined);
+          await waitFor(() => expect(vendor.steers.length + session.refusedInputs().length).toBe(1));
+          // These work in the new mode at once; the others keep the turn's mode until it ends.
+          expect(vendor.steers).toHaveLength(['Antigravity', 'Claude', 'Muse'].includes(agent) ? 1 : 0);
+          if (vendor.steers.length) {
+            expect(keepsOpeningMode(engine), 'the turn the addition joined').toBe(false);
+            // Muse answers for its own profile without asking Happier.
+            if (agent !== 'Muse') {
+              await sent;
+              await vendor.say('Now the addition.');
+              const ask = vendor.askForTool(engine.grantableTool ?? { name: 'Bash', input: { command: 'touch made.txt' } });
+              void ask.catch(() => undefined);
+              expect(await Promise.race([ask, waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked')])).toMatch(/^(asked|refused)$/);
+              if (session.openAsks) await session.answer('denied');
+            }
+          } else {
+            expect(session.refusedInputs()).toEqual(['conditional_steer_unavailable']);
+          }
+          expect(vendor.prompts).toHaveLength(1);
+        } finally {
+          await session.dispose();
+        }
+      });
+    }
 
     scenario('lets a message wait for the end of the turn when the Agent takes nothing into it', (engine, conversation) => waitsForTurn(engine, conversation, 'add to turn'),
       async engine => await canSteer(engine) && 'this Agent takes messages into a running turn');

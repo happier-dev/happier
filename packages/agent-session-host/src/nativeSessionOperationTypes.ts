@@ -9,6 +9,7 @@ import type {
 } from './providerInputOutcome.js';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRollbackRpcParams, SessionRollbackRpcResult, SessionWorkStateItemV1 } from '@happier-dev/protocol';
+import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -126,6 +127,8 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     canInterruptForPendingInput?: () => boolean;
     notifyPromptQueuedDuringTurn?: () => void;
     steerPrompt?: (message: string, options?: RuntimeTurnPromptMeta) => Promise<void>;
+    /** The mode the running turn works in, which may differ from the Session's present one; null when unknown. */
+    readRunningPermissionMode?: () => AgentPermissionIntentV1 | null;
     applyConfigDeltaInFlight?: PluginRuntimeApplyConfigDeltaInFlight;
     setOnPromptDeliveryOutcome: (
         handler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null,

@@ -263,6 +263,9 @@ export type BusyChoice = 'add to turn' | 'wait for turn' | 'stop and send' | 'st
 const SESSION_CHOICE = { 'add to turn': 'steer_if_active', 'wait for turn': 'enqueue', 'stop and send': 'send_now', 'steer now': 'steer_now' } as const;
 const RUN_CHOICE = { 'add to turn': 'steer_if_supported', 'wait for turn': 'prompt', 'stop and send': 'interrupt', 'steer now': 'steer' } as const satisfies Record<string, ExecutionRunSendDelivery>;
 
+/** Somebody with settings of their own, such as an access token. `textOnly` is a message without its details. */
+export type WriterSettings = Readonly<{ permissionModes: readonly PermissionMode[]; textOnly: boolean }>;
+
 /** What a person can do with one Agent conversation, whichever way the host runs it. */
 export interface EngineConversation {
   /** Starts a turn; resolves once the host has handed the message over. */
@@ -493,7 +496,9 @@ type EngineSessionConversation = EngineConversation & {
   /** Responds to the open form using choice labels or the App’s structured answer. */
   answerQuestions(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
-  sendWhileBusy(text: string, choice: BusyChoice, requestedPermission?: PermissionMode): Promise<void>;
+  sendWhileBusy(text: string, choice: BusyChoice, requestedPermission?: PermissionMode, admittedLocalId?: string, writer?: WriterSettings): Promise<void>;
+  /** Why messages went back before they reached the Agent. */
+  refusedInputs(): readonly string[];
   chooseTeamModel(selection: SessionModelSelectionV2, model: AgentSessionProviderBinding['model']): Promise<void>;
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
   choosePermission(permissionMode: PermissionMode, updatedAt?: number): Promise<void>;
@@ -831,6 +836,7 @@ export async function openSession(
     hasPendingProviderInput: () => false, observeProviderInputSettlement: () => undefined }) });
   const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, agentId: agent.id, initialPermissionMode: permissionMode, inFlightSteer: {
     readActivePermissionMode: () => permissionHandler.getPermissionMode(),
+    readRunningPermissionMode: () => operations.readRunningPermissionMode?.() ?? null,
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
     applyConfigDeltaInFlight: delta => operations.applyConfigDeltaInFlight?.(delta) ?? Promise.resolve({ status: 'unsupported' }),
@@ -944,15 +950,16 @@ export async function openSession(
   void running.catch(() => undefined);
   let inputs = closedTranscript.filter(row => row instanceof EngineAppInputRow).length;
   let read = 0;
-  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode, senderMetadata?: Metadata, admittedLocalId?: string) => {
+  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode, senderMetadata?: Metadata, admittedLocalId?: string, writer?: WriterSettings) => {
+    const callerInputConstraints = writer ? { models: null, permissionModes: [...writer.permissionModes] } : engine.callerInputConstraints;
     const seq = ++inputs;
     const localId = admittedLocalId ?? `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
-    const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || senderMetadata || engine.nativePendingPresentOwner ? {
+    const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || senderMetadata || writer || engine.nativePendingPresentOwner ? {
       // Both the Home fixture and the synthetic engine token carry the fixture Account as their subject.
       v: 1, issuer: 'authenticatedAccount', actorAccountId: readAccountIdFromToken(credentials.token)!, sessionRelationship: 'owner',
-      ...(engine.nativePendingPresentOwner ? { verifiedPresentUser: true } : {}),
-      ...(engine.callerInputConstraints ? { callerInputConstraints: engine.callerInputConstraints } : {}),
+      ...(engine.nativePendingPresentOwner && !writer ? { verifiedPresentUser: true } : {}),
+      ...(callerInputConstraints ? { callerInputConstraints } : {}),
     } : undefined;
     // Match the native Pending port when the test supplies an authenticated, present sender.
     const attribution = engine.nativePendingPresentOwner ? deriveSessionInputActionRequestAttributionV1({
@@ -966,10 +973,10 @@ export async function openSession(
     }
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending,
       ...(receipt ? { inputAdmissionReceipt: receipt } : {}),
-      ...(engine.callerInputConstraints ? { callerInputConstraints: engine.callerInputConstraints } : {}),
+      ...(callerInputConstraints ? { callerInputConstraints } : {}),
       ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
       ...projectNativePendingPresentWriter({ receipt, attribution }),
-      meta: {
+      meta: writer?.textOnly ? {} : {
       ...(teamBinding || senderMetadata ? readSessionMessageChoices(senderMetadata ?? stored) : {}),
       ...(requestedPermission ? { permissionMode: requestedPermission } : {}),
       happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(requestedPermission ?? admittedPermission) } } } } as UserMessage);
@@ -977,14 +984,14 @@ export async function openSession(
   };
   const send = async (message: string, requestedPermission?: PermissionMode, senderMetadata?: Metadata) => { deliver(message, {}, requestedPermission, senderMetadata); };
   // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
-  const sendWhileBusy = async (message: string, choice: BusyChoice, requestedPermission?: PermissionMode, admittedLocalId?: string) => {
+  const sendWhileBusy = async (message: string, choice: BusyChoice, requestedPermission?: PermissionMode, admittedLocalId?: string, writer?: WriterSettings) => {
     const pendingRequestedAction = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
     const localId = await vi.waitFor(() => {
       const foreground = !turnOpen ? 'ready'
         : operations.supportsInFlightSteer?.() === true && operations.canSteerPrompt?.() !== false ? 'active_steerable' : 'active_unsteerable';
       const pendingProviderAction = resolvePendingPriorityInvocation(pendingRequestedAction.kind, foreground, true) ?? (foreground === 'ready' ? 'send' : null);
       if (!pendingProviderAction) throw new Error('The message still waits for the end of the turn');
-      return deliver(message, { pendingRequestedAction, pendingProviderAction }, requestedPermission, undefined, admittedLocalId);
+      return deliver(message, { pendingRequestedAction, pendingProviderAction }, requestedPermission, undefined, admittedLocalId, writer);
     }, { timeout: 5_000 });
     await vi.waitFor(() => { if (!refused.has(localId) && queue.messageQueue.size()) throw new Error('The message is still in the queue'); }, { timeout: 5_000 });
     if (refused.has(localId)) throw new Error(`The Session refused the message: ${refused.get(localId)}`);
@@ -1002,7 +1009,7 @@ export async function openSession(
   if (text !== null) await send(text);
   const readTranscriptSources = () => ({ agentState: structuredClone(readState()), rows: readEngineTranscriptRows([...closedTranscript, ...written], drafts) });
   return {
-    send, sendWhileBusy,
+    send, sendWhileBusy, refusedInputs: () => [...refused.values()],
     async answer(answer, feedback) {
       const { requestId: id, nativeChoice } = await readAnswer(readState, answer);
       const response = nativeChoice

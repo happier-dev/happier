@@ -10,6 +10,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { findCurrentSessionModel, isSessionModeSelectionUnavailable } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
@@ -449,6 +450,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let nativeTurnOrdinal = 0;
     let runtimeEndedIssue: SessionRuntimeIssueV1 | null = null;
     let configuration = initialConfiguration;
+    // The running turn may work in another mode than the Session's present one.
+    let runningTurnPermission: Readonly<{ turnId: string; mode: AgentPermissionIntentV1; reported?: true }> | null = null;
+    const readRunningTurnId = (): string | null => invariant.read().activeTurnId ?? readPendingNewTurnId();
+    const readRunningPermissionMode = (): AgentPermissionIntentV1 | null => {
+        if (runningTurnPermission && runningTurnPermission.turnId === readRunningTurnId()) return runningTurnPermission.mode;
+        return configuration ? configuration.permissionIntent.value ?? 'default' : null;
+    };
     let providerBinding = directFacets?.providerBinding ?? params.initialProviderBinding;
     const projectModelSnapshot = (snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot => {
         const projected = directFacets?.projectModelId
@@ -1119,6 +1127,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (typedInTerminal && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, typedInTerminal(event.turnId));
         }
         if (event.kind === 'turn-cancelled') stopUnattributed();
+        if (event.kind === 'turn-permission-observed') {
+            runningTurnPermission = { turnId: event.turnId, mode: event.runningPermissionMode, reported: true };
+        }
         if (event.kind === 'provider-session-id') {
             lastProviderSessionEvent = event;
             directFacets?.observeProviderSessionId?.(event.providerSessionId, event.nativeSessionLogPath?.trim() || null, event.replacesProviderSessionId);
@@ -2233,6 +2244,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         // Queue ownership cannot be corrupted by a provider notification failure.
                     }
                 },
+                readRunningPermissionMode,
                 async applyConfigDeltaInFlight(delta: Readonly<{ permissionMode: string }>) {
                     const binding = publications.readActiveInputBinding();
                     const permissionIntent = parsePermissionIntentAlias(delta.permissionMode);
@@ -2245,7 +2257,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         };
                     }
                     try {
-                        return await binding.applyPermissionIntentDuringTurn(permissionIntent);
+                        const outcome = await binding.applyPermissionIntentDuringTurn(permissionIntent);
+                        const turnId = readRunningTurnId();
+                        if (outcome.status === 'applied' && turnId) runningTurnPermission = { turnId, mode: permissionIntent };
+                        return outcome;
                     } catch (error) {
                         return {
                             status: 'failed' as const,
@@ -2926,6 +2941,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 witness?.followsSessionPolicy ? { activeSessionPolicyTurnId: witness.turnId } : undefined,
             );
             if (result.status === 'applied' || result.status === 'deferred') {
+                // The configuration names the running turn's mode, unless the Agent reports that mode itself.
+                // An Agent that defers a mode past the running turn must report it with turn-permission-observed.
+                if (update.permissionMode !== undefined && !runningTurnPermission?.reported) runningTurnPermission = null;
                 configuration = nextConfiguration.snapshot;
                 providerBinding = update.providerBinding ?? providerBinding;
                 if (nextConfiguration.discardedReasoningEffort) {

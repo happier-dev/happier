@@ -1953,6 +1953,50 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     }
   });
 
+  it.each([
+    { name: 'another mode than the running turn', running: 'yolo', applies: false, joins: false },
+    { name: 'another mode, sent as text alone', running: 'yolo', applies: false, textOnly: true, joins: false },
+    { name: 'another mode, which the Agent takes over while it answers', running: 'yolo', applies: true, joins: true },
+    { name: 'a mode beside a turn whose mode is unknown', running: null, applies: false, joins: false },
+    { name: 'the mode of the running turn', running: 'read-only', applies: false, joins: true },
+    { name: "another mode, typed by the person in their own Session", running: 'yolo', applies: false, ownTyping: true, joins: true },
+  ] as const)('after the Session mode changed, an addition with $name joins: $joins', async ({ running, applies, joins, ...variant }) => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue, spyPush } = createQueue();
+    const steerText = vi.fn(async () => {});
+    const applyConfigDeltaInFlight = vi.fn(async () => applies ? { status: 'applied' as const } : { status: 'unsupported' as const });
+    const rejectPromptBeforeProvider = vi.fn();
+    registerPermissionModeMessageQueueBinding({
+      session, queue,
+      getCurrentPermissionMode: () => 'read-only', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        readActivePermissionMode: () => 'read-only', readRunningPermissionMode: () => running,
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText, applyConfigDeltaInFlight, rejectPromptBeforeProvider,
+        registerProviderAcceptedEffect: () => undefined,
+        readStructuredInputDispatchServices: () => ({ reconcileSessionInputForProviderDispatch: async () => 'admitted' as const }),
+      },
+    } as any);
+
+    const own = 'ownTyping' in variant;
+    const callerInputConstraints = own ? undefined : { models: null, permissionModes: ['read-only'] };
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+      ...(own ? { verifiedPresentUser: true } : { callerInputConstraints }) };
+    emitUserMessage({
+      content: { text: 'Also this' }, localId: 'addition', inputAdmissionReceipt,
+      ...(own ? { [nativePendingVerifiedPresentWriter]: 'owner' } : { callerInputConstraints }),
+      meta: 'textOnly' in variant ? {} : withSessionInputAuthorityV1({}, {
+        v: 1, producer: own ? 'happierApp' : 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: 'read-only' } }),
+      pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' },
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(steerText).toHaveBeenCalledTimes(joins ? 1 : 0);
+    expect(spyPush).not.toHaveBeenCalled();
+    if (joins) expect(rejectPromptBeforeProvider).not.toHaveBeenCalled();
+    else expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
+      localIds: ['addition'], reason: 'conditional_steer_unavailable' }));
+  });
+
   it('steers when the message carries an ALIAS of the current mode (no semantic change; ported S-6)', async () => {
     // remote-dev UIMSG starvation: the current mode can be held in a provider-alias form
     // ('acceptEdits') while the message carries the canonical intent ('safe-yolo') of the SAME

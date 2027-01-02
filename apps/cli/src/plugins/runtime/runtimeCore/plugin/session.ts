@@ -495,6 +495,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         canSteerPrompt: (message) => currentOperations.canSteerPrompt?.(message) ?? false,
         canInterruptForPendingInput: () => currentOperations.canInterruptForPendingInput?.() ?? true,
         notifyPromptQueuedDuringTurn: () => currentOperations.notifyPromptQueuedDuringTurn?.(),
+        readRunningPermissionMode: () => currentOperations.readRunningPermissionMode?.() ?? null,
         async applyConfigDeltaInFlight(
             delta: Parameters<PluginRuntimeApplyConfigDeltaInFlight>[0],
         ): Promise<PluginRuntimeInFlightConfigApplyOutcome> {

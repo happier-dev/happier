@@ -834,7 +834,7 @@ export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime, { 
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);
 export const withFxEngine = acpEngine('fx', createFxAgentRuntime, { steering: 'fx', recordLaunchArguments: true });
 const antigravityVersion = '1.5.30';
-const antigravityWire = { agentVersion: antigravityVersion, effortOption: 'thought_level', steering: 'prompt' } satisfies AcpWire;
+const antigravityWire = { agentVersion: antigravityVersion, modes: ['default', 'accept-edits', 'plan'], effortOption: 'thought_level', steering: 'prompt' } satisfies AcpWire;
 export const withAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, antigravityWire);
 export const withRecordedAntigravityModelEngine = (recordedModelCatalog: AcpModelCatalog) =>
   acpEngine('antigravity', createAntigravityAgentRuntime, { agentVersion: antigravityVersion, effortOption: 'thought_level', recordedModelCatalog });

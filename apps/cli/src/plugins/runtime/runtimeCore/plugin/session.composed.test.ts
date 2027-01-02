@@ -1628,6 +1628,7 @@ describe('plugin session runtime adapters', () => {
       ...createRuntimeTurnOperations(),
       readAppliedTeamCredentialModel: () => initialTeamSelection,
       canInterruptForPendingInput: () => false,
+      readRunningPermissionMode: () => 'yolo' as const,
       interruptPendingInputAndRun: firstInterruptPendingInputAndRun,
       sendTurnPrompt: vi.fn(async (prompt: string) => {
         lifecycleOrder.push(`first-prompt:${prompt}`);
@@ -1647,6 +1648,7 @@ describe('plugin session runtime adapters', () => {
       ...createRuntimeTurnOperations(),
       readAppliedTeamCredentialModel: () => null,
       canInterruptForPendingInput: () => true,
+      readRunningPermissionMode: () => 'read-only' as const,
       interruptPendingInputAndRun: secondInterruptPendingInputAndRun,
       sendTurnPrompt: vi.fn(async (prompt: string) => {
         lifecycleOrder.push(`second-prompt:${prompt}`);
@@ -1686,6 +1688,7 @@ describe('plugin session runtime adapters', () => {
           expectedStateAtMs?: number;
         }>): Promise<unknown> | unknown;
         canInterruptForPendingInput(): boolean;
+        readRunningPermissionMode(): string | null;
         readAppliedTeamCredentialModel(): TeamCredentialProviderModelSelectionV1 | null | undefined;
       }>;
     }>).operations;
@@ -1711,6 +1714,7 @@ describe('plugin session runtime adapters', () => {
     operations.subscribeRuntimeEvents((event) => observed.push(event));
 
     expect(operations.canInterruptForPendingInput()).toBe(false);
+    expect(operations.readRunningPermissionMode()).toBe('yolo');
     expect(operations.readAppliedTeamCredentialModel()).toEqual(initialTeamSelection);
     await operations.sendTurnPrompt('first');
     await expect(operations.interruptPendingInputAndRun({
@@ -1728,6 +1732,7 @@ describe('plugin session runtime adapters', () => {
       importHistory: false,
     });
     expect(operations.canInterruptForPendingInput()).toBe(true);
+    expect(operations.readRunningPermissionMode()).toBe('read-only');
     expect(operations.readAppliedTeamCredentialModel()).toBeNull();
     await operations.sendTurnPrompt('second');
     await expect(operations.interruptPendingInputAndRun({
