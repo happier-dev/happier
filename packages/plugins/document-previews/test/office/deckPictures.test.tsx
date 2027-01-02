@@ -156,6 +156,10 @@ test('reads the original picture, sends both picture sources, and joins only the
     await act(async () => view.fromFiles(place));
     expect(pickWorkspaceFile).toHaveBeenLastCalledWith({ signal: options.signal, content: true });
     expect(view.problem).toEqual({ copy: 'officePage.pictureKind' });
+    // The App says why the computer didn't give the file; nothing was sent, so no change is called unsaved.
+    pickWorkspaceFile.mockRejectedValueOnce(new PluginError({ code: 'download_too_large', message: 'File too large' }));
+    await act(async () => view.fromFiles(place));
+    expect(view.problem).toEqual({ words: 'File too large' });
     expect(edits()).toHaveLength(sent);
     pickWorkspaceFile.mockResolvedValueOnce({ kind: 'picked', relativePath: 'new.png', base64 });
     await act(async () => view.fromFiles(place));

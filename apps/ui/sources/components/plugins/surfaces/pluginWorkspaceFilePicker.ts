@@ -3,11 +3,26 @@ import {
     PluginUiPickWorkspaceFileResultV1Schema,
     type PluginUiHostApiSurfaceTargetV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { resolveFilesystemErrorReason } from '@/components/ui/filesystemBrowser/filesystemErrorReason';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
+import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode';
 import { workspaceReadFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
+import { t } from '@/text';
 import { isAbsoluteLocalPath, resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from './createPluginSurfaceHostApi';
+
+/** Why the picked file wasn't read, in the App's own words. A computer that can't answer stays a code: the page knows it. */
+function describePickedFileNotRead(errorCode: string | undefined): string | undefined {
+    switch (classifyTransferFailure({ errorCode })) {
+        case 'unreachable': case 'carrierUnavailable': case 'carrierInterrupted': return undefined;
+        case 'tooLarge': return t('attachments.alerts.fileTooLargeTitle');
+        case 'permission': return t('errors.permissionDenied');
+        default: return resolveFilesystemErrorReason(errorCode) ?? t('files.fileReadFailed');
+    }
+}
 
 export function createPluginWorkspaceFilePicker(input: Readonly<{
     readTarget: () => PluginUiHostApiSurfaceTargetV1 | undefined;
@@ -33,7 +48,9 @@ export function createPluginWorkspaceFilePicker(input: Readonly<{
             const path = await openMachinePathBrowserModal({
                 machineId: machine.machineId,
                 serverId: machine.serverId,
-                ...(root ? { rootDirectoryPath: root } : {}),
+                // Without a checkout the choice opens at the computer's home folder, like the folder choices elsewhere.
+                ...(root ? { rootDirectoryPath: root }
+                    : { initialPath: resolveServerScopedMachine(storage.getState(), machine.serverId, machine.machineId)?.metadata?.homeDir ?? null }),
                 selectionMode: 'file',
                 signal: merged.signal,
             });
@@ -48,7 +65,7 @@ export function createPluginWorkspaceFilePicker(input: Readonly<{
             const read = await workspaceReadFile({ machineId: machine.machineId, serverId: machine.serverId, rootPath },
                 picked.data.relativePath, { wholeFile: true, signal: merged.signal });
             return read.success ? { ...picked.data, base64: read.content }
-                : createPluginSurfaceHostApiError(read.errorCode ?? 'file_unavailable');
+                : createPluginSurfaceHostApiError(read.errorCode ?? 'file_unavailable', [], describePickedFileNotRead(read.errorCode));
         } finally {
             merged.dispose();
         }

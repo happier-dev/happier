@@ -10,7 +10,10 @@ import {
     installWorkspaceFileDetailsActionBoundary,
     prepareWorkspaceFileDetailsActionBoundary,
 } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileDetailsTestHelpers';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { Modal } from '@/modal';
+import { storage } from '@/sync/domains/state/storageStore';
+import { t } from '@/text';
 import { createPluginWorkspaceFilePicker } from './pluginWorkspaceFilePicker';
 
 const stat = vi.hoisted(() => vi.fn());
@@ -70,14 +73,32 @@ describe('a picked file with its content', () => {
         expect(call.payload.path.replace(/\\/gu, '/')).toBe(asked);
     });
 
+    it('opens at the home folder of the computer when no checkout holds the file', async () => {
+        const { machines, machineRecordsByServerId, machineListByServerId, machineListStatusByServerId } = storage.getState();
+        onTestFinished(() => storage.setState({ machines, machineRecordsByServerId, machineListByServerId, machineListStatusByServerId }));
+        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', storageMode: 'plain',
+            metadata: createMachineMetadataFixture({ homeDir: '/Users/nora' }) })], true, { sourceServerId: serverId });
+        const { props } = await pick('/Users/nora/kiln.png');
+        expect(props).toMatchObject({ initialPath: '/Users/nora' });
+        expect(Reflect.get(props ?? {}, 'rootDirectoryPath')).toBeFalsy();
+    });
+
     it('adds the content to a file picked in a checkout', async () => {
-        const { result } = await pick('/repo/images/kiln.png', '/repo');
+        const { props, result } = await pick('/repo/images/kiln.png', '/repo');
+        expect(props).toMatchObject({ rootDirectoryPath: '/repo', initialPath: null });
         expect(result).toEqual({ kind: 'picked', relativePath: 'images/kiln.png', base64: 'aGVsbG8=' });
     });
 
-    it.each([MACHINE_RPC_TIMEOUT_ERROR_CODE, 'path_not_allowed'])('hands on why the computer did not give the file: %s', async errorCode => {
+    it.each([
+        [MACHINE_RPC_TIMEOUT_ERROR_CODE, null],
+        ['path_not_allowed', 'files.fileReadFailed'],
+        ['permission_denied', 'errors.permissionDenied'],
+        ['ENOENT', 'errors.fileNotFound'],
+        ['download_too_large', 'attachments.alerts.fileTooLargeTitle'],
+    ] as const)('hands on why the computer did not give the file: %s', async (errorCode, words) => {
         daemon.read.mockResolvedValue({ success: false, error: 'not read', errorCode });
         const { result } = await pick('/Users/nora/kiln.png');
         expect(result).toMatchObject({ code: errorCode });
+        expect(Reflect.get(Object(result), 'message')).toBe(words === null ? undefined : t(words));
     });
 });
