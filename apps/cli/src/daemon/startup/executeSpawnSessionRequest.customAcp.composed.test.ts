@@ -6049,8 +6049,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (new URL(String(url)).pathname !== '/v1/sessions') return await writeHome(url, body, config);
       births += 1;
       ownSetup?.onBirth(body);
-      throw new axios.AxiosError('refused by the fixture Home', 'ERR_BAD_REQUEST', undefined, undefined,
-        { ...homeResponse({ error: 'forbidden' }), status: 403 });
+      // Stop at Session birth with the signed-scope refusal returned by Home.
+      return homeResponse({ error: 'credential_scope_denied' }, 403);
     });
     const readsBefore = vi.mocked(axios.get).mock.calls.length;
     const input = params('alpha', async () => { throw new Error('This launch must settle before runner admission'); });
