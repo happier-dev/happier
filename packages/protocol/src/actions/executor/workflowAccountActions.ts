@@ -126,8 +126,9 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     || rawCode === 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE'
     || rawCode === 'encryption_mode_mismatch' || rawCode === 'invalid_template' || rawCode === 'invalid_action_output'
     ? 'content_unavailable' : rawCode;
+  const thrownDetails = thrown && 'details' in thrown ? thrown.details : undefined;
   const actionInputIssues = rawCode === 'invalid_parameters'
-    ? z.object({ issues: z.array(ActionInputIssueSchema) }).safeParse(thrown && 'details' in thrown ? thrown.details : undefined)
+    ? z.object({ issues: z.array(ActionInputIssueSchema) }).safeParse(thrownDetails)
     : undefined;
   const details = rawCode === 'feature_disabled' ? WORKFLOW_HOME_DISABLED_DETAILS_V1
     : assignmentRequired ? { code: AUTOMATION_ASSIGNMENT_REQUIRED }
@@ -142,7 +143,11 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : rawCode === 'account_role_overrides_unavailable' ? { reason: rawCode }
     : rawCode === 'event_contribution_not_current' ? { reason: rawCode }
     : error instanceof AccountRecipientKeyUnavailableError && error.reason !== 'update_required' ? { reason: error.reason }
-    : error !== null && typeof error === 'object' && 'details' in error ? error.details : undefined;
+    : rawCode === 'source_unavailable' && thrownDetails !== null && typeof thrownDetails === 'object'
+      && 'code' in thrownDetails && thrownDetails.code === 'source_unavailable'
+      && 'blockId' in thrownDetails && 'blockTitle' in thrownDetails
+    ? { blockId: thrownDetails.blockId, blockTitle: thrownDetails.blockTitle }
+    : thrownDetails;
   const sourceCause = thrown && 'failureCause' in thrown && thrown.failureCause !== undefined
     ? readActionFailureCauseV1(thrown.failureCause) : undefined;
   const projectedCause = sourceCause ?? projectActionFailureCauseV1(error, phase, {

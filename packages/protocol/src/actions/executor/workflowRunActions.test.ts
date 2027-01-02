@@ -5993,6 +5993,59 @@ definition:
     expect(opened.content.origin).not.toHaveProperty('invokedByOwner');
   });
 
+  it.each(['Weigh the harvest', undefined])('names a deleted called Workflow on a fresh start (%s)', async (name) => {
+    const childId = '33333333-3333-4333-8333-333333333333';
+    const newRunId = '22222222-2222-4222-8222-222222222222';
+    const blockId = 'weigh-harvest';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const parent = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [
+      { kind: 'workflow', id: blockId, name, workflowRef: childId, input: {} },
+    ] });
+    let childExists = true;
+    const admittedRunIds: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        admittedRunIds.push(operation.runId);
+        return { kind: 'created', run: { ...runSnapshot().run, id: operation.runId } };
+      } }),
+      definitions: { get: async () => ({ definitionId: 'def-1', revision, definition: parent,
+        metadata: { title: 'Look after the bed' } }) },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+        machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo',
+      } } }),
+      resolveMaterializationContext: async () => ({ effects: {
+        readWorkflowDefinition: async ref => childExists && ref.kind === 'artifact' && ref.artifactId === childId
+          ? { definition, sourceKey: childId } : null,
+        resolveTargetAvailability: async () => true,
+      } }),
+    });
+    const unexpected = (): never => { throw new Error('unexpected_artifact_operation'); };
+    const definitions = createWorkflowDefinitionActions({
+      encodeListCursor: unexpected, assertDefinitionWriteAllowed: unexpected,
+      artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected },
+    });
+    const executor = createActionExecutor({
+      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: owner }),
+    });
+    const project = { machineId: 'machine-a', directory: '/repo' };
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: project.machineId, project } };
+    const source = { kind: 'saved' as const, definitionId: 'def-1', revision };
+    await expect(executor.execute('workflow.run.start', { runId, source }, context)).resolves.toMatchObject({
+      ok: true, result: { admission: 'created' },
+    });
+
+    childExists = false;
+    const refusal = await executor.execute('workflow.run.start', { runId: newRunId, source }, context);
+    expect(admittedRunIds).toEqual([runId]);
+    expect(refusal).toMatchObject({
+      ok: false, errorCode: 'source_unavailable', effectAttempted: false,
+      details: { blockId, blockTitle: name ?? blockId },
+    });
+  });
+
   it('repeats a changed Run with chosen steps only as they were shown and where they can be read', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const binding = { v: 1, accountId: 'account-1' } as const;

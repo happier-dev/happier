@@ -88,6 +88,29 @@ describe('workflowProblemPresentation', () => {
         }))).toMatchObject({ code: errorCode, message: 'errors.computerOwnerEncryptionDisabled', repair: 'none' });
     });
 
+    it('names the step whose called Workflow is missing at start', () => {
+        const failure = WorkflowActionFailureV1Schema.parse({
+            ok: false, effectAttempted: false, errorCode: 'source_unavailable', error: 'source_unavailable',
+            details: { blockId: 'weigh-harvest', blockTitle: 'Weigh the harvest' },
+        });
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }), 'start')).toMatchObject({
+            message: 'Weigh the harvest · workflows.problem.sourceUnavailable', repair: 'none',
+        });
+    });
+
+    it('keeps the existing Home read failure sentence at start', () => {
+        const failure = WorkflowActionFailureV1Schema.parse(
+            normalizeWorkflowActionThrownError(new Error('Home did not respond'), undefined, true, 'workflow.run.start'),
+        );
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }), 'start')).toMatchObject({
+            message: 'workflows.readState.storageBody', repair: 'retry',
+        });
+    });
+
     it('names the step whose Agent cannot join the conversation it shares', () => {
         const issue = { code: 'conversation_workspace_mismatch', path: '/blocks/1/execution/agentTarget', blockId: 'step-2',
             message: 'refused', severity: 'error' };

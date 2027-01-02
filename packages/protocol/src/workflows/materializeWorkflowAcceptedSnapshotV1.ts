@@ -227,8 +227,9 @@ export type WorkflowMaterializationErrorV1 = AgentStartRefusalV1 | WorkflowTarge
   | WorkflowSessionContentPlacementRefusalV1 | WorkflowReviewFixRequiresWorkspaceWritesV1 | (WorkflowStepSelectionRefusalV1 & Readonly<{ blockId: string }>)
   | (SessionStartConnectedServiceRefusalV1 & Readonly<{ blockId: string }>)
   | Readonly<{ code: 'session_trigger_project_mismatch'; blockId?: never }>
+  | Readonly<{ code: 'source_unavailable'; blockId: string; blockTitle: string }>
   | Readonly<{
-  code: 'invalid_input' | 'source_unavailable' | 'target_unavailable'; blockId?: string; issues?: readonly WorkflowValidationIssue[];
+  code: 'invalid_input' | 'target_unavailable'; blockId?: string; issues?: readonly WorkflowValidationIssue[];
 }>;
 export type WorkflowReadyAcceptedSnapshotV1 = WorkflowAcceptedSnapshotV1;
 type WorkflowMaterializationFailure = Readonly<{ ok: false; error: WorkflowMaterializationErrorV1 }>;
@@ -892,7 +893,8 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
       path: `/blocks/${task.leaf.id}/workflowRef`, severity: 'error', message: 'Workflow composition cannot contain a cycle.' }]);
     if (definitions.has(key)) continue;
     const source = await readChild?.(ref);
-    if (!source) return { ok: false, error: { code: 'source_unavailable', blockId: task.leaf.id } };
+    if (!source) return { ok: false, error: { code: 'source_unavailable',
+      blockId: task.leaf.id, blockTitle: task.leaf.name?.trim() || task.leaf.id } };
     const child = validateWorkflowDefinition(source.definition, { context: ingressContext });
     if (!child.valid || !child.normalizedDefinition) return invalidDefinition(child.issues, task.leaf.id);
     definitions.set(key, executionProgram ? omitWorkflowSavedFromV1(child.normalizedDefinition) : child.normalizedDefinition);
