@@ -7,7 +7,14 @@ import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messag
 import { createComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 import { startAutomationWorker } from './automationWorker';
 import fastify from 'fastify';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { io } from 'socket.io-client';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '@/api/apiMachine';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createActionExecutor, resolveSessionSpawnCreationIdentity } from '@happier-dev/protocol/actions';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -27,6 +34,11 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { executeClaimedRun } from './automationRunExecutor';
 import type { AutomationV3ClaimedRun, AutomationV3ClaimedRunPayload } from './automationTypes';
+
+vi.mock('socket.io-client', async importOriginal => {
+  const actual = await importOriginal<typeof import('socket.io-client')>();
+  return { ...actual, io: vi.fn(actual.io) };
+});
 
 const sessionId = 'c333333333333333333333333';
 const otherSessionId = 'c444444444444444444444444';
@@ -429,13 +441,13 @@ describe('scheduled composer Run delivery', () => {
     initialInput: { text: 'Write the watering plan for July.' },
   } as const;
   const sameFolder = { projectFilesSource: { target: scheduledTarget, directory: '/workspace' } } as const;
-  it('takes a scheduled start through its admission to the folder check on the computer', async () => {
+  it('takes a scheduled start through its admission, folder check and Agent readiness to the spawn on its computer', async () => {
     const target = { serverId: configuration.activeServerId, machineId };
     const scheduled = { kind: 'sessionStart', destination: 'newSession', input: { ...newSessionPageInput, executionTarget: target,
       sessionPlacement: { kind: 'machine', target, projectFilesSource: { target, directory: '/workspace' } } } } satisfies AutomationComposerPayloadV1;
     const { automation, accountCurrentness, run: { resultDelivery: _none, ...run } } = claim(scheduled, null);
     const claimed = { automation, accountCurrentness, run: { ...run, triggerRetired: false } };
-    let computerAsked = false;
+    const asked: string[] = [];
     const ended: unknown[] = [];
     let handedOut = false;
     const home = fastify();
@@ -457,19 +469,63 @@ describe('scheduled composer Run delivery', () => {
         executionAttempt: 0, replyHandoffState: 'none', replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 100, updatedAt: 100,
       } }));
     home.post('/v3/automations/runs/:runId/fail', async request => { ended.push(request.body); return {}; });
-    home.get(`/v1/machines/${machineId}`, async (_request, reply) => {
-      computerAsked = true;
+    home.get('/v1/account/entity-rows/connected-accounts/purposes', async () => ({
+      status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } }));
+    home.post('/v1/home/governance/get', async () => ({ homeDefaults: null }));
+    home.get('/v1/account/profile', async () => ({ id: accountId }));
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    const unanswered: string[] = [];
+    home.setNotFoundHandler(async (request, reply) => {
+      unanswered.push(`${request.method} ${request.url} ${JSON.stringify(request.body ?? null)}`);
       return reply.code(404).send({ error: 'not_found' });
     });
+    home.post('/v2/sessions/lookup-by-tags', async () => ({ sessions: [] }));
+    home.get(`/v1/machines/${machineId}`, async () => ({ machine: { id: machineId, active: true,
+      installationId: 'installation-1', kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      revokedAt: null, replacedByMachineId: null,
+      metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux', happyCliVersion: '0.3.0',
+        happyHomeDir: '/home/person/.happier', homeDir: '/home/person' }), metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 0, operationProtocolCapabilitiesRevision: 1,
+      operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } }));
+    const agentId = scheduled.input.agentTarget.identity.localId;
+    const content = { mode: 'plain' as const };
+    const networkIo = vi.mocked(io).getMockImplementation();
+    onTestFinished(() => { if (networkIo) vi.mocked(io).mockImplementation(networkIo); });
+    bindApiSessionSocketMock(vi.mocked(io), createApiSessionSocketStub({ emitWithAck: async (event, raw) => {
+      if (event !== SOCKET_RPC_EVENTS.CALL || !raw || typeof raw !== 'object'
+        || !('method' in raw) || typeof raw.method !== 'string' || !('params' in raw)) throw new Error('Unexpected RPC');
+      const decoded = await socketRpcCodec.decodeRequestParams(content, raw.params, raw.method);
+      const method = raw.method.slice(raw.method.indexOf(':') + 1);
+      asked.push(method);
+      let result: unknown;
+      if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+        result = { ok: true, directory: '/workspace', directoryKind: 'path', directoryCreationRequired: false, checkout: null };
+      } else if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+        result = { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+          [agentId]: { id: agentId, title: agentId, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+        } } };
+      } else if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+        result = { protocolVersion: 1, results: { [`cli.${agentId}`]: { ok: true, checkedAt: 1, data: {
+          installed: true, version: '1.2.3', latestVersion: '1.2.3', update: { supported: false, command: null },
+          signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+          install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+        } } } };
+      } else return { ok: false, error: 'stop', errorCode: 'stopped_at_spawn' };
+      return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, decoded.callId) };
+    } }));
     const origin = await home.listen({ host: '127.0.0.1', port: 0 });
     try {
       await runWithServerHttpBaseUrl(origin, async () => {
         const worker = startAutomationWorker({ token: credentials.token, machineId,
-          credentials: { ...credentials, credentialProvenance: 'stored_session' } });
+          credentials: { ...credentials, credentialProvenance: 'stored_session' },
+          machineAdmissionTransport: async () => { throw new Error('unexpected_message_admission'); } });
         try {
           await worker.resume();
-          await vi.waitFor(() => expect(ended).toHaveLength(1), { timeout: 8_000 });
-          expect(computerAsked, JSON.stringify(ended)).toBe(true);
+          await vi.waitFor(() => expect(asked, JSON.stringify({ ended, unanswered })).toEqual(expect.arrayContaining([
+            RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+            RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+            RPC_METHODS.SPAWN_HAPPY_SESSION,
+          ])), { timeout: 8_000 });
         } finally { worker.stop(); }
       });
     } finally { await home.close(); }

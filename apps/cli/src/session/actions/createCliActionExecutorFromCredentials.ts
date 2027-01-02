@@ -1580,8 +1580,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             ? readHostReviewedChildReceivingAdmissionV1(context) : null;
           const target = startReceiver
             ? { kind: 'machine' as const, machineId: startReceiver.machineId } : context.externalActionTarget;
+          // An Automation Run has no RPC that names its receiver: its readiness steps belong to the computer that claimed it.
+          const runMachineId = context.actionCaller?.kind === 'automationRun' && readSessionAgentReadinessRoleV1(actionId)
+            ? params.machineId : undefined;
           const receiverMachineId = startReceiver?.machineId ?? params.machineActionDirectTargetTransport?.machineId
-            ?? (target?.kind === 'machine' ? target.machineId : null);
+            ?? (target?.kind === 'machine' ? target.machineId : runMachineId);
           if (!receiverMachineId) return routingFailure(actionId, actionFailure('target_unavailable'));
           const selected = resolveExternalActionMachineTarget({ actionId, rawInput: input,
             target, ownerMachineId: receiverMachineId, context });
