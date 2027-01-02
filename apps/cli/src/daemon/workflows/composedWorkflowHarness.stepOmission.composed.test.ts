@@ -105,7 +105,7 @@ it.each(['queued workflow', 'reclaimed queued workflow', 'queued agent', 'reclai
     const sourcesStarted = Promise.withResolvers<void>();
     const letSourcesFinish = Promise.withResolvers<void>();
     const source = step('source', { input: [{ kind: 'item', field: 'value' }] });
-    const result = { kind: 'result', producer: { blockId: 'source', scope: { kind: 'current' } }, path: [] } as const;
+    const result = { kind: 'result' as const, producer: { blockId: 'source', scope: { kind: 'current' as const } }, path: [] };
     const target: WorkflowDefinitionV1['blocks'][number] = wait
       ? { kind: 'wait', id: 'omit', document: { text: 'Ask', references: [], attachments: [] }, result: { kind: 'text' } }
       : agent ? step('omit', { oneAtATime: true, input: [result] })
@@ -137,7 +137,7 @@ it.each(['queued workflow', 'reclaimed queued workflow', 'queued agent', 'reclai
     const child = { ...omissionDefinition([step('child', { input: [{ kind: 'input', name: 'prepared' }] })]),
       inputs: [{ name: 'prepared', valueType: 'string', required: true }] } satisfies WorkflowDefinitionV1;
     const run = await startRunForOmissionRepair(omissionDefinition([loop]), { sessionInput: boundary },
-      async () => ({ definition: child }));
+      async () => ({ definition: child, sourceKey: 'builtin:child' }));
     const rows = () => run.storage.rows().filter(({ index }) => openRowProgress(run.storage, index).invocationPath.blockId === 'omit');
     const running = run.coordinate(0, reclaim ? lifetime.signal : undefined);
     void running.then(() => held.reject(new Error('No held turn')), error => {
@@ -259,7 +259,7 @@ it.each(['reclaimed cleanup', 'queued failure handler', 'next failure handler'] 
       return { status: 'accepted', localId };
     });
     const run = await startRunForOmissionRepair(omissionDefinition([loop]), { sessionInput: boundary },
-      async () => ({ definition: omissionDefinition([step('cleanup-child')]) }));
+      async () => ({ definition: omissionDefinition([step('cleanup-child')]), sourceKey: 'builtin:child' }));
     const running = run.coordinate(0, lifetime.signal);
     void running.then(() => held.reject(new Error('No held failure handler')), held.reject);
     try {
