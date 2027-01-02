@@ -137,8 +137,10 @@ import { CheckReportImprove } from '../checks/CheckImproveOffer';
 import { CHECK_LOOK_STEP_ID } from '../checks/viewCheck';
 import { WorkflowInvocationDetail, type WorkflowInvocationDetailProps } from './WorkflowInvocationDetail';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { openRequestWaitingLabel } from '@/components/approvals/openRequestWaitingLabel';
 import { WorkflowRunPublicationRequestRow } from './WorkflowRunPublicationRequestRow';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
+import type { WorkflowStepOpenRequests } from './useWorkflowStepOpenRequests';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowInvocationList, WorkflowInvocationLoading } from './WorkflowInvocationList';
 import { WorkflowRunItems, workflowGoesOverItems } from './WorkflowRunItems';
@@ -511,6 +513,8 @@ export type WorkflowRunContentProps = Readonly<{
      */
     publicationRequests?: readonly WorkflowRunPublicationRequest[];
     onOpenPublicationRequest?: (request: WorkflowRunPublicationRequest) => void;
+    /** What waiting steps' own Sessions ask for, by invocation id (`useWorkflowStepOpenRequests`); opened the same way. */
+    stepOpenRequests?: WorkflowStepOpenRequests;
     /**
      * True only while this mounted instance is showing the completion moment it
      * observed. Its owner is `useWorkflowCompletionMoment`, which decides the
@@ -939,13 +943,18 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         const recorded = projectWorkflowRecordedStatuses({ definition: props.definition, reviewers,
             tests: suiteTests, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById,
             frozenChildren: props.frozenChildren, roomWaitMachines, inAttentionWindow: inInvocationAttentionWindow });
-        if (resumingInvocationId === undefined || resumingLabel === null) return recorded;
+        if (!props.stepOpenRequests?.size && (resumingInvocationId === undefined || resumingLabel === null)) return recorded;
         const statuses = new Map(recorded);
-        statuses.set(resumingInvocationId, {
+        // The step's Session asks for this request, which names what it waits for better than its lifecycle does.
+        for (const [id, { actionId }] of props.stepOpenRequests ?? []) {
+            const status = describeWorkflowInvocationLifecycle('waiting_for_approval');
+            statuses.set(id, { ...status, label: openRequestWaitingLabel(actionId) ?? status.label, named: false });
+        }
+        if (resumingInvocationId !== undefined && resumingLabel !== null) statuses.set(resumingInvocationId, {
             ...describeWorkflowInvocationLifecycle('running'), label: resumingLabel, named: true,
         });
         return statuses;
-    }, [derivedStructure, inInvocationAttentionWindow, props.definition, props.frozenChildren, props.invocations, resumingInvocationId, resumingLabel,
+    }, [derivedStructure, inInvocationAttentionWindow, props.definition, props.frozenChildren, props.invocations, props.stepOpenRequests, resumingInvocationId, resumingLabel,
         reviewers, roomWaitMachines, structureProgressById, suiteTests]);
     // Rows keep their identity through live updates that change no recorded status.
     const recordedStatuses = useStableValueBySignature(projectedStatuses,
@@ -958,9 +967,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     );
     const attentionCount = attentionRows.length + (permissionHold && !attentionRows.some(row => row.id === permissionHold.invocationId) ? 1 : 0);
     const approvalPresentation = React.useMemo(() => selectWorkflowRunApprovalPresentation({
-        requests: props.publicationRequests ?? [], waitingInvocations: attentionRows,
+        requests: props.publicationRequests ?? [], stepRequests: props.stepOpenRequests, waitingInvocations: attentionRows,
         progressByInvocationId: structureProgressById,
-    }), [props.publicationRequests, attentionRows, structureProgressById]);
+    }), [props.publicationRequests, props.stepOpenRequests, attentionRows, structureProgressById]);
     const attentionIndexRows = React.useMemo(
         () => projectWorkflowAttentionIndexRows(attentionRows, derivedStructure, permissionHold?.invocationId),
         [attentionRows, derivedStructure, permissionHold?.invocationId],
@@ -1261,7 +1270,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         isWorkflowWaitForYouHold(invocation.lifecycle, { blockKind: invocationBlockKind(invocation) })
     ), [invocationBlockKind]);
     const asksQuestion = (invocation: WorkflowRunInvocationIndexV1) =>
-        isWorkflowQuestionHold(invocation.lifecycle, structureProgressById?.get(invocation.id));
+        !props.stepOpenRequests?.has(invocation.id) && isWorkflowQuestionHold(invocation.lifecycle, structureProgressById?.get(invocation.id));
     const firstAttention = attentionRows[0];
     const onlyInterruptedSteps = holdsOnlyInterruptedWorkflowSteps({ attentionSteps: attentionRows, permissionHold, invocations: props.invocations,
         coverageOf: (id) => derivedStructure.get(id)?.coverageKind });
@@ -1904,6 +1913,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const dockStep = activeAttentionIndexRows[0]?.invocation;
     const dockRequest = dockStep && approvalPresentation.byInvocationId.get(dockStep.id);
     const opensPermissionSession = visiblePermissionHold !== null && props.onOpenSession !== undefined;
+    // The dock has no row beside it, so for a step's own request it says what the row would say.
+    const dockAsks = dockStep && !opensPermissionSession && props.stepOpenRequests?.has(dockStep.id)
+        ? [invocationLabel(dockStep), recordedStatuses.get(dockStep.id)?.label].filter(Boolean).join(' · ') : undefined;
     // The phone's dock already opens this Hold when it has no separate Session or approval to open.
     const dockOpensCurrentWork = phoneDock && currentWork?.id === dockStep?.id
         && !opensPermissionSession && !(dockRequest && props.onOpenPublicationRequest);
@@ -2996,9 +3008,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             steps={[...(visiblePermissionHold === null ? [] : [visiblePermissionHold.label]),
                 ...activeAttentionIndexRows.map(({ invocation }) => invocationLabel(invocation)).filter((label): label is string => label !== null)]}
             wait={dockWait}
-            question={dockProgress?.blockKind === 'wait' ? props.leadAsks?.title : undefined}
+            question={dockAsks ?? (dockProgress?.blockKind === 'wait' ? props.leadAsks?.title : undefined)}
             until={dockWait === null ? undefined : activeAttentionIndexRows[0]?.until}
-            actionLabel={opensPermissionSession ? t('runs.openSession') : undefined}
+            actionLabel={opensPermissionSession ? t('runs.openSession') : dockAsks !== undefined ? t('inbox.work.detail.openApproval') : undefined}
             onReview={(event) => {
                 if (visiblePermissionHold !== null && props.onOpenSession) props.onOpenSession(visiblePermissionHold.sessionId);
                 else if (dockRequest && props.onOpenPublicationRequest) props.onOpenPublicationRequest(dockRequest);

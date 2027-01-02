@@ -3163,6 +3163,7 @@ export const pl: TranslationStructure = {
     approve: "Zatwierdź",
     stopWaiting: "Przestań czekać",
     waitingForYou: 'Czeka na Twoje zatwierdzenie',
+    waitingForPassword: 'Czeka, aż wpiszesz hasło',
     review: 'Przejrzyj',
     loadError: "Nie udało się wczytać zatwierdzenia.",
     decisionError: "Nie udało się zaktualizować zatwierdzenia.",

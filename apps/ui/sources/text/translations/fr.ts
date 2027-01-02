@@ -3152,6 +3152,7 @@ export const fr: TranslationStructure = {
     approve: "Approuver",
     stopWaiting: "Ne plus attendre",
     waitingForYou: 'En attente de ton approbation',
+    waitingForPassword: 'En attente de ta saisie d’un mot de passe',
     review: 'Examiner',
     loadError: "Échec du chargement de l’approbation.",
     decisionError: "Échec de la mise à jour de l’approbation.",

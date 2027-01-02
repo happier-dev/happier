@@ -14,6 +14,8 @@ import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-de
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { isWorkflowQuestionHold } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { openRequestWaitingLabel } from '@/components/approvals/openRequestWaitingLabel';
+import type { SessionOpenRequest } from '@/sync/domains/session/listing/sessionOpenApprovalRows';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { isUnexplainedProgramStartFailure, isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectLaunchWorkspaceRefusal, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -130,6 +132,8 @@ export type ReviewRoundReviewer = Readonly<{
   run: ExecutionRunPublicState | null;
   /** What it waits for from a person while it runs, as its own Run says, else its step in the round's Workflow run. */
   waitsFor?: NonNullable<ReturnType<typeof projectExecutionRunAttentionKinds>>;
+  /** The request its own Session asks this person to open, while it waits for that. */
+  openRequest?: SessionOpenRequest;
   /** How far its own tool says it is, while it runs. */
   progress?: ReviewerProgress;
 }>;
@@ -147,8 +151,8 @@ export function reviewRoundReviewerOutcomeLabel(outcome: ReviewRoundReviewerOutc
 }
 
 /** What a running reviewer waits for a person to do ("Needs approval"); null while it works. */
-export function reviewRoundReviewerWaitingLabel(reviewer: Partial<Pick<ReviewRoundReviewer, 'waitsFor'>>): string | null {
-  return resolveSessionAgentActivityAttention(reviewer.waitsFor ?? [])?.label ?? null;
+export function reviewRoundReviewerWaitingLabel(reviewer: Partial<Pick<ReviewRoundReviewer, 'waitsFor' | 'openRequest'>>): string | null {
+  return openRequestWaitingLabel(reviewer.openRequest?.actionId) ?? resolveSessionAgentActivityAttention(reviewer.waitsFor ?? [])?.label ?? null;
 }
 
 /** The button that leads to where a waiting reviewer is answered, in the words of the same fact. */
@@ -163,7 +167,7 @@ export function reviewerProgressFacts(reviewers: readonly Readonly<{ name: strin
 }
 
 /** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */
-export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'waitsFor' | 'progress'>>): string | null {
+export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'waitsFor' | 'openRequest' | 'progress'>>): string | null {
   return reviewRoundReviewerWaitingLabel(reviewer) ?? (reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
     : reviewer.outcome ? joinHappierFacts(reviewRoundReviewerOutcomeLabel(reviewer.outcome), ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }])) : null);
 }
@@ -534,6 +538,8 @@ export function projectReviewRoundReviewers(
   steps?: ReadonlyMap<string, ReviewRoundReviewerStep>,
   /** The running reviewers' own runs, when they are named by the Workflow run alone. */
   live?: ReadonlyMap<string, ExecutionRunPublicState>,
+  /** What the running testers' own Sessions wait for this person to open, by reviewer. */
+  openRequests?: ReadonlyMap<string, SessionOpenRequest>,
 ): readonly ReviewRoundReviewer[] {
   if (round.state !== 'running') {
     if (round.reviewerOutcomes === undefined) return round.reviewerIds.map(reviewerId => ({
@@ -559,11 +565,12 @@ export function projectReviewRoundReviewers(
     const working = settled === null ? read?.run ?? live?.get(reviewerId) : undefined;
     const position = working?.reviewProgress;
     // A step that waits for its reviewer's run knows only that it waits; the run says for what.
-    const waitsFor = projectExecutionRunAttentionKinds(working?.attention) ?? (settled === null && own ? [own] : undefined);
+    const openRequest = settled === null ? openRequests?.get(reviewerId) : undefined;
+    const waitsFor = projectExecutionRunAttentionKinds(working?.attention) ?? (openRequest ? ['permission' as const] : settled === null && own ? [own] : undefined);
     return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: settled ?? 'running', reason: null,
       runId: reference?.runId, startedAt: read?.run?.startedAtMs, finishedAt: read?.run?.finishedAtMs,
       findingsCount: read?.findingsCount ?? null, run: read?.run ?? null,
-      ...(position ? { progress: position } : {}), ...(waitsFor ? { waitsFor } : {}) };
+      ...(position ? { progress: position } : {}), ...(waitsFor ? { waitsFor } : {}), ...(openRequest ? { openRequest } : {}) };
   });
 }
 

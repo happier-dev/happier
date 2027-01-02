@@ -11,14 +11,18 @@ import type { SessionListRenderableSession } from './sessionListRenderable';
 
 /** A request the Inbox lists (a secret, an Action, a Project's setup) that this Session asked and still waits for. */
 export type SessionOpenApproval = SessionAddress & Readonly<{ observedAt: number; waitingForRunSetupAnswer?: true }>;
+/** The open request itself, for a page that leads to it. */
+export type SessionOpenRequest = Readonly<{ artifactId: string; serverId: string; actionId: string | null }>;
+type ListedSessionApproval = SessionOpenApproval & Pick<SessionOpenRequest, 'artifactId' | 'actionId'>;
 type ListedApprovals = Readonly<Record<string, ListedOpenApproval>>;
 type ApprovalState = Readonly<{ artifactListedOpenApprovals?: ListedApprovals }>;
 
-const NO_OPEN_APPROVALS: readonly SessionOpenApproval[] = Object.freeze([]);
-const approvalByArtifact = new WeakMap<DecryptedArtifact, SessionOpenApproval | null>();
-const approvalsByListing = new WeakMap<ListedApprovals, readonly SessionOpenApproval[]>();
+const NO_OPEN_APPROVALS: readonly ListedSessionApproval[] = Object.freeze([]);
+export const NO_SESSION_OPEN_REQUESTS: ReadonlyMap<string, SessionOpenRequest> = new Map();
+const approvalByArtifact = new WeakMap<DecryptedArtifact, ListedSessionApproval | null>();
+const approvalsByListing = new WeakMap<ListedApprovals, readonly ListedSessionApproval[]>();
 
-function readAskingSession(entry: ListedOpenApproval): SessionOpenApproval | null {
+function readAskingSession(entry: ListedOpenApproval): ListedSessionApproval | null {
     const known = approvalByArtifact.get(entry.artifact);
     if (known !== undefined) return known;
     const header = entry.artifact.header;
@@ -27,12 +31,13 @@ function readAskingSession(entry: ListedOpenApproval): SessionOpenApproval | nul
     const serverId = [entry.artifact.sourceServerId, entry.source.serverIdentityId, entry.source.serverId]
         .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
     const address = serverId && sessionId ? normalizeSessionAddress(serverId, sessionId) : null;
-    const approval = address ? { ...address, observedAt: entry.artifact.createdAt } : null;
+    const approval = address ? { ...address, observedAt: entry.artifact.createdAt, artifactId: entry.artifact.id,
+        actionId: typeof header?.actionId === 'string' ? header.actionId : null } : null;
     approvalByArtifact.set(entry.artifact, approval);
     return approval;
 }
 
-let heldReviews = NO_OPEN_APPROVALS;
+let heldReviews: readonly SessionOpenApproval[] = NO_OPEN_APPROVALS;
 
 /** Sessions whose own work, or whose start, a computer holds for its person. Unchanged while the same Sessions wait. */
 export function readSessionsWithHeldReview(): readonly SessionOpenApproval[] {
@@ -64,7 +69,7 @@ export function readSessionOpenApprovals(state: ApprovalState): readonly Session
     return joined.all;
 }
 
-function readListedApprovals(state: ApprovalState): readonly SessionOpenApproval[] {
+function readListedApprovals(state: ApprovalState): readonly ListedSessionApproval[] {
     const listed = state.artifactListedOpenApprovals;
     if (!listed) return NO_OPEN_APPROVALS;
     let approvals = approvalsByListing.get(listed);
@@ -83,6 +88,25 @@ export function readSessionOpenApproval(
 ): SessionOpenApproval | null {
     return readSessionOpenApprovals(state).find(approval => approval.sessionId === address.sessionId
         && resolveScopeId(approval.serverId) === resolveScopeId(address.serverId)) ?? null;
+}
+
+/**
+ * The oldest open request each of these Sessions waits on, by Session id. Work a computer only holds has no request to open.
+ */
+export function readSessionOpenRequests(
+    state: ApprovalState,
+    serverId: string,
+    sessionIds: ReadonlySet<string>,
+    resolveScopeId: ProfileScopeResolver = resolveServerProfileScopeIdForIdentifier,
+): ReadonlyMap<string, SessionOpenRequest> {
+    const oldest = new Map<string, ListedSessionApproval>();
+    for (const approval of readListedApprovals(state)) {
+        if (!sessionIds.has(approval.sessionId) || resolveScopeId(approval.serverId) !== resolveScopeId(serverId)) continue;
+        const known = oldest.get(approval.sessionId);
+        if (!known || approval.observedAt < known.observedAt) oldest.set(approval.sessionId, approval);
+    }
+    return oldest.size === 0 ? NO_SESSION_OPEN_REQUESTS
+        : new Map([...oldest].map(([sessionId, { artifactId, actionId }]) => [sessionId, { artifactId, serverId, actionId }] as const));
 }
 
 const waitingRows = new WeakMap<SessionListRenderableSession, SessionListRenderableSession>();

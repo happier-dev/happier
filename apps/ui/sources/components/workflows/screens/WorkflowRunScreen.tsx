@@ -132,6 +132,7 @@ import { createWorkflowInvocationStructureProjector, isSameWorkflowOccurrence, p
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
+import { useWorkflowStepOpenRequests } from '../run/useWorkflowStepOpenRequests';
 import { WorkflowRunPublicationRequestRow } from '../run/WorkflowRunPublicationRequestRow';
 import {
     buildWorkflowReviewedRunSeed,
@@ -1593,6 +1594,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const visibleProgressByInvocationId = contentBelongsToActiveScope
         ? progressByInvocationId
         : EMPTY_PROGRESS_BY_INVOCATION_ID;
+    const stepRequests = useWorkflowStepOpenRequests({ serverId: activeAccountScope?.serverId, invocations: allInvocations,
+        progressById: visibleProgressByInvocationId, active: activelyViewed && !historyOnly && viewerCanAct !== false
+            && summary !== null && !isTerminalWorkflowRunState(summary.state) && !cancelRequested });
     const visibleReplay = contentBelongsToActiveScope ? detail?.replay : undefined;
     const visibleTestStep = contentBelongsToActiveScope ? detail?.testStep : undefined;
     // A null output is a settled result with nothing to read; it never prints as "null".
@@ -1864,7 +1868,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             ? null
             : invocationStructure.get(selectedInvocationId)?.nodeId ?? selectedInvocationId,
         blockingIssue: null,
-        attentionCount: viewerCanAct === false ? 0 : visibleAttentionInvocations.length,
+        attentionCount: viewerCanAct === false ? 0 : visibleAttentionInvocations.length + stepRequests.requests.size,
         terminal: summary === null ? null : resolveAnnouncementTerminal(summary, invocationCoverage.knownFailure),
         changedRowCount,
         selectedRowChanged: selectedInvocationId !== null
@@ -1873,7 +1877,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         // announced as loaded, never as exact totals of the whole Run.
         attentionHasMore: viewerCanAct !== false && attentionNextCursor !== null,
         historyIncomplete: !(invocationWindow?.loaded === true && invocationWindow?.nextCursor == null),
-    } as const), [allInvocations, announcementProjection, changedRowCount, invocationCoverage.knownFailure, invocationStructure, selectedInvocationId, summary, viewerCanAct, visibleAttentionInvocations.length, attentionNextCursor, invocationWindow?.loaded, invocationWindow?.nextCursor]);
+    } as const), [allInvocations, announcementProjection, changedRowCount, invocationCoverage.knownFailure, invocationStructure, selectedInvocationId, stepRequests.requests.size, summary, viewerCanAct, visibleAttentionInvocations.length, attentionNextCursor, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     useWorkflowAnnouncements({
         state: announcementState,
         enabled: announcementsEnabled,
@@ -3509,7 +3513,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 sourceAction={sourceAction}
                 onAddTrigger={sourceAction?.onAddTrigger}
                 sourceActionPending={sourceActionPending}
-                invocations={allInvocations}
+                invocations={stepRequests.invocations}
+                stepOpenRequests={stepRequests.requests}
                 invocationsLoaded={invocationWindow?.loaded ?? false}
                 invocationHistoryComplete={(invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null}
                 selectedInvocationId={selectedInvocationId}

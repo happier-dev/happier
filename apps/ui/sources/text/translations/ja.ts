@@ -3309,6 +3309,7 @@ export const ja: TranslationStructure = {
     approve: "承認",
     stopWaiting: "待機を停止",
     waitingForYou: '承認を待っています',
+    waitingForPassword: 'パスワードの入力を待っています',
     review: '確認',
     loadError: "承認を読み込めませんでした。",
     decisionError: "承認を更新できませんでした。",

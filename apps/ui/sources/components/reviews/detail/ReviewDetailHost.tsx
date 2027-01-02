@@ -32,6 +32,7 @@ import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/Unboun
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useScopedSharingRead, useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { readReviewRoundRequests } from '@/sync/api/reviews/detail';
@@ -146,7 +147,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { useWorkflowRun } from '@/sync/store/hooks';
+import { useSessionOpenRequests, useWorkflowRun } from '@/sync/store/hooks';
 import { useArtifactBody } from '@/components/artifacts/useArtifactBody';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
@@ -432,6 +433,7 @@ function ReviewFindingDecisionHistory(props: Readonly<{
 }
 
 const NO_FINDING_FACTS: readonly string[] = Object.freeze([]);
+const NO_TESTER_SESSIONS: readonly string[] = Object.freeze([]);
 const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props: Readonly<{
   row: DetailFindingRow;
   reviewId: string;
@@ -981,12 +983,19 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const run = questionRuns.runs.get(source.runId)?.run;
     return run?.status === 'running' ? [[reviewerId, run] as const] : [];
   })), [liveReviewerRuns, questionRuns.runs]);
+  // A tester works in a Session of its own, and what that asks is known without opening it.
+  const workingTesters = presented && round?.state === 'running' ? liveReviewers?.testers : undefined;
+  const testerRequests = useSessionOpenRequests(scope?.serverId, workingTesters?.map(tester => tester.sessionId) ?? NO_TESTER_SESSIONS);
+  const requestByReviewer = React.useMemo(() => new Map(workingTesters?.flatMap(({ reviewerId, sessionId }) => {
+    const request = testerRequests.get(sessionId);
+    return request ? [[reviewerId, request] as const] : [];
+  })), [testerRequests, workingTesters]);
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
-    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps, liveRunByReviewer);
+    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps, liveRunByReviewer, requestByReviewer);
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
-  }, [questionRuns.runs, liveRunByReviewer, reviewerSteps, roster, round]);
+  }, [questionRuns.runs, liveRunByReviewer, requestByReviewer, reviewerSteps, roster, round]);
   const handoverTask = task ?? detail.data?.review.owningTask ?? undefined;
   const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers, task: handoverTask,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
@@ -1659,8 +1668,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // Wait for findings before choosing the primary, so Implement does not replace a premature New round (U8 R5 B6).
   // Runs does not demand the findings page.
   const findingsKnown = !scope || activeTab === 'runs' || comments.status === 'loaded' || comments.status === 'failed';
-  // A reviewer that waits for the person leads to its Run, where they answer; Stop then waits under "…".
-  const openWaitingRun = waitingReviewer ? openReviewRun(round?.runs.find(item => item.runId === waitingReviewer.runId),
+  // A reviewer that waits for the person leads to its own request, else to its Run, where they answer; Stop then waits under "…".
+  const waitingRequest = waitingReviewer?.openRequest;
+  const openWaitingRun = waitingRequest ? () => openSessionRequest(waitingRequest) : waitingReviewer ? openReviewRun(round?.runs.find(item => item.runId === waitingReviewer.runId),
     waitingReviewer.runId ? null : runningWorkflowRunId) : null;
   const answerAction = waitingReviewer && openWaitingRun ? { title: reviewRoundReviewerAnswerLabel(waitingReviewer), testID: 'review-detail:waiting-run',
     onPress: openWaitingRun } : null;
@@ -2244,6 +2254,11 @@ function ReviewRunLink(props: Readonly<{ testID: string; run: ReviewRecordRound[
   return open ? <TextLinkButton size="meta" testID={props.testID} label={t('runs.openRun')} onPress={open} /> : null;
 }
 
+/** The request a tester's Session asks, over the page, which still stands there once it is answered. */
+const openSessionRequest = ({ artifactId, serverId }: NonNullable<ReviewRoundReviewer['openRequest']>): void => {
+  showApprovalReview({ artifactId, serverId, onDismissed: () => {} });
+};
+
 export function ReviewRoundRuns(props: Readonly<{
   round: ReviewRecordRound;
   scope: ServerAccountScope | null;
@@ -2358,6 +2373,7 @@ export function ReviewRoundRuns(props: Readonly<{
         const reference = reviewer.runId ? runsById.get(reviewer.runId) : undefined;
         const onPress = openRun(reference) ?? (workflowHref ? () => router.push(workflowHref as never) : undefined);
         const testID = `review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`;
+        const { openRequest } = reviewer;
         if (reviewer.run && reference?.kind === 'execution') {
           const read = reviewer.run;
           const duration = read.finishedAtMs !== undefined ? formatElapsedDuration(read.finishedAtMs - read.startedAtMs) : null;
@@ -2380,7 +2396,12 @@ export function ReviewRoundRuns(props: Readonly<{
               : joinHappierFacts(t('reviewWalkthrough.detail.runningSince', {
                 time: formatMoment(reviewer.startedAt ?? props.round.startedAt, Date.now()) }),
               ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }]))}
-            {...(unfinished.has(reviewer.reviewerId) ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } } : {})}
+            {...(unfinished.has(reviewer.reviewerId) ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } }
+              : openRequest ? { subtitleStyle: { color: theme.colors.state.warning.textForeground } } : {})}
+            {...(openRequest ? { rightElementOutsidePressable: true, rightElement: <RoundButton size="small" display="secondary"
+              testID={`review-detail:run-open-approval:${reviewer.reviewerId}`} title={reviewRoundReviewerAnswerLabel(reviewer)}
+              accessibilityLabel={joinHappierFacts(reviewer.name, reviewRoundReviewerAnswerLabel(reviewer))}
+              onPress={() => openSessionRequest(openRequest)} /> } : {})}
             {...(onPress ? { onPress } : {})}
           />
         );

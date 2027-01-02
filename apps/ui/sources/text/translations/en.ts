@@ -1938,6 +1938,7 @@ const enApprovals = {
   approve: 'Approve',
   stopWaiting: 'Stop waiting',
   waitingForYou: 'Waiting for your approval',
+  waitingForPassword: 'Waiting for you to enter a password',
   review: 'Review',
   loadError: 'Failed to load approval.',
   decisionError: 'Failed to update approval.',

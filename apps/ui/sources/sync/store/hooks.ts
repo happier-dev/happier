@@ -1,6 +1,6 @@
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
-import { projectSessionOpenApprovalRow, projectSessionOpenApprovalRowsByServerId, readSessionOpenApproval, readSessionOpenApprovals, readSessionsWithHeldReview, type SessionOpenApproval } from '../domains/session/listing/sessionOpenApprovalRows';
+import { projectSessionOpenApprovalRow, projectSessionOpenApprovalRowsByServerId, NO_SESSION_OPEN_REQUESTS, readSessionOpenApproval, readSessionOpenApprovals, readSessionOpenRequests, readSessionsWithHeldReview, type SessionOpenApproval, type SessionOpenRequest } from '../domains/session/listing/sessionOpenApprovalRows';
 import { actionOperationStore } from '../domains/actionOperations/actionOperationStore';
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
@@ -1295,6 +1295,28 @@ export function useSessionOpenApproval(serverId: string | null | undefined, sess
   useSessionsWithHeldReview();
   return useStoragePathsSelector(paths, (state) => (serverId && sessionId
     ? readSessionOpenApproval(state, { serverId, sessionId }, resolveScopeId) : null));
+}
+
+const sameOpenRequests = (left: ReadonlyMap<string, SessionOpenRequest>, right: ReadonlyMap<string, SessionOpenRequest>): boolean =>
+  left === right || left.size === right.size && [...left].every(([sessionId, request]) => {
+    const other = right.get(sessionId);
+    return other?.artifactId === request.artifactId && other.serverId === request.serverId && other.actionId === request.actionId;
+  });
+
+/** What these Sessions, loaded here or not, each wait for this Account to open and answer, by Session id. */
+export function useSessionOpenRequests(serverId: string | null | undefined, sessionIds: readonly string[]): ReadonlyMap<string, SessionOpenRequest> {
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
+  const key = JSON.stringify([...new Set(sessionIds)].sort());
+  const ids = React.useMemo<ReadonlySet<string>>(() => new Set<string>(JSON.parse(key)), [key]);
+  const paths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (serverId && ids.size > 0 ? [...ids].map(sessionId => ['state', 'artifactApprovalArtifactsBySessionId', sessionId]) : EMPTY_STORAGE_PATHS),
+    [ids, serverId],
+  );
+  // The Inbox stops reading once its badge is full, so the asked Sessions are looked up by themselves.
+  useSessionApprovalArtifactDiscovery(serverId, sessionIds);
+  return useStoragePathsSelector(paths, (state) => (serverId && ids.size > 0
+    ? readSessionOpenRequests(state, serverId, ids, resolveScopeId) : NO_SESSION_OPEN_REQUESTS), sameOpenRequests);
 }
 
 /** Work a computer holds for its person lives beside the storage state; a row reader follows both. */

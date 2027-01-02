@@ -2920,6 +2920,7 @@ export const de: TranslationStructure = {
         approve: 'Freigeben',
         stopWaiting: 'Nicht mehr warten',
         waitingForYou: 'Wartet auf deine Freigabe',
+        waitingForPassword: 'Wartet, bis du ein Passwort eingibst',
         review: 'Ansehen',
         loadError: 'Freigabe konnte nicht geladen werden.',
         decisionError: 'Freigabe konnte nicht aktualisiert werden.',

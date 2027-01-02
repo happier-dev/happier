@@ -3145,6 +3145,7 @@ export const it: TranslationStructure = {
     approve: "Approva",
     stopWaiting: "Smetti di attendere",
     waitingForYou: 'In attesa della tua approvazione',
+    waitingForPassword: 'In attesa che tu inserisca una password',
     review: 'Rivedi',
     loadError: "Impossibile caricare l'approvazione.",
     decisionError: "Impossibile aggiornare l'approvazione.",

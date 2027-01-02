@@ -2560,6 +2560,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     decisionAuthorityError: '此登入方式無法核准請求。請使用帳戶復原金鑰登入此 Home，或在已登入帳戶的另一台裝置上核准。',
     stopWaiting: '停止等待',
     waitingForYou: '等待你的核准',
+    waitingForPassword: '等待你輸入密碼',
     review: '查看',
     technicalDetails: '技術詳細資料',
     failureTechnicalLabels: {

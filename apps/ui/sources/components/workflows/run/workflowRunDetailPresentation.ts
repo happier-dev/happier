@@ -80,6 +80,8 @@ const ANSWERS_GONE_MESSAGE = readWorkflowOperationProblemCopyV1('browser_request
  */
 export function selectWorkflowRunApprovalPresentation(params: Readonly<{
     requests: readonly WorkflowRunPublicationRequest[];
+    /** Requests the steps' own Sessions ask, already bound to their step. */
+    stepRequests?: ReadonlyMap<string, WorkflowRunPublicationRequest>;
     waitingInvocations: readonly WorkflowRunInvocationIndexV1[];
     progressByInvocationId?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
 }>): Readonly<{
@@ -90,6 +92,12 @@ export function selectWorkflowRunApprovalPresentation(params: Readonly<{
     const byInvocationId = new Map<string, WorkflowRunPublicationRequest>();
     for (const invocation of params.waitingInvocations) {
         if (invocation.lifecycle !== 'waiting_for_approval') continue;
+        const own = params.stepRequests?.get(invocation.id);
+        if (own) {
+            byInvocationId.set(invocation.id, { artifactId: own.artifactId, serverId: own.serverId });
+            remaining.delete(own.artifactId);
+            continue;
+        }
         const execution = params.progressByInvocationId?.get(invocation.id)?.execution;
         const approval = readWorkflowInvocationActionApprovalV1(execution);
         if (!approval) continue;

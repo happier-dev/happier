@@ -3329,6 +3329,7 @@ export const es: TranslationStructure = {
     approve: "Aprobar",
     stopWaiting: "Dejar de esperar",
     waitingForYou: 'Esperando tu aprobación',
+    waitingForPassword: 'Esperando a que introduzcas una contraseña',
     review: 'Revisar',
     loadError: "No se pudo cargar la aprobación.",
     decisionError: "No se pudo actualizar la aprobación.",

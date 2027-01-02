@@ -3164,6 +3164,7 @@ export const ru: TranslationStructure = {
     approve: "Подтвердить",
     stopWaiting: "Перестать ждать",
     waitingForYou: 'Ждёт вашего одобрения',
+    waitingForPassword: 'Ждёт, пока вы введёте пароль',
     review: 'Посмотреть',
     loadError: "Не удалось загрузить подтверждение.",
     decisionError: "Не удалось обновить подтверждение.",

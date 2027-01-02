@@ -14,6 +14,7 @@ import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnv
 
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { standardCleanup } from '@/dev/testkit';
+import { createComputerSecretFillApprovalArtifact } from '@/dev/testkit/fixtures/computerSecretFillApprovalFixture';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -89,7 +90,9 @@ type StoredSteps = readonly Awaited<ReturnType<typeof reviewerStep>>[];
 
 /** `null` steps: the run's steps can't be read. */
 async function openRunningReview(initial: StoredSteps | null, readRun?: (runId: string) => ExecutionRunPublicState,
-  answerQuestion?: () => void, questionOfferByRun = new Map<string, NonNullable<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['questionOffers']>[number]>()) {
+  answerQuestion?: () => void, questionOfferByRun = new Map<string, NonNullable<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['questionOffers']>[number]>(),
+  page?: Readonly<{ /** This round's reviewers that try the app. */ tryItReviewerIds?: readonly string[];
+    /** What the Home keeps before the page opens. */ prepare?: (home: Awaited<ReturnType<typeof createSessionFilesViewFixture>>) => void }>) {
   let steps = initial;
   const operations: (string | undefined)[] = [];
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-review-progress.test',
@@ -128,9 +131,11 @@ async function openRunningReview(initial: StoredSteps | null, readRun?: (runId: 
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Code review', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Code review' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds,
+      ...(page?.tryItReviewerIds ? { tryItReviewerIds: page.tryItReviewerIds } : {}),
       reviewerDisplayNames: { [reviewerIds[0]!]: 'claude', [reviewerIds[1]!]: 'codex' }, runs: [{ kind: 'workflow', runId }] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  page?.prepare?.(fixture);
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { ReviewDetailView } = await import('./ReviewDetailView');
   const { t } = await import('@/text');
@@ -307,6 +312,67 @@ it.each([
     expect(t(action)).not.toBe(action);
     await openRuns();
     expect(rowText(1)).toContain(t(label));
+  } finally { await screen.unmount(); }
+});
+
+const testerSessionId = 'session-33333333-3333-4333-8333-333333333312';
+const testerWorks = { lifecycle: 'running', session: { permission: false } } as const satisfies ReviewerStep;
+
+it.each([
+  ['after the password went in', 'executed'],
+  ['after the person declined', 'rejected'],
+] as const)('says at the tester that it waits for a password, opens the question in one press, and goes back %s', async (_when, answer) => {
+  const { Modal } = await import('@/modal');
+  const show = vi.spyOn(Modal, 'show');
+  const scopeOf = (home: NonNullable<typeof fixture>) => ({ serverId: home.scope.serverId, accountId: 'alice' });
+  const { screen, t, textOf, rowText, openRuns } = await openRunningReview([await reviewerStep(0, running, '1'), await reviewerStep(1, testerWorks, '1')],
+    undefined, undefined, undefined, { tryItReviewerIds: [reviewerIds[1]!], prepare: home => {
+      for (const [id, sessionId] of [['password', testerSessionId], ['elsewhere', 'another-session']] as const) {
+        home.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(createComputerSecretFillApprovalArtifact({ id, sessionId, scope: scopeOf(home) }), 'alice'));
+      }
+    } });
+  const waits = t('approvals.waitingForPassword');
+  const open = t('inbox.work.detail.openApproval');
+  const request = expect.objectContaining({ props: expect.objectContaining({ artifactId: 'password', serverId: fixture!.scope.serverId }) });
+  try {
+    expect(waits).not.toBe('approvals.waitingForPassword');
+    await vi.waitFor(() => expect(textOf('review-detail:glance')).toContain(waits));
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    // The tester's Session was never loaded on this device.
+    expect(getStorage().getState().sessions[testerSessionId]).toBeUndefined();
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    const view = () => screen.findByType(ReviewDetailView).props;
+    expect(view().primaryAction).toMatchObject({ testID: 'review-detail:waiting-run', title: open });
+    await act(async () => view().primaryAction!.onPress!());
+    expect(show).toHaveBeenLastCalledWith(request);
+    await openRuns();
+    expect(rowText(1)).toContain(waits);
+    expect(rowText(0)).not.toContain(waits);
+    expect(screen.findByTestId(`review-detail:run-open-approval:${reviewerIds[0]}`)).toBeNull();
+    show.mockClear();
+    await screen.pressByTestIdAsync(`review-detail:run-open-approval:${reviewerIds[1]}`);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenLastCalledWith(request);
+
+    const answered = createComputerSecretFillApprovalArtifact({ id: 'password', sessionId: testerSessionId, scope: scopeOf(fixture!), status: answer });
+    fixture!.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(answered, 'alice'));
+    await act(async () => getStorage().getState().updateArtifact(answered));
+    await vi.waitFor(() => expect(rowText(1)).not.toContain(waits));
+    expect(rowText(1)).toContain(t('reviewWalkthrough.detail.runningSince', { time: '' }).trim().split(' ')[0]!);
+    expect(textOf('review-detail:glance')).toBe(t('reviewWalkthrough.detail.everyone.runningProgress', { done: 0, total: 2 }));
+    expect(screen.findByTestId(`review-detail:run-open-approval:${reviewerIds[1]}`)).toBeNull();
+    expect(view().primaryAction?.testID).not.toBe('review-detail:waiting-run');
+  } finally { show.mockRestore(); await screen.unmount(); }
+});
+
+it('offers nothing to open to somebody whose Account was not asked', async () => {
+  const { screen, t, textOf, rowText, openRuns } = await openRunningReview([await reviewerStep(0, running, '1'), await reviewerStep(1, testerWorks, '1')],
+    undefined, undefined, undefined, { tryItReviewerIds: [reviewerIds[1]!] });
+  try {
+    await vi.waitFor(() => expect(textOf('review-detail:glance')).toBe(t('reviewWalkthrough.detail.everyone.runningProgress', { done: 0, total: 2 })));
+    await openRuns();
+    expect(rowText(1)).not.toContain(t('approvals.waitingForPassword'));
+    expect(screen.findByTestId(`review-detail:run-open-approval:${reviewerIds[1]}`)).toBeNull();
   } finally { await screen.unmount(); }
 });
 

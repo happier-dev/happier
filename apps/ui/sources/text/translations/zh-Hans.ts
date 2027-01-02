@@ -3143,6 +3143,7 @@ export const zhHans: TranslationStructure = {
     approve: "批准",
     stopWaiting: "停止等待",
     waitingForYou: '等待你的批准',
+    waitingForPassword: '等待你输入密码',
     review: '查看',
     loadError: "加载审批失败。",
     decisionError: "更新审批失败。",

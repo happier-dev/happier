@@ -109,6 +109,7 @@ import { previousCalendarMonth } from '@happier-dev/protocol/automations/automat
 import { describePeriod } from '../run/WorkflowMonthField';
 import { WorkflowRunScreen } from './WorkflowRunScreen';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
+import { createComputerSecretFillApprovalArtifact } from '@/dev/testkit/fixtures/computerSecretFillApprovalFixture';
 import { createExperimentRoute } from '@/components/experiments/experimentRoute';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { ExperimentTryDetails } from '@/components/experiments/ExperimentTryDetails';
@@ -341,6 +342,7 @@ vi.mock('@/text', async () => {
         translate: (key, params) =>
         key === 'workflows.start.addToStart' ? `${key}: ${params?.name}`
         : key === 'workflows.run.waitsForMachineOnline' ? `${key}: ${params?.machine}`
+        : key === 'workflows.run.outcomeLine' ? `${key}: ${params?.word}`
         : key === 'workflows.start.agentForStep' || key === 'workflows.run.failedStepOnlySentence' ? `${key}: ${params?.step}`
             // Which file or computer a line names is what these pages are judged by.
             : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
@@ -4234,6 +4236,57 @@ describe('WorkflowRunScreen', () => {
             materializedLeaves: admitted.snapshot.materializedLeaves, invocations: [root, loop, frame, leaf], inputs: {},
             progressByInvocationId: new Map(invocationDetails.map(detail => [detail.index.id, detail.progress])),
         }).get(leaf.id)?.occurrence).toEqual([{ kind: 'item', blockId: 'opinions', index: 1 }]);
+    });
+
+    it.each([
+        { width: 1440, canEdit: true, answer: 'executed' }, { width: 390, canEdit: true, answer: 'rejected' },
+        { width: 1440, canEdit: false, answer: 'executed' }, { width: 390, canEdit: false, answer: 'rejected' },
+    ] as const)('says at a running step that its Session waits for a password, until $answer, at $width px with canEdit=$canEdit', async ({ width, canEdit, answer }) => {
+        Object.assign(platformViewport, { width, height: 900 });
+        const scope = getStorage().getState().profileScope;
+        if (!scope) throw new Error('Expected scope');
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', origin: { kind: 'direct' },
+            ...(canEdit ? {} : { visibleTeamId: 'team-qa' }) });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', parentRecordId: null, sequence: '0', lifecycle: 'running' });
+        const testing = createWorkflowInvocationIndexFixture({ id: '55555555-5555-4555-8555-555555555555',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'running' });
+        const approval = createComputerSecretFillApprovalArtifact({ id: 'password', sessionId: 'tester-session', scope });
+        const elsewhere = createComputerSecretFillApprovalArtifact({ id: 'elsewhere', sessionId: 'another-session', scope });
+        for (const artifact of [approval, elsewhere]) approvalArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, scope.accountId));
+        getStorage().setState({ isDataReady: true, artifacts: {} });
+        const screen = await renderRunScreen({ run, canEdit, invocations: [root, testing], invocationDetails: [{ index: testing, parentRevision: run.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+                logicalInvocationRecordId: testing.id, invocationPath: { blockId: 'analyze', scope: [] },
+                execution: { kind: 'session', sessionId: 'tester-session', localInputId: 'input' } }) }],
+            wrap: content => <AppPaneProvider><ModalProvider>{content}</ModalProvider></AppPaneProvider> });
+        await vi.waitFor(() => expect(readContentProps()?.invocationProgressById?.get(testing.id)?.execution).toMatchObject({ sessionId: 'tester-session' }));
+        expect(getStorage().getState().sessions['tester-session']).toBeUndefined();
+        const waits = t('approvals.waitingForPassword');
+        const openId = width === 390 ? 'workflow-run-needs-you-dock-review' : `workflow-run-needs-you-${testing.id}`;
+        if (!canEdit) {
+            // Somebody who only reads this Run is asked nothing and gets no button that would be refused.
+            await act(async () => {});
+            expect(screen.getTextContent()).not.toContain(waits);
+            expect(screen.findByTestId(openId)).toBeNull();
+            return;
+        }
+        await vi.waitFor(() => expect(screen.findByTestId(openId)).not.toBeNull());
+        const place = screen.findByTestId(width === 390 ? 'workflow-run-needs-you-dock' : `workflow-run-needs-you-step-${testing.id}`);
+        expect(screen.getTextContent(place!)).toContain(waits);
+        expect(screen.getTextContent(place!)).toContain(t('inbox.work.detail.openApproval'));
+        // It asks for a password, not an answer to a question.
+        expect(screen.getTextContent()).not.toContain(t('tools.askUserQuestion.trayWaits'));
+        await screen.pressByTestIdAsync(openId);
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.in-place')).not.toBeNull());
+        await screen.pressByTestIdAsync('modal-card-close');
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.in-place')).toBeNull());
+
+        const settled = createComputerSecretFillApprovalArtifact({ id: 'password', sessionId: 'tester-session', scope, status: answer });
+        approvalArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(settled, scope.accountId));
+        await act(async () => getStorage().getState().updateArtifact(settled));
+        await vi.waitFor(() => expect(screen.findByTestId(openId)).toBeNull());
+        expect(screen.getTextContent()).not.toContain(waits);
+        expect(screen.getTextContent(screen.findByTestId('workflow-run-outcome')!)).toContain(t('workflows.runState.running'));
     });
 
     it('FIX249 opens exact caller invitation and removes its row after settlement', async () => {

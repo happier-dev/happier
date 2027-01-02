@@ -3165,6 +3165,7 @@ export const ca: TranslationStructure = {
         approve: 'Aprova',
         stopWaiting: 'Deixa d’esperar',
         waitingForYou: 'Esperant la teva aprovació',
+        waitingForPassword: 'Esperant que introdueixis una contrasenya',
         review: 'Revisa',
         loadError: 'No s\'ha pogut carregar l\'aprovació.',
         decisionError: 'No s\'ha pogut actualitzar l\'aprovació.',

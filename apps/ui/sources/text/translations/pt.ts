@@ -3363,6 +3363,7 @@ export const pt: TranslationStructure = {
     approve: "Aprovar",
     stopWaiting: "Parar de esperar",
     waitingForYou: 'Aguardando sua aprovação',
+    waitingForPassword: 'Aguardando você inserir uma senha',
     review: 'Revisar',
     loadError: "Falha ao carregar a aprovação.",
     decisionError: "Falha ao atualizar a aprovação.",
