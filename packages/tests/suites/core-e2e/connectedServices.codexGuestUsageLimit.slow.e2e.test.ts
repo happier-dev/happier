@@ -153,9 +153,11 @@ it.each([
   const owner = await fixture.createAccount('owner', accountMode);
   const guest = await fixture.createAccount('guest', accountMode);
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
-    initialOwnerAccountId: readAccountIdFromToken(owner.auth.token), requestKey: randomUUID() }));
+  const ownerId = readAccountIdFromToken(owner.auth.token);
   const guestId = readAccountIdFromToken(guest.auth.token);
+  if (!ownerId || !guestId) throw new Error('Expected both Accounts to have an id');
+  const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
+    initialOwnerAccountId: ownerId, requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });
 
   const baseUrl = fixture.server.baseUrl;
@@ -163,7 +165,7 @@ it.each([
     await setUsername(baseUrl, owner.auth.token, 'wait_owner');
     await setUsername(baseUrl, guest.auth.token, 'wait_guest');
     await addFriend(baseUrl, owner.auth.token, guestId);
-    await addFriend(baseUrl, guest.auth.token, readAccountIdFromToken(owner.auth.token));
+    await addFriend(baseUrl, guest.auth.token, ownerId);
   }
   const serviceId = 'openai-codex' as const;
   const service = resolveQualifiedConnectedAccountServiceForLegacyServiceId(serviceId);

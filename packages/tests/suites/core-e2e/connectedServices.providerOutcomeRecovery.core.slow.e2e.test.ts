@@ -543,7 +543,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       && (await pending()).length === 0 && (await snapshot()).latestTurnStatus === 'completed',
     { context: 'the next Send finishes the held messages and the new message', timeoutMs: 65_000 }).catch(async cause => {
       const session = await snapshot();
-      const queue = (await pending()).map(({ localId, position, deliveryStatus }) => ({ localId, position, status: deliveryStatus?.status }));
+      const queue = (await pending()).map(({ localId, position, deliveryStatus }) => ({ localId, position, deliveryStatus }));
       throw new Error(JSON.stringify({ turn: session.latestTurnStatus, issue: session.lastRuntimeIssue?.code,
         queue, submissions }), { cause });
     });
