@@ -109,7 +109,7 @@ let rows: { query: Row; database: Row };
 let elsewhere: { query: Row; database: Row };
 /** What happens at the Home right after a query was shared. */
 let afterQueryShare: (() => void) | null;
-let refuse: { query?: boolean; database?: boolean };
+let refuse: { query?: boolean; database?: boolean | 'forbidden' };
 let serverId: string;
 /** How often a read-only login was made or given. */
 let logins: number;
@@ -132,7 +132,7 @@ const setGrants = () => homes.requestsFor(paths.setGrant).map(request => PluginC
 
 async function open(options: Readonly<{
     viewers?: readonly PrincipalRefV1[]; engine?: 'postgresql' | 'sqlite'; queryOwner?: string; databaseOwner?: string;
-    queryShared?: readonly PrincipalRefV1[]; databaseShared?: readonly PrincipalRefV1[]; sharedFor?: 'view' | 'edit'; chart?: 'query' | 'events' | 'document'; queryReadable?: boolean; unanswered?: boolean; groupHasGuests?: boolean;
+    queryShared?: readonly PrincipalRefV1[]; databaseShared?: readonly PrincipalRefV1[]; sharedFor?: 'view' | 'edit'; chart?: 'query' | 'events' | 'document'; queryReadable?: boolean; unanswered?: boolean; groupHasGuests?: boolean; offerOwnCredential?: boolean | 'unavailable';
 }> = {}) {
     const { viewers = [DESIGN], engine = 'postgresql', queryOwner = ME, databaseOwner = queryOwner, queryShared = [], databaseShared = [], chart = 'query' } = options;
     refuse = {};
@@ -158,6 +158,9 @@ async function open(options: Readonly<{
     homes.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse() });
     await getServerFeaturesSnapshot({ serverId, force: true });
     answerWindowReads();
+    homes.answer(serverId, 'POST /v1/teams/credential-resources/list', options.offerOwnCredential === 'unavailable'
+        ? { status: 503, body: { error: 'feature_disabled' } }
+        : { body: { resources: [], viewer: { offerOwnCredential: options.offerOwnCredential ?? true, manageCredentials: false }, nextCursor: null } });
     homes.answer(serverId, 'POST /v1/teams/groups/get', { body: {
         v: 1, id: 'icons', teamId: 'design', name: { kind: 'unavailable' }, description: null, archivedAt: null, memberCount: 2,
         management: { kind: 'native' }, capabilities: { updateMetadata: true, archive: true, restore: false, manageNativeMembers: true },
@@ -300,6 +303,10 @@ function answerCollections() {
 function makeReadOnlyLogin({ target, audience }: ReturnType<typeof DatabaseConnectionShareReadOnlyLoginInputV1Schema.parse>): ActionExecuteResult {
     expect(target.ownerAccountId).toBe(ME);
     const database = rowOf(DATABASE_CONNECTION_COLLECTION_ID_V1, target.connectionId);
+    if (refuse.database === 'forbidden') return {
+        ok: false, errorCode: 'forbidden', error: 'Shared resource creation did not settle', effectAttempted: true,
+        failureCause: { phase: 'database.share_login_save', errorClass: 'Error', errorCode: 'forbidden', httpStatus: null },
+    };
     if (refuse.database) return { ok: false, errorCode: 'database_read_role_forbidden', error: 'The database refused the login.', effectAttempted: false };
     const had = database.grants.map(grant => keyOf(grant.principal));
     const requested = databaseConnectionReadSharePrincipals(audience);
@@ -389,6 +396,32 @@ describe('what a shared database chart still needs', () => {
         expect(setGrants()).toEqual([expect.objectContaining({ collectionId: SAVED_DATABASE_QUERY_COLLECTION_ID_V1, rowId: 'query-3', principal: DESIGN, accessLevel: 'view' })]);
         expect(logins).toBe(1);
         expect([window.stays('query'), window.stays('database')]).toEqual([null, null]);
+    });
+
+    it('offers a Guest the query and explains why the database cannot be shared', async () => {
+        const window = await open({ offerOwnCredential: false });
+        await window.waitForLine('To open it, they also need its query “Orders per week” and read access to the database “Shop”.');
+        await window.waitForLine('This Team does not let you offer one of your own credentials.');
+        expect(window.button()).toBe(words('shareQuery'));
+        await window.press();
+        await window.waitForLine(words('needsDatabase'));
+        expect(window.button()).toBeNull();
+        expect(shared('query')).toEqual(['team:design:view']);
+        expect(databasePresses()).toBe(0);
+        expect(logins).toBe(0);
+    });
+
+    it.each([false, true])('keeps the database offer when the credential read is unavailable and save is refused=%s', async saveRefused => {
+        const window = await open({ offerOwnCredential: 'unavailable' });
+        await window.waitForLine(words('needsBoth'));
+        expect(window.button()).toBe(words('shareBoth'));
+        if (saveRefused) refuse.database = 'forbidden';
+        await window.press();
+        await window.answerReview();
+        if (saveRefused) await window.waitForLine('This Team does not let you offer one of your own credentials.');
+        else await window.waitForNoLine();
+        expect(databasePresses()).toBe(2); // Review, then the confirmed Action.
+        expect(shared('database')).toEqual(saveRefused ? [] : ['team:design:view']);
     });
 
     it('offers the query and database to a Group even when its guest status is unknown', async () => {

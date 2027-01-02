@@ -1,3 +1,5 @@
+import { DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_V1 } from '@happier-dev/database-protocol';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -259,6 +261,68 @@ describe('plugin invocation ActionsService', () => {
                 code: 'unsupported_action',
                 message: 'current_ui_context_not_mounted',
             });
+        }
+    });
+
+    it('runs the Team credential read through Computer policy under the Workbench share Action', async () => {
+        const parent = DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_V1;
+        const { resolveCurrentPluginMaterializationRef } = createPluginActionCallerMaterializationFixture(parent.pluginId);
+        for (const encryptionMode of ['plain', 'e2ee'] as const) {
+            const app = fastify();
+            const origin = `http://workbench-share-${encryptionMode}.test`;
+            const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+            const accountId = `workbench-${encryptionMode}`;
+            const serverId = 'workbench-home';
+            const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+            const credentials = { token, encryption: encryptionMode === 'plain' ? null
+                : { type: 'legacy' as const, secret: new Uint8Array(32).fill(11) } };
+            const page = { resources: [], viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null };
+            const { path } = bindHomeDomainActionHttpRequestV1('teams.credentials.list', { teamId: 'test-team', limit: 1 });
+            const requests: unknown[] = [];
+            let credentialReadsEnabled = true;
+            try {
+                registerAccountHomeHttp(app, { accountId, serverId, encryptionMode });
+                app.post(path, async (request, reply) => {
+                    expect(request.headers.authorization).toBe(`Bearer ${token}`);
+                    requests.push(request.body);
+                    if (!credentialReadsEnabled) return reply.code(503).send({ error: 'feature_disabled' });
+                    return page;
+                });
+                const home = createAccountServerActionDeps({ credentials, token, serverId, serverIdentityId: serverId,
+                    serverHttpBaseUrl: origin });
+                const executor = createActionExecutor({
+                    ...createUnavailableActionTransportDeps(),
+                    ...home,
+                    actionAutomations: createEmptyActionAutomationPort(accountId),
+                });
+                for (const surface of ['ui', 'cli', 'agent'] as const) {
+                    const service = createPluginInvocationActionsService({
+                        seed: {
+                            plugin: { id: parent.pluginId, version: '1.0.0' },
+                            occurrenceId: 'workbench-share',
+                            surface,
+                            contribution: { id: parent.localId, qualifiedId: formatQualifiedPluginActionId(parent) },
+                            sourceCustody: { kind: 'development', registeredRootId: 'workbench-share' },
+                            resolveCurrentPluginMaterializationRef,
+                            approvalContext: { runtimeAccountId: accountId, serverId, serverIdentityId: serverId },
+                            signal: new AbortController().signal,
+                            isOccurrenceCurrent: () => true,
+                        },
+                        actionExecutor: executor,
+                        async invokeContributedAction() { throw new Error('Unexpected contributed dispatch'); },
+                    });
+                    await expect(service.execute('teams.credentials.list', { teamId: 'test-team', limit: 1 }))
+                        .resolves.toEqual(page);
+                    credentialReadsEnabled = false;
+                    await expect(service.execute('teams.credentials.list', { teamId: 'test-team', limit: 1 }))
+                        .rejects.toMatchObject({ code: 'feature_disabled' });
+                    credentialReadsEnabled = true;
+                }
+                expect(requests).toEqual(Array.from({ length: 6 }, () => ({ teamId: 'test-team', limit: 1, filter: 'all' })));
+            } finally {
+                restoreHttp();
+                await app.close();
+            }
         }
     });
 

@@ -12,7 +12,8 @@ import { TLSSocket } from 'node:tls';
 import { promisify } from 'node:util';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
-import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
+import type { DatabaseEnginesServiceV1, PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
@@ -473,4 +474,65 @@ it('opens a connection shared with a teammate on the teammate’s own Machine', 
     } finally {
         await rm(directory, { recursive: true, force: true });
     }
+});
+
+describe('sharing a new read-only login', () => {
+    it.each([true, false])('keeps the Home refusal when login removal succeeds=%s', async retire => {
+        const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+        const target = { ownerAccountId: 'owner', connectionId: 'reports-db' };
+        const savedSecretRef = formatSharedSavedSecretRefV1('reports-login');
+        await collection.put({ ...target, label: 'Reports', engine: 'postgresql', savedSecretRef,
+            placement: 'machine', agentAccess: 'read' }, { expectedRevision: 'absent' });
+        const roles = new Set<string>();
+        const retireReadRole = vi.fn(async (role: string, _signal: AbortSignal, options?: { remove: true }) => {
+            if (!retire || !options?.remove || !roles.delete(role)) return { ok: false as const, code: 'database_team_login_not_disabled' };
+            return { ok: true as const };
+        });
+        const saveShared = vi.fn(async () => { throw new PluginError({ code: 'forbidden', message: 'Shared resource creation did not settle' }); });
+        const unused = async (): Promise<never> => { throw new Error('Unexpected secret operation'); };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+            databaseEngines: {
+                ...computerOwnerEngines,
+                list: () => [{ id: 'database-test', engineId: 'postgresql', scheme: 'postgresql', capabilities: [] }],
+                async open() {
+                    return { engine: 'postgresql', async close() {},
+                        async execute() { throw new Error('Expected role administration'); },
+                        async prepareReadRole(role: string) { return { role, engine: 'postgresql', database: 'reports', statements: [] }; },
+                        async setupReadRole({ role }: { role: string }) {
+                            roles.add(role);
+                            return { ok: true as const, password: 'synthetic-password' };
+                        },
+                        retireReadRole,
+                    };
+                },
+            },
+            storage: { ...createMemoryDaemonStorageFixture().storage, account: {
+                get kv(): never { throw new Error('Connections live in the Connection collection'); },
+                collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, { ...collection, sharing: {
+                    ...collection.sharing, listGrants: async () => ({ grants: [] }) as never,
+                } }),
+            } },
+            secrets: { status: unused, get: unused, set: unused, delete: unused, readSavedSecret: async () => 'postgresql://owner:synthetic@localhost/reports', saveShared },
+        } });
+        try {
+            const result = kit.invokeAction(DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, {
+                target, id: DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+                audience: { teamGrants: ['analytics'] },
+            }, { requesterAccount: { accountId: target.ownerAccountId }, authority: 'present_user', agentCaller: false });
+            await expect(result).rejects.toMatchObject({
+                code: 'forbidden',
+                message: 'Shared resource creation did not settle',
+                data: {
+                    failureCause: { phase: 'database.share_login_save', errorCode: 'forbidden' },
+                    ...(!retire ? { details: { teamLogin: { status: 'not_disabled', code: 'database_team_login_not_disabled' } } } : {}),
+                },
+            });
+            expect(saveShared).toHaveBeenCalledTimes(1);
+            expect(retireReadRole).toHaveBeenCalledTimes(1);
+            expect(retireReadRole).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal), { remove: true });
+            expect(roles.size).toBe(retire ? 0 : 1);
+        } finally {
+            await kit.dispose();
+        }
+    });
 });

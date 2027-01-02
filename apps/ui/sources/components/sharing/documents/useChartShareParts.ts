@@ -9,6 +9,7 @@ import { buildPluginPageRoutePath } from '@/components/plugins/pages/pluginPageR
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { t } from '@/text';
+import { listTeamCredentialResources } from '@/sync/ops/teams/teamCredentialOperations';
 import { readShareGroupGuests, useScopedSharingRead } from '../sharePrincipalNames';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import type { ShareGrantRowModel } from '../shareSheetTypes';
@@ -102,6 +103,17 @@ export function useChartShareParts(input: Readonly<{
     const [held, setHeld] = React.useState<Readonly<{ artifactId: string; parts: ChartShareReading | null }> | null>(null);
     if (reading.value && held?.parts !== reading.value.parts) setHeld({ artifactId, parts: reading.value.parts });
     const parts = reading.value ? reading.value.parts : held?.artifactId === artifactId ? held.parts : null;
+    const candidate = parts ? resolveChartShareNeeds(parts, viewers, removed, guests.value ?? undefined) : null;
+    const teamIds = candidate?.database.shareable.length && parts?.database
+        ? [...new Set([...parts.database.grants, ...candidate.database.shareable].flatMap(ref => ref.kind === 'account' ? [] : [ref.teamId]))].sort()
+        : [];
+    const databaseOffer = useScopedSharingRead(teamIds.length ? JSON.stringify([artifactId, ...teamIds]) : null,
+        scope.serverId, async (bound, signal) => {
+            const outcomes = await Promise.all(teamIds.map(teamId => listTeamCredentialResources({
+                scope: bound, address: { serverId: bound.serverId, teamId }, limit: 1, signal,
+            })));
+            return !outcomes.some(outcome => outcome.kind === 'succeeded' && !outcome.value.viewer.offerOwnCredential);
+        });
 
     const [run, setRun] = React.useState<Readonly<{ artifactId: string; busy: boolean; issues: Readonly<Partial<Record<ChartSharePartName, DocumentShareIssue>>> }>>(
         { artifactId, busy: false, issues: {} });
@@ -123,6 +135,11 @@ export function useChartShareParts(input: Readonly<{
             const failure = failures[part];
             if (failure === undefined) continue;
             const issue = presentDocumentShareActionFailure(failure);
+            if (part === 'database' && issue.code === 'forbidden'
+                && issue.actionFailure?.failureCause?.phase === 'database.share_login_save') {
+                issues[part] = { ...issue, message: t('teams.credentials.create.notAllowed'), retryable: false };
+                continue;
+            }
             // Closing the database's own confirmation is an answer, not a fault.
             if (issue.code !== 'approval_canceled' && issue.code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) issues[part] = issue;
         }
@@ -132,8 +149,11 @@ export function useChartShareParts(input: Readonly<{
     };
 
     if (!settled) return null;
-    if (!parts) return reading.failure ? { stays: [], retryCheck: reading.retry } : null;
-    const needs = resolveChartShareNeeds(parts, viewers, removed, guests.value ?? undefined);
+    if (!parts || !candidate) return reading.failure ? { stays: [], retryCheck: reading.retry } : null;
+    if (teamIds.length && databaseOffer.resolving) return null;
+    const needs = databaseOffer.value === false
+        ? { ...candidate, database: { ...candidate.database, shareable: [] } }
+        : candidate;
     const { query, database } = needs;
     const needsQuery = query.missing.length > 0;
     const needsDatabase = database.missing.length > 0;
@@ -161,9 +181,10 @@ export function useChartShareParts(input: Readonly<{
     if (query.obstacle === 'owner') details.push(belongsTo('query'));
     if (database.obstacle === 'owner') details.push(belongsTo('database'));
     if (database.obstacle === 'teamsOnly') {
-        details.push(t('shareSheet.documents.chartParts.teamsOnly', { names: names(database.missing.filter(ref => !database.shareable.includes(ref))) }));
+        details.push(t('shareSheet.documents.chartParts.teamsOnly', { names: names(database.missing.filter(ref => ref.kind === 'account')) }));
     }
     if (database.obstacle === 'ownPage') details.push(t('shareSheet.documents.chartParts.ownPage'));
+    if (databaseOffer.value === false) details.push(t('teams.credentials.create.notAllowed'));
     const affectedGroups = new Set([...query.shareable, ...database.shareable].map(sharePrincipalKey));
     for (const group of groups) {
         if (!affectedGroups.has(group.key)) continue;

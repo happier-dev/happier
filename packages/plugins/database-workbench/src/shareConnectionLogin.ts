@@ -1,6 +1,6 @@
 import { DatabaseConnectionSharedLoginInputV1Schema, DatabaseConnectionShareReadOnlyLoginInputV1Schema, databaseConnectionReadSharePrincipals, sameDatabaseConnectionSharePrincipal, type DatabaseConnectionSharePrincipalV1 } from '@happier-dev/database-protocol';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { defineProtocolLiteral, defineProtocolObject, savedSecretGrantIdsFromPrincipals } from '@happier-dev/plugin-sdk/protocol';
 import { ownedConnection, sharedConnectionPrincipals, type DatabaseConnectionV1 } from './connectionRecords.js';
@@ -22,14 +22,18 @@ export type ShareableLogin = Readonly<{ connectionString: string; omittedSchemas
 
 export async function saveConnectionLogin(label: string, input: ReturnType<typeof connectionReadShareInput.parse>,
     context: Readonly<{ signal: AbortSignal; services: Readonly<{ secrets: SecretsService }> }>,
-    login: ShareableLogin, onSaveFailure?: (error: unknown) => never) {
+    login: ShareableLogin) {
     const bytes = new TextEncoder().encode(login.connectionString);
     try {
         const { teamGrants, groupGrants } = savedSecretGrantIdsFromPrincipals(databaseConnectionReadSharePrincipals(input.audience));
-        const saving = context.services.secrets.saveShared(input.id,
+        const { ref } = await context.services.secrets.saveShared(input.id,
             { bytes, label, audience: { ...(teamGrants.length ? { teamGrants } : {}), ...(groupGrants.length ? { groupGrants } : {}) } }, { signal: context.signal });
-        const { ref } = await (onSaveFailure ? saving.catch(onSaveFailure) : saving);
         return { ref, ...(login.omittedSchemas ? { omittedSchemas: login.omittedSchemas } : {}) };
+    } catch (error) {
+        if (isPluginError(error) && error.code === 'forbidden') {
+            throw new PluginError({ ...error.data, failureCause: projectActionFailureCauseV1(error, 'database.share_login_save') });
+        }
+        throw error;
     } finally {
         bytes.fill(0);
     }
