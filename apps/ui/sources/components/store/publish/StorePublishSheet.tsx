@@ -78,6 +78,8 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
     /** Available publish destinations (Home index and/or connected Account Service Community Index). */
     destinations?: readonly StorePublishDestination[];
     onPublished?: (receipt: Readonly<{ slug: string; version: string; indexUrl: string }>) => Promise<void | boolean> | void | boolean;
+    /** The person goes on to their listing: whatever opened this sheet closes too. */
+    onNavigate?: () => void;
   }>;
 
 /** The destination that is no Index: a file the person hosts as their own catalog. */
@@ -321,6 +323,11 @@ export function StorePublishSheet(
     ? t('capabilities.store.community.publish.restrictedVersionNotice')
     : listingStatus === 'withdrawn' ? t('capabilities.store.community.publish.errors.listing_unavailable')
     : listingStatus === 'live' ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline }) : null;
+  const { onNavigate } = props;
+  const leaveForListing = React.useCallback(() => {
+    onClose();
+    onNavigate?.();
+  }, [onClose, onNavigate]);
   React.useEffect(() => {
     setChrome?.({
       kind: 'card',
@@ -336,14 +343,14 @@ export function StorePublishSheet(
         <CorePluginUiPresentationScope inherit>
         {published ? (
         <ModalCardFooterActions lead={listingTarget ? <StorePublishedListingActions target={listingTarget}
-            canCopy onNavigate={onClose} testIDPrefix="store.publish" /> : null}>
+            canCopy onNavigate={leaveForListing} testIDPrefix="store.publish" /> : null}>
           {publishedSlug && publishedDestinationId ? (
             <RoundButton
               display="secondary"
               title={t('capabilities.store.community.publish.openMyListings')}
               testID="store.publish.mine"
               onPress={() => {
-                onClose();
+                leaveForListing();
                 const href = buildPluginsHomeRoute('app', {
                   view: 'mine',
                   listing: publishedSlug,
@@ -389,6 +396,7 @@ export function StorePublishSheet(
   }, [
     byline,
     canPublish,
+    leaveForListing,
     onClose,
     phase.kind,
     props.name,

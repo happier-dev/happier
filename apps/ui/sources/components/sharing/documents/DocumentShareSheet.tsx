@@ -96,12 +96,13 @@ function saveStoreSourceLink(
     }).finally(() => { pending.writing = undefined; });
 }
 
-function useDocumentStorePublication({ scope, name, artifactId, design, enabled }: Readonly<{
+function useDocumentStorePublication({ scope, name, artifactId, design, enabled, onNavigate }: Readonly<{
     scope: ServerAccountScope;
     name?: string;
     artifactId?: string;
     design?: string | DesignRepoShareIntent;
     enabled: boolean;
+    onNavigate?: () => void;
 }>) {
     const { destinations: publishDestinations, loading: publishDestinationsLoading } = useStorePublishDestinations(scope, enabled);
     // A listed item stays with its listing: the publish step says why that Store can't be used now.
@@ -157,6 +158,7 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
                 destinations: publishDestinations,
                 publishedAs: frozen.publishedAs,
                 onPublished,
+                onNavigate,
             });
         } catch (error) {
             if (!signal.aborted) alertStorePreparationFailure(error, () => { void open(); }, linkingSource);
@@ -271,6 +273,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         enabled: getArtifactKindPolicyV1(anonymousKind).storePublishAllowed
             && controller.model.owner !== null && (!workPreview || controller.model.editable)
             && !controller.loading && !controller.issue && !controller.model.stale,
+        onNavigate: props.onRequestClose,
     });
     const showCloudPublishSuggestion = publishToStore && !publishToStore.hasIndex && suggestCloudPublish;
     const linkDestination = useDesignCloudLinkDestination(scope, workPreview && canManagePublicLink);
@@ -445,7 +448,7 @@ function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareShee
     const source = React.useMemo(() => designRepoPreviewShareSource(scope, repo, readSharerName), [scope, repo, readSharerName]);
     const subject = React.useMemo(() => source(), [source]);
     const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
-    const publishToStore = useDocumentStorePublication({ scope, name: repo.name, design: repo, enabled: true });
+    const publishToStore = useDocumentStorePublication({ scope, name: repo.name, design: repo, enabled: true, onNavigate: onRequestClose });
     const linkDestination = useDesignCloudLinkDestination(scope, enabled);
     const suggestCloudLinks = useHappierCloudSuggestion(scope, 'happierCloud.hostLinks');
     const connectCloud = useConnectHappierCloud(onRequestClose);

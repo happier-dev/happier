@@ -2173,8 +2173,9 @@ describe('DocumentShareSheet', () => {
         primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
         await activateWidgetHome();
         const disposeDesign = await installDesignForShare();
+        const closeShare = vi.fn();
         const open = () => renderScreen(<ModalProvider>
-            <DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />
+            <DocumentShareSheet artifactId="wf-1" kind="design_work.v1" onRequestClose={closeShare} />
         </ModalProvider>);
         let screen = await open();
         try {
@@ -2239,6 +2240,10 @@ describe('DocumentShareSheet', () => {
             expect(host.artifactRequests.filter(({ path, method }) => method === 'POST' && path !== '/v1/artifacts/read'))
                 .toEqual(Array(2).fill({ home: 'home', path: '/v1/artifacts/wf-1', method: 'POST', accountId: 'owner' }));
             expect(host.publicRequests.filter(({ method }) => method !== 'GET')).toEqual([]);
+            expect(closeShare).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('store.publish.mine');
+            expect(screen.findByTestId('store.publish.mine')).toBeNull();
+            expect(closeShare).toHaveBeenCalledOnce();
         } finally {
             await screen.unmount();
             await disposeDesign();
