@@ -32,7 +32,7 @@ import type { WorkflowInvocationStructureEntry } from './workflowInvocationStruc
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
-import { workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
+import { workflowRunEndShowsFailedSteps, workflowRunWaitingWord } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { hasSessionUsageLimitResetElapsed, presentPoolWithoutAccount, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -1225,7 +1225,8 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
         return describeWorkflowRunState(params.state, {
             // Until the held items are known, the Run only waits; "your review" would name a kind of hold
             // nothing has read yet (DESIGN-16 D10).
-            word: params.waitingOnlyForYou !== false || params.inAttentionWindow !== true
+            word: params.viewerCanAct === false ? workflowRunWaitingWord()
+                : params.waitingOnlyForYou !== false || params.inAttentionWindow !== true
                 ? t('workflows.review.waitTitle')
                 : t('workflows.runState.waiting_for_review'),
             viewerCanAct: params.viewerCanAct,

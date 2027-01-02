@@ -1395,7 +1395,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         && summary.workflowCustodyState === 'pending' && accountLifetime?.isCurrent() === true);
     const loadingRunContent = loadState === 'loading' || (awaitingCustody && loadProblem?.code === 'custody_pending');
     const callerAccess = contentBelongsToActiveScope || awaitingCustody ? cachedRow?.callerAccess : undefined;
-    const canStop = callerAccess?.canEdit === true;
+    const viewerCanAct = callerAccess?.canEdit;
+    const canStop = viewerCanAct === true;
     const canEdit = props.workflowsEnabled && canStop;
     const canDelete = canEdit || (historyOnly && props.workflowsEnabled && contentBelongsToActiveScope
         && summary?.ownerAccountId === activeAccountScope?.accountId);
@@ -1866,16 +1867,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             ? null
             : invocationStructure.get(selectedInvocationId)?.nodeId ?? selectedInvocationId,
         blockingIssue: null,
-        attentionCount: visibleAttentionInvocations.length,
+        attentionCount: viewerCanAct === false ? 0 : visibleAttentionInvocations.length,
         terminal: summary === null ? null : resolveAnnouncementTerminal(summary, invocationCoverage.knownFailure),
         changedRowCount,
         selectedRowChanged: selectedInvocationId !== null
             && previousLifecyclesRef.current.get(selectedInvocationId) !== allInvocations.find((entry) => entry.id === selectedInvocationId)?.lifecycle,
         // The same paging facts the visible content states: partial windows are
         // announced as loaded, never as exact totals of the whole Run.
-        attentionHasMore: attentionNextCursor !== null,
+        attentionHasMore: viewerCanAct !== false && attentionNextCursor !== null,
         historyIncomplete: !(invocationWindow?.loaded === true && invocationWindow?.nextCursor == null),
-    } as const), [allInvocations, announcementProjection, changedRowCount, invocationCoverage.knownFailure, invocationStructure, selectedInvocationId, summary, visibleAttentionInvocations.length, attentionNextCursor, invocationWindow?.loaded, invocationWindow?.nextCursor]);
+    } as const), [allInvocations, announcementProjection, changedRowCount, invocationCoverage.knownFailure, invocationStructure, selectedInvocationId, summary, viewerCanAct, visibleAttentionInvocations.length, attentionNextCursor, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     useWorkflowAnnouncements({
         state: announcementState,
         enabled: announcementsEnabled,
@@ -3442,7 +3443,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     && !isTerminalWorkflowRunState(summary.state) ? <RunWorkNotifications
                         source={{ kind: 'workflow_run', runId: summary.id }}
                         serverId={activeAccountScope.serverId} /> : undefined}
-                viewerCanAct={callerAccess ? canStop : undefined}
+                viewerCanAct={viewerCanAct}
                 run={summary}
                 failureCause={contentBelongsToActiveScope ? detail?.failureCause : undefined}
                 replay={visibleReplay}

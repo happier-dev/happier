@@ -16,7 +16,7 @@ import { normalizeResultPreview } from '@/components/workflows/presentation/resu
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
-import { isSkippedScheduleDate, presentWorkflowRunMachineWait, workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
+import { isSkippedScheduleDate, presentWorkflowRunMachineWait, workflowRunEndShowsFailedSteps, workflowRunWaitingWord } from '@/components/work/status/workflowWorkStatusFacts';
 import { HAPPIER_PAGE_METRICS, HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
     type LayoutChangeEvent,
@@ -94,6 +94,7 @@ import {
     resolveWorkflowRunPrimaryAction,
     formatWorkflowFailureRemedyLabel,
     type WorkflowFailureRemedy,
+    type WorkflowInvocationLifecycleContext,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
@@ -752,6 +753,7 @@ const ITEMS_WIDTH_STYLE = { maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.dash
 
 export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactElement {
     const viewerCanAct = props.viewerCanAct !== false;
+    const inInvocationAttentionWindow = viewerCanAct ? undefined : false;
     const testIDPrefix = props.testIDPrefix ?? 'workflow-run';
     const { theme } = useUnistyles();
     const presentEngine = useRoleEnginePresentation(props.serverId, { recorded: true });
@@ -935,14 +937,14 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const projectedStatuses = React.useMemo(() => {
         const recorded = projectWorkflowRecordedStatuses({ definition: props.definition, reviewers,
             tests: suiteTests, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById,
-            frozenChildren: props.frozenChildren, roomWaitMachines });
+            frozenChildren: props.frozenChildren, roomWaitMachines, inAttentionWindow: inInvocationAttentionWindow });
         if (resumingInvocationId === undefined || resumingLabel === null) return recorded;
         const statuses = new Map(recorded);
         statuses.set(resumingInvocationId, {
             ...describeWorkflowInvocationLifecycle('running'), label: resumingLabel, named: true,
         });
         return statuses;
-    }, [derivedStructure, props.definition, props.frozenChildren, props.invocations, resumingInvocationId, resumingLabel,
+    }, [derivedStructure, inInvocationAttentionWindow, props.definition, props.frozenChildren, props.invocations, resumingInvocationId, resumingLabel,
         reviewers, roomWaitMachines, structureProgressById, suiteTests]);
     // Rows keep their identity through live updates that change no recorded status.
     const recordedStatuses = useStableValueBySignature(projectedStatuses,
@@ -1166,9 +1168,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const machineLabel = props.machineName ?? props.run.machineId;
     const setupMachine = React.useMemo(() => (props.run.machineId && props.machineName
         ? { id: props.run.machineId, name: props.machineName } : null), [props.machineName, props.run.machineId]);
-    const invocationStatusContext = React.useMemo(() => ({ runStopPending: stopPending,
+    const invocationStatusContext = React.useMemo<WorkflowInvocationLifecycleContext>(() => ({ runStopPending: stopPending,
+        inAttentionWindow: inInvocationAttentionWindow,
         machineReachable: props.machineReachable, machineName: props.machineName ?? props.run.machineId, machineStatus: props.machineStatus }),
-    [stopPending, props.machineReachable, props.machineName, props.machineStatus, props.run.machineId]);
+    [stopPending, inInvocationAttentionWindow, props.machineReachable, props.machineName, props.machineStatus, props.run.machineId]);
     // A Stop in progress and an unresolved failure lookup both defer the settled outcome.
     const hasSettledOutcome = isTerminalWorkflowRunState(props.run.state)
         && !stopPending && props.firstFailedInvocationResolution === 'resolved';
@@ -2502,8 +2505,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             // A held result's card says its state on its own line; the header doesn't say it again.
             recorded?.detail ?? recorded?.label ?? (lifecycle === undefined || (lifecycle === 'waiting_for_review' && block?.kind !== 'wait' && props.renderReviewCard !== undefined) ? undefined
                 : selectedInvocation !== null && attentionWaitsForYou(selectedInvocation)
-                    ? t(viewerCanAct ? 'workflows.review.waitTitle' : 'workStatus.words.waiting')
-                    : describeWorkflowInvocationLifecycle(lifecycle, { blockKind: props.selectedInvocationProgress?.blockKind ?? block?.kind }).label),
+                    ? viewerCanAct ? t('workflows.review.waitTitle') : workflowRunWaitingWord()
+                    : describeWorkflowInvocationLifecycle(lifecycle, { ...invocationStatusContext, blockKind: props.selectedInvocationProgress?.blockKind ?? block?.kind }).label),
             formatWorkflowInvocationElapsedLabel(props.selectedInvocationProgress?.timing) ?? undefined];
         return {
             subtitle: parts.filter((part): part is string => Boolean(part)).join(' \u00b7 ') || null,
@@ -2516,7 +2519,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             checkLook: sourceKey === '$root' && block?.kind === 'step'
                 && (block.metricReaction !== undefined || (definition?.homeViewCheck !== undefined && block.id === CHECK_LOOK_STEP_ID)),
         };
-    }, [attentionWaitsForYou, derivedStructure, formatOccurrence, presentEngine, props.definition, props.frozenChildren, setupMachine, viewerCanAct,
+    }, [attentionWaitsForYou, derivedStructure, formatOccurrence, invocationStatusContext, presentEngine, props.definition, props.frozenChildren, setupMachine, viewerCanAct,
         selectedPieceLeaves, props.selectedInvocationId, props.selectedInvocationProgress?.attempt,
         props.selectedInvocationProgress?.blockKind, props.selectedInvocationProgress?.timing, selectedInvocation, recordedStatuses]);
     const selectedDetailSubtitle = selectedDetail.subtitle;

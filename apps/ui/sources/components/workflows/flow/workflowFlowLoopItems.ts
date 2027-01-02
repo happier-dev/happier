@@ -1,7 +1,6 @@
 import type { WorkflowInvocationLifecycleV1, WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { describeWorkflowInvocationLifecycle, indexCurrentWorkflowInvocationSlots, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationLifecycle, indexCurrentWorkflowInvocationSlots, resolveWorkflowInvocationWorkStatus, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { projectWorkflowItemInvocationEvidence, walkWorkflowInvocationAncestry, type WorkflowInvocationOpenedEvidence, type WorkflowItemWorkerRef } from '@/components/workflows/run/workflowInvocationStructure';
 
 import type { WorkflowFlowNode, WorkflowFlowNodeRunState, WorkflowFlowProjection } from './workflowFlowProjection';
@@ -12,12 +11,10 @@ export function resolveWorkflowFlowOccurrenceStatus(
     blockKind: WorkflowFlowNode['kind'],
     context: WorkflowInvocationLifecycleContext | undefined,
 ) {
-    return resolveWorkStatusTone({
-        kind: 'workflow_step',
-        facts: { ...context, lifecycle: state.lifecycle,
-            // A Wait only its date ends says so itself, quietly: it asks nobody.
-            ...(state.lifecycle === 'waiting_for_review' && state.statusPresentation?.variant === 'neutral' ? { inAttentionWindow: false } : {}),
-            word: describeWorkflowInvocationLifecycle(state.lifecycle, { ...context, blockKind }).label },
+    return resolveWorkflowInvocationWorkStatus(state.lifecycle, {
+        ...context, blockKind,
+        // A Wait only its date ends says so itself, quietly.
+        ...(state.lifecycle === 'waiting_for_review' && state.statusPresentation?.variant === 'neutral' ? { inAttentionWindow: false } : {}),
     });
 }
 

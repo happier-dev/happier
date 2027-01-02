@@ -909,6 +909,37 @@ describe('WorkflowsColumn', () => {
         expect(threeLines).toBeDefined();
         expect(threeLines).not.toBe(threeLinesOff);
     });
+    it.each([false, true])('shows a Team review hold on both Runs lists when canEdit=%s', async (canEdit) => {
+        const sharedRun = { ...waiting, state: 'waiting_for_review' as const, ownerAccountId: 'account-owner', visibleTeamId: 'team-review' };
+        const answer = executeMock.getMockImplementation()!;
+        executeMock.mockImplementation((actionId, input) => actionId === 'workflow.run.list'
+            ? Promise.resolve({ ok: true, result: {
+                runs: [sharedRun],
+                metadataByRunId: { [sharedRun.id]: { kind: 'available', value: { title: 'Team release review' } } },
+                callerAccessByRunId: { [sharedRun.id]: { canEdit } },
+            } }) : answer(actionId, input));
+        const { t } = await import('@/text');
+        const expected = t(canEdit ? 'workflows.runState.waiting_for_review' : 'workStatus.words.waiting');
+        const column = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+        await pressView(column, 'runs');
+        await vi.waitFor(() => expect(column.findHostByTestId(`workflows-column:runs:row:${sharedRun.id}`)).not.toBeNull());
+        const columnRow = column.findHostByTestId(`workflows-column:runs:row:${sharedRun.id}`);
+        expect.soft(columnRow?.props.accessibilityLabel).toContain(expected);
+        expect.soft(column.findHostByTestId(`session-row-attention-indicator-dot-workflow-run-${sharedRun.id}`) !== null).toBe(canEdit);
+        await column.unmount();
+
+        routeState.pathname = '/workflows/runs';
+        const page = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+            <WorkflowsRunsRoute />
+        </AppShellColumnContext.Provider>, { wrapper: TestAuth });
+        await vi.waitFor(() => {
+            const row = page.findAllByTestId(`workflow-runs:row:${sharedRun.id}`)
+                .find(node => typeof node.props.accessibilityLabel === 'string');
+            expect(row?.props.accessibilityLabel).toContain(expected);
+        });
+        await page.unmount();
+    });
+
     it('shows the saved Workflow author on the recipient’s Runs page', async () => {
         const { UserProfileSchema } = await import('@happier-dev/protocol/social/friends');
         const author = UserProfileSchema.parse({ id: 'account-owner', name: 'Workflow author', firstName: 'Workflow',

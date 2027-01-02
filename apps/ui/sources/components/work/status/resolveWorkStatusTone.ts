@@ -30,6 +30,7 @@ import { isManagedMachineResourceAbsent, managedCreationState, type ManagedCreat
 import type { ExternalSessionRuntimePresentation } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readWorkStatusPresentationRank } from './workStatusRank';
+import { isWorkflowRunReviewWait, workflowLifecycleAwaitsDecision } from './workflowWorkStatusFacts';
 import type { MachineWorkSummaryState } from '@/components/sharing/machines/machineWorkSummary';
 export { readWorkStatusPresentationRank } from './workStatusRank';
 
@@ -319,8 +320,8 @@ const RUN_STATUS: Readonly<Record<WorkStatusRunState, StatusShape>> = {
     outcome_uncertain: { bucket: 'finished', tone: 'attention' },
 };
 
-/** Held for review outside the attention window: a date ends the wait, so nobody is asked and nothing works. */
-const DATE_WAIT: StatusShape = { bucket: 'idle', tone: 'neutral' };
+/** Held outside the person's attention window. */
+const QUIET_WAIT: StatusShape = { bucket: 'idle', tone: 'neutral' };
 
 const STEP_STATUS: Readonly<Record<WorkStatusStepLifecycle, StatusShape>> = {
     pending: { bucket: 'working', tone: 'neutral' },
@@ -464,8 +465,9 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             // attention window can lag the parent's terminal observation.
             // Taken by its computer, but no step has begun: it waits there for a free place.
             const state = facts.state === 'running' && facts.startWaitReason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 ? 'waiting_for_capacity' : facts.state;
-            const status = presentWorkflow(state, facts.state === 'waiting_for_review' && facts.inAttentionWindow === false
-                ? DATE_WAIT : RUN_STATUS[facts.state], facts.state === 'cancelled'
+            const reviewWait = facts.state !== 'cancel_requested'
+                && isWorkflowRunReviewWait({ state: facts.state, invocationAttentionRequired: facts.invocationAttentionRequired }, facts.inAttentionWindow);
+            const status = presentWorkflow(state, reviewWait ? QUIET_WAIT : RUN_STATUS[facts.state], facts.state === 'cancelled'
                 ? { ...facts, inAttentionWindow: false } : facts);
             const outcome = facts.outcome === 'completed_with_failures' ? true : facts.outcome === 'not_set_up' ? false : undefined;
             const additionalFacts = {
@@ -473,11 +475,8 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 ...(facts.state !== 'cancelled' && facts.heldStep && facts.viewerCanAct !== false ? { hasCurrentRequest: true as const } : {}),
             };
             if (facts.viewerCanAct !== false || status.tone !== 'attention') return { ...status, ...additionalFacts };
-            const waiting = facts.state === 'waiting_for_review'
-                || (status.bucket === 'needs_you' && RUN_STATUS[facts.state].bucket === 'working');
             return {
-                ...workStatus(facts.state, { bucket: waiting ? 'idle' : RUN_STATUS[facts.state].bucket, tone: 'neutral' },
-                    waiting ? t('workStatus.words.waiting') : status.word),
+                ...workStatus(facts.state, { bucket: RUN_STATUS[facts.state].bucket, tone: 'neutral' }, status.word),
                 ...additionalFacts,
             };
         }
@@ -487,8 +486,8 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 || facts.runStopPending === true && !isTerminalWorkflowInvocationLifecycle(facts.lifecycle)) {
                 return presentWorkflowStop(facts);
             }
-            return presentWorkflow(facts.lifecycle, facts.lifecycle === 'waiting_for_review' && facts.inAttentionWindow === false
-                ? DATE_WAIT : STEP_STATUS[facts.lifecycle], facts);
+            return presentWorkflow(facts.lifecycle, facts.inAttentionWindow === false && workflowLifecycleAwaitsDecision(facts.lifecycle)
+                ? QUIET_WAIT : STEP_STATUS[facts.lifecycle], facts);
         }
         case 'session': {
             const { awareness, viewer, settled, word, archiving, requestFollowEvent, latestWorkerUpdate,

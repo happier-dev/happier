@@ -222,7 +222,9 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
                 result: result === undefined ? null : readWorkflowRunWorkStatusFacts({ state: result }).word,
                 quietOutcome: describeScheduledRepositoryRunRefusal(run.metadata, summary)?.title
                     ?? readQuietWorkflowRunRowSubtitle(summary, summary?.where?.machineId ? quietMachineNames[summary.where.machineId] : undefined),
-                status: summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null,
+                status: summary ? resolveWorkStatusTone({
+                    kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary, { viewerCanAct: run.callerAccess?.canEdit }),
+                }) : null,
                 startedBy: startedByLabel,
                 setUpBy: resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId, viewerOwnSave: 'omit', wording: 'setUp',
                     profile: summary?.sourceSavedBy?.kind === 'person' ? profiles.get(summary.sourceSavedBy.accountId)?.profile : null }),

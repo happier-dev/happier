@@ -20,7 +20,7 @@ import {
     WORK_STATUS_PILL_VARIANT,
     type WorkStatusPresentation,
 } from '@/components/work/status/resolveWorkStatusTone';
-import { isSkippedScheduleDate, readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
+import { isSkippedScheduleDate, isWorkflowRunReviewWait, readWorkflowRunWorkStatusFacts, workflowLifecycleAwaitsDecision, workflowRunWaitingWord, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
@@ -29,6 +29,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
 
 export { isTerminalWorkflowRunState, isWorkflowRunStopping, isWorkflowRunStopPending };
+export { workflowLifecycleAwaitsDecision };
 
 /** The Run page and inline band consume the same boundary-resume availability. */
 export function canResumeWorkflowRunBoundary(params: Readonly<{
@@ -250,6 +251,7 @@ const WORKFLOW_LIFECYCLE_SHAPES: Readonly<Record<WorkflowInvocationLifecycleV1, 
  */
 export type WorkflowInvocationLifecycleContext = Readonly<{
     blockKind?: string | null;
+    inAttentionWindow?: false;
     machineReachable?: boolean;
     machineName?: string | null;
     /** The managed computer's own state while it is not running: work in flight on it stands still. */
@@ -274,22 +276,16 @@ export function resolveWorkflowInvocationWorkStatus(
     context?: WorkflowInvocationLifecycleContext,
 ): WorkStatusPresentation {
     const structural = classifyWorkflowInvocationCoverage(context?.blockKind) === 'structural';
-    const label = structural && lifecycle === 'needs_attention'
+    const quietWait = context?.inAttentionWindow === false && workflowLifecycleAwaitsDecision(lifecycle);
+    const label = quietWait ? workflowRunWaitingWord()
+        : structural && lifecycle === 'needs_attention'
         ? t('workflows.runState.interrupted')
         : isWorkflowWaitForYouHold(lifecycle, context)
         ? t('workflows.review.waitTitle')
         : t(`workflows.invocationState.${lifecycle}`);
-    const attention = !structural && WORKFLOW_ATTENTION_LIFECYCLES.includes(lifecycle);
+    const attention = !quietWait && !structural && WORKFLOW_ATTENTION_LIFECYCLES.includes(lifecycle);
     return resolveWorkStatusTone({ kind: 'workflow_step', facts: { ...context, lifecycle, word: label, inAttentionWindow: attention,
         machineStatus: context?.runStopPending || WORKFLOW_LIFECYCLE_SHAPES[lifecycle].marker === ACTIVITY ? context?.machineStatus : undefined } });
-}
-
-/**
- * A step held for the person's decision. Needs you says so with the way to act on it, so the Run's own
- * rows carry the mark alone and keep the word as its spoken name.
- */
-export function workflowLifecycleAwaitsDecision(lifecycle: WorkflowInvocationLifecycleV1): boolean {
-    return lifecycle === 'waiting_for_review' || lifecycle === 'waiting_for_approval';
 }
 
 export function describeWorkflowInvocationLifecycle(
@@ -302,7 +298,8 @@ export function describeWorkflowInvocationLifecycle(
         lifecycle,
         label: status.word,
         variant: WORK_STATUS_PILL_VARIANT[status.tone],
-        marker: markerOnMachine(shape.marker, context?.machineStatus),
+        marker: status.bucket === 'idle' && workflowLifecycleAwaitsDecision(lifecycle)
+            ? WORKFLOW_LIFECYCLE_SHAPES.pending.marker : markerOnMachine(shape.marker, context?.machineStatus),
         attention: status.bucket === 'needs_you',
         terminal: isTerminalWorkflowInvocationLifecycle(lifecycle),
         inheritsRunStop: context?.runStopPending === true
@@ -454,8 +451,8 @@ export function describeWorkflowRunState(
             // A Run that finished with failed steps isn't a success, and didn't fail as a whole either.
             : facts.outcome === 'completed_with_failures' ? icon('warning-circle')
             : facts.outcome === 'not_set_up' ? NOT_SET_UP_MARKER
-            // A Run parked on a date asks nobody: its mark is the clock.
-            : state === 'waiting_for_review' && facts.inAttentionWindow === false ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
+            : isWorkflowRunReviewWait({ state, invocationAttentionRequired: facts.invocationAttentionRequired }, facts.inAttentionWindow)
+                ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
             // Nothing starts on an offline Machine: the Run waits for it, as a queued one does.
             : state === 'claimed' && status.state === 'disconnected' ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
             : markerOnMachine(shape.marker, facts.machineStatus),

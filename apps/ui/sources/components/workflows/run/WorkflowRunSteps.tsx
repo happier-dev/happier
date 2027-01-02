@@ -378,7 +378,8 @@ export function WorkflowRunSteps(props: Readonly<{
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
             // run-A_steps "Open conversation", "Review"), instead of a bare "Attempt 1" line.
-            const onlyNeedsYou = only !== null && isWorkflowInvocationInAttentionV1(only);
+            const onlyNeedsYou = only !== null && props.invocationStatusContext?.inAttentionWindow !== false
+                && isWorkflowInvocationInAttentionV1(only);
             const openWork = only === null ? null : <HappierPressable
                 testID={`${props.testIDPrefix}-occurrence-${only.id}`}
                 accessibilityRole="button"
@@ -411,7 +412,8 @@ export function WorkflowRunSteps(props: Readonly<{
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
                     <WorkflowLifecycleStatus lifecycle={displayedOccurrence.lifecycle} blockKind={block?.kind ?? null} context={props.invocationStatusContext}
                         presentation={describeWorkflowStatusBesideName(props.recordedStatuses?.get(displayedOccurrence.id))}
-                        markerOnly={!props.recordedStatuses?.has(displayedOccurrence.id) && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
+                        markerOnly={!props.recordedStatuses?.has(displayedOccurrence.id) && props.invocationStatusContext?.inAttentionWindow !== false
+                            && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
                 </>,
                 occurrenceSelector: occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
                     recordedStatuses={props.recordedStatuses}

@@ -2722,19 +2722,20 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             return { OR: occurrencePairs.slice(start, start + WORKFLOW_PAGE_DATABASE_BATCH_ROWS) };
         });
     const selectionArms = workArms.flatMap(work => occurrenceArms.map(occurrence => ({ ...work, ...occurrence })));
+    const exactAttention = params.attention === "required";
     const readVisibility = (tx: Tx, triggerAudience?: WorkflowRunAudiencePair) => {
         if (ownerOnly || selectedSourceIds?.length === 0) return [];
         return selectedSourceIds !== undefined && params.runId === undefined && params.runIds === undefined
             ? withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds,
-                authentication: params.authentication }))
+                authentication: params.authentication, includeEditAccess: exactAttention }))
             : readWorkflowRunCandidateVisibilityInTx(tx, accountId, selectionArms.map(arm => ({ ...filters(afterDate, afterId), ...arm })),
-                triggerAudience, params.authentication, params.runId !== undefined || params.runIds !== undefined || occurrencePairs !== undefined);
+                triggerAudience, params.authentication, params.runId !== undefined || params.runIds !== undefined || occurrencePairs !== undefined,
+                exactAttention);
     };
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
         pageAfterDate: string | null, pageAfterId: string | null, remaining: number) => {
         const batchSize = Math.min(remaining, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
-        const exactAttention = params.attention === "required";
         const scanSize = exactAttention ? WORKFLOW_PAGE_DATABASE_BATCH_ROWS : batchSize;
         const { AND: pageConditions, ...where } = filters(pageAfterDate, pageAfterId);
         const readArm = (arm: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({
@@ -2816,7 +2817,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                     automationId: params.automationId, sourceArtifactIds: selectedSourceIds })
                 : null;
             const visibility = await readVisibility(tx, triggerAudience ?? undefined);
-            const callerScope = visibility.length === 0 ? { accountId } : workflowRunVisibilityWhere(accountId, visibility);
+            // Unseen failures are private to the Run owner. A shared review is personal attention only for an editor.
+            const visibleRuns = exactAttention ? visibility.filter(scope => scope.canEditRun) : visibility;
+            const callerScope = visibleRuns.length === 0 ? { accountId } : workflowRunVisibilityWhere(accountId, visibleRuns);
             const visibleTriggerAudience = triggerAudience && visibility.some(scope => scope.sourceArtifactId === triggerAudience.sourceArtifactId
                 && scope.visibleTeamIds.includes(triggerAudience.visibleTeamId)) ? triggerAudience : undefined;
             const batch = await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted);

@@ -312,6 +312,7 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
     roomWaitMachines?: WorkflowRoomWaitMachines;
+    inAttentionWindow?: false;
 }>): ReadonlyMap<string, WorkflowRecordedStatus & Readonly<{ sessionStarting?: true }>> {
     const statuses = new Map<string, WorkflowRecordedStatus & Readonly<{ sessionStarting?: true }>>();
     for (const { id, lifecycle, waitDateOnly } of params.invocations) {
@@ -322,7 +323,7 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
             const { variant, marker } = describeWorkflowInvocationLifecycle(lifecycle);
             statuses.set(id, { label: t('workflows.start.starting'), variant, marker, named: false, sessionStarting: true });
         }
-        if (isWorkflowQuestionHold(lifecycle, progress)) {
+        if (params.inAttentionWindow !== false && isWorkflowQuestionHold(lifecycle, progress)) {
             const { variant, marker } = describeWorkflowInvocationLifecycle(lifecycle);
             statuses.set(id, { label: t('tools.askUserQuestion.trayWaits'), variant, marker, named: false });
         }

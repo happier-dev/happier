@@ -248,6 +248,8 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             const keyCensusByRunId: Record<string, unknown> = {};
             for (const run of page.runs) {
                 const metadata = page.metadataByRunId?.[run.id];
+                const callerAccess = page.callerAccessByRunId?.[run.id];
+                const ownerAccountId = callerAccess === undefined ? requestAccountId : run.ownerAccountId;
                 if (page.projection === 'activity' && metadata === undefined) continue;
                 const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: createWorkflowDefinitionFixture({
                     defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
@@ -266,14 +268,15 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
                 // The Home leaves the content out, instead of answering null, for a Run its computer hasn't taken on yet.
                 if (metadata || run.workflowCustodyState !== 'pending') displayEnvelopesByRunId[run.id] = metadata?.kind === 'unavailable' ? null
                     : sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
-                        accountId: requestAccountId, runId: run.id, acceptedSnapshot: accepted }).displayEnvelope;
-                keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: requestAccountId,
-                    access: 'owner', encryptionMode: 'plain', visibleTeamId: null,
+                        accountId: ownerAccountId, runId: run.id, acceptedSnapshot: accepted }).displayEnvelope;
+                keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId,
+                    access: callerAccess === undefined || ownerAccountId === requestAccountId ? 'owner' : callerAccess.canEdit ? 'edit' : 'view',
+                    encryptionMode: 'plain', visibleTeamId: callerAccess === undefined ? null : run.visibleTeamId,
                     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
                     ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
             }
             return json({ ...(page.projection ? { projection: page.projection } : {}),
-                runs: page.runs.map(run => ({ ...run, ownerAccountId: requestAccountId })),
+                runs: page.runs.map(run => page.callerAccessByRunId?.[run.id] === undefined ? { ...run, ownerAccountId: requestAccountId } : run),
                 ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), displayEnvelopesByRunId, keyCensusByRunId });
         }
         const bootstrap = createEmptyAccountBootstrapHttpResponse(target.pathname, init);

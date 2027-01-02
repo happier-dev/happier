@@ -1987,7 +1987,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const automation = await db.automation.create({ data: { accountId: f.owner.id, name: "Public trigger status", targetType: null, templateCiphertext: "{}" } });
         await db.automationRun.update({ where: { id: f.runId }, data: { state: "failed", startedAt: new Date(), originKind: "automation",
             automationId: automation.id, causeKind: "manual", causeOccurredAt: new Date() } });
-        // Shared failure history alone is not this viewer's notice. A genuine hold remains attention.
+        // Shared failure history and holds require a caller who can act before they reach attention membership.
         await db.workflowRunInvocation.create({ data: { id: crypto.randomUUID(), runId: f.runId, sequence: 0n,
             memberOrdinal: 0n, lifecycle: 'waiting_for_review', contentEnvelope: 'private-unopened' } });
         await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
@@ -2000,6 +2000,10 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 return page;
             } };
             const request = { attention: "required" as const, projection: "membership" as const };
+            expect(await storage.execute({ operation: "list", request, pageByteLimit: 1_000_000 }))
+                .toMatchObject({ projection: "membership", runs: [] });
+            await db.artifactGrant.updateMany({ where: { principalKind: 'team', artifactId: f.artifact.id, teamId: f.team.id },
+                data: { accessLevel: 'edit' } });
             const raw = await storage.execute({ operation: "list", request, pageByteLimit: 1_000_000 });
             expect(raw).toMatchObject({ projection: "membership", runs: [{ id: f.runId, attentionRequired: true }],
                 acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {}, heldProgressByRunId: {} });
@@ -2159,6 +2163,32 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         for (const filter of [{}, { sourceArtifactId: f.artifact.id }, { runIds: [f.runId] }]) {
             expect((await listWorkflowRuns({ accountId: f.viewer.id, ...filter, pageByteLimit: 1_000_000 })).runs).toEqual([]);
         }
+    });
+
+    it('lists review holds in Inbox membership only for callers who can answer', async () => {
+        const { owner, viewer, artifact, team, runId } = await fixture();
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outside = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { accountId: editor.id, teamId: team.id, role: 'member' } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id,
+            accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+        await db.automationRun.update({ where: { id: runId }, data: { state: 'waiting_for_review' } });
+        await db.workflowRunInvocation.create({ data: {
+            id: crypto.randomUUID(), runId, sequence: 1n, memberOrdinal: 0n,
+            lifecycle: 'waiting_for_review', contentEnvelope: 'unopened',
+        } });
+
+        for (const [account, canRead, canEdit] of [[owner, true, true], [viewer, true, false],
+            [editor, true, true], [outside, false, false]] as const) {
+            const query = { accountId: account.id, projection: 'membership', runIds: [runId], pageByteLimit: 64_000 } as const;
+            expect((await listWorkflowRuns(query)).runs.map(run => run.id)).toEqual(canRead ? [runId] : []);
+            const attention = await listWorkflowRuns({ ...query, attention: 'required' });
+            expect.soft(attention.runs.map(run => run.id)).toEqual(canEdit ? [runId] : []);
+        }
+        // The rail's personal attention window uses the same predicate before paging.
+        const attention = await listWorkflowRuns({ accountId: viewer.id, projection: 'membership',
+            attention: 'required', limit: 1, pageByteLimit: 64_000 });
+        expect(attention.runs.some(run => run.id === runId)).toBe(false);
     });
 
     it('summarizes review waits for each reader across saved Workflows', async () => {

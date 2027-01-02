@@ -343,7 +343,8 @@ vi.mock('@/text', async () => {
             // Which file or computer a line names is what these pages are judged by.
             : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
             : key === 'session.collaboration.discussion.controls.writeTo' ? `${key}: ${params?.name}`
-            : key === 'workflows.triggers.row.sourceFileMissing' && params?.file === 'child.yaml' ? `${key}: child.yaml` : key });
+            : key === 'workflows.triggers.row.sourceFileMissing' && params?.file === 'child.yaml' ? `${key}: child.yaml`
+            : key === 'workflows.a11y.flowNode' ? `${params?.node}, ${params?.state}` : key });
 });
 // DOM layer/focus SDK adapters stay outside the real Modal custody owner.
 vi.mock('@/utils/web/radixCjs', async () =>
@@ -2194,6 +2195,35 @@ describe('WorkflowRunScreen', () => {
         });
         const review = screen.findByTestId(width === 390 ? 'workflow-run-needs-you-dock-review' : `workflow-run-needs-you-${held.id}`);
         expect(review !== null).toBe(canEdit);
+        if (width === 1440) {
+            const { JSDOM } = await import('jsdom');
+            const browser = new JSDOM('');
+            vi.stubGlobal('document', browser.window.document);
+            onTestFinished(() => browser.window.close());
+            await act(async () => {
+                const state = getStorage().getState();
+                const revision = run.revision + 1;
+                state.upsertWorkflowRunInvocation({ runId: run.id, parentRevision: revision,
+                    invocation: createWorkflowInvocationIndexFixture({ id: '66666666-6666-4666-8666-666666666666',
+                        runId: run.id, parentRecordId: root.id, sequence: '2', lifecycle: 'completed' }) });
+                state.upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, revision })]);
+            });
+            const progress = canEdit
+                ? t('workflows.a11y.progressWithAttention', { count: 1, attention: 1 })
+                : t('workflows.a11y.progress', { count: 1 });
+            await vi.waitFor(() => expect(browser.window.document.querySelector('[aria-live="polite"]')?.textContent).toBe(progress));
+
+            const mapNode = screen.findAllByTestId('workflow-run-flow-node-approve')
+                .find(node => typeof node.props.accessibilityLabel === 'string');
+            expect(mapNode?.props.accessibilityLabel).toMatch(new RegExp(`${t(canEdit ? 'workflows.review.waitTitle' : 'workStatus.words.waiting')}$`));
+            await screen.pressByTestIdAsync('workflow-run-view:steps');
+            const step = screen.findByTestId('workflow-run-steps-approve-block');
+            expect(step).not.toBeNull();
+            if (!canEdit) {
+                expect(screen.getTextContent(step!)).toContain(t('workStatus.words.waiting'));
+                expect(screen.getTextContent(step!)).not.toContain(t('workflows.review.waitTitle'));
+            }
+        }
     });
 
     it('pairs a held Wait-for-you with stopping the run, the decision its prompt offers (U8 R4 A2)', async () => {
