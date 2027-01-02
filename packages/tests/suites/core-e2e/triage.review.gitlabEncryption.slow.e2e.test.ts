@@ -21,9 +21,8 @@ import {
   TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
   TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
 } from '@happier-dev/triage-protocol/v1';
-import { installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { connectUiTriageActionClient, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { installNativeRuntimeFetchBoundaryForTest } from '../../../../apps/ui/sources/dev/testkit/harness/nativeRuntimeFetch';
-import { connectUiTriageActionClient } from '../../../../apps/ui/sources/dev/testkit/triageActionClientIntegrationTestkit';
 import { machinePluginUiTargetedContributionsRead } from '../../../../apps/ui/sources/sync/ops/machineContributionRegistryProjection';
 import { GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID } from '../../../plugins/scm-gitlab/src/auth/connectedAccountRuntime';
 import {

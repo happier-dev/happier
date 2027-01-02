@@ -394,7 +394,7 @@ export function connectUiTriageActionClient(params: Parameters<typeof connectUiP
         manifest: import('@happier-dev/plugin-sdk/manifest').PluginManifest;
         activate: import('@happier-dev/plugin-sdk').PluginAccountActivationModule['activate'];
     }>[];
-}>): Promise<Awaited<ReturnType<typeof connectUiActionClient>> & Readonly<{
+}>): Promise<Awaited<ReturnType<typeof connectUiPersonActionClient>> & Readonly<{
     collectionClients(contracts: readonly import('@happier-dev/protocol/plugins/data/collectionsV1').NormalizedPluginAccountCollectionContractV1[]):
         Promise<CollectionProbe[]>;
     readConnectedAccountPoolActiveMember(group: import('@happier-dev/protocol/connect/qualified-connected-account-projections').QualifiedConnectedAccountGroupRef): string | null;
