@@ -453,7 +453,7 @@ describe('VoiceRawCredentialAccessReview', () => {
         await refused.promise;
       });
       expect(item()).toMatchObject({ detail: t('common.applied'), loading: false, disabled: false });
-      expect(alert).toHaveBeenCalledWith(t('common.error'), t('settingsActions.reasons.presentUserRequired'));
+      expect(alert).toHaveBeenCalledWith(t('common.error'), t('askSomebody.needsPerson.action'));
       await act(async () => {
         item()?.onPress();
         await revoked.promise;
