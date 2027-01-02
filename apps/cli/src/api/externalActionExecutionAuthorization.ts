@@ -115,7 +115,7 @@ import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentDatabaseStat
 import { type InstallationRecipientV1, sealExternalActionOwnInstallationInvocationV1, isPlainRestrictedBackgroundStartBindingV1, isManagedControllerCodecActionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { computeMachineInstallationKeyFingerprintsV1, MachineInstallationMlDsa65PublicKeySchema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -3720,7 +3720,7 @@ async function prepareOriginalAccountAction(
     let crewStarts: RetainedCrewRunStartsV1 | undefined;
     let runOwnAgents: RunOwnAgentV1[] | undefined;
     if (encryptedRestrictedSpawn && installationRecipient) {
-      if (!sessionInput?.success || !sessionSpawnAdmission?.directory) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      if (!sessionInput?.success || !sessionSpawnAdmission?.directory || !startRecipient) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
         if (account.mode !== 'e2ee' || readAccountE2eeCustody(input.credentials) !== 'active' || !await isCurrent()) {
@@ -3747,6 +3747,8 @@ async function prepareOriginalAccountAction(
           sentSecrets: projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId,
             installationXWingPublicKey: installationRecipient.installationXWingPublicKey },
             restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues?.provider)),
+          scopedInstallation: { machineId: root.machineId, ...computeMachineInstallationKeyFingerprintsV1({
+            installationMlDsa65PublicKey: startRecipient.installationMlDsa65PublicKey, installationXWingPublicKey: startRecipient.installationXWing.publicKey }) },
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, ...crewBirthMemory,
             ...(restrictedStart?.modelSelection ? { modelSelection: restrictedStart.modelSelection } : {}), directory: sessionSpawnAdmission.directory,
             configuredAgent: restrictedStart?.startValues?.agent,

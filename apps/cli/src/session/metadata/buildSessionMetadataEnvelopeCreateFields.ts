@@ -34,6 +34,8 @@ type SessionMetadataEnvelopeBuildBaseParams = Readonly<{
   preparedFinalSessionId?: string;
   /** What a start on another person's computer sends there. */
   sentSecrets?: SessionSentSecretsV1;
+  /** The keys of that computer this start checked. The person's open App answers only a computer that still has them. */
+  scopedInstallation?: SessionOwnerMetadataV1['scopedInstallation'];
   agentState: unknown | null;
   writePolicy: AdmittedAccountWritePolicy;
 }>;
@@ -91,7 +93,8 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
   const sealedOwnerMetadata = params.storedContentMode === 'e2ee' && params.preparedFinalSessionId
     ? { ...ownerMetadata.ownerMetadata,
         ...nameSessionInOwnerMetadataV1(params.preparedFinalSessionId, params.encryptionVariant === 'dataKey' ? params.encryptionKey : null),
-        ...(params.sentSecrets ? { sentSecrets: params.sentSecrets } : {}) }
+        ...(params.sentSecrets ? { sentSecrets: params.sentSecrets } : {}),
+        ...(params.scopedInstallation ? { scopedInstallation: params.scopedInstallation } : {}) }
     : ownerMetadata.ownerMetadata;
   // Both full documents and display leaves describe this exact create tuple.
   let displayProjectionV1: SessionDisplayProjectionV1 | null = null;

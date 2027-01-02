@@ -5205,6 +5205,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(sentHelperAdmission).toBeUndefined();
     }
     expect(sealedStart?.ownerMetadata).toMatchObject({ work: { memoryEnabled: 'memoryEnabled' in row || 'ordinaryMemory' in row } });
+    // Their open App answers this Session's Agent by their settings only when the start names the computer it checked.
+    expect(sealedStart?.ownerMetadata.scopedInstallation).toEqual({ machineId, ...computeMachineInstallationKeyFingerprintsV1({
+      installationMlDsa65PublicKey: decodeBase64(receiver.installation.installationMlDsa65PublicKey, 'base64url'),
+      installationXWingPublicKey: decodeBase64(receiver.installation.installationXWingPublicKey, 'base64url') }) });
     if (guestAgent) {
       expect(requestPaths.filter(path => path === ACP_CATALOG_ROWS_ROUTE_V1)).toHaveLength(1);
       expect(JSON.stringify(target.readReceived())).not.toContain(guestAgent.title);
