@@ -2239,18 +2239,25 @@ describe('runDaemonServiceCliCommand', () => {
     });
   });
 
-  it('stops the current Windows service owner before restarting the same service label', async () => {
+  it.each([
+    { channel: 'preview', oldVersion: 'current', json: true, prints: false },
+    { channel: 'stable', oldVersion: '0.2.30', json: false, prints: true },
+    { channel: 'stable', oldVersion: '0.3.0-alpha.1', json: false, prints: false },
+    { channel: 'stable', oldVersion: '0.2.30', json: true, prints: false },
+  ] as const)('restarts the same Windows service label and only announces a visible stable 0.2 replacement ($channel $oldVersion JSON=$json)', async ({ channel, oldVersion, json, prints }) => {
     await withTempDir('happier-service-restart-win32-same-owner-', async (homeDir) => {
       const happierHomeDir = `${homeDir}/.happier`;
       const lifecycleEvents: string[] = [];
+      const line = 'Open terminals that still run Happier 0.2 close now. Their Sessions go on in the App, or with: happier resume';
+      const output = captureStdout();
       let writeDaemonStateImpl: ((state: DaemonLocallyPersistedState) => void) | null = null;
       envScope.patch({
         HAPPIER_HOME_DIR: happierHomeDir,
         HAPPIER_DAEMON_SERVICE_PLATFORM: 'win32',
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir,
-        HAPPIER_PUBLIC_RELEASE_CHANNEL: 'preview',
-        HAPPIER_DAEMON_SERVICE_CHANNEL: 'preview',
+        HAPPIER_PUBLIC_RELEASE_CHANNEL: channel,
+        HAPPIER_DAEMON_SERVICE_CHANNEL: channel,
         HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
         HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_TIMEOUT_MS: '120',
         HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_POLL_MS: '10',
@@ -2309,6 +2316,7 @@ describe('runDaemonServiceCliCommand', () => {
           import('@/configuration'),
         ]);
         vi.spyOn(controlClient, 'stopDaemon').mockImplementation(async () => {
+          expect(output.text().includes(line)).toBe(prints);
           lifecycleEvents.push('stopDaemon');
           await clearDaemonStateForTestTeardown();
           return { status: 'stopped', method: 'graceful' };
@@ -2323,30 +2331,26 @@ describe('runDaemonServiceCliCommand', () => {
         const paths = resolveDaemonServicePaths(runtime);
         const currentPublicReleaseChannel = runtime.channel === 'publicdev' ? 'dev' : runtime.channel;
         mkdirSync(dirname(paths.installedPath), { recursive: true });
-        writeValidInstalledWindowsDaemonServiceFile(paths.installedPath, { releaseChannel: 'preview' });
+        writeValidInstalledWindowsDaemonServiceFile(paths.installedPath, { releaseChannel: channel });
         writeDaemonState({
           pid: daemonOwner.pid,
           httpPort: 43142,
           startedAt: Date.now(),
-          startedWithCliVersion: configuration.currentCliVersion,
+          startedWithCliVersion: oldVersion === 'current' ? configuration.currentCliVersion : oldVersion,
           startedWithPublicReleaseChannel: 'stable',
           startupSource: 'background-service',
           serviceLabel: paths.label,
           runtimeId: 'runtime-win32-stale-owner',
         });
 
-        const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
-        try {
-          await runDaemonServiceCliCommand({ argv: ['restart', '--json'] });
-          const payload = output.json();
-          expect(payload.ok).toBe(true);
-          expect(payload.platform).toBe('win32');
-        } finally {
-          output.restore();
-        }
+        await runDaemonServiceCliCommand({ argv: ['restart', ...(json ? ['--json'] : [])] });
+        if (json) expect(JSON.parse(output.text())).toMatchObject({ ok: true, platform: 'win32' });
+        else expect(output.text()).toContain('Background service restarted.');
+        expect(output.text().split(line)).toHaveLength(prints ? 2 : 1);
 
         expect(lifecycleEvents.slice(0, 3)).toEqual(['stopDaemon', 'stopService', '/Run']);
       } finally {
+        output.restore();
         expect(await daemonOwner.kill()).toBe(true);
       }
     });

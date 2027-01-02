@@ -79,6 +79,7 @@ import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { readGuestServiceErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
+import { writeLegacyTerminalRetirementNotice } from './writeLegacyTerminalRetirementNotice';
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
 import { isInstalledDaemonServiceForHappierHome, isValidInstalledDaemonServiceFile, readInstalledDaemonServiceLauncher, resolveInstalledDaemonServiceDefinitionPath } from './discoverInstalledDaemonServiceEntries';
 import { readInstalledDaemonServiceAutostartMode, readInstalledDaemonServiceInstallOptions, readInstalledDaemonServiceManagedBy } from './discoverInstalledDaemonServiceEntries';
@@ -2420,6 +2421,10 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           assertDaemonServiceCommandsAvailable(plan.commands);
           failurePhase = 'command';
           await beforeApply();
+          if (action === 'restart' && !flags.json && standingByFor.length === 0 && ownership.kind !== 'none'
+            && isRunningDaemonOwnedByService({ ownership, expectedServiceLabel: paths.label })) {
+            writeLegacyTerminalRetirementNotice(runtime.channel, ownership.owner.state.startedWithCliVersion);
+          }
           await stopCurrentWindowsServiceOwnerIfNeeded({
             platform: runtime.platform,
             ownership,

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonServiceInventoryEntry, DaemonServiceListEntry } from '@/daemon/service/cli';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import { captureConsoleJsonOutput, captureConsoleText, captureStdout } from '@/testkit/logger/captureOutput';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -119,7 +119,7 @@ const {
         startedWithPublicReleaseChannel: 'preview',
         startupSource: 'manual',
         serviceManaged: false,
-        serviceLabel: null,
+        serviceLabel: null as string | null,
       },
       service: {
         installed: true,
@@ -197,6 +197,12 @@ vi.mock('@/doctor/inv/runtime', () => ({
 }));
 
 vi.mock('../../server/commandUtilities', () => ({
+  isInteractiveTerminal: () => isInteractiveTerminalMock(),
+  promptInput: (prompt: string) => promptInputMock(prompt),
+}));
+
+vi.mock('@/terminal/prompts/promptInput', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
   isInteractiveTerminal: () => isInteractiveTerminalMock(),
   promptInput: (prompt: string) => promptInputMock(prompt),
 }));
@@ -526,7 +532,22 @@ describe('handleServiceRepairCliCommand', () => {
     }
   });
 
-  it('names every service an approved migration removes and keeps pinned services of other servers', async () => {
+  it.each([
+    { oldVersion: '0.2.30', serviceLabel: 'happier-daemon.cloud', prints: true, interactive: true },
+    { oldVersion: '0.2.30', serviceLabel: 'happier-daemon.cloud', prints: true, interactive: false },
+    { oldVersion: '0.3.0-alpha.1', serviceLabel: 'happier-daemon.cloud', prints: false, interactive: false },
+    { oldVersion: '0.2.30', serviceLabel: 'happier-daemon.company', prints: false, interactive: false },
+  ])('reports removal and announces only a retiring 0.2 service ($oldVersion $serviceLabel, interactive=$interactive)', async ({
+    oldVersion, serviceLabel, prints, interactive,
+  }) => {
+    const inventory = await readDoctorRuntimeInventoryMock();
+    readDoctorRuntimeInventoryMock.mockResolvedValueOnce({
+      ...inventory,
+      daemonStatus: { ...inventory.daemonStatus, daemon: {
+        ...inventory.daemonStatus.daemon, startedWithCliVersion: oldVersion, startedWithPublicReleaseChannel: 'stable',
+        startupSource: 'background-service', serviceManaged: true, serviceLabel,
+      } },
+    });
     resolveDaemonServiceCliRuntimeFromEnvMock.mockImplementation(() => ({
       platform: 'linux',
       channel: 'stable',
@@ -559,7 +580,6 @@ describe('handleServiceRepairCliCommand', () => {
         targetMode,
       });
       return [
-        unit('default', 'default-following'),
         unit('cloud', 'pinned'),
         unit('company', 'pinned'),
       ];
@@ -567,12 +587,32 @@ describe('handleServiceRepairCliCommand', () => {
 
     const { handleServiceRepairCliCommand } = await import('./handleServiceRepairCliCommand');
     const output = captureConsoleText();
+    const stdout = captureStdout();
+    const line = 'Open terminals that still run Happier 0.2 close now. Their Sessions go on in the App, or with: happier resume';
+    applyBackgroundServiceRepairPlanMock.mockImplementationOnce(async () => {
+      expect(stdout.text().includes(line)).toBe(prints);
+      return { executedActions: [] };
+    });
     try {
-      await handleServiceRepairCliCommand({
-        argv: ['repair', '--migrate', '--yes'],
-        commandPath: 'happier doctor',
-      });
+      if (interactive) {
+        isInteractiveTerminalMock.mockReturnValue(true);
+        promptInputMock.mockImplementation(async prompt =>
+          prompt.includes('Apply this automatic startup repair plan?') ? 'yes' : 'no');
+        const { handleDoctorCliCommand } = await import('../../doctor');
+        await handleDoctorCliCommand({
+          args: ['doctor', 'repair'], rawArgv: ['happier', 'doctor', 'repair'], terminalRuntime: null,
+        });
+        expect(promptInputMock).toHaveBeenCalledWith(expect.stringContaining('Apply this automatic startup repair plan?'));
+        expect(output.text()).toContain('Install the stable default-following background service');
+      } else {
+        await handleServiceRepairCliCommand({
+          argv: ['repair', '--migrate', '--yes'],
+          commandPath: 'happier doctor',
+        });
+      }
     } finally {
+      promptInputMock.mockImplementation(async () => '');
+      stdout.restore();
       output.restore();
       resolveDaemonServiceCliRuntimeFromEnvMock.mockReset();
     }
@@ -582,6 +622,7 @@ describe('handleServiceRepairCliCommand', () => {
       | undefined;
     const removedLabels = (appliedPlan?.actions ?? []).flatMap((action) =>
       action.kind === 'remove-service' && action.service ? [action.service.label] : []);
+    expect(stdout.text().split(line)).toHaveLength(prints ? 2 : 1);
     expect(removedLabels).toEqual(['happier-daemon.cloud']);
     expect(output.text()).toContain('happier-daemon.cloud');
     expect(output.text()).not.toContain('happier-daemon.company');

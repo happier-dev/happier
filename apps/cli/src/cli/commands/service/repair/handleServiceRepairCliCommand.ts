@@ -5,7 +5,9 @@ import type { BackgroundServiceRepairPlan } from '@/diagnostics/backgroundServic
 import { resolveDoctorRepairReport } from '@/diagnostics/doctorRepair';
 import type { DoctorRepairReport } from '@/diagnostics/doctorRepair/types';
 import { assertDaemonServiceModeSupported } from '@/daemon/service/assertDaemonServiceModeSupported';
-import { resolveDaemonServiceCliRuntimeFromEnv, uninstallSelectedDaemonService } from '@/daemon/service/cli';
+import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceOwnerLabels, uninstallSelectedDaemonService } from '@/daemon/service/cli';
+import { writeLegacyTerminalRetirementNotice } from '@/daemon/service/writeLegacyTerminalRetirementNotice';
+import { happierHomeDirsMatch } from '@/daemon/ownership/happierHomeDirComparableKey';
 import type { DoctorSnapshot } from '@/ui/doctorSnapshot';
 import { formatReleaseChannel } from '@/ui/format/releaseChannel';
 import { bold, muted } from '@/ui/format/styles';
@@ -389,6 +391,25 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     printMigrationBanner({ report });
   }
   if (parsed.execute && !parsed.asJson) await printPlannedServiceActions(approvedPlan);
+
+  if (!parsed.asJson) {
+    const running = report.currentlyRunning[0];
+    const serviceLabel = running?.startedBy === 'automatic-startup' ? running.serviceLabel : null;
+    const owner = serviceLabel && approvedPlan.existingServices.find((service) =>
+      service.installed && service.verification === 'verified'
+      && service.releaseChannel === approvedPlan.currentReleaseChannel
+      && service.happierHomeDir && happierHomeDirsMatch(service.happierHomeDir, runtime.happierHomeDir, runtime.platform)
+      && resolveDaemonServiceOwnerLabels(service).includes(serviceLabel));
+    if (owner && approvedPlan.actions.some((action) => action.kind === 'install-default-following-service'
+      && action.releaseChannel === owner.releaseChannel
+      && (action.enablement !== 'disabled' || action.preserveRunningWhenDisabled))
+      && approvedPlan.actions.some((action) => action.kind === 'remove-service'
+        ? action.service.installedPath === owner.path
+        : owner.targetMode === 'default-following' && owner.serverId === 'default'
+          && action.releaseChannel === owner.releaseChannel && action.mode === owner.mode)) {
+      writeLegacyTerminalRetirementNotice(approvedPlan.currentReleaseChannel, running?.startedWithCliVersion);
+    }
+  }
 
   const { applyBackgroundServiceRepairPlan } = await import('@/diagnostics/backgroundServiceRepair');
   const result = await applyBackgroundServiceRepairPlan(approvedPlan, {
