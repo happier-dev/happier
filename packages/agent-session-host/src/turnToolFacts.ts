@@ -431,7 +431,7 @@ function canShareTestOutput(line: string): boolean {
 
 const runnerSummary = new RegExp(String.raw`^[ \t]*(?:${[
     String.raw`Tests(?::[ \t]*|[ \t]{2,})(?<js>[^\r\n]+)`,
-    String.raw`(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)`,
+    String.raw`(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)`,
     String.raw`(?:(?:# |\u2139 )pass (?<nodePassed>\d+)\r?\n[ \t]*)?(?:# |\u2139 )fail (?<nodeFailed>\d+)`,
     String.raw`test result: (?:ok|FAILED)\. (?<cargo>\d+ passed; \d+ failed; [^\r\n]+)`,
     String.raw`(?<goTest>--- (?:PASS|FAIL): \S+ \(\d+(?:\.\d+)?s\)|FAIL\t\S+[ \t]+\d+(?:\.\d+)?s)`,
@@ -669,7 +669,9 @@ export function resolveTestRunCallResults(
         const unassigned = [...byReporter.values()].flat();
         const reportedFailure = unassigned.some(summary =>
             resolveTestRunnerResult('unrelated', [summary], false, false, false) === true);
-        const ownedFailure = summaries.length === 0 && ownsOutput
+        // A summary without an outcome says as little about a failure as no summary.
+        const ownedFailure = ownsOutput && summaries.every(summary =>
+            resolveTestRunnerResult('unrelated', [summary], false, false, false) === undefined)
             && resolveTestRunnerResult('unrelated', [], failed, passed, false, text) === true;
         if (reportedFailure || ownedFailure) results.push({ invocationKey: joinedKey, failed: true });
     }

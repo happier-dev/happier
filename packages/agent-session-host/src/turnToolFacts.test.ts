@@ -130,6 +130,20 @@ it.each([
     { name: 'an errexit list goes on after a runner that ended without a report, and a skipped runner passes alone',
         first: `set -e; ${a} && ${b}; ${c}; node --test --test-reporter=tap d.test.cjs`, firstOutput: tap(tapPass, tapFail),
         retry: b, cwd: '/app', stdout: tapPass, failed: true },
+    { name: 'a run with only skipped tests passes before another run fails, and only the skipped one passes again',
+        first: 'pytest a_test.py && pytest b_test.py', firstOutput: tap('1 skipped in 0.02s', '1 failed in 0.02s'),
+        retry: 'pytest a_test.py', cwd: '/app', stdout: '1 skipped in 0.02s', failed: true },
+    { name: 'a run with only expected failures passes before another run fails, and only the first one passes again',
+        first: 'pytest a_test.py && pytest b_test.py', firstOutput: tap('==== 2 xfailed, 1 warning in 0.02s ====', '1 failed in 0.02s'),
+        retry: 'pytest a_test.py', cwd: '/app', stdout: '1 passed in 0.02s', failed: true },
+    { name: 'a run with only skipped tests passes before another run fails, and the whole command passes again',
+        first: 'pytest a_test.py && pytest b_test.py', firstOutput: tap('1 skipped in 0.02s', '1 failed in 0.02s'),
+        retry: 'pytest a_test.py && pytest b_test.py', cwd: '/app', stdout: tap('1 skipped in 0.02s', '1 passed in 0.02s'), failed: false },
+    { name: 'the first of two runs fails before the second starts, and then passes alone',
+        first: 'pytest a_test.py && pytest b_test.py', firstOutput: '1 failed in 0.02s',
+        retry: 'pytest a_test.py', cwd: '/app', stdout: '1 passed in 0.02s', failed: false },
+    { name: 'a run with only skipped tests is followed by another runner that words its failure differently',
+        first: 'pytest a_test.py && npm test', firstOutput: tap('1 skipped in 0.02s', '2 failing'), failed: true },
 ])('publishes the Tests fail fact after $name', async ({ before, first, firstOutput = failure, firstExit = 1, retry, cwd, stdout, failed }) => {
     const sessionId = 'tests-session';
     const turnId = 'test-turn';
