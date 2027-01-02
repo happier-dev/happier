@@ -1009,7 +1009,9 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     await waitFor(async () => (await delivered()).includes(text) && (await readSessionContent(sessionId)).session.latestTurnStatus === 'completed',
       { timeoutMs: providerAcceptTimeoutMs, context: 'Claude answers the queued user message' });
     expect(await delivered()).toEqual(state === 'waiting' ? [continuation, text] : [text]);
-    expect((await listPendingQueueV2(query)).data.pending ?? []).toEqual([]);
+    // Home settles the delivered row shortly after the answer.
+    await waitFor(async () => ((await listPendingQueueV2(query)).data.pending ?? []).length === 0,
+      { timeoutMs: providerAcceptTimeoutMs, context: 'the answered queue is empty' });
     expect(await readHomeWait(sessionId)).toMatchObject({ status: 'cleared', dueAtMs: null });
   }, 420_000);
 
