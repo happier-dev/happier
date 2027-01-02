@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, transform } from 'esbuild';
 import { createRequire, findPackageJSON } from 'node:module';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { bundleCliSourceSidecars, createWorkspaceSourceResolver, readCliSourceEntries, readWorkspacePackages, resolveWorkspaceSource, workspaceSourceCompilerPaths } from '../sourceRuntimeEntries.mjs';
@@ -752,6 +752,23 @@ console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, 
       expect(pluginMetadata[0].manifest.contributes.actions[0].inputSchema).toEqual(inputSchema);
     } finally {
       await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compiles a file for a page anew when the store has it for Node', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-source-page-'));
+    try {
+      await writeFile(join(fixture, 'callback.mts'), 'export const callback = () => { const inner = (x: number) => x; return inner(1); };\n');
+      const runtime = new URL('../registerSourceRuntime.mjs', import.meta.url).href;
+      const page = `(await import(${JSON.stringify(runtime)})).disableSourceRuntimeKeepNamesForDirectory(${JSON.stringify(fixture)});`;
+      const usesHelper = before => execFileSync(process.execPath, ['--conditions=happier-source', '--import', runtime, '--input-type=module', '-e',
+        `${before} const { callback } = await import(${JSON.stringify(pathToFileURL(join(fixture, 'callback.mts')).href)}); console.log(callback.toString().includes('__name'));`], {
+        env: { ...sourceRuntimeEnv(), HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1', HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(fixture, 'store') }, encoding: 'utf8',
+      }).trim();
+      await mkdir(join(fixture, 'store'));
+      expect([usesHelper(''), usesHelper(page), usesHelper(''), usesHelper(page)]).toEqual(['true', 'false', 'true', 'false']);
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
     }
   });
 });

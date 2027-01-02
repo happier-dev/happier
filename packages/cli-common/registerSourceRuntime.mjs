@@ -90,7 +90,8 @@ function registerTsxWorkerTransforms(overrides) {
   // Only tsx consumes this process's source transform adapter.
   const transforms = globalThis[transformKey];
   sourceRequire('./tsx-esbuild-proxy.cjs')({
-    version: transforms.version,
+    // tsx joins it into the key of its store, before the option below is known: text compiled for a page is kept apart.
+    version: { toString: () => transforms.version + (serializedCallbacksDirectory ? '-page' : '') },
     transform: (source, options) => transforms.transform(source, sourceTransformOptions(options)),
     transformSync: (source, options) => transforms.transformSync(source, sourceTransformOptions(options)),
   });
