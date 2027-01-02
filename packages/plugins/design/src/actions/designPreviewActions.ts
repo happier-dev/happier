@@ -185,11 +185,13 @@ export const designPreviewActions = {
             const reviewQuestion = 'artifact' in basis ? basis.artifact.header.reviewQuestion : undefined;
             const previousName = preview?.artifact.header.sharerName;
             const sharerName = input.sharerName ?? (typeof previousName === 'string' ? previousName : undefined);
+            const publishedAs = preview?.artifact.header.publishedAs;
             const asked: { reviewQuestion?: string } = typeof reviewQuestion === 'string' && reviewQuestion.trim() ? { reviewQuestion } : {};
             const facts = {
                 kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery,
                 ...(sourceVersion === undefined ? {} : { sourceVersion }), ...asked,
                 ...(sharerName === undefined ? {} : { sharerName }),
+                ...(publishedAs === undefined ? {} : { publishedAs }),
             };
             // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
             const header = { ...facts, frozenAt: Date.now() };

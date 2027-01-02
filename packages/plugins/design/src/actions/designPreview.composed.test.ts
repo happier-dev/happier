@@ -15,6 +15,10 @@ import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rp
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { createArtifactPublicLinkActionsV1 } from '../../../../protocol/src/actions/executor/artifactPublicLinkActions.js';
 import { createActionExecuteFailureError } from '../../../../protocol/src/actions/actionExecutionResult.js';
+import { readDesignPreviewFrozenV1 } from '../../../../protocol/src/artifacts/artifactKindV1.js';
+import { StorePublishedAsV1Schema, type StorePublishedAsV1 } from '../../../../protocol/src/registries/registryCopyLineageSchemasV1.js';
+import { refreshFrozenCloudDesign } from '../../../../protocol/src/sharing/cloudDesignPreviewRefresh.js';
+import { CloudDesignPreviewPublicationV1Schema, type CloudDesignPreviewPublicationV1 } from '../../../../protocol/src/sharing/storedContentPublicShareV1.js';
 import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
 import { configuration } from '../../../../../apps/cli/src/configuration';
@@ -49,6 +53,8 @@ const repoRef = { kind: 'repo' as const, workspaceId: 'private-checkout', machin
     path: '.happier/designs/private-work/work.json' };
 const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: {} };
 const sourceHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Checkout' };
+const previewListing = { indexUrl: 'https://preview.example.test/', listingId: 'published-preview' };
+const workListing = { indexUrl: 'https://work.example.test/', listingId: 'published-work' };
 const sourceFiling = { projectKey: 'private-project', projectSourceId: 'private-source' };
 const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
 const unusedImage = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 72));
@@ -57,11 +63,12 @@ const unusedFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 7
 const fontFaces = [{ family: 'Review Sans', assetId: font.assetId }, { family: 'Sans', assetId: unusedFont.assetId }];
 
 type RepoTransport = (id: string, value: JsonValue) => Promise<JsonValue>;
-async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport, refreshCloud, onArtifactRead, readStoreVersion }: {
+async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport, refreshCloud, onArtifactRead, readStoreVersion, sourcePublishedAs }: {
     packaged?: boolean; denied?: boolean; access?: string; repo?: boolean; repoTransport?: RepoTransport;
     refreshCloud?: (input: JsonValue) => Promise<JsonValue>;
     onArtifactRead?: (artifactId: string) => Promise<void> | undefined;
     readStoreVersion?: (version: string) => string;
+    sourcePublishedAs?: StorePublishedAsV1;
 } = {}) {
     const snapshot = JSON.stringify(DesignWorkV1Schema.parse({
         v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Review', children: [] } },
@@ -78,7 +85,9 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     const bytes = packaged ? encodeDesignPackageV1({ snapshot, assets: [image, unusedImage, font, unusedFont], fontFaces }) : undefined;
     let workRevision = expectedRevision;
     let workTitle = 'Review';
-    let workHeader: typeof sourceHeader & { reviewQuestion?: string } = sourceHeader;
+    let workHeader: typeof sourceHeader & { reviewQuestion?: string; publishedAs?: StorePublishedAsV1 } = {
+        ...sourceHeader, ...(sourcePublishedAs ? { publishedAs: sourcePublishedAs } : {}),
+    };
     const associations = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
     const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array; revision: typeof previewRevision; provenance?: { projectKey: string; projectSourceId?: string } }>();
     // Artifact persistence and binary transfer are the system boundary. The manifest and account Action are real.
@@ -211,7 +220,15 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, storage } });
     return { kit, actions, created, associations, snapshot,
         counts: () => ({ artifactListCalls, artifactHeadersRead, collectionGetCalls, collectionQueryCalls }),
-        setSourceQuestion(reviewQuestion: string) { workHeader = { ...sourceHeader, reviewQuestion }; },
+        setSourceQuestion(reviewQuestion: string) { workHeader = { ...workHeader, reviewQuestion }; },
+        recordPreviewListing(artifactId: string) {
+            // Publish records the listing with a header-only update.
+            const copy = created.get(artifactId)!;
+            const listed = { ...copy, header: { ...copy.header, publishedAs: previewListing },
+                revision: { ...copy.revision, headerVersion: copy.revision.headerVersion + 1 } };
+            created.set(artifactId, listed);
+            return listed;
+        },
         resetCounts() { artifactListCalls = 0; artifactHeadersRead = 0; collectionGetCalls = 0; collectionQueryCalls = 0; },
         goOffline() { offline = true; }, allowRepoSave() {
         remoteState = { manifestHash: 'b'.repeat(64), files: {} };
@@ -1021,6 +1038,61 @@ it('stamps the copy with the Work version it froze until a refresh moves it to t
     } finally { await kit.dispose(); }
 });
 
+it.each([['inline', false], ['binary', true]] as const)('keeps the listed %s Preview and its stamp when the Work is unchanged', async (_format, packaged) => {
+    const { kit, created, recordPreviewListing } = await setup({ packaged });
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
+        const { artifactId } = published.ref;
+        const listed = recordPreviewListing(artifactId);
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller)).resolves.toEqual({
+            ...published, revision: listed.revision,
+        });
+        expect(created.get(artifactId)).toBe(listed);
+        expect(created.get(artifactId)?.header).toHaveProperty('publishedAs', previewListing);
+    } finally { await kit.dispose(); }
+});
+
+it.each([['inline', false], ['binary', true]] as const)('reopens the original Store listing after the listed %s Preview changes', async (_format, packaged) => {
+    const { kit, actions, created, nextVersion, recordPreviewListing } = await setup({ packaged, sourcePublishedAs: workListing });
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
+        const { artifactId } = published.ref;
+        const listed = recordPreviewListing(artifactId);
+        nextVersion();
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller)).resolves.toMatchObject({
+            ref: published.ref, revision: { headerVersion: listed.revision.headerVersion + 1, bodyVersion: listed.revision.bodyVersion + 1 },
+            frozen: { version: expectedRevision.bodyVersion + 1 },
+        });
+        const updated = created.get(artifactId)!;
+        expect(JSON.parse(typeof updated.body === 'string' ? updated.body : decodeDesignPackageV1(updated.body).snapshot))
+            .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
+
+        // Publish reopens the saved Preview and uses this schema to read its listing address.
+        const reopened = z.object({ artifact: z.object({ header: z.record(z.string(), z.unknown()) }) })
+            .parse(await actions.execute('artifact.get', { artifactId }));
+        expect(StorePublishedAsV1Schema.safeParse(reopened.artifact.header.publishedAs).data).toEqual(previewListing);
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller))
+            .resolves.toHaveProperty('publishedAs', workListing);
+    } finally { await kit.dispose(); }
+});
+
+it('leaves a new Preview and its refreshed copy unlisted when the source Work has a Store listing', async () => {
+    const { kit, created, nextVersion } = await setup({ sourcePublishedAs: workListing });
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
+        const { artifactId } = published.ref;
+        expect(created.get(artifactId)?.header).not.toHaveProperty('publishedAs');
+        nextVersion();
+        await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller);
+        expect(created.get(artifactId)?.header).not.toHaveProperty('publishedAs');
+    } finally { await kit.dispose(); }
+});
+
 it('stamps a copy frozen before copies carried their facts, then keeps that stamp on identical refreshes', async () => {
     const { kit, created } = await setup();
     const caller = { accountScope, surface: 'ui' } as const;
@@ -1209,6 +1281,69 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
         releasePreview.resolve();
         await kit.dispose();
     }
+});
+
+it('leaves Home and Cloud unchanged when a listed Preview matches the Cloud copy', async () => {
+    const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
+    const cloudShareId = 'captured-share';
+    let captured: CloudDesignPreviewPublicationV1 | undefined;
+    let cloudWrites = 0;
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
+    const decode = (value: string): unknown => JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
+    const { kit, created, recordPreviewListing } = await setup({ async refreshCloud(input): Promise<JsonValue> {
+        const request = ArtifactActionInputSchemasV1['artifact.public_link.update'].parse(input);
+        expect(request).toMatchObject({ shareId: cloudShareId, cloudDestination, refreshContent: true });
+        const home = created.get(request.artifactId)!;
+        if (typeof home.body !== 'string') throw new Error('Expected the inline Preview');
+        const refreshed = await refreshFrozenCloudDesign({
+            artifactId: request.artifactId, shareId: request.shareId, source: { header: home.header, body: home.body },
+            read: async () => captured ?? null,
+            openDataKey: async () => new Uint8Array(32),
+            createCodec: () => ({
+                decryptHeaderRaw: async value => z.record(z.string(), z.unknown()).parse(decode(value)),
+                decryptBody: async value => z.object({ body: z.string() }).parse(decode(value)),
+                encryptHeader: async value => encode(value),
+                encryptBody: async value => encode(value),
+                sealBinary: async () => { throw new Error('Unexpected binary Preview'); },
+            }),
+            randomBlobId: () => { throw new Error('Unexpected binary Preview'); },
+            failure: code => new Error(code),
+            update: async (_target, changes) => {
+                if (!captured || !changes.header || !changes.body) throw new Error('Missing Cloud revision');
+                cloudWrites += 1;
+                captured = { ...captured, header: changes.header.content, body: changes.body.content,
+                    headerVersion: changes.header.expectedVersion + 1, bodyVersion: changes.body.expectedVersion + 1 };
+                return captured;
+            },
+        });
+        const header = z.record(z.string(), z.unknown()).parse(decode(refreshed.header!));
+        return { publicShare: { id: refreshed.publicShare.id }, publishedVersion: { kind: 'cloud', bodyVersion: refreshed.bodyVersion },
+            frozen: readDesignPreviewFrozenV1(header)! };
+    } });
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination }, caller) as { ref: typeof ref };
+        const { artifactId } = published.ref;
+        const listed = recordPreviewListing(artifactId);
+        captured = CloudDesignPreviewPublicationV1Schema.parse({
+            publicShare: {
+                id: cloudShareId, subject: { kind: 'artifact', id: artifactId }, useCount: 0,
+                expiresAt: null, maxUses: null, isConsentRequired: false, keyDerivation: 'fragment_v1', createdAt: 1, updatedAt: 1,
+            },
+            viewerOrigin: cloudDestination.endpoint, header: encode(listed.header), body: encode({ body: listed.body }),
+            headerVersion: 8, bodyVersion: 9, dataEncryptionKey: 'AA==', sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        });
+
+        const refreshed = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
+            existingPreviewRef: published.ref, cloudDestination, cloudShareId,
+        }, caller);
+        expect(cloudWrites).toBe(0);
+        expect(created.get(artifactId)).toBe(listed);
+        expect(refreshed).toMatchObject({
+            ref: published.ref, revision: listed.revision, publishedVersion: { kind: 'cloud', bodyVersion: 9 },
+            frozen: { at: readDesignPreviewFrozenV1(listed.header)!.at, version: expectedRevision.bodyVersion },
+        });
+    } finally { await kit.dispose(); }
 });
 
 it.each(['plugin', 'executor'] as const)('preserves the %s refusal when retrying the captured Cloud refresh after a Home save', async failureType => {
