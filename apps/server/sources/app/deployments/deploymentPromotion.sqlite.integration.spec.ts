@@ -26,6 +26,7 @@ import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService'
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 import { promoteDeploymentInTx } from './deploymentPromotionService';
+import { readPlainDeploymentEnvironmentContentInTx } from './deploymentStoredContent';
 import { listDeploymentReceiptsInTx } from './deploymentReadService';
 import { transitionDeploymentInTx } from './deploymentService';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -75,7 +76,7 @@ describe('stored promotion storage composition', () => {
         });
     });
 
-    async function promotionFixture(deployerId?: string) {
+    async function promotionFixture(deployerId?: string, futureSettings?: object) {
         const keys = installationKeyPairFixture();
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         if (deployerId) await makeShareEligibleForTest(owner.id, deployerId);
@@ -123,7 +124,8 @@ describe('stored promotion storage composition', () => {
             return linked;
         };
         const from = await createEnvironment({ ...current, definition: sourceDefinition });
-        const to = await createEnvironment(current, deployerId ? 'production' : 'nonProduction');
+        const to = await createEnvironment({ ...current, ...(futureSettings ? { futureSettings } : {}) },
+            deployerId ? 'production' : 'nonProduction');
         const receiptContent = createDeploymentReceiptDetailV1().content;
         receiptContent.sourceIntent = sourceDefinition;
         receiptContent.machines = [machine.id]; receiptContent.buildMachineId = machine.id; receiptContent.machineResults = [];
@@ -134,7 +136,11 @@ describe('stored promotion storage composition', () => {
             operation: 'deploy', state: 'succeeded', requestKey: randomUUID(), requestedByAccountId: owner.id,
             actionOperationId: randomUUID(), ...await artifact('deployment-receipt.v1', { ...receiptContent, sourceIntent: current.definition }) } });
         await db.deploymentTargetLink.update({ where: { id: to.targetLinkId }, data: { activeDeploymentId: serving.id } });
-        const candidate = { ...current, definition: { ...sourceDefinition, contentRevision: 4 } };
+        const destination = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: to.environmentId } });
+        const opened = await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, owner.id,
+            { kind: 'account', accountId: owner.id }, destination));
+        if (!opened.ok || !opened.content) throw new Error('Expected the opened destination Environment');
+        const candidate = { ...opened.content, definition: { ...sourceDefinition, contentRevision: 4 } };
         const destinationContent = await artifact('deployment-environment.v1', candidate);
         const input = { serverId, environmentId: to.environmentId, expectedRevision: to.revision,
             targetLinkId: to.targetLinkId, expectedTargetLinkRevision: to.targetLinkRevision,
@@ -385,7 +391,8 @@ describe('stored promotion storage composition', () => {
     });
 
     it('promotes an immutable receipt after the source Environment changes and retains its destination candidate after activation fails', async () => {
-        const { owner, machine, keys, to, retained, serving, destinationContent, input } = await promotionFixture();
+        const futureSettings = { scheduling: [null, { enabled: true }] };
+        const { owner, machine, keys, to, retained, serving, destinationContent, input } = await promotionFixture(undefined, futureSettings);
         await db.deploymentEnvironment.update({ where: { id: input.sourceEnvironmentId }, data: { revision: { increment: 1 } } });
         await withAuthenticatedTestApp(app => {
             registerExternalActionRoutes(app);
@@ -437,7 +444,11 @@ describe('stored promotion storage composition', () => {
             };
             const running = await transition('running', receipt.revision);
             await transition('failed', running.deploymentRevision);
-            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: to.environmentId } })).toEqual(destination);
+            const settledEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: to.environmentId } });
+            expect(settledEnvironment).toEqual(destination);
+            expect(await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, owner.id,
+                { kind: 'account', accountId: owner.id }, settledEnvironment))).toMatchObject({ ok: true,
+                content: { futureSettings, definition: { kind: 'stored', contentRevision: 4 } } });
             expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: to.targetLinkId } })).activeDeploymentId).toBe(serving.id);
             expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } })).toMatchObject({
                 state: 'failed', promotedFromDeploymentId: retained.id, predecessorDeploymentId: serving.id });

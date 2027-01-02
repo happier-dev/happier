@@ -19,7 +19,7 @@ import { projectDeploymentReceiptInvestigationV1 } from '@happier-dev/protocol/d
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 
 import { DeploymentTemplateDataV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
-import { DeploymentPendingDeployIntentV1Schema, DeploymentServiceExportV1Schema, DeploymentTemplateRefV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { DeploymentEnvironmentIntendedPlatformV1Schema, DeploymentPendingDeployIntentV1Schema, DeploymentServiceExportV1Schema, DeploymentTemplateRefV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentPendingAdmissionV1Schema } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 
 const collectionCoverage = z.optional(z.enum(['complete', 'partial']));
@@ -40,7 +40,7 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
     items: z.array(z.strictObject({ environment: DeploymentEnvironmentHeaderV1Schema, title: z.string(),
         projectSourceName: z.optional(z.nullable(z.string())),
         insights: z.optional(DeploymentEnvironmentInsightsV1Schema),
-        intendedPlatform: DeploymentEnvironmentContentStoredReadV1Schema.shape.intendedPlatform,
+        intendedPlatform: DeploymentEnvironmentIntendedPlatformV1Schema,
         /** Saved configuration, independent of backup runs; omitted by older readers or unreadable content. */
         backupConfigured: z.optional(z.boolean()),
         /** Saved Metrics setting; omitted when the private Environment content is unavailable. */

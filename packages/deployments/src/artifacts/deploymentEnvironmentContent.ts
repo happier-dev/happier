@@ -4,7 +4,7 @@ import { environmentSecretBindingIdentityV1, OwnServerEnvironmentConfigurationV1
 
 import { DeploymentEnvironmentContentStoredReadV1Schema, type DeploymentEnvironmentContentV1,
     type DeploymentEnvironmentDefinitionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
-export { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentDefinitionV1Schema,
+export { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentContentUpdateV1Schema, DeploymentEnvironmentDefinitionV1Schema,
     type DeploymentEnvironmentContentV1, type DeploymentEnvironmentDefinitionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';

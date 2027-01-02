@@ -255,7 +255,9 @@ it('uses the Environment Artifact key for collectorless setup on an encrypted En
     const { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
     const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1: kind } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
     const { createHash } = await import('node:crypto');
-    const body = JSON.stringify({ name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'private-ref' }, bindings: [] });
+    const futureSettings = { schedule: ['once', null, { enabled: false }] };
+    const body = JSON.stringify({ name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'private-ref' },
+        bindings: [], futureSettings });
     const stored = await writer.createArtifactDocument({ header: { kind, title: 'Production' }, body });
     const input = { serverId, environmentId: 'sealed-events', expectedRevision: 1, hostedEvents: true };
     const environmentPath = `/v1/deployments/environments/${input.environmentId}`;
@@ -302,6 +304,7 @@ it('uses the Environment Artifact key for collectorless setup on an encrypted En
         bindings: [],
         telemetry: { events: true },
         eventsPublicKey: key,
+        futureSettings,
     });
 });
 

@@ -369,6 +369,7 @@ describe('authored Environment creation through protected preparation and the ex
         onTestFinished(() => channel.close());
         const source = createDeploymentEnvironmentDetailV1();
         source.environment.revision = 7;
+        source.content = { ...source.content, futureSettings: { enabled: false } };
         const document = [
             'services:', '  app:', '    image: example/source:7', '  db:', '    image: postgres:17',
             '    volumes:', '      - pgdata:/var/lib/postgresql/data', 'volumes:', '  pgdata: {}', '',
@@ -515,6 +516,7 @@ describe('authored Environment creation through protected preparation and the ex
             name: 'Independent copy', definition: { kind: 'stored', contentRevision: 1, document }, bindings: [], ownServer: source.content.ownServer } });
         if (!opened.ok) throw new Error(opened.error);
         expect(artifact?.provenance?.savedBy).toEqual({ kind: 'person', accountId: 'owner' });
+        expect(opened.content).not.toHaveProperty('futureSettings');
         expect(opened.content).not.toHaveProperty('previewProvenance');
         expect(opened.content).not.toHaveProperty('backup');
         expect(opened.content).not.toHaveProperty('pendingCopyRestores');

@@ -865,13 +865,14 @@ describe('deployment storage real SQLite boundary', () => {
         const initial = DeploymentEnvironmentContentV1Schema.parse({ name: 'Backup CAS', retainPreviousDeployments: 1, bindings: [],
             definition: { kind: 'stored', contentRevision: 1, document, profiles: [], services: ['app'],
                 composeDigest } });
-        const original = await artifactFor(initial);
+        const futureSettings = { retention: [null, { enabled: false }] };
+        const original = await artifactFor({ ...initial, futureSettings });
         const createInput = { ...original, serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
             protection: 'nonProduction' as const, purpose: 'standard' as const, deployerMode: 'managers' as const,
             controllerMachineId: machine.id };
         const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, createInput));
         if (!created.ok) throw new Error(created.error);
-        const configured = DeploymentEnvironmentContentV1Schema.parse({ ...initial, backup: { notNeeded: true } });
+        const configured = { ...initial, backup: { notNeeded: true }, futureSettings };
         const candidate = await artifactFor(configured);
         const input = { ...candidate, serverId, environmentId: created.environmentId, expectedRevision: 1 };
         if (mode === 'plain') {
@@ -902,7 +903,14 @@ describe('deployment storage real SQLite boundary', () => {
                 headers: { 'x-test-user-id': owner.id }, payload: input });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toEqual({ ok: true, environmentId: created.environmentId, revision: 2 });
-            const copy = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, { ...createInput,
+            const saved = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } });
+            if (mode === 'plain') {
+                const opened = await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, owner.id,
+                    { kind: 'account', accountId: owner.id }, saved));
+                expect(opened).toMatchObject({ ok: true, content: { backup: { notNeeded: true }, futureSettings } });
+            }
+            const copyArtifact = await artifactFor(initial);
+            const copy = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, { ...createInput, ...copyArtifact,
                 requestKey: crypto.randomUUID(),
                 copyIntentCommitment: createHash('sha256').update('backup-independent-copy-fixture').digest('base64url'),
                 copyFrom: { environmentId: created.environmentId, expectedRevision: 2 } }));
@@ -912,9 +920,12 @@ describe('deployment storage real SQLite boundary', () => {
             const childContent = await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, owner.id,
                 { kind: 'account', accountId: owner.id }, child));
             expect(childContent.ok).toBe(true);
-            if (mode === 'plain' && childContent.ok) expect(childContent.content).not.toHaveProperty('backup');
+            if (mode === 'plain' && childContent.ok) {
+                expect(childContent.content).not.toHaveProperty('backup');
+                expect(childContent.content).not.toHaveProperty('futureSettings');
+            }
             if (mode === 'plain') {
-                const unrelated = await artifactFor({ ...configured, name: 'Not the backup writer' });
+                const unrelated = await artifactFor({ ...configured, futureSettings: { retention: [] } });
                 const foreign = await app.inject({ method: 'POST', url: path, headers: { 'x-test-user-id': owner.id },
                     payload: { ...input, ...unrelated, expectedRevision: 2 } });
                 expect(foreign.statusCode, foreign.body).toBe(409);

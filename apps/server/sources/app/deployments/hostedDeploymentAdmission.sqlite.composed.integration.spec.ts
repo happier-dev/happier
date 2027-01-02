@@ -179,6 +179,22 @@ const sha = 'a'.repeat(40);
 const gitRepository = { kind: 'github', deployment: 'https://github.com', repository: 'example/backend' };
 const connectedAccount = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'selected' };
 const pluginId = 'happier.deploy.vercel';
+const futureEnvironmentSettings = { scheduling: [null, { enabled: true }] };
+
+async function seedFuturePlainEnvironmentField(actorAccountId: string,
+    owner: Parameters<typeof readPlainDeploymentEnvironmentContentInTx>[2],
+    environment: Parameters<typeof readPlainDeploymentEnvironmentContentInTx>[3],
+    authentication?: Parameters<typeof readPlainDeploymentEnvironmentContentInTx>[5],
+) {
+    const opened = await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, owner, environment, undefined, authentication));
+    if (!opened.ok || !opened.content || !environment.contentArtifactId) throw new Error('Expected the plain Environment fixture');
+    const body = storePlainArtifactDbBytes({ owner, artifactId: environment.contentArtifactId, field: 'body',
+        content: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({
+            ...opened.content, futureSettings: futureEnvironmentSettings,
+        }) })) });
+    if (!body) throw new Error('Expected the stored Environment body');
+    await db.artifact.update({ where: { id: environment.contentArtifactId }, data: { body } });
+}
 
 async function storeArtifact(accountId: string, kind: string, content: object, recipient?: Readonly<{ contentRoot: Uint8Array; bindingFingerprint: string }>) {
     const key = nacl.randomBytes(32);
@@ -548,6 +564,9 @@ describe('hosted deployment admission', () => {
             expect(linked.statusCode, linked.body).toBe(200);
             const { targetLinkId, revision: linkedRevision } = linked.json<{ targetLinkId: string; revision: number }>();
             revision = linkedRevision;
+            const environmentOwner = { kind: 'account', accountId: account.id } as const;
+            if (mode === 'plain') await seedFuturePlainEnvironmentField(account.id, environmentOwner,
+                await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.environmentId } }));
             expect(await db.machine.count()).toBe(0);
 
             const vendorWrites: string[] = [];
@@ -666,6 +685,10 @@ describe('hosted deployment admission', () => {
                 sent: { key: name, value, ...(sourceKind === 'saved secret' ? { type: 'sensitive' } : {}) },
             });
             if (!result || !('ok' in result) || !result.ok || !('revision' in result)) throw new Error('Expected a saved revision');
+            const savedEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.environmentId } });
+            expect(await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, account.id, environmentOwner, savedEnvironment)))
+                .toMatchObject({ ok: true, content: { bindings: expect.arrayContaining([expect.objectContaining({ name })]),
+                    futureSettings: futureEnvironmentSettings } });
             const observed = await actions.readObservation({ environmentId: environment.environmentId, targetLinkId, variables: true });
             expect(observed).toMatchObject({ ok: true, providerVariables: { variables: [
                 expect.objectContaining({ key: name, present: true, owned: true }),
@@ -744,12 +767,9 @@ describe('hosted deployment admission', () => {
             const removal = [{ purpose: 'variable' as const, name: runtime.name, phase: 'runtime' as const }];
             const readAuthoredBindings = async () => {
                 const header = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.environmentId } });
-                const artifact = await inTx(tx => readArtifactForCallerInTx(tx, {
-                    actorAccountId: account.id, artifactId: header.contentArtifactId,
-                }));
-                if (!artifact.ok) throw new Error(artifact.error);
-                const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(artifact.artifact.body));
-                return DeploymentEnvironmentContentV1Schema.parse(JSON.parse(body)).bindings;
+                const opened = await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, account.id, environmentOwner, header));
+                if (!opened.ok || !opened.content) throw new Error('Expected the authored bindings');
+                return opened.content.bindings;
             };
             vendorRows.set(runtime.name, { ...vendorRows.get(runtime.name)!, value: 'platform runtime edit', updatedAt: ++currentProviderRevision });
             const removalConflict = await send({ expectedRevision: ours.revision, remove: removal });
@@ -985,6 +1005,12 @@ describe('hosted deployment admission', () => {
             const path = `/v1/deployments/environments/${environmentId}`;
             const readEnvironment = () => db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
             if (scenario === 'restricted telemetry') {
+                const teamOwner = { kind: 'team', teamId: team.id } as const;
+                const authentication = {
+                    authenticationAuthority: 'present_user',
+                    authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+                } as const;
+                await seedFuturePlainEnvironmentField(account.id, teamOwner, await readEnvironment(), authentication);
                 await db.deploymentEnvironment.update({
                     where: { id: environmentId }, data: { telemetryEventsEnabled: true },
                 });
@@ -993,7 +1019,11 @@ describe('hosted deployment admission', () => {
                 });
                 expect(saved.statusCode, saved.body).toBe(200);
                 expect(saved.json()).toMatchObject({ ok: true, state: 'saved', revision: revision + 1 });
-                expect((await readEnvironment()).telemetryEventsEnabled).toBe(false);
+                const environment = await readEnvironment();
+                expect(environment.telemetryEventsEnabled).toBe(false);
+                expect(await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, account.id, teamOwner, environment, undefined,
+                    authentication))).toMatchObject({ ok: true, content: { telemetry: { events: false },
+                        futureSettings: futureEnvironmentSettings } });
                 return;
             }
             if (scenario === 'connected telemetry') {
@@ -2029,17 +2059,17 @@ describe('hosted deployment admission', () => {
                         serverId: connection.serverId, environmentId: env.environmentId,
                     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
                     expect(ordinary).not.toHaveProperty('hostedBrokerEntry');
+                    const answerOf = (press: Promise<unknown>) => press.catch((error: { code?: string; details?: unknown }) =>
+                        ({ ok: false, errorCode: error.code, details: error.details }));
                     // The native Action reads the ordinary Environment approval scope before the Home refuses.
                     homeRequests.length = 0;
-                    await expect(appUi.deploy(deploymentInput, { confirmed: true }))
-                        .rejects.toMatchObject({ code: 'broker_signer_unavailable' });
+                    expect(await answerOf(appUi.deploy(deploymentInput, { confirmed: true })))
+                        .toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                     expect(homeRequests).toEqual([`GET ${path}`, `POST ${path}/deploy`]);
                     expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(0);
                     expect(provider).not.toHaveBeenCalled();
 
                     const uiContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-                    const answerOf = (press: Promise<unknown>) => press.catch((error: { code?: string; details?: unknown }) =>
-                        ({ ok: false, errorCode: error.code, details: error.details }));
                     const expectNoJob = async (press: () => Promise<unknown>, name: string,
                         refusal: object = { errorCode: 'client_required', details: { requiredFact: 'targetLinkedForEnvironment' } }) => {
                         const relayed = relay.mock.calls.length;
@@ -2367,6 +2397,21 @@ describe('hosted deployment admission', () => {
                     const valueBinding = createDeploymentVariableBindingV1({ name: 'VALUE', phase: 'build',
                         source: { kind: 'value', value: typedValue } });
                     const readEnvironmentRow = () => db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                    const incumbent = await readEnvironmentRow();
+                    if (mode === 'e2ee') {
+                        const { contentArtifactId } = incumbent;
+                        if (!contentArtifactId) throw new Error('Expected the encrypted Environment fixture');
+                        const opened = readDeploymentEnvironmentArtifactV1({ ...incumbent, contentArtifactId },
+                            await appAccount.readArtifactContent(contentArtifactId));
+                        if (!opened.ok) throw new Error('Expected the opened Environment fixture');
+                        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+                        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id);
+                        if (!recipient) throw new Error('Expected the enrolled Account recipient');
+                        const reference = await storeArtifact(account.id, 'deployment-environment.v1',
+                            { ...opened.content, futureSettings: futureEnvironmentSettings },
+                            { contentRoot: deriveAccountContentRootV2(recoverySecret), bindingFingerprint: recipient.recipient.bindingFingerprint });
+                        await db.deploymentEnvironment.update({ where: { id: incumbent.id }, data: reference });
+                    } else await seedFuturePlainEnvironmentField(account.id, { kind: 'account', accountId: account.id }, incumbent);
                     const priorEnvironment = await readEnvironmentRow();
                     const priorLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
                     const deploymentCount = await db.deployment.count({ where: { environmentId: env.environmentId } });
@@ -2484,16 +2529,11 @@ describe('hosted deployment admission', () => {
                     };
                     const retainedBindings = expect.arrayContaining([valueBinding, savedBinding].map(({ name, phase, purpose, source }) =>
                         expect.objectContaining({ name, phase, purpose, source })));
-                    if (mode === 'plain') {
-                        const body = ArtifactBodyEnvelopeV1StoredSchema.parse(openHomeArtifactField(artifact, 'body', artifact.body));
-                        expect(DeploymentEnvironmentContentV1Schema.parse(JSON.parse(body.body)).bindings).toEqual(retainedBindings);
-                    } else {
-                        expect(openHomeArtifactField(artifact, 'body', artifact.body)).toBeNull();
-                        expect(readDeploymentEnvironmentArtifactV1({ ...environmentRow, contentArtifactId },
-                            await appAccount.readArtifactContent(contentArtifactId))).toMatchObject({ ok: true,
-                            content: { bindings: retainedBindings },
-                        });
-                    }
+                    if (mode === 'e2ee') expect(openHomeArtifactField(artifact, 'body', artifact.body)).toBeNull();
+                    expect(readDeploymentEnvironmentArtifactV1({ ...environmentRow, contentArtifactId },
+                        await appAccount.readArtifactContent(contentArtifactId))).toMatchObject({ ok: true,
+                        content: { bindings: retainedBindings, futureSettings: futureEnvironmentSettings },
+                    });
                     const [artifacts, revisions, secrets, receipts, linkRows, deploymentRows] = await Promise.all([
                         db.artifact.findMany({ where: { accountId: account.id },
                             select: { id: true, dataEncryptionKey: true, header: true, body: true } }),

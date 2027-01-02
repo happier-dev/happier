@@ -27,7 +27,7 @@ import { DeploymentReceiptAcceptedResultV1Schema, DeploymentReceiptSettlementFai
 import { RegistryFetchErrorV1 } from '@happier-dev/protocol/registries';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentTemplateSetInputV1Schema, environmentSecretBindingIdentityV1, resolveDeploymentStoredDefinitionRevisionV1, createOwnServerEnvironmentConfigurationV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1, type EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentContentUpdateV1Schema, DeploymentEnvironmentTemplateSetInputV1Schema, environmentSecretBindingIdentityV1, resolveDeploymentStoredDefinitionRevisionV1, createOwnServerEnvironmentConfigurationV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1, type EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { prepareDeploymentEnvironmentId } from '../createArtifactForHost';
@@ -212,7 +212,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         const data = (template.data ?? []).filter(entry => services.has(entry.service)
             && template.services.includes(entry.service) && entry.engine === 'postgres' && entry.logicalBackup?.adapter === 'postgres-v1');
         if (data.length !== services.size || new Set(data.map(entry => entry.service)).size !== services.size) return refuse('target_mismatch');
-        const candidate = DeploymentEnvironmentContentV1Schema.parse({ ...content, template: {
+        const candidate = DeploymentEnvironmentContentUpdateV1Schema.parse({ ...content, template: {
             ...content.template, templateRef: template.templateRef, definition,
             services: [...new Set([...(content.template?.services ?? []), ...services])],
             data: [...(content.template?.data ?? []).filter(entry => !services.has(entry.service)), ...data],
@@ -389,8 +389,9 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             explicit: input.environment.kind === 'create' ? { controllerMachineId: input.environment.controllerMachineId,
                 ...(input.environment.buildMachineId ? { buildMachineId: input.environment.buildMachineId } : {}),
                 ...(input.environment.retainPreviousDeployments === undefined ? {} : { retainPreviousDeployments: input.environment.retainPreviousDeployments }) } : undefined });
-        const content = DeploymentEnvironmentContentV1Schema.parse(current ? { ...current.content, definition }
-            : { name, retainPreviousDeployments: defaults.values.retainPreviousDeployments, definition, bindings: [],
+        const content = current
+            ? DeploymentEnvironmentContentUpdateV1Schema.parse({ ...current.content, definition })
+            : DeploymentEnvironmentContentV1Schema.parse({ name, retainPreviousDeployments: defaults.values.retainPreviousDeployments, definition, bindings: [],
                 ...(defaults.values.telemetry ? { telemetry: defaults.values.telemetry } : {}),
                 ownServer: createOwnServerEnvironmentConfigurationV1(),
                 ...(input.healthObserverMachineId ? { healthObserverMachineId: input.healthObserverMachineId } : {}) });
@@ -554,20 +555,21 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 const current = plan.current;
                 if (!current) throw deploymentUnavailableError('deployment.template.instantiate.repository_environment', 'incomplete');
                 environmentId = current.environment.id; revision = current.environment.revision;
-                const content = DeploymentEnvironmentContentV1Schema.parse({ ...current.content,
+                const content = DeploymentEnvironmentContentUpdateV1Schema.parse({ ...current.content,
                     bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings,
                         { set: finalPrepared.bindings, remove: [] }, randomUUID) });
                 phase = 'bindings';
                 await commitBindings(content.bindings);
                 phase = 'metadata';
-                const metadata = await commitTemplateMetadata(DeploymentEnvironmentContentV1Schema.parse({ ...content,
+                const metadata = await commitTemplateMetadata(DeploymentEnvironmentContentUpdateV1Schema.parse({ ...content,
                     ...await readCommittedBindings(), template: { ...finalPrepared.template, definition: current.content.definition } }), environmentId, revision, input, context, plan.contentAuthority);
                 return { kind: 'pullRequest', environmentId, revision: metadata.revision, savedSecrets,
                     pullRequest: published.pullRequest, headCommit: published.headCommit, branchName: published.branchName };
             }
             const candidateDefinition = { kind: 'stored' as const, contentRevision: plan.definition.contentRevision, composeDigest: plan.definition.composeDigest };
-            let content = DeploymentEnvironmentContentV1Schema.parse(plan.current ? plan.content
-                : { ...plan.content, template: { ...finalPrepared.template, definition: candidateDefinition } });
+            let content = plan.current ? plan.content : DeploymentEnvironmentContentV1Schema.parse({
+                ...plan.content, template: { ...finalPrepared.template, definition: candidateDefinition },
+            });
             phase = 'environment';
             effectIssued = true;
             const preparedEnvironmentId = input.environment.kind === 'existing'
@@ -612,13 +614,13 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             if (selectedTarget && (!targetLinkId || !created.targetLinks.some(item => item.targetLink.id === targetLinkId
                 && item.targetLink.members.some(member => member.machineId === input.machineId && member.installationId === selectedTarget.installationId)))) return refuse('target_mismatch');
             phase = 'bindings';
-            content = DeploymentEnvironmentContentV1Schema.parse({ ...content,
+            content = DeploymentEnvironmentContentUpdateV1Schema.parse({ ...content,
                 bindings: applyEnvironmentSecretBindingsPatchV1(content.bindings,
                     { set: finalPrepared.bindings, remove: [] }, randomUUID) });
             await commitBindings(content.bindings);
             if (input.environment.kind === 'existing') {
                 phase = 'metadata';
-                const finalContent = DeploymentEnvironmentContentV1Schema.parse({
+                const finalContent = DeploymentEnvironmentContentUpdateV1Schema.parse({
                     ...reconcileDeploymentAddedDataServicesV1(content, { ...finalPrepared.template, definition: appliedDefinition }),
                     ...await readCommittedBindings() });
                 const result = await commitTemplateMetadata(finalContent, environmentId!, revision!, input, context, plan.contentAuthority);

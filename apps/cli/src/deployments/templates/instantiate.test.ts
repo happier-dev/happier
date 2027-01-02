@@ -12,7 +12,7 @@ import { configuration } from '@/configuration';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentDumpBackupSourceV1, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -109,6 +109,8 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
         current.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.content, bindings: [], backup,
             definition: await normalizeStoredComposeDefinitionInput({ from: 'compose', document: 'services:\n  app:\n    image: nginx:1\n',
                 profiles: [], services: ['app'] }) });
+        const futureSettings = { retention: [null, { enabled: false }] };
+        current.content = { ...current.content, futureSettings };
         const link = current.targetLinks[0]!.targetLink;
         current.environment.runtimeTargetLinkId = link.id;
         link.machines = ['target'];
@@ -117,7 +119,7 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
         const artifacts = new Map<string, unknown>();
         const persist = (raw: unknown) => {
             const body = readCarrierMutation(raw);
-            current.content = DeploymentEnvironmentContentV1Schema.parse(artifacts.get(String(body.contentArtifactId)));
+            current.content = DeploymentEnvironmentContentStoredReadV1Schema.parse(JSON.parse(JSON.stringify(artifacts.get(String(body.contentArtifactId)))));
             current.environment.revision++;
             return { ok: true as const, environmentId: current.environment.id, revision: current.environment.revision };
         };
@@ -224,7 +226,7 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
             const bindingsChild: HostReviewedChildPortV1 = { invoke: async request => {
                 const bindings = request.input as { set: typeof current.content.bindings; remove: [] };
                 sealedBindings = applyEnvironmentSecretBindingsPatchV1(current.content.bindings, bindings, randomUUID);
-                current.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.content, bindings: sealedBindings });
+                current.content = DeploymentEnvironmentContentStoredReadV1Schema.parse({ ...current.content, bindings: sealedBindings });
                 current.environment.revision++;
                 return { ok: true, result: { ok: true, environmentId: current.environment.id, revision: current.environment.revision } };
             } };
@@ -252,8 +254,9 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
             expect(result).toMatchObject({ kind: 'applied', savedSecrets: [{ name: ordinal === 1 ? 'DB_PASSWORD' : 'DB_PASSWORD_2' }] });
             // Grants are sealed to the writer's references; the template commit must not replace them.
             expect(current.content.bindings).toEqual(sealedBindings);
+            expect(current.content).toHaveProperty('futureSettings', futureSettings);
         }
-        const stored = DeploymentEnvironmentContentV1Schema.parse(current.content);
+        const stored = DeploymentEnvironmentContentStoredReadV1Schema.parse(current.content);
         expect(stored.template?.data?.map(data => ({ service: data.service, variables: data.variables, backup: data.logicalBackup })))
             .toEqual([1, 2].map(ordinal => ({ service: ordinal === 1 ? 'database' : 'database-2',
                 variables: { username: ordinal === 1 ? 'DB_USER' : 'DB_USER_2', password: ordinal === 1 ? 'DB_PASSWORD' : 'DB_PASSWORD_2',

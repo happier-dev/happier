@@ -4,12 +4,28 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentV1, createDeployme
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentHeaderV1Schema, EnvironmentSecretBindingV1Schema,
     createOwnServerEnvironmentConfigurationV1, applyOwnServerEnvironmentConfigurationPatchV1, resolveDeploymentStoredDefinitionRevisionV1,
-    readRetainedOperationalEnvironmentBindingGrantsV1 } from '../artifacts/deploymentEnvironmentContent.js';
+    isDeploymentEnvironmentBindingsOnlyUpdateV1, readRetainedOperationalEnvironmentBindingGrantsV1 } from '../artifacts/deploymentEnvironmentContent.js';
+import { DeploymentEnvironmentDetailV1Schema } from '../controller/deploymentDetailContracts.js';
 import { DeploymentV1Schema, OwnServerDeploymentInputBasisV1Schema } from '../artifacts/deploymentReceiptRecord.js';
 import { DeploymentTargetLinkV1Schema } from '../targets/deploymentTargetContracts.js';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 describe('multi-Machine deployment contracts', () => {
+    it('retains future fields on the returned detail and treats changes to them as Environment edits', () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const futureSettings = { retention: [null, { enabled: true }] };
+        const content = DeploymentEnvironmentDetailV1Schema.parse(JSON.parse(JSON.stringify({
+            ...detail, content: { ...detail.content, futureSettings },
+        }))).content;
+        if (!content) throw new Error('Expected the opened Environment');
+        expect(content).toHaveProperty('futureSettings', futureSettings);
+        const binding = EnvironmentSecretBindingV1Schema.parse({ purpose: 'variable', name: 'PORT', phase: 'runtime',
+            grantRef: '74d3ac32-f842-4f90-b301-d349ba2badf9', source: { kind: 'value', value: '8000' } });
+        const candidate = { ...content, bindings: [binding] };
+        expect(isDeploymentEnvironmentBindingsOnlyUpdateV1(content, candidate)).toBe(true);
+        expect(isDeploymentEnvironmentBindingsOnlyUpdateV1(content, { ...candidate, futureSettings: null })).toBe(false);
+        expect(isDeploymentEnvironmentBindingsOnlyUpdateV1(content, { ...candidate, futureSettings: undefined })).toBe(false);
+    });
     it('admits backup binding edits only through the credential binding writer', () => {
         const source = { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('credential'), resourceRevision: 1 };
         const backup = EnvironmentSecretBindingV1Schema.parse({ purpose: 'backupDestination', configKey: 'destination',

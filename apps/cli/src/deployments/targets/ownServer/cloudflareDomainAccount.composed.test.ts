@@ -39,6 +39,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DeploymentEnvironmentContentStoredReadV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, MachineConnectorSecretGrantInputV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import * as cloudflareEntry from '../../../../../../packages/plugins/deploy-cloudflare/src/index.js';
@@ -177,7 +178,8 @@ it.each(['connector grant authorization refused', 'create connector grant author
         ...(scenario === 'connector admitted Domain child proof' ? { connectorsPerMachine: 2 } : {}) };
     // The creating Domain has already been removed. Only the Environment
     // retains its creation proof by exact Cloudflare account and tunnel.
-    const environmentContent = sharedCreation ? { ...environment.content, cloudflareTunnels: [{
+    const futureSettings = { scheduling: [null, { enabled: true }] };
+    const environmentContent = createWithoutVersion ? { ...environment.content, futureSettings } : sharedCreation ? { ...environment.content, cloudflareTunnels: [{
         accountId: 'vendor-account', tunnelId: scenario === 'remove different tunnel after creator' ? 'different-tunnel' : 'reviewed-tunnel',
     }] } : environment.content;
     const targetLink = environment.targetLinks[0];
@@ -872,8 +874,8 @@ it.each(['connector grant authorization refused', 'create connector grant author
         if (createWithoutVersion) {
             expect(trace).toContain('vendor-tunnel-created');
             expect(preparedEnvironmentUpdate).toMatchObject({ body: expect.any(String), expectedBodyVersion: 1 });
-            expect(preparedEnvironmentBody).toEqual({ ...environmentContent,
-                cloudflareTunnels: [{ accountId: 'vendor-account', tunnelId: 'reviewed-tunnel' }] });
+            expect(DeploymentEnvironmentContentStoredReadV1Schema.parse(preparedEnvironmentBody)).toEqual({ ...environmentContent,
+                futureSettings, cloudflareTunnels: [{ accountId: 'vendor-account', tunnelId: 'reviewed-tunnel' }] });
         }
         if (preparedContentRolledBack || preparedContentTimedOut) {
             expect(result).toMatchObject({ ok: false, effectAttempted: true,

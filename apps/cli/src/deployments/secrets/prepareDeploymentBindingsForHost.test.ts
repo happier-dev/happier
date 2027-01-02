@@ -252,6 +252,8 @@ it.each([
     }) : undefined;
     if (otherGrant) detail.content.bindings.push({ purpose: 'variable', phase: 'runtime', name: 'OTHER_SECRET',
         grantRef: bindingGrantRef(4), source: { kind: 'secret', ref: otherRef, resourceRevision: 1 } });
+    const futureSettings = { limits: [null, { enabled: true }] };
+    detail.content = { ...detail.content, futureSettings };
     const content = { ...detail.content, bindings };
     const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
         subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: recipient.machineId,
@@ -860,6 +862,7 @@ it.each([
                 await createCredentialedAccountArtifactStore(credentials).read(result.contentArtifactId, {
                     prepareRecipients: false, includeSharedAudience: false }));
             if (!prepared.ok) throw new Error(prepared.error);
+            expect(prepared.content).toHaveProperty('futureSettings', futureSettings);
             const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: detail.environment.id,
                 machineId: installation.machineId, installationId: installation.installationId,
                 installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime', bindings: prepared.content.bindings, grants,
@@ -892,6 +895,7 @@ it.each([
             // boundary that the server can inspect for plain content.
             for (const candidate of [
                 { ...content, name: 'Configuration changed outside bindings' },
+                { ...content, futureSettings: { limits: [null, { enabled: false }] } },
                 { ...content, ownServer: { rollout: 'startFirst' as const, autoRestorePreviousRelease: false } },
             ]) {
                 put('candidate', candidate);

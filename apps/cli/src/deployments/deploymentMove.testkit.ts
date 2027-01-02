@@ -12,7 +12,7 @@ import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/d
 import { DeploymentEnvironmentUpdateInputV1Schema,
   deploymentMoveToRepositoryReviewedChildrenV1, DeploymentMoveToRepositoryInputV1Schema,
   type DeploymentMoveToRepositoryInputV1, type DeploymentMoveToRepositoryContinuationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import { createBareGitRemoteFixture, createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
@@ -69,7 +69,7 @@ export async function createDeploymentMoveFixture({ attach, create, existingChec
     expect(reviewed).toBe(true);
     const input = DeploymentEnvironmentUpdateInputV1Schema.parse(raw);
     expect(input.expectedRevision).toBe(detail.environment.revision);
-    detail.content = DeploymentEnvironmentContentV1Schema.parse(candidates.get(input.contentArtifactId));
+    detail.content = DeploymentEnvironmentContentStoredReadV1Schema.parse(JSON.parse(JSON.stringify(candidates.get(input.contentArtifactId))));
     detail.environment.revision += 1;
     return { ok: true as const, environmentId: detail.environment.id, revision: detail.environment.revision };
   };

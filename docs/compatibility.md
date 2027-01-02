@@ -121,6 +121,14 @@ owner's Artifact read can carry an optional `hasOpenLinkedPublication`. Current 
 field. Earlier strict 0.3 development readers reject answers that carry them. Use matching App and Home builds. No database
 migration is needed.
 
+## Stored Deployment Environment content (unreleased 0.3)
+
+From the first 0.3 alpha, App, daemon and Home readers accept unknown top-level
+fields in stored Environment content and keep those fields when editing the
+same Environment. A prepared body handed in for a new Environment may carry them
+too. Known nested structures stay exact. Environment copies, preview creation, templates and repository
+files carry only the fields selected by those flows.
+
 ## Deploy receipts for saved content (unreleased 0.3)
 
 A failed Deploy receipt can carry an optional `savedContentKind` in its failure

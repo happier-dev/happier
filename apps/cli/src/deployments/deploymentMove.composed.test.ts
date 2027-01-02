@@ -12,6 +12,8 @@ it('retries a newly provisioned repository after its PR merges without publishin
   const fixture = await createDeploymentMoveFixture({ attach: true, create: true });
   const { remote, forge, detail, initial, executeMove, input } = fixture;
   const apply = { ...input, mode: 'apply' as const };
+  const futureSettings = { scheduling: [null, { paused: true }] };
+  detail.content = { ...detail.content, futureSettings };
   try {
     fixture.setWorkspaceAttachmentRefused(true);
     const opened = await executeMove(apply);
@@ -33,6 +35,9 @@ it('retries a newly provisioned repository after its PR merges without publishin
     const retried = await executeMove({ ...apply, continuation: partial.continuation });
     expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { kind: 'switched', commitSha: mergedCommit } });
     expect(detail.content.definition).toMatchObject({ kind: 'repository', ref: mergedCommit });
+    expect(detail.content).toHaveProperty('futureSettings', futureSettings);
+    expect(runScmExecutable(remote.remotePath, 'git', ['show', `${mergedCommit}:${input.path}`]).trimEnd())
+      .toBe(initial.document.trimEnd());
     expect(forge.httpRequests.filter(({ method, path }) => method === 'POST' && path.endsWith('/pulls'))).toHaveLength(1);
     expect(runScmExecutable(remote.remotePath, 'git', ['rev-parse', baseRef])).toBe(mergedCommit);
   } finally {

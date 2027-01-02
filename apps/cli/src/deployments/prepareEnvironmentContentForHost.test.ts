@@ -7,9 +7,10 @@ import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { createOwnServerEnvironmentConfigurationV1, DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { createOwnServerEnvironmentConfigurationV1, DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
@@ -31,6 +32,8 @@ function parseInlineBody(document: Readonly<{ body?: unknown }> | null | undefin
 }
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+const futureSettings = { schedule: ['once', null, { enabled: false }] };
 
 const authoredPreviewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
     repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' },
@@ -86,6 +89,7 @@ describe('opened Environment content preparation', () => {
         ['e2ee', 'completed copy restores'],
     ] as const)('saves %s Environment content for %s', async (mode, change) => {
         const detail = createDeploymentEnvironmentDetailV1();
+        if (change === 'release settings') detail.content = { ...detail.content, futureSettings };
         if (change === 'release settings with a carried fork policy') {
             detail.environment.buildMachineId = 'machine-a';
             detail.content.previewTemplate = { ...authoredPreviewTemplate, forkPreviews: 'approveEachCommit',
@@ -232,6 +236,8 @@ describe('opened Environment content preparation', () => {
         }));
         expect(parseInlineBody(opened)).toEqual({ ...detail.content, retainPreviousDeployments: 7,
             ownServer: { ...detail.content.ownServer, ...patch.ownServer } });
+        const saved = readDeploymentEnvironmentArtifactV1({ ...detail.environment, contentArtifactId: [...created.keys()][0]! }, opened);
+        expect(saved).toMatchObject({ ok: true, content: { futureSettings } });
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
             patch: { ownServer: { autoRestorePreviousRelease: false } } }, {})).toMatchObject({ ok: true });
         const partial = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
@@ -478,7 +484,7 @@ describe('opened Environment content preparation', () => {
             sources: [{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' },
                 { kind: 'volume', sourceId: 'cache', service: 'cache', volume: 'cache-data', consistency: 'stopDuringCopy' }],
             retention: { kind: 'keepEverything' } };
-        DeploymentEnvironmentContentV1Schema.parse(detail.content);
+        DeploymentEnvironmentContentStoredReadV1Schema.parse(detail.content);
         const removed = { ...originalDefinitionInput,
             document: 'services: {app: {image: "example/app:1"}, cache: {image: "redis:7"}}\nvolumes: {data: {}, cache-data: {}}',
             services: ['app', 'cache'] };
@@ -487,7 +493,7 @@ describe('opened Environment content preparation', () => {
         const reconciled = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        const reconciledContent = DeploymentEnvironmentContentV1Schema.parse(parseInlineBody(reconciled));
+        const reconciledContent = DeploymentEnvironmentContentStoredReadV1Schema.parse(parseInlineBody(reconciled));
         const reconciledBackup = reconciledContent.backup;
         if (!reconciledBackup || 'notNeeded' in reconciledBackup || reconciledContent.definition.kind !== 'stored') {
             throw new Error('Expected a configured backup over a stored definition');

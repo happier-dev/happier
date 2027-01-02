@@ -94,7 +94,7 @@ import { readDeploymentReceiptArtifactV1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
-import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentUpdateV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, isCurrentDeploymentTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
@@ -2065,7 +2065,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner, projectSourceId, environmentId, publication: 'create',
                 assertCurrent: async () => { context.signal?.throwIfAborted(); }, content: {
                     ...(binding ? { artifactId: createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId }) } : {}), header: { kind,
-                    title: DeploymentEnvironmentContentV1Schema.parse(content).name }, body: JSON.stringify(content),
+                    title: DeploymentEnvironmentContentUpdateV1Schema.parse(content).name }, body: JSON.stringify(content),
                     signal: context.signal, beforeWrite: async () => { context.signal?.throwIfAborted(); },
                     authorizationHeaders: artifactAuthorization(context) } }));
             return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
@@ -2102,7 +2102,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 ...(artifactId === undefined ? {} : { publication: 'create' as const }),
                 assertCurrent: async () => { context.signal?.throwIfAborted(); }, content: {
                     ...(artifactId === undefined ? {} : { artifactId }), header: { kind,
-                    title: kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 ? DeploymentEnvironmentContentV1Schema.parse(content).name : 'Deployment content' },
+                    title: kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 ? DeploymentEnvironmentContentUpdateV1Schema.parse(content).name : 'Deployment content' },
                     body: JSON.stringify(content), signal: context.signal, beforeWrite: authority.assertCurrent,
                     authorizationHeaders: artifactAuthorization(context) } }));
             return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,

@@ -2,6 +2,9 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -286,6 +289,13 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
             'deployments.environments.create': ['cli'], 'deployments.deploy': ['cli'] } }) };
     return { executor, owner, root, forkContent, context, approvals, stored, mutations, native, provider, forkEnvironment, template,
+        async reopenPreview() {
+            const artifacts = createCredentialedAccountArtifactStore({ token, encryption: null }, { serverIdentityId: 'srv_home' });
+            const artifact = await runWithServerHttpBaseUrl('https://home.test', () => artifacts.read(forkEnvironment.contentArtifactId, {
+                prepareRecipients: false, includeSharedAudience: false,
+            }));
+            return readDeploymentEnvironmentArtifactV1(forkEnvironment, artifact);
+        },
         setCurrentHead: (head: string) => { currentHead = head; }, readCurrentPullRequest, enrollmentReads };
 }
 
@@ -495,9 +505,11 @@ it.each([
     { action: 'opened', title: 'Add preview' },
     { action: 'synchronize', title: 'Add preview' },
 ] as const)('creates a same-repository PR preview for $action with title $title', async ({ action, title }) => {
-    const { executor, context, template, approvals, mutations, native } = fixture({
+    const { executor, context, template, approvals, mutations, native, reopenPreview } = fixture({
         inventory: 'complete', productionPage: 0, sameRepository: true, allowCreate: true,
     });
+    const futureSettings = { schedule: ['once', null, { enabled: false }] };
+    template.content = { ...template.content, futureSettings };
     const { environment, content } = template;
     environment.revision = 4;
     environment.protection = 'production';
@@ -537,6 +549,10 @@ it.each([
         execute: (input, context, actionId) => executor.execute(actionId, input, context) });
     const created = await port.invoke(child);
     expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { ok: true, environmentId: 'fork-child' } });
+    const reopened = await reopenPreview();
+    expect(reopened).toMatchObject({ ok: true, content: { definition: { kind: 'repository' } } });
+    if (!reopened.ok) throw new Error('Expected the opened preview Environment');
+    expect(reopened.content).not.toHaveProperty('futureSettings');
     expect(mutations.filter(path => path === 'POST /v1/deployments/environments')).toHaveLength(1);
     expect(approvals).toEqual([]);
     expect(native).not.toHaveBeenCalled();

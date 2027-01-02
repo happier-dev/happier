@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { x25519 } from '@noble/curves/ed25519';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -49,6 +50,8 @@ it.each([
     const detail = createDeploymentEnvironmentDetailV1();
     delete detail.content.backup;
     detail.targetLinks = [];
+    const futureSettings = { retention: ['keep', { count: 4 }] };
+    detail.content = { ...detail.content, futureSettings };
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(7);
     const credentials = { token, encryption: mode === 'plain' ? null : {
@@ -128,6 +131,10 @@ it.each([
     const saved = await runWithServerHttpBaseUrl(homeOrigin, () => artifacts.read([...created.keys()][0]!, {
         prepareRecipients: false, includeSharedAudience: false }));
     expect(parseInlineBody(saved)).toEqual({ ...detail.content, backup: { notNeeded: true } });
+    expect(readDeploymentEnvironmentArtifactV1({ contentArtifactId: [...created.keys()][0]!,
+        contentHeaderVersion: 1, contentBodyVersion: 1 }, saved)).toMatchObject({
+        ok: true, content: { backup: { notNeeded: true }, futureSettings },
+    });
     const candidate = DeploymentBackupConfigureInputV1Schema.parse({ serverId,
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision, intent: 'save',
         configuration: { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'local' },

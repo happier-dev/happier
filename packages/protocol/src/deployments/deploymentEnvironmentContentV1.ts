@@ -85,9 +85,13 @@ const uniqueGrantRefs = z.refine<{ bindings: readonly EnvironmentSecretBindingV1
     return new Set(refs).size === refs.length;
 }, { message: 'Variable Machine-grant references must be unique.' });
 export const DeploymentEnvironmentContentV1Schema = lazyZodSchema(() => z.strictObject(environmentContentShape()).check(uniqueBindings, uniqueGrantRefs));
-/** The stored read boundary preserves legacy bindings; a new content write still requires opaque references. */
-export const DeploymentEnvironmentContentStoredReadV1Schema = lazyZodSchema(() => z.strictObject({ ...environmentContentShape(),
-    bindings: z.array(EnvironmentSecretBindingStoredReadV1Schema) }).check(uniqueBindings, uniqueGrantRefs));
+
+/** Read and edit an existing Environment without dropping top-level fields written by a newer client. */
+export const DeploymentEnvironmentContentStoredReadV1Schema = lazyZodSchema(() => z.looseObject({
+    ...environmentContentShape(), bindings: z.array(EnvironmentSecretBindingStoredReadV1Schema),
+}).check(uniqueBindings, uniqueGrantRefs));
+/** Edits that validate a replacement body preserve its extensions and still require opaque binding references. */
+export const DeploymentEnvironmentContentUpdateV1Schema = lazyZodSchema(() => z.looseObject(environmentContentShape()).check(uniqueBindings, uniqueGrantRefs));
 export type DeploymentEnvironmentContentV1 = z.infer<typeof DeploymentEnvironmentContentStoredReadV1Schema>;
 
 export function readDeploymentEnvironmentArtifactHeaderV1(reference: RetainedDeploymentArtifactContentReferenceV1,

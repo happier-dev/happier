@@ -10,7 +10,7 @@ import { ScmPullRequestGetResponseSchema } from '@happier-dev/protocol/scm/pullR
 import { ScmFileAtRevisionResponseSchema } from '@happier-dev/protocol/scm/fileAtRevision';
 import { ScmRemoteResponseSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
 import { readScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentEnvironmentContentUpdateV1Schema, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -266,7 +266,7 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
       || !isDeepStrictEqual(pinOf(currentDefinition), continuation.definition);
     if (changed && !isDeepStrictEqual(input.useMergedVersion, mergedReview) || input.mode === 'preview')
       return { kind: 'reviewMerged', review: mergedReview, ...(continuation ? { continuation } : { pullRequest: pr }) };
-    const content = DeploymentEnvironmentContentV1Schema.parse({ ...capturedCurrent.content, definition: {
+    const content = DeploymentEnvironmentContentUpdateV1Schema.parse({ ...capturedCurrent.content, definition: {
       kind: 'repository', ref: pr.mergeCommitSha, compose: { path: input.path, ...selectors },
     } });
     const created = await host.createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context, capturedCurrent.environment);
