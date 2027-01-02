@@ -5330,11 +5330,7 @@ export function createCodexAppServerRuntime(
       }
       const reviewerTurnId = update.activeSessionPolicyTurnId
         ?? (requestedPermissionMode && nextPermissionPolicy?.approvalsReviewer === 'user' ? pendingTurn?.sessionTurnId : undefined);
-      try {
-        if (nativeGoalStatus === 'active' && client && threadId && (requestedPermissionMode || workspaceWritesChanged)) {
-          await sendCurrentPolicyToThread(client, threadId);
-        }
-      } finally {
+      const updateRunningTurn = async (): Promise<void> => {
         try {
           if (reviewerTurnId && nextPermissionPolicy) {
             await updateActiveApprovalsReviewer(reviewerTurnId, nextPermissionPolicy);
@@ -5342,7 +5338,17 @@ export function createCodexAppServerRuntime(
         } finally {
           if ((requestedPermissionMode || collaborationModeId) && pendingTurn) publishRunningPermissionMode(pendingTurn);
         }
-      }
+      };
+      // The running turn's sandbox is already known. Codex can finish it while the
+      // request for future Goal turns is still waiting for its reply.
+      const [threadUpdate, runningUpdate] = await Promise.allSettled([
+        nativeGoalStatus === 'active' && client && threadId && (requestedPermissionMode || workspaceWritesChanged)
+          ? sendCurrentPolicyToThread(client, threadId)
+          : undefined,
+        updateRunningTurn(),
+      ]);
+      if (runningUpdate.status === 'rejected') throw runningUpdate.reason;
+      if (threadUpdate.status === 'rejected') throw threadUpdate.reason;
     },
     supportsInFlightSteer() {
       return true;
