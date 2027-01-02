@@ -109,6 +109,7 @@ import {
   WorkflowReviewFollowUpV1Schema,
   WorkflowInvocationDetailV1Schema,
   WorkflowInvocationFilmV1Schema,
+  WorkflowSuiteAnswerRecordingResultV1Schema,
   WorkflowInvocationLifecycleV1Schema,
   WorkflowInvocationRecordIdSchema,
   WorkflowInvocationPathV1Schema,
@@ -1306,9 +1307,11 @@ export const WorkflowInvocationGetResultV1Schema: z.ZodMiniObject<{
     invocation: typeof WorkflowInvocationDetailV1Schema;
     discussionResultDelivery: z.ZodMiniOptional<typeof WorkflowDiscussionResultDeliveryV1Schema>;
     film: z.ZodMiniOptional<typeof WorkflowInvocationFilmV1Schema>;
+    suiteAnswerRecording: z.ZodMiniOptional<typeof WorkflowSuiteAnswerRecordingResultV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   invocation: WorkflowInvocationDetailV1Schema,
   film: z.optional(WorkflowInvocationFilmV1Schema),
+  suiteAnswerRecording: z.optional(WorkflowSuiteAnswerRecordingResultV1Schema),
   /** Opened from this Run's accepted snapshot, never inferred from origin or caller content. */
   discussionResultDelivery: z.optional(WorkflowDiscussionResultDeliveryV1Schema),
 }));

@@ -147,7 +147,17 @@ import { connect } from '../../../../../../../packages/sdk/src/index.js';
 import { projectRecoveredTranscriptTurnIds, projectTranscriptTurnEnds } from '../../../../../../ui/sources/components/sessions/transcript/markers/transcriptMarkers';
 import { readStoredSessionRawRecord } from '../../../../../../ui/sources/sync/runtime/readStoredSessionContent';
 import { createWorkflowRunStorageClient } from '../../../../../../cli/src/daemon/workflows/workflowRunStorageClient';
-import { createProductionWorkflowRunCoordinator } from '../../../../../../cli/src/daemon/workflows/production';
+import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from '../../../../../../cli/src/daemon/workflows/production';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionApi';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
+import { createWorkflowEditorDraft } from '../../../../../../ui/sources/sync/domains/workflows/workflowEditorDraft';
+import { applySuiteRecordedAnswers, readSuiteStartingState, setSuiteOutsideServices }
+    from '../../../../../../ui/sources/sync/domains/workflows/workflowSuiteStartingState';
 import { createAutomationClaimClient } from '../../../../../../cli/src/daemon/automation/automationClaimClient';
 import { executeClaimedRun } from '../../../../../../cli/src/daemon/automation/automationRunExecutor';
 import { invalidateActiveAutomationRun } from '../../../../../../cli/src/daemon/automation/automationRunInvalidation';
@@ -318,7 +328,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
         bearer = await issue([planCase, analyticsCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
         fullBearer = await issue();
-        const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        const server = Fastify({ logger: false, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 }).withTypeProvider<ZodTypeProvider>();
         server.setSerializerCompiler(serializerCompiler);
         server.setValidatorCompiler(validatorCompiler);
         app = server as unknown as AppFastify;
@@ -369,6 +379,100 @@ describe('External Home-domain reads on an encrypted Account', () => {
         await app?.close();
         await harness?.close();
     });
+
+    it('commits Suite answers from the daemon to Home and imports the editor exact read', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const keys = installationKeyPairFixture();
+        const identity = {
+            version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
+            publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
+        };
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, active: true,
+            installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
+            metadata: encodePlainMachineStoredContent({
+                host: 'suite-recorder', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
+            }), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            metadataVersion: 1, lastActiveAt: new Date(), accessClass: 'full', driveReach: { kind: 'any' },
+        } });
+        const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+        const runId = randomUUID();
+        const rootRecordId = randomUUID();
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({ definition: {
+            version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            blocks: [{ kind: 'step', id: 'outside', document: { text: 'Use the outside service', references: [], attachments: [] },
+                input: [], result: { kind: 'text' } }],
+        }, context: {
+            source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+        } });
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId }, acceptedSnapshot,
+        }));
+        await admitWorkflowRun({ accountId: owner.id, machineId, accountCurrentness, runId,
+            origin: { kind: 'direct' }, sourceArtifactId: null, acceptedEnvelope });
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId,
+                recordId: rootRecordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+            progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+                blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
+        }));
+        await db.workflowRunInvocation.create({ data: { id: rootRecordId, runId, sequence: 0n, memberOrdinal: 0n, attempt: 0n,
+            lifecycle: 'completed', contentEnvelope } });
+        await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded', workflowCustodyState: 'settled', claimedByMachineId: machineId } });
+
+        listenForFollowUp ??= app.listen({ host: '127.0.0.1', port: 0 });
+        const serverHttpBaseUrl = await listenForFollowUp;
+        const daemonToken = await auth.createToken(owner.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const daemonStorage = createWorkflowRunStorageClient({ token: daemonToken, serverHttpBaseUrl, machineId,
+            createPublisherHeader: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body: unknown }>) =>
+                signPluginInstallationPublisherHeader({ ...request, identity, machineId }),
+        });
+        const store = await DurableWorkflowCoordinatorStore.load({
+            accountId: owner.id, runId, machineId, parentAttempt: 0, rootRecordId, storage: daemonStorage, revision: 0,
+            encryption: { runCrypto: { mode: 'plain' }, witness: accountCurrentness },
+            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+                frontier: { nextBlockOrdinal: 0, paused: false } },
+        });
+        const root = await store.readByLogicalInvocation(rootRecordId);
+        if (!root) throw new Error('Expected the passed Run root');
+        const recording = { kind: 'suite-answer-recording.v1' as const, serviceId: 'maps', answers: [{
+            method: 'GET', path: '/route', headers: {}, status: 200, body: { encoding: 'utf8' as const, data: 'North' },
+        }] };
+        const tooLarge = { ...recording, answers: [{ ...recording.answers[0]!,
+            body: { encoding: 'utf8' as const, data: 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) },
+        }] };
+        await expect(store.commitFact({ key: root.key, lifecycle: 'completed', suiteAnswerRecording: tooLarge }))
+            .rejects.toMatchObject({ response: { status: 413, data: { error: 'workflow_suite_answers_too_large' } } });
+        await store.commitFact({ key: root.key, lifecycle: 'completed', suiteAnswerRecording: recording });
+
+        const person = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const personStorage = createWorkflowRunStorageClient({ token: person, serverHttpBaseUrl });
+        const editor = createWorkflowAccountRunActionOwner({
+            storage: personStorage, resolveAccountId: async () => owner.id,
+            resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+            definitions: { get: async () => { throw new Error('The saved definition is unnecessary for this exact read'); } },
+            randomBytes: () => { throw new Error('A plain Account has no Run key to generate'); },
+            normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+        });
+        const opened = await editor.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: rootRecordId },
+            context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, callerPermissionMode: 'default' },
+        });
+        const service = { id: 'maps', name: 'Maps', mode: 'passThrough' as const, origins: ['https://maps.example'] };
+        const draft = setSuiteOutsideServices({ ...createWorkflowEditorDraft({ draftId: 'suite-answers', blocks: [{
+            kind: 'workflow', id: 'record', workflowRef: randomUUID(), input: {},
+        }] }), purpose: 'suite' }, [service]);
+        const original = readSuiteStartingState(draft).services[0];
+        expect(original?.id).toBe('maps');
+        expect(opened).toMatchObject({ suiteAnswerRecording: recording });
+        const imported = applySuiteRecordedAnswers(draft,
+            opened && 'suiteAnswerRecording' in opened ? opened.suiteAnswerRecording : undefined, original);
+        expect(readSuiteStartingState(imported).services[0]).toMatchObject({ id: 'maps', mode: 'answers', answers: recording.answers });
+    }, 60_000);
 
     it('lists the Home vendor catalog only for the signed-in owner after Allow', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -3060,7 +3164,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             let closePublisherHost: (() => Promise<void>) | undefined;
             if (publisherRouter || (rotated && !publicationWriteFailure) || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed'
                 || losesFirst || branch === 'conversation_lost') {
-                const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+                const server = Fastify({ logger: false, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
                 targetApp = server as unknown as AppFastify;

@@ -36,7 +36,8 @@ import { WorkflowMachineCommandInputV1Schema } from '@happier-dev/protocol/workf
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowActionLeafV1, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
-import type { WorkflowAnswerRecordingV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowAnswerRecordingV1, WorkflowSuiteAnswerRecordingResultV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import {
@@ -538,10 +539,9 @@ export function readSuiteAnswerRecording(
 ): WorkflowAnswerRecordingV1 | undefined {
     if (recording?.status !== 'recording') return recording ?? undefined;
     switch (runState) {
+        case 'succeeded': return undefined;
         case 'interrupted':
         case 'outcome_uncertain':
-        case 'succeeded':
-            return { status: 'unsaved', count: recording.count, errorCode: 'browser_har_recording_lost' };
         case 'failed':
         case 'cancelled':
         case 'skipped':
@@ -551,11 +551,24 @@ export function readSuiteAnswerRecording(
     }
 }
 
-export function applySuiteRecordedAnswers(draft: WorkflowEditorDraft, outcome: WorkflowAnswerRecordingV1 | null | undefined): WorkflowEditorDraft {
-    if (outcome?.status !== 'saved') return draft;
+export function applySuiteRecordedAnswers(
+    draft: WorkflowEditorDraft,
+    outcome: WorkflowAnswerRecordingV1 | WorkflowSuiteAnswerRecordingResultV1 | null | undefined,
+    expectedService?: SuiteOutsideService,
+): WorkflowEditorDraft {
+    if (!outcome || ('status' in outcome && outcome.status !== 'saved')) return draft;
     const services = readSuiteStartingState(draft).services;
     const service = services.find(item => item.id === outcome.serviceId);
-    if (!service || (service.mode === 'answers' && service.recordingFile === outcome.file)) return draft;
+    if (!service) return draft;
+    if ('kind' in outcome) {
+        if (service.mode === 'answers' && sameStrictJsonValue(service.answers, outcome.answers)) return draft;
+        if (!expectedService || !sameStrictJsonValue(service, expectedService)) return draft;
+        const { record: _record, recordingFile: _file, ...saved } = service;
+        return setSuiteOutsideServices(draft, services.map(item => item === service
+            ? { ...saved, mode: 'answers', answers: outcome.answers }
+            : item));
+    }
+    if (service.mode === 'answers' && service.recordingFile === outcome.file) return draft;
     const { answers: _answers, record: _record, ...saved } = service;
     return setSuiteOutsideServices(draft, services.map(item => item === service
         ? { ...saved, mode: 'answers', recordingFile: outcome.file }

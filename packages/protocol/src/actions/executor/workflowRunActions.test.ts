@@ -6984,13 +6984,20 @@ definition:
         dataEncryptionKey: encryptedDataKey, callerDataEncryptionKey: encryptedDataKey });
       snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId }, acceptedSnapshot }));
+      const result = { title: 'The ordinary root result' };
+      const suiteAnswerRecording = { kind: 'suite-answer-recording.v1' as const, serviceId: 'maps', answers: [
+        { method: 'GET', path: '/maps', headers: {}, status: 200 },
+      ] };
       const index = WorkflowRunInvocationIndexV1Schema.parse({ id: 'root', runId, sequence: '0', parentRecordId: null, memberOrdinal: '0',
         attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt });
       const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId,
           recordId: index.id, sequence: index.sequence, parentRecordId: null, memberOrdinal: '0', attempt: '0' },
         progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: '0', logicalInvocationRecordId: index.id,
-          invocationPath: { blockId: '$root', scope: [] } } }));
+          invocationPath: { blockId: '$root', scope: [] }, result } }));
+      const filmEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'invocation_film', accountId: census.ownerAccountId, runId, recordId: index.id },
+        film: { status: 'suite_answers', recording: suiteAnswerRecording }, }));
       const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
         ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'final_result', accountId: census.ownerAccountId, runId },
         finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Fix this' }, producerInvocation: { recordId: index.id } } }));
@@ -6999,11 +7006,25 @@ definition:
         if (operation.operation === 'get') return snapshot;
         if (operation.operation === 'wait') return { observation: 'terminal', matchedCondition: 'terminal',
           run: { ...snapshot.run, state: 'succeeded' }, resultEnvelope, keyCensus: snapshot.keyCensus };
-        if (operation.operation === 'invocations.get') return { invocation: { index, contentEnvelope, parentRevision: 1 } };
+        if (operation.operation === 'invocations.get') return { invocation: { index, contentEnvelope, filmEnvelope, parentRevision: 1 } };
         if (operation.operation === 'invocations.list') return { invocations: [index], parentRevision: 1,
           keyCensus: snapshot.keyCensus, progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
         throw new Error(`unexpected_storage_operation:${operation.operation}`);
       } }), resolveEncryption: async () => encryption, resolveSubjectServerId: async () => runFixtureHomeId, randomBytes });
+      const exact = (context: ActionExecutorContext) => owner.execute({
+        actionId: 'workflow.run.invocations.get', input: { runId, invocationId: index.id }, context,
+      });
+      await expect(exact({ surface: 'ui' })).resolves.toMatchObject({ invocation: { progress: { result } }, suiteAnswerRecording });
+      for (const context of [{ surface: 'agent' }, { surface: 'mcp' },
+        { surface: 'ui', actionCaller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 } }] as const) {
+        const response = await exact(context);
+        expect(response).toMatchObject({ invocation: { progress: { result } } });
+        expect(response).not.toHaveProperty('suiteAnswerRecording');
+      }
+      const list = await owner.execute({
+        actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: { surface: 'ui' },
+      });
+      expect(JSON.stringify(list)).not.toContain('suiteAnswerRecording');
       const outcome = async (work: Promise<unknown>) => await work.then(() => 'read', error => readActionErrorCodeV1(error));
       const direct = async (context: ActionExecutorContext) => [
         await outcome(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context })),

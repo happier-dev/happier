@@ -1,7 +1,7 @@
 import { createMaskedBrowserHar } from '@happier-dev/protocol/browser/diagnostics/egress/har';
 import { expect, it } from 'vitest';
 
-import { createPreparedBrowserRequests, materializeBrowserRequestRules } from './preparedRequests';
+import { createPreparedBrowserRequests, projectBrowserHarAnswers, readBrowserHar, materializeBrowserRequestRules } from './preparedRequests';
 
 it('replays a masked HAR query with a new credential and requires the other parameters', async () => {
     const origin = 'https://service.test';
@@ -52,5 +52,53 @@ it('passes only unprepared paths for the opted-in service at the request and net
         { serviceId: 'preview', method: 'GET', address: preview + '/saved' },
         { serviceId: 'preview', method: 'POST', address: preview + '/saved' },
         { serviceId: 'sealed', method: 'GET', address: sealed + '/new' },
+    ]);
+});
+
+it('replays a hand-written answer with a masked credential query value', () => {
+    const origin = 'https://service.test';
+    const policy = createPreparedBrowserRequests({ v: 1, services: [{
+        id: 'outside', name: 'Outside', mode: 'answers', origins: [origin],
+        answers: [{ method: 'GET', path: '/records', query: 'api_key=REDACTED&status=open', status: 201, headers: {} }],
+    }] });
+    expect(policy.answerRequest({ method: 'GET', address: origin + '/records?status=open&api_key=runtime-secret' }))
+        .toMatchObject({ kind: 'answer', answer: { status: 201 } });
+    expect(policy.answerRequest({ method: 'GET', address: origin + '/records?api_key=runtime-secret&status=closed' }))
+        .toEqual({ kind: 'block' });
+});
+
+it('keeps complete inline answers and counts exchanges with withheld bodies', () => {
+    const entry = (path: string) => ({
+        request: { method: 'GET', url: `https://outside.test/${path}` },
+        response: { status: 200, headers: [], content: {} },
+    });
+    const har = readBrowserHar(JSON.stringify({ log: { version: '1.2', _partial: true, entries: [
+        { ...entry('response'), _omitted: { responseBody: 'body_unavailable' } },
+        entry('empty'),
+    ] } }));
+    expect(projectBrowserHarAnswers(har, () => true, { excludeWithheld: true })).toEqual({
+        answers: [{ method: 'GET', path: '/empty', query: '', headers: {}, status: 200 }],
+        omittedCount: 1,
+    });
+});
+
+it('keeps complete responses to multipart and text uploads in the inline recording', () => {
+    const origin = 'https://outside.test';
+    const har = createMaskedBrowserHar([
+        { url: origin + '/photo', method: 'POST', startedAtMs: 0, durationMs: 0, status: 201,
+            requestBody: { mimeType: 'multipart/form-data; boundary=example', text: 'a file' },
+            responseBody: { mimeType: 'text/plain', text: 'Photo received' } },
+        { url: origin + '/note', method: 'POST', startedAtMs: 0, durationMs: 0, status: 202,
+            requestBody: { mimeType: 'text/plain', text: 'a note' },
+            responseBody: { mimeType: 'text/plain', text: 'Note received' } },
+    ]);
+    expect(har.log.entries.map(entry => entry._omitted?.requestBody)).toEqual([
+        'unclassified_request_body', 'unclassified_request_body',
+    ]);
+    const result = projectBrowserHarAnswers(readBrowserHar(JSON.stringify(har)), () => true, { excludeWithheld: true });
+    expect(result.omittedCount).toBe(0);
+    expect(result.answers).toEqual([
+        expect.objectContaining({ method: 'POST', path: '/photo', status: 201, body: { encoding: 'utf8', data: 'Photo received' } }),
+        expect.objectContaining({ method: 'POST', path: '/note', status: 202, body: { encoding: 'utf8', data: 'Note received' } }),
     ]);
 });

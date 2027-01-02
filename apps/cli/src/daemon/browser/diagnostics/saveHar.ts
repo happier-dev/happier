@@ -1,12 +1,12 @@
 import { validateWorkspacePath } from '@/rpc/handlers/pathSecurity';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import type { BrowserAnswerRecordingV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import type { BrowserFileAnswerRecordingV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 
 export type ReviewedHarFileInput = Readonly<{
     recordingFile: string;
     bytes: string;
-    expectedHash?: BrowserAnswerRecordingV1['expectedHash'];
+    expectedHash?: BrowserFileAnswerRecordingV1['expectedHash'];
 }>;
 
 export type SaveReviewedHar = (input: ReviewedHarFileInput,

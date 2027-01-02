@@ -130,7 +130,7 @@ import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_R
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, resolveScheduledRepositoryWorkflowCheckoutV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
-import { readWorkflowReviewUpdateAttributionV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { readWorkflowReviewUpdateAttributionV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowInvocationFilmStoredEnvelopeV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { projectUsageLimitRecoveryAdmissionV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/managedDefaults';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -567,7 +567,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return store;
   }
 
-  private async loadInvocation(invocationId: string, snapshotRow?: unknown): Promise<void> {
+  private async loadInvocation(invocationId: string, snapshotRow?: unknown): Promise<unknown> {
     const detailResponse: Readonly<Record<string, unknown>> = snapshotRow === undefined
       ? asRecord(await this.params.storage.execute({ operation: 'invocations.get', runId: this.params.runId, invocationId }))
       : { invocation: snapshotRow };
@@ -595,6 +595,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (invocation.parentRevision !== undefined) {
       this.params.revision = Math.max(this.params.revision, WorkflowRunSummaryV1Schema.shape.revision.parse(invocation.parentRevision));
     }
+    return invocation.filmEnvelope;
   }
 
   private async loadParentSlot(parentRecordId: string, memberOrdinal: string): Promise<void> {
@@ -1349,8 +1350,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     // These root facts own metadata only. Their caller may have captured a
     // lifecycle before entering this queue; only a lifecycle owner may change
     // the current state or retire its reason.
+    const { suiteAnswerRecording } = fact;
+    const inlineAnswers = current.recordId === this.params.rootRecordId ? suiteAnswerRecording : undefined;
+    if (suiteAnswerRecording && (!inlineAnswers || current.lifecycle !== 'completed')) throw new Error('workflow_invocation_intent_missing');
     const preservesRootLifecycle = current.recordId === this.params.rootRecordId
-      && (stepProgress !== undefined || loopProgress !== undefined
+      && (inlineAnswers || stepProgress !== undefined || loopProgress !== undefined
         || (fact.resultProvenance !== undefined || fact.workspace !== undefined || fact.sharedConversationInvocationRecordId !== undefined)
           && Object.keys(fact).every(key => key === 'key' || key === 'lifecycle' || key === 'resultProvenance'
             || key === 'workspace' || key === 'sharedConversationInvocationRecordId')
@@ -1363,9 +1367,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             || key === 'alertConditionStates' || key === 'checkReading'));
     if (preservesRootLifecycle) fact = { ...fact, lifecycle: current.lifecycle };
     const publishedAnswers = persisted.progress.answerRecording;
-    if (fact.answerRecording && publishedAnswers && publishedAnswers.status !== 'recording') return current;
-    const terminalAnswerRecording = preservesRootLifecycle && fact.answerRecording !== undefined
-      && fact.answerRecording.status !== 'recording' && current.lifecycle === 'completed';
+    if ((fact.answerRecording || inlineAnswers) && publishedAnswers && publishedAnswers.status !== 'recording') return current;
+    const terminalAnswerRecording = preservesRootLifecycle && current.lifecycle === 'completed'
+      && (inlineAnswers || (fact.answerRecording !== undefined && fact.answerRecording.status !== 'recording'));
     const updatesInteraction = fact.interaction !== undefined;
     const observesDetachedExecution = fact.lifecycle === 'running' && (fact.execution?.kind === 'detached_run'
       || (fact.execution?.kind === 'action' && fact.execution.actionId === REVIEW_START_ACTION_ID_V1 && fact.execution.awaitedRuns?.length));
@@ -1385,7 +1389,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       fact = { ...fact, ...projectWorkflowRuntimeIssueFact(fact.runtimeIssueV1, fact.reasonMessage) };
     }
     const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, retainStoppedActionSettlement,
-      definitionRevision, expectedDefinitionRevision: _expectedDefinitionRevision, ...ownedFact } = fact;
+      definitionRevision, expectedDefinitionRevision: _expectedDefinitionRevision, suiteAnswerRecording: _suiteAnswerRecording, ...ownedFact } = fact;
     const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
     const publishedResultWins = fact.lifecycle === 'waiting_for_review' && fact.reason === 'invalid_result_contract'
       && persisted.progress.review?.resultSource?.kind === 'published' && persisted.progress.result !== undefined;
@@ -1411,6 +1415,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(fact.lifecycle === 'needs_attention' && fact.reason === WORKFLOW_STEP_STOPPED_WITH_DAEMON
         ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}) });
     if (loopProgress) progress = WorkflowProgressEnvelopeV1Schema.parse({ ...progress, loopProgress });
+    if (inlineAnswers) {
+      const { answerRecording: _completedRecording, ...completed } = progress;
+      progress = completed;
+    }
     // A native answer is applied before its durable completion write, so the
     // turn can settle this row first. The server refuses later content writes
     // to a settled row, so a request still listed here would stay offered forever.
@@ -1427,7 +1435,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     // publication). Admitting still reaches the final parent/control predicate
     // on every input.
     if (current.lifecycle === fact.lifecycle && fact.lifecycle !== 'admitting'
-      && discussionRound === undefined && sameStrictJsonValue(progress, persisted.progress)) return current;
+      && !inlineAnswers && discussionRound === undefined && sameStrictJsonValue(progress, persisted.progress)) return current;
     const index = persisted.index;
     const binding = {
       v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
@@ -1594,6 +1602,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         accountCurrentness: this.params.encryption.witness,
         invocationId: index.id, invocationAttempt: index.attempt, expectedLifecycle: index.lifecycle, expectedContentRevision: index.contentRevision,
         lifecycle: fact.lifecycle, contentEnvelope: fitted.contentEnvelope,
+        ...(inlineAnswers ? { suiteAnswerRecordingEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+          sealWorkflowInvocationFilmStoredEnvelopeV1({
+            ...sealMode(this.params.encryption),
+            binding: { v: 1, purpose: 'invocation_film', accountId: this.params.accountId, runId: this.params.runId, recordId: index.id },
+            film: { status: 'suite_answers', recording: inlineAnswers },
+          })) } : {}),
         ...(onStop === undefined ? {} : { onStop }),
         ...(index.lifecycle === 'pending' && fact.lifecycle === 'waiting_for_review' && fact.wait?.waitEndsAt
           ? { waitEndsAt: fact.wait.waitEndsAt, ...(fact.wait.dateOnly ? { waitDateOnly: true as const } : {}) } : {}),
@@ -1627,7 +1641,22 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         }
         throw error instanceof WorkflowInputResolutionError ? new Error('workflow_admission_ack_uncertain', { cause: error }) : error;
       }
-      await this.loadInvocation(index.id);
+      try {
+        const storedAttachment = await this.loadInvocation(index.id);
+        if (inlineAnswers) {
+          if (typeof storedAttachment !== 'string') throw error;
+          const opened = openWorkflowInvocationFilmStoredEnvelopeV1({
+            ...openMode(this.params.encryption),
+            binding: { v: 1, purpose: 'invocation_film', accountId: this.params.accountId, runId: this.params.runId, recordId: index.id },
+            envelope: parseWorkflowStoredContentEnvelopeV1(storedAttachment),
+          });
+          if (opened.kind !== 'available' || opened.content.status !== 'suite_answers'
+            || !sameStrictJsonValue(opened.content.recording, inlineAnswers)) throw error;
+        }
+      } catch (reloadError) {
+        if (terminalAnswerRecording) throw error;
+        throw reloadError;
+      }
       const refreshed = this.records.get(fact.key);
       const workspaceMatches = fact.workspace === undefined
         || ((fact.workspace.creationIntent === undefined
@@ -6916,10 +6945,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const recording = answerRecording;
         answerRecording = undefined;
         try {
-          const publish = () => recording.finish(claim.storageSignal);
-          const outcome = runSandbox ? await runWithWorkspaceSourceDemand(runSandbox.source, publish) : await publish();
           const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
-          if (rootRow) await durableStore.commitFact({ key: rootRow.key, lifecycle: rootRow.lifecycle, answerRecording: outcome });
+          if (rootRow) {
+            const fact = { key: rootRow.key, lifecycle: rootRow.lifecycle };
+            let count = rootRow.answerRecording?.count ?? 0;
+            try {
+              const publish = () => recording.finish(claim.storageSignal);
+              const outcome = runSandbox ? await runWithWorkspaceSourceDemand(runSandbox.source, publish) : await publish();
+              count = 'kind' in outcome ? outcome.answers.length : outcome.count;
+              await durableStore.commitFact({ ...fact, ...('kind' in outcome ? { suiteAnswerRecording: outcome } : { answerRecording: outcome }) });
+            } catch (error) {
+              const errorCode = (isAxiosError(error) ? readAxiosResponseErrorCode(error) : readActionErrorCodeV1(error))
+                ?? 'browser_har_recording_lost';
+              await durableStore.commitFact({ ...fact, answerRecording: { status: 'unsaved', count, errorCode } });
+            }
+          }
         } catch { logger.warn('[workflows] Browser recording outcome could not be published.'); }
         finally { recording.dispose(); }
       }

@@ -377,7 +377,7 @@ export function registerWorkflowRunStorageRoutes(
                     const fact = { accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                         accountCurrentness: body.accountCurrentness, cancelCleanup: body.cancelCleanup, invocationId: body.invocationId,
                         invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), expectedLifecycle: body.expectedLifecycle,
-                        lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope, waitEndsAt: body.waitEndsAt, waitDateOnly: body.waitDateOnly,
+                        lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope, suiteAnswerRecordingEnvelope: body.suiteAnswerRecordingEnvelope, waitEndsAt: body.waitEndsAt, waitDateOnly: body.waitDateOnly,
                         ...(body.onStop === undefined ? {} : { onStop: body.onStop }),
                         ...(body.firstAdmissionParentRevision === undefined ? {} : { firstAdmissionParentRevision: body.firstAdmissionParentRevision }),
                         ...(body.destinationWrites ? { destinationWrites: body.destinationWrites } : {}),
@@ -435,7 +435,7 @@ export function registerWorkflowRunStorageRoutes(
                 return reply.code(503).send({ error: readDatabaseErrorCode(error) ?? "storage_unavailable" });
             }
             if (!(error instanceof WorkflowRunServiceError)) throw error;
-            const status = error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : (error.code === "currentness_conflict" || error.code === "approval_stale" || error.code === "workflow_requester_confirmation_required" || error.code === "feature_disabled") ? 409 : 422;
+            const status = error.code === "workflow_suite_answers_too_large" ? 413 : error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : (error.code === "currentness_conflict" || error.code === "approval_stale" || error.code === "workflow_requester_confirmation_required" || error.code === "feature_disabled") ? 409 : 422;
             return reply.code(status).send({ error: error.code,
                 ...(error.code === 'recipient_key_unavailable' ? { nextStep: WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } : {}),
                 ...(error.preExecutionFailure === undefined ? {} : { preExecutionFailure: error.preExecutionFailure }),

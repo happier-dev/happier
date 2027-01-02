@@ -57,6 +57,7 @@ const InvocationFactOperationSchema = z.strictObject({
     waitEndsAt: z.optional(WorkflowWaitEndsAtV1Schema),
     waitDateOnly: z.optional(z.literal(true)),
     onStop: z.optional(z.nullable(WorkflowRunOnStopV1Schema)),
+    suiteAnswerRecordingEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
     contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, cancelCleanup: z.optional(z.literal(true)), resolution: z.optional(z.enum(["observed_terminal_execution", "root_list_progress", "root_answer_recording", "review_update_refusal"])),
     discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema),
     destinationWrites: z.optional(z.array(WorkflowRunDestinationWriteV1Schema).check(z.minLength(1))),

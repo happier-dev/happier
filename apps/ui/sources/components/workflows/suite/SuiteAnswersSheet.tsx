@@ -83,7 +83,7 @@ const readWhole = (recording: SuiteAnswerRecording) => recording;
 type AnswersSheetProps = SuiteSheetProps & Readonly<{ serviceId: string; editable: boolean }>;
 
 /** A plain fact under the answers: what was done with them, or where they are kept. */
-function AnswersFact(props: Readonly<{ icon: IconName; title: string; path?: boolean; text: string; children?: React.ReactNode; testID: string }>): React.ReactElement {
+function AnswersFact(props: Readonly<{ icon: IconName; title?: string; path?: boolean; text: string; children?: React.ReactNode; testID: string }>): React.ReactElement {
     const { theme } = useUnistyles();
     // Beside a file's name on a phone, the links would break the name in two.
     const phone = useDeviceType() === 'phone';
@@ -92,7 +92,7 @@ function AnswersFact(props: Readonly<{ icon: IconName; title: string; path?: boo
         <View testID={props.testID} style={styles.fact}>
             <Icon name={props.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             <View style={styles.what}>
-                <Text variant={props.path ? 'meta' : 'body'} style={props.path ? styles.path : styles.title}>{props.title}</Text>
+                {props.title === undefined ? null : <Text variant={props.path ? 'meta' : 'body'} style={props.path ? styles.path : styles.title}>{props.title}</Text>}
                 <Text variant="meta" style={styles.quiet}>{props.text}</Text>
                 {phone && props.children ? links : null}
             </View>
@@ -157,15 +157,13 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
                                         ))}
                                     </View>
                                 </ItemGroup>
-                                {!file ? null : (
-                                    <View style={styles.factRows}>
-                                        <AnswersFact testID={`${testID}-keys`} icon="key" title={t('workflowSuites.start.keysRemoved')} text={t('workflowSuites.start.keysMaskedNote')} />
-                                        <AnswersFact testID={`${testID}-kept`} icon="file" path title={file} text={[t('workflowSuites.start.besideCode'), committed === false ? t('workflowSuites.start.notCommitted') : null].filter(Boolean).join(' · ')}>
+                                <View style={styles.factRows}>
+                                    <AnswersFact testID={`${testID}-keys`} icon="key" text={t(file ? 'workflowSuites.start.keysMaskedFileNote' : 'workflowSuites.start.keysMaskedNote')} />
+                                    {!file ? null : <AnswersFact testID={`${testID}-kept`} icon="file" path title={file} text={[t('workflowSuites.start.besideCode'), committed === false ? t('workflowSuites.start.notCommitted') : null].filter(Boolean).join(' · ')}>
                                             {!editable || committed !== false ? null : <TextLinkButton testID={`${testID}-commit`} size="meta" tone="strong" label={t('workflowSuites.start.commit')} onPress={() => void commit()} />}
                                             {!editable || naming ? null : <TextLinkButton testID={`${testID}-rename`} size="meta" label={t('common.change')} onPress={() => setNaming(true)} />}
-                                        </AnswersFact>
-                                    </View>
-                                )}
+                                    </AnswersFact>}
+                                </View>
                             </>
                         )}
         </SuiteSheetBody>

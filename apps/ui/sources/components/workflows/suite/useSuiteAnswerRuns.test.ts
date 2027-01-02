@@ -36,6 +36,7 @@ const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains
 const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { sync } = await import('@/sync/syncEngine');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 
 const SUITE = '00000000-0000-4000-8000-00000000000a';
 const EARLIER = '00000000-0000-4000-8000-00000000000b';
@@ -107,6 +108,71 @@ it('runs the saved suite with the recording, follows its count and stops it', as
     const revision = run!.revision;
     await act(async () => { await hook.getCurrent()!.stop(runId); });
     expect(inputsOf('workflow.run.cancel')).toEqual([expect.objectContaining({ runId, expectedRevision: revision })]);
+});
+
+it('reads the exact root of the passed recording started by this editor and skips finished Runs on reopening', async () => {
+    const service = BrowserRequestRulesV1Schema.parse({ v: 1, services: [{
+        id: 'outside', name: 'Outside', mode: 'answers', origins: ['https://outside.test'],
+    }] }).services[0]!;
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'suite', name: 'Nightly' }), purpose: 'suite' as const };
+    const answer = { kind: 'suite-answer-recording.v1', serviceId: service.id,
+        answers: [{ method: 'GET', path: '/quote', headers: {}, status: 200 }] };
+    actions.answer = (id, input) => id === 'workflow.run.invocations.get'
+        ? { ok: true, result: { invocation: { progress: { result: { label: 'Declared output' } } }, suiteAnswerRecording: answer } }
+        : home(id, input);
+
+    const editor = await open();
+    await act(async () => { await editor.getCurrent()!.start({ serviceId: service.id, definition: DEFINITION, draft, inlineService: service }); });
+    await act(async () => arrive({ state: 'succeeded', answerRecording: { status: 'recording', count: 1 } }));
+    expect(inputsOf('workflow.run.invocations.get')).toEqual([]);
+    await act(async () => arrive({ state: 'succeeded', answerRecording: undefined }));
+    await vi.waitFor(() => expect(editor.getCurrent()!.latest?.inline).toEqual({ service, result: answer }));
+    expect(inputsOf('workflow.run.invocations.get')).toEqual([{ runId: run!.id, invocationId: 'root' }]);
+
+    const reopened = await open();
+    expect(reopened.getCurrent()!.latest?.inline).toBeUndefined();
+    expect(inputsOf('workflow.run.invocations.get')).toHaveLength(1);
+});
+
+it.each(['next Run update', 'reconnect', 'typed transport failure'] as const)('reads again after a transport failure on the %s', async wake => {
+    const service = { id: 'outside', name: 'Outside', mode: 'answers' as const, origins: ['https://outside.test'] };
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'suite' }), purpose: 'suite' as const };
+    const answer = { kind: 'suite-answer-recording.v1', serviceId: service.id, answers: [{ method: 'GET', path: '/quote', headers: {}, status: 200 }] };
+    actions.answer = (id, input) => {
+        if (id !== 'workflow.run.invocations.get') return home(id, input);
+        if (inputsOf(id).length === 1) {
+            if (wake === 'typed transport failure') return { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
+            throw Object.assign(new Error('Network failed'), { code: 'ERR_NETWORK' });
+        }
+        return { ok: true, result: { invocation: {}, suiteAnswerRecording: answer } };
+    };
+    const editor = await open();
+    await act(async () => { await editor.getCurrent()!.start({ serviceId: service.id, definition: DEFINITION, draft, inlineService: service }); });
+    await act(async () => arrive({ state: 'succeeded' }));
+    expect(inputsOf('workflow.run.invocations.get')).toHaveLength(1);
+    expect(editor.getCurrent()!.latest?.recording).toBeUndefined();
+    await act(async () => {
+        if (wake === 'next Run update') arrive({});
+        else publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+    });
+    await vi.waitFor(() => expect(editor.getCurrent()!.latest?.inline?.result).toEqual(answer));
+    expect(inputsOf('workflow.run.invocations.get')).toHaveLength(2);
+});
+
+it('settles an owner refusal without reading the attachment again', async () => {
+    const service = { id: 'outside', name: 'Outside', mode: 'answers' as const, origins: ['https://outside.test'] };
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'suite' }), purpose: 'suite' as const };
+    actions.answer = (id, input) => id === 'workflow.run.invocations.get'
+        ? { ok: false, errorCode: 'run_access_denied', error: 'run_access_denied' } : home(id, input);
+    const editor = await open();
+    await act(async () => { await editor.getCurrent()!.start({ serviceId: service.id, definition: DEFINITION, draft, inlineService: service }); });
+    await act(async () => arrive({ state: 'succeeded' }));
+    expect(editor.getCurrent()!.latest?.recording).toMatchObject({ status: 'unsaved', errorCode: 'run_access_denied' });
+    await act(async () => {
+        arrive({});
+        publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+    });
+    expect(inputsOf('workflow.run.invocations.get')).toHaveLength(1);
 });
 
 it('finds the recording that goes on when the page is opened again, with the service it is for', async () => {

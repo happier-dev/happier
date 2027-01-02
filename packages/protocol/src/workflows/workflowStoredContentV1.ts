@@ -24,7 +24,7 @@ import {
   WorkflowFinalResultV1Schema,
   WorkflowInvocationRecordIdSchema,
   WorkflowInvocationFilmV1Schema,
-  type WorkflowInvocationFilmV1,
+  WorkflowSuiteAnswerRecordingResultV1Schema,
   WorkflowProgressEnvelopeV1Schema,
   WorkflowRunIdV1Schema,
   WorkflowRunDestinationProgressV1Schema,
@@ -229,9 +229,16 @@ const WorkflowInvocationProgressStoredPayloadV1Schema = lazyZodSchema(() => z.st
   v: z.literal(2), binding: WorkflowInvocationProgressStoredBindingV1Schema,
   content: WorkflowProgressEnvelopeV1Schema,
 }));
+// Answer recording requires a Suite Run. Its root can hold answers, while a Test film uses its own invocation.
+const WorkflowInvocationAttachmentV1Schema = lazyZodSchema(() => z.union([
+  WorkflowInvocationFilmV1Schema,
+  z.strictObject({ status: z.literal('suite_answers'), recording: WorkflowSuiteAnswerRecordingResultV1Schema }),
+]));
+type WorkflowInvocationAttachmentV1 = z.infer<typeof WorkflowInvocationAttachmentV1Schema>;
+
 const WorkflowInvocationFilmStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowInvocationFilmStoredBindingV1Schema,
-  content: WorkflowInvocationFilmV1Schema,
+  content: WorkflowInvocationAttachmentV1Schema,
 }));
 const WorkflowDestinationStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowDestinationStoredBindingV1Schema,
@@ -655,7 +662,7 @@ export function openWorkflowProgressStoredEnvelopeV1(params: Readonly<{
 
 export function sealWorkflowInvocationFilmStoredEnvelopeV1(params: Readonly<{
   binding: WorkflowInvocationFilmStoredBindingV1;
-  film: WorkflowInvocationFilmV1;
+  film: WorkflowInvocationAttachmentV1;
 }> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
   return sealWorkflowStoredEnvelopeV1({
     ...params, payload: { v: 2, binding: params.binding, content: params.film },
@@ -665,7 +672,7 @@ export function sealWorkflowInvocationFilmStoredEnvelopeV1(params: Readonly<{
 export function openWorkflowInvocationFilmStoredEnvelopeV1(params: Readonly<{
   mode: 'plain' | 'e2ee'; binding: WorkflowInvocationFilmStoredBindingV1;
   envelope: unknown; runDataKey?: Uint8Array;
-}>): Readonly<{ kind: 'available'; content: WorkflowInvocationFilmV1 }> | WorkflowStoredContentOpenFailureV1 {
+}>): Readonly<{ kind: 'available'; content: WorkflowInvocationAttachmentV1 }> | WorkflowStoredContentOpenFailureV1 {
   const opened = openWorkflowStoredEnvelopeV1(params);
   if (opened.kind !== 'available') return opened;
   return opened.payload.purpose === 'invocation_film'

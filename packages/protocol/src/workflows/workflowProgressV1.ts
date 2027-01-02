@@ -1,3 +1,4 @@
+import { BrowserPreparedAnswerV1Schema } from '../browser/requestRules/v1.js';
 import { isVersionedArtifact, WorkerDeliverablesV1Schema } from '../sessions/relations/workerUpdateV1.js';
 import { GITLAB_WEBHOOK_SIGNING_UNAVAILABLE } from '../plugins/contributions/webhooks.js';
 import { createAnswerReadSchema } from '../json/storedReadSchema.js';
@@ -902,6 +903,20 @@ export const WorkflowAnswerRecordingV1Schema = lazyZodSchema(() => {
   ]);
 });
 export type WorkflowAnswerRecordingV1 = z.infer<typeof WorkflowAnswerRecordingV1Schema>;
+
+export const WorkflowSuiteAnswerRecordingResultV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('suite-answer-recording.v1'),
+  serviceId: z.string(),
+  answers: z.array(BrowserPreparedAnswerV1Schema).check(z.minLength(1)),
+  omittedCount: z.optional(z.number().check(z.int(), z.positive())),
+}));
+export type WorkflowSuiteAnswerRecordingResultV1 = z.infer<typeof WorkflowSuiteAnswerRecordingResultV1Schema>;
+
+export function readWorkflowSuiteAnswerRecordingResultV1(value: unknown): WorkflowSuiteAnswerRecordingResultV1 | undefined {
+  if (typeof value !== 'object' || value === null || !('kind' in value) || value.kind !== 'suite-answer-recording.v1') return;
+  const parsed = WorkflowSuiteAnswerRecordingResultV1Schema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
 
 const WorkflowObservationDeadlineV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('at'), expiresAt: z.string().check(z.iso.datetime()) }),

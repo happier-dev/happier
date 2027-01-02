@@ -30,7 +30,7 @@ const { ListPresentationProvider } = await import('@/components/ui/lists/listPre
 const { SuiteStartingStateSection } = await import('./WorkflowSuiteStartingState');
 const { createWorkflowEditorReadable, useWorkflowEditorSelector } = await import('../editor/workflowEditorDraftStore');
 const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
-const { readSuiteStartingState, trySetSuiteOutsideServices } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
+const { readSuiteStartingState, setSuiteOutsideServices, trySetSuiteOutsideServices } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
 const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
 type Draft = ReturnType<typeof createWorkflowEditorDraft>;
 type Sources = NonNullable<React.ComponentProps<typeof SuiteStartingStateSection>['sources']>;
@@ -70,6 +70,7 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
         { request: { method: 'GET', url: 'https://other.example/not-this' }, response: { status: 200, content: { size: 1 } } },
     ] } }),
     chooseFile: async () => null,
+    readCheckoutRoot: async () => '/checkout',
     readRecordingHash: async () => 'absent',
     readRecordingCommit: async () => true,
     openRecordingCommit: async () => true,
@@ -832,14 +833,111 @@ it('records the answers of a service on a live run, shows how many came, and use
     await press(`${ROW}-stop`);
     expect(stop).toHaveBeenCalledWith('run');
 
-    // The verdict arrives before the file is written; that is not a lost recording.
     await says({ state: 'succeeded' });
+    await shown(`${ROW}-recording`);
     expect(find(`${ROW}-unsaved`)).toBeNull();
+    await gone(`${ROW}-record`);
     await says({ recording: { status: 'saved', count: 4, serviceId: 'maps', file: '.happier/recordings/maps-2.har' } });
     await gone(`${ROW}-recording`);
     expect(services()).toEqual([{ ...WAITING, recordingFile: '.happier/recordings/maps-2.har' }]);
     await shown(`${ROW}-answers`);
     expect(find(ROW)?.textContent).toContain('1 saved answer');
+});
+
+it('records into a plain-folder suite, then shows the imported list after reopening the saved draft', async () => {
+    const readRecordingHash = vi.fn(async () => 'absent');
+    const { start, says, store, services } = await recording(WAITING, { readCheckoutRoot: async () => null, readRecordingHash });
+    await press('start-services');
+    await press(`${ROW}-record`);
+    await shown(`${ROW}-recording`);
+    expect(start.mock.calls[0]?.[0].inlineService).toEqual(WAITING);
+    expect(readSuiteStartingState({ ...start.mock.calls[0]![0].definition, draftId: 'run', name: '' }).services[0]?.record)
+        .toEqual({ destination: 'suite' });
+    expect(readRecordingHash).not.toHaveBeenCalled();
+    await says({ state: 'succeeded', recording: undefined, inline: { service: WAITING, result: {
+        kind: 'suite-answer-recording.v1', serviceId: 'maps', answers: [
+            { method: 'GET', path: '/tile', query: 'api_key=REDACTED', headers: {}, status: 200 },
+        ],
+        omittedCount: 2,
+    } } });
+    await gone(`${ROW}-recording`);
+    await shown(`${ROW}-answers`);
+    expect(find(`${ROW}-unsaved`)?.textContent).toBe('Answers left out: 2');
+    expect(readSuiteStartingState(await reopen(store.get())).services).toEqual(services());
+    expect(services()[0]?.answers).toHaveLength(1);
+});
+
+it('holds Record for every service until the first inline recording has been imported', async () => {
+    const { says, start, store, services } = await recording(WAITING, { readCheckoutRoot: async () => null });
+    const mail = { ...WAITING, id: 'mail', name: 'Mail', origins: ['https://mail.example'] };
+    await act(async () => store.set(setSuiteOutsideServices(store.get(), [WAITING, mail])));
+    await press('start-services');
+    await press(`${ROW}-record`);
+    await says({ state: 'succeeded', recording: { status: 'recording', count: 1 }, inline: { service: WAITING } });
+    await shown(`${ROW}-recording`);
+    await gone(`${ROW}-record`);
+    expect(find(`${ROW}-unsaved`)).toBeNull();
+    const mailButton = 'start-services-sheet-service:mail-record';
+    expect((await shown(mailButton)).getAttribute('aria-disabled')).toBe('true');
+    await press(mailButton);
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // Home has dropped the compact status. The exact invocation read is still pending.
+    await says({ recording: undefined });
+    await shown(`${ROW}-recording`);
+    expect((await shown(mailButton)).getAttribute('aria-disabled')).toBe('true');
+    const answers = [{ method: 'GET', path: '/first', query: '', headers: {}, status: 200 }];
+    await says({ inline: { service: WAITING, result: { kind: 'suite-answer-recording.v1', serviceId: 'maps', answers } } });
+    await gone(`${ROW}-recording`);
+    expect(services()[0]?.answers).toEqual(answers);
+    await press(mailButton);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start.mock.calls[1]?.[0].serviceId).toBe('mail');
+});
+
+it('can record again after reopening when the previous passed Run never published an end', async () => {
+    const pending = { id: 'first', state: 'succeeded', recording: { status: 'recording', count: 1 }, serviceId: 'maps' } as const;
+    const first = await recording(WAITING, {}, { ...pending, startedHere: true });
+    await press('start-services');
+    await shown(`${ROW}-recording`);
+    await gone(`${ROW}-record`);
+    expect(first.start).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+
+    const reopened = await recording(WAITING, {}, { ...pending, startedHere: false });
+    await press('start-services');
+    await gone(`${ROW}-recording`);
+    expect(find(`${ROW}-unsaved`)).toBeNull();
+    await press(`${ROW}-record`);
+    expect(reopened.start).toHaveBeenCalledTimes(1);
+});
+
+it.each(['changed while recording', 'undone after import'] as const)('leaves inline answers %s', async which => {
+    const { says, store, services } = await recording(WAITING, { readCheckoutRoot: async () => null });
+    await press('start-services');
+    await press(`${ROW}-record`);
+    await shown(`${ROW}-recording`);
+    await says({ recording: { status: 'recording', count: 1 }, inline: { service: WAITING } });
+    await says({ state: 'succeeded' });
+    expect(find(`${ROW}-unsaved`)).toBeNull();
+    await shown(`${ROW}-recording`);
+    const changed = { ...WAITING, name: 'Updated Maps' };
+    if (which === 'changed while recording') {
+        await act(async () => store.set(setSuiteOutsideServices(store.get(), [changed])));
+    }
+    const result = () => ({ kind: 'suite-answer-recording.v1' as const, serviceId: 'maps', answers: [
+        { method: 'GET', path: '/tile', headers: {}, status: 200 },
+    ] });
+    await says({ recording: undefined, inline: { service: WAITING, result: result() } });
+    if (which === 'changed while recording') {
+        await said(`${ROW}-unsaved`, "You changed this service while it was recording, so the new answers weren't used. Record again to replace the saved ones.");
+        expect(services()).toEqual([changed]);
+    } else {
+        expect(services()[0]?.answers).toHaveLength(1);
+        await act(async () => store.set(setSuiteOutsideServices(store.get(), [WAITING])));
+        await says({ inline: { service: WAITING, result: result() } });
+        expect(services()).toEqual([WAITING]);
+    }
 });
 
 it.each([
@@ -849,6 +947,8 @@ it.each([
     ['succeeded', 'hash_mismatch', 'The run passed, but the file changed in the meantime. Your file stays as it is'],
     ['interrupted', 'browser_har_recording_lost', 'The recording was lost, so nothing was saved'],
     ['succeeded', 'disk_full', 'The run passed, but its answers couldn’t be saved'],
+    ['succeeded', 'browser_har_answers_withheld', 'The run passed, but its answers couldn’t be saved · Answers left out: 2'],
+    ['succeeded', 'workflow_suite_answers_too_large', "These answers are too large to keep in the suite. Your earlier answers haven't changed."],
 ] as const)('says why a run that %s (%s) left no answers, and offers to record again', async (state, errorCode, reason) => {
     const { says, services } = await recording(WAITING);
     await press('start-services');
@@ -905,7 +1005,8 @@ it('asks where the suite runs before a file of the project can be chosen', async
 it('records again only over the file it saw, and reads the new answers from it', async () => {
     let hash = 'b'.repeat(64);
     let size = 1;
-    const { start, says, services } = await recording(MAPS, { readRecordingHash: async () => hash,
+    const readCheckoutRoot = vi.fn(async () => null);
+    const { start, says, services } = await recording(MAPS, { readCheckoutRoot, readRecordingHash: async () => hash,
         readFile: async () => JSON.stringify({ log: { entries: Array.from({ length: size }, () => ({ request: { method: 'GET', url: 'https://maps.example/tile' }, response: { status: 200, content: { size: 1 } } })) } }) });
     await press('start-services');
     await press(`${ROW}-answers`);
@@ -913,6 +1014,7 @@ it('records again only over the file it saw, and reads the new answers from it',
     await gone(`${ROW}-saved`);
     await shown(`${ROW}-recording`);
     expect(readSuiteStartingState({ ...start.mock.calls[0]![0].definition, draftId: 'run', name: '' }).services[0]?.record).toEqual({ file: MAPS.recordingFile, expectedHash: hash });
+    expect(readCheckoutRoot).not.toHaveBeenCalled();
     size = 3;
     hash = 'c'.repeat(64);
     await says({ state: 'succeeded', recording: { status: 'saved', count: 3, serviceId: 'maps', file: MAPS.recordingFile! } });

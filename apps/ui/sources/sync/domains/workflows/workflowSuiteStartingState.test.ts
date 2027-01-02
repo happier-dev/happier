@@ -368,13 +368,43 @@ describe('suite Starting state after saving and reopening', () => {
         expect(run && validateWorkflowEditorDraft(run).valid).toBe(false);
         expect(run && validateWorkflowEditorDraft(run, { allowOutsideServiceRecording: true }).valid).toBe(true);
         expect(readSuiteAnswerRecording('running', { status: 'recording', count: 1 })).toEqual({ status: 'recording', count: 1 });
-        const lost = readSuiteAnswerRecording('interrupted', { status: 'recording', count: 1 });
-        expect(lost).toEqual({ status: 'unsaved', count: 1, errorCode: 'browser_har_recording_lost' });
-        expect(applySuiteRecordedAnswers(suite, lost)).toBe(suite);
+        const interrupted = readSuiteAnswerRecording('interrupted', { status: 'recording', count: 1 });
+        expect(interrupted).toEqual({ status: 'unsaved', count: 1, errorCode: 'browser_har_run_did_not_pass' });
+        expect(applySuiteRecordedAnswers(suite, interrupted)).toBe(suite);
         const saved = applySuiteRecordedAnswers(suite, { status: 'saved', serviceId: 'outside', count: 2, file: 'recorded.har' });
         expect(readSuiteStartingState(await roundTrip(saved)).services).toEqual([
             { ...services[0], recordingFile: 'recorded.har' }, services[1],
         ]);
+    });
+
+    it('reopens inline recording answers and preserves other draft edits', async () => {
+        const original = { id: 'outside', name: 'Outside', mode: 'answers', origins: ['https://outside.test'] } as const;
+        const service = { ...original, origins: [...original.origins] };
+        const suite = setSuiteOutsideServices(makeDraft('suite', [test]), [service]);
+        const renamed = { ...suite, name: 'Renamed during recording' };
+        const outcome = { kind: 'suite-answer-recording.v1' as const, serviceId: service.id, answers: [
+            { method: 'GET', path: '/records', query: 'api_key=REDACTED', status: 200, headers: {} },
+        ] };
+        const imported = applySuiteRecordedAnswers(renamed, outcome, service);
+        expect(imported.name).toBe(renamed.name);
+        expect(readSuiteStartingState(await roundTrip(imported)).services).toEqual([{ ...service, answers: outcome.answers }]);
+        expect(applySuiteRecordedAnswers(imported, outcome, service)).toBe(imported);
+        const changed = setSuiteOutsideServices(renamed, [{ ...service, name: 'Edited service' }]);
+        expect(applySuiteRecordedAnswers(changed, outcome, service)).toBe(changed);
+        const removed = setSuiteOutsideServices(renamed, []);
+        expect(applySuiteRecordedAnswers(removed, outcome, service)).toBe(removed);
+    });
+
+    it('keeps the configured launch when importing either kind of recording', async () => {
+        const service = { id: 'outside', name: 'Outside', mode: 'passThrough', origins: ['https://outside.test'],
+            launch: { mode: 'test', variable: 'OUTSIDE_KEY', secret: { ref: 'outside-test' } },
+        } satisfies SuiteOutsideService;
+        const suite = setSuiteOutsideServices(makeDraft('suite', [setup([launch]), test]), [service]);
+        const answers = [{ method: 'GET', path: '/records', status: 200, headers: {} }];
+        const inline = applySuiteRecordedAnswers(suite, { kind: 'suite-answer-recording.v1', serviceId: service.id, answers }, service);
+        const file = applySuiteRecordedAnswers(suite, { status: 'saved', serviceId: service.id, count: 1, file: 'recorded.har' });
+        expect(readSuiteStartingState(await roundTrip(inline)).services).toEqual([{ ...service, answers }]);
+        expect(readSuiteStartingState(await roundTrip(file)).services).toEqual([{ ...service, recordingFile: 'recorded.har' }]);
     });
 
     it('reopens outside-service launch choices after moving the app and clears only those bindings', async () => {

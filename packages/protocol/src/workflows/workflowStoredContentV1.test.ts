@@ -8,9 +8,11 @@ import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '../automations/automa
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import {
+  applyWorkflowInvocationFactV1,
   WorkflowCheckpointEnvelopeV1Schema,
   WorkflowFinalResultV1Schema,
   WorkflowProgressEnvelopeV1Schema,
@@ -74,6 +76,20 @@ const finalResultBinding = {
 };
 
 describe('Workflow stored Account content', () => {
+  it('binds suite answers to the exact invocation attachment', () => {
+    const mode = { mode: 'plain' as const };
+    const binding = { v: 1 as const, purpose: 'invocation_film' as const,
+      accountId: progressBinding.accountId, runId: progressBinding.runId, recordId: progressBinding.recordId };
+    const recording = { kind: 'suite-answer-recording.v1' as const, serviceId: 'maps', answers: [
+      { method: 'GET', path: '/maps', headers: {}, status: 200 },
+    ] };
+    const envelope = sealWorkflowInvocationFilmStoredEnvelopeV1({ ...mode, binding, film: { status: 'suite_answers', recording } });
+    expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...mode, binding, envelope }))
+      .toMatchObject({ kind: 'available', content: { status: 'suite_answers', recording } });
+    expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...mode, binding: { ...binding, recordId: 'other' }, envelope }).kind)
+      .not.toBe('available');
+  });
+
   it('opens film evidence only under the exact Run occurrence and stored mode', () => {
     const binding = { v: 1 as const, purpose: 'invocation_film' as const,
       accountId: 'film-owner', runId: 'film-run', recordId: 'film-attempt' };

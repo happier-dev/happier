@@ -44,6 +44,7 @@ type StoredRow = {
   index: WorkflowRunInvocationIndexV1;
   contentEnvelope: string;
   destinationEnvelopes?: string[];
+  filmEnvelope?: string;
 };
 
 /** Mirrors the canonical Account Action owner's storage boundary; unknown operations still fail below. */
@@ -516,7 +517,9 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (row.index.contentRevision !== operation.expectedContentRevision) throw storageError('currentness_conflict');
         if (operation.lifecycle === 'admitting') expectInputAdmissionOpen(hasCleanup === true);
         const contentEnvelope = String(operation.contentEnvelope);
-        if (row.index.lifecycle === operation.lifecycle && row.contentEnvelope === contentEnvelope) return { ...row.index, parentRevision: revision };
+        if (operation.suiteAnswerRecordingEnvelope === undefined && row.index.lifecycle === operation.lifecycle
+          && row.contentEnvelope === contentEnvelope) return { ...row.index, parentRevision: revision };
+        if (operation.suiteAnswerRecordingEnvelope !== undefined && row.filmEnvelope !== undefined) throw storageError('currentness_conflict');
         const resolvesObservedTerminal = operation.resolution === 'observed_terminal_execution'
           && (operation.expectedRevision !== undefined
             ? observedSettlement
@@ -539,7 +542,9 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         const writes = operation.destinationWrites as WorkflowRunDestinationWriteV1[] | undefined;
         const destinationEnvelopes = writes?.length ? [...row.destinationEnvelopes ?? []] : row.destinationEnvelopes;
         if (destinationEnvelopes) for (const write of writes ?? []) destinationEnvelopes[write.ordinal] = write.contentEnvelope;
-        rows.set(index.id, { index, contentEnvelope, ...(destinationEnvelopes ? { destinationEnvelopes } : {}) });
+        const filmEnvelope = typeof operation.suiteAnswerRecordingEnvelope === 'string' ? operation.suiteAnswerRecordingEnvelope : row.filmEnvelope;
+        rows.set(index.id, { index, contentEnvelope, ...(destinationEnvelopes ? { destinationEnvelopes } : {}),
+          ...(filmEnvelope === undefined ? {} : { filmEnvelope }) });
         const frontier = operation.frontier as { expectedParentRevision: number; checkpointEnvelope: string } | undefined;
         const parent = index.parentRecordId && rows.get(index.parentRecordId);
         const frontierCommitted = frontier !== undefined && frontier.expectedParentRevision === revision

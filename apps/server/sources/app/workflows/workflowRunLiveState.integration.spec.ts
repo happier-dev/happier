@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from "@happier-dev/protocol";
-import { serializeWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
+import { serializeWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -199,17 +199,41 @@ describe("workflow Run live state", () => {
                 parentRecordId, memberOrdinal: 0n, attempt: 0n, lifecycle: "completed", contentEnvelope: envelope(id, parentRecordId, 0) } });
         }
         const fact = { ...seeded, runId: input.runId, invocationAttempt: 0n, expectedRevision: 0,
-            expectedContentRevision: 0n, expectedLifecycle: "completed", lifecycle: "completed",
-            resolution: "root_answer_recording", invocationId: rootId, contentEnvelope: envelope(rootId, null, 2) };
+            expectedContentRevision: 0n,
+            resolution: "root_answer_recording" as const, invocationId: rootId, contentEnvelope: envelope(rootId, null, 2),
+            expectedLifecycle: "completed" as const, lifecycle: "completed" as const };
         await db.automationRun.update({ where: { id: input.runId }, data: { state: "cancelled", claimedByMachineId: seeded.machineId } });
-        const commit = (request: typeof fact) => Reflect.apply(service.commitWorkflowInvocationFact, undefined, [request]);
+        const commit = (request: Parameters<typeof service.commitWorkflowInvocationFact>[0]) => service.commitWorkflowInvocationFact(request);
         await expect(commit(fact)).rejects.toMatchObject({ code: "currentness_conflict" });
         await db.automationRun.update({ where: { id: input.runId }, data: { state: "succeeded", workflowCustodyState: "settled" } });
         await expect(commit({ ...fact, invocationId: childId, contentEnvelope: envelope(childId, rootId, 2) }))
             .rejects.toMatchObject({ code: "invalid_input" });
-        await expect(commit(fact)).resolves.toMatchObject({ id: rootId, lifecycle: "completed", contentRevision: "1" });
-        await expect(service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId }))
-            .resolves.toMatchObject({ run: { state: "succeeded", revision: 0 }, rootProgress: { contentEnvelope: fact.contentEnvelope } });
+        const binding = { v: 1 as const, purpose: "invocation_film" as const,
+            accountId: seeded.accountId, runId: input.runId, recordId: rootId };
+        const attachment = (length: number) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+            mode: "plain", binding, film: { status: "suite_answers", recording: {
+                kind: "suite-answer-recording.v1", serviceId: "outside",
+                answers: [{ method: "GET", path: "/quote", headers: {}, status: 200, body: { encoding: "utf8", data: "x".repeat(length) } }],
+            } },
+        }));
+        const remaining = EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES - Buffer.byteLength(attachment(0), "utf8");
+        await expect(commit({ ...fact, suiteAnswerRecordingEnvelope: attachment(remaining + 1) }))
+            .rejects.toMatchObject({ code: "workflow_suite_answers_too_large" });
+        const allowed = attachment(remaining);
+        expect(Buffer.byteLength(allowed, "utf8")).toBe(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+        await expect(commit({ ...fact, suiteAnswerRecordingEnvelope: allowed }))
+            .resolves.toMatchObject({ id: rootId, lifecycle: "completed", contentRevision: "1" });
+        const list = await service.listWorkflowRuns({ accountId: seeded.accountId, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, runId: input.runId });
+        expect(JSON.stringify(list)).toContain(input.runId);
+        expect(JSON.stringify(list)).not.toContain("suite-answer-recording");
+        const exact = await service.getWorkflowRunInvocation({ accountId: seeded.accountId, runId: input.runId, invocationId: rootId });
+        expect(exact.invocation.filmEnvelope === allowed).toBe(true);
+        const opened = openWorkflowInvocationFilmStoredEnvelopeV1({ mode: "plain", binding,
+            envelope: parseWorkflowStoredContentEnvelopeV1(exact.invocation.filmEnvelope) });
+        expect(opened).toMatchObject({ kind: "available", content: { status: "suite_answers", recording: { serviceId: "outside" } } });
+        const summary = await service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId });
+        expect(summary).toMatchObject({ run: { state: "succeeded", revision: 0 }, rootProgress: { contentEnvelope: fact.contentEnvelope } });
+        expect(JSON.stringify(summary)).not.toContain("suite-answer-recording");
     });
 
     it("freezes the resolved Automation source once and rejoins after its trigger target changes", async () => {

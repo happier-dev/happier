@@ -323,6 +323,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     /** A dispatched Action reported a terminal result after Stop swept the admitted row. */
     retainStoppedActionSettlement?: true;
     answerRecording?: WorkflowProgressEnvelopeV1['answerRecording'];
+    suiteAnswerRecording?: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowSuiteAnswerRecordingResultV1;
     outsideServiceOrigins?: WorkflowProgressEnvelopeV1['outsideServiceOrigins'];
     review?: WorkflowProgressEnvelopeV1['review'];
     resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];

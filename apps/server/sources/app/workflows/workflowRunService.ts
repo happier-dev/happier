@@ -145,6 +145,7 @@ import {
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from "@happier-dev/protocol/actions/externalActionApi";
 import type { DiscussionRoundOutcomeV1 } from '@happier-dev/protocol/discussions/models';
 import { initializeDiscussionRoundOutcomeInTx, updateDiscussionRoundOutcomeInTx } from '@/app/discussions/roundOutcome';
 import { resolveDiscussionContextInTx } from '@/app/discussions/access';
@@ -158,7 +159,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: AutomationRunPreExecutionFailureDetailCodeV1 | "feature_disabled" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | "home_sign_in_address_missing" | PressedWorkflowSignInsRefusal | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
+    constructor(readonly code: AutomationRunPreExecutionFailureDetailCodeV1 | "feature_disabled" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "workflow_suite_answers_too_large" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | "home_sign_in_address_missing" | PressedWorkflowSignInsRefusal | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1,
         readonly details?: Readonly<{ reason: typeof WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1 }>) {
         super(code);
@@ -4809,7 +4810,7 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
 type WorkflowInvocationFactParams = Readonly<{
     accountId: string; runId: string; machineId: string; invocationId: string;
     invocationAttempt: bigint; expectedContentRevision: bigint; expectedLifecycle: WorkflowInvocationLifecycleV1;
-    lifecycle: WorkflowInvocationLifecycleV1; contentEnvelope: string; waitEndsAt?: string; waitDateOnly?: true;
+    lifecycle: WorkflowInvocationLifecycleV1; contentEnvelope: string; suiteAnswerRecordingEnvelope?: string; waitEndsAt?: string; waitDateOnly?: true;
     onStop?: import('@happier-dev/protocol/workflows/workflowRunStorageV1').WorkflowRunOnStopV1 | null;
     destinationWrites?: readonly WorkflowRunDestinationWriteV1[];
     discussionRound?: WorkflowDiscussionRoundProgressV1;
@@ -4850,6 +4851,8 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
     const requestsAttention = isWorkflowInvocationInAttentionV1({ lifecycle: params.lifecycle, waitDateOnly: params.waitDateOnly });
     const inputDeliverable = params.expectedLifecycle !== "admitting" && params.lifecycle === "admitting";
     const terminalAnswerRecording = params.resolution === "root_answer_recording";
+    const suiteAnswers = params.suiteAnswerRecordingEnvelope;
+    if (suiteAnswers !== undefined && !terminalAnswerRecording) throw new WorkflowRunServiceError("invalid_input");
     const recoveredRootProgress = params.resolution === "root_list_progress";
     const reviewUpdateRefusal = params.resolution === "review_update_refusal";
     if (reviewUpdateRefusal && (observation || params.expectedLifecycle !== "completed" || params.lifecycle !== "completed"
@@ -4976,6 +4979,13 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             || current.memberOrdinal !== 0n || current.attempt !== 0n)) throw new WorkflowRunServiceError("invalid_input");
         await assertCurrentWorkflowInvocationTx(tx, current);
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId, recordId: current.id, sequence: current.sequence.toString(), parentRecordId: current.parentRecordId, memberOrdinal: current.memberOrdinal.toString(), attempt: current.attempt.toString() } });
+        if (suiteAnswers !== undefined) {
+            if (Buffer.byteLength(suiteAnswers, "utf8") > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) {
+                throw new WorkflowRunServiceError("workflow_suite_answers_too_large");
+            }
+            assertWorkflowStoredEnvelopeOuterForMode({ raw: suiteAnswers, mode,
+                binding: { v: 1, purpose: "invocation_film", accountId: params.accountId, runId: params.runId, recordId: current.id } });
+        }
         if (frontier) assertWorkflowStoredEnvelopeOuterForMode({ raw: frontier.checkpointEnvelope, mode,
             binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
         if (current.lifecycle !== params.expectedLifecycle) {
@@ -4987,7 +4997,8 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             }
             throw new WorkflowRunServiceError("currentness_conflict");
         }
-        if (current.lifecycle === params.lifecycle && current.contentEnvelope === params.contentEnvelope) {
+        // The Suite can finish publishing its attachment even when root progress is already clear.
+        if (suiteAnswers === undefined && current.lifecycle === params.lifecycle && current.contentEnvelope === params.contentEnvelope) {
             if (destinationWrites.length) throw new WorkflowRunServiceError("invalid_input");
             return await acknowledge(current, run.revision);
         }
@@ -5035,8 +5046,9 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             if (retained.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         }
         const changed = await tx.workflowRunInvocation.updateMany({
-            where: { id: current.id, attempt: params.invocationAttempt, lifecycle: params.expectedLifecycle, contentRevision: params.expectedContentRevision },
-            data: { lifecycle, ...(waitEndsAt === undefined ? {} : { waitEndsAt, waitDateOnly }), contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
+            where: { id: current.id, attempt: params.invocationAttempt, lifecycle: params.expectedLifecycle, contentRevision: params.expectedContentRevision,
+                ...(suiteAnswers === undefined ? {} : { filmEnvelope: null }) },
+            data: { lifecycle, ...(suiteAnswers === undefined ? {} : { filmEnvelope: suiteAnswers }), ...(waitEndsAt === undefined ? {} : { waitEndsAt, waitDateOnly }), contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         if (lifecycle === "waiting_for_review" && waitEndsAt !== undefined) afterTx(tx, emitAutomationScheduleWake);

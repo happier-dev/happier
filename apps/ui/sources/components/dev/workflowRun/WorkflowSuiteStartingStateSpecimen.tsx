@@ -160,6 +160,7 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
         return RECORDING;
     },
     chooseFile: async () => '.happier/recordings/checkout.har',
+    readCheckoutRoot: async () => '/checkout',
     readRecordingHash: async path => path === SAVED_FILE ? 'absent' : 'a'.repeat(64),
     readRecordingCommit: async () => false,
     openRecordingCommit: async () => false,

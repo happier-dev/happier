@@ -7353,8 +7353,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...openMode(enc), binding: { v: 1, purpose: 'invocation_film',
           accountId, runId: args.input.runId, recordId: args.input.invocationId },
       });
-      const film = openedFilm === undefined ? {} : { film: openedFilm.kind === 'available' ? openedFilm.content
-        : { status: 'not_kept' as const, reason: 'storage_unavailable' as const } };
+      const attachment = openedFilm?.kind === 'available' ? openedFilm.content : undefined;
+      const film = attachment?.status === 'suite_answers'
+        ? args.context.surface === 'ui' && args.context.actionCaller?.kind !== 'session' ? { suiteAnswerRecording: attachment.recording } : {}
+        : openedFilm === undefined ? {} : { film: attachment ?? { status: 'not_kept' as const, reason: 'storage_unavailable' as const } };
       if (acceptedRun.historyOnly) return WorkflowActionOutputSchemasV1[args.actionId].parse({
         ...film,
         invocation: { index: opened.index, progress: progressForCaller, parentRevision: opened.parentRevision },

@@ -22,17 +22,26 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { WorkflowCheckpointEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
+import { openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowActionAdmissionReader } from '../../workflows/workflowActionAdmission';
 import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from '../../workflows/production';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../externalActions/daemonExternalActionTargetResolver';
-import { createWorkflowRunStorageTestkit } from '../../workflows/workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from '../../workflows/workflowRunStorage.testkit';
 import { createWorkflowCoordinator, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, workflowInvocationKey, type WorkflowCoordinatorStore } from '../../workflows/coordinator';
 import { buildWorkflowActionContext } from '../../workflows/workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore } from '../../workflows/workflowCoordinator.testkit';
 
+import {
+  convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
+  createAccountScopedCryptoMaterialSnapshotV1,
+  prepareWorkflowRunDataKeyV1,
+  type AvailableAutomationAccountEncryptionV1,
+} from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+
+import { createPreparedBrowserRequests } from './preparedRequests';
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { writeReviewedHar } from '../diagnostics/saveHar';
@@ -53,6 +62,17 @@ import { hasPreparedRequestsChromium, managedBrowserToolsRoot, resolvePreparedRe
 function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: RuntimeActionExecuteArgs['context']['browserRequestRulesRun']) {
   return { surface, browserRequestRulesRun };
 }
+
+const recordingCredentials = {
+  authorization: 'fixture-authorization-secret',
+  cookie: 'fixture-request-cookie-secret',
+  setCookie: 'fixture-response-cookie-secret',
+  query: 'fixture-query-secret',
+  body: 'fixture-access-token-secret',
+  proxyAuthorization: 'fixture-proxy-authorization-secret',
+  apiKey: 'fixture-api-key-header-secret',
+  password: 'fixture-response-password-secret',
+};
 
 type Recording = Parameters<NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['retainAnswerRecording']>>[0];
 
@@ -102,6 +122,24 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           Promise.all(${JSON.stringify(addresses)}.map(url => fetch(url, {mode: 'no-cors'})))
             .then(() => {document.body.textContent = 'services reached'});
         </script>`);
+        return;
+      }
+      if (q.url?.startsWith('/record-inline-data?')) {
+        const authenticated = q.headers.authorization === 'Bearer ' + recordingCredentials.authorization
+          && q.headers.cookie?.includes('fixture_cookie=' + recordingCredentials.cookie)
+          && new URL(q.url, 'http://localhost').searchParams.get('api_key') === recordingCredentials.query;
+        r.writeHead(authenticated ? 200 : 401, {
+          'Content-Type': 'application/json',
+          'Set-Cookie': 'fixture_session=' + recordingCredentials.setCookie + '; Path=/; HttpOnly',
+          'Proxy-Authorization': 'Basic ' + recordingCredentials.proxyAuthorization,
+          'X-Api-Key': recordingCredentials.apiKey,
+        });
+        r.end(JSON.stringify({ access_token: recordingCredentials.body, password: recordingCredentials.password, message: 'safe replay' }));
+        return;
+      }
+      if (q.url === '/record-inline') {
+        r.setHeader('content-type', 'text/html');
+        r.end('<!doctype html><link rel="icon" href="data:,"><body>loading</body>');
         return;
       }
       if (q.url?.startsWith('/record-')) r.setHeader('content-type', 'text/html');
@@ -1063,12 +1101,19 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     } finally { await t.close(); }
   });
 
-  it.each(['saved', 'lost verdict', 'Stop at verdict', 'completed with failures', 'write conflict'] as const)(
+  it.each(['saved', 'lost verdict', 'Stop at verdict', 'completed with failures', 'write conflict',
+    'inline plain', 'inline e2ee', 'inline failed', 'inline stopped', 'inline refused publication',
+    'inline lost publication', 'inline missed attachment', 'inline lost attachment reply', 'inline Home stays away'] as const)(
     'settles a recording through the production executor (%s)', async outcome => {
-      const t = await setup();
+      const inline = outcome.startsWith('inline');
+      const accountId = 'workflow-requester';
+      const t = await setup(undefined, inline ? { role: 'use', actorAccountId: accountId, custodianAccountId: 'installed-account',
+        machineId: 'machine', installationId: 'installation', encryptionMode: 'plain' } : undefined);
       try {
         t.observeRecording();
-        const accountId = 'workflow-requester';
+        const encrypted = outcome === 'inline e2ee';
+        const stopped = outcome === 'Stop at verdict' || outcome === 'inline stopped';
+        const failed = outcome === 'completed with failures' || outcome === 'inline failed';
         const machineId = 'machine';
         const runId = randomUUID();
         const file = 'answers.har';
@@ -1078,35 +1123,84 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         const expectedHash = createHash('sha256').update(old).digest('hex');
         const setup = t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, {
           rules: { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'passThrough',
-            origins: [t.address], record: { file, expectedHash } }] },
+            origins: [t.address], record: inline ? { destination: 'suite' } : { file, expectedHash } }] },
         });
+        const declaredOutput = outcome === 'inline plain';
+        const reference = (blockId: string) => ({
+          kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [],
+        });
+        const observed = automaticBrowserActions(t).list;
         const child = t.def([
           t.leaf('open', 'browser.view.open', { kind: 'openView', platform: 'web', engineOverride: 'managed',
-            target: { kind: 'externalUrl', targetId: 'page', url: t.address + '/record-first' } }),
-          automaticBrowserActions(t).list,
-        ], { purpose: 'test' });
-        t.inspectOpenView((browserId, viewId) => t.readBody(browserId, viewId, 'real service'));
+            target: { kind: 'externalUrl', targetId: 'page', url: t.address + (inline ? '/record-inline' : '/record-first') } }),
+          observed,
+        ], { purpose: 'test', ...(declaredOutput ? { finalOutput: reference(observed.id) } : {}) });
+        t.inspectOpenView(async (browserId, viewId) => {
+          if (!inline) return t.readBody(browserId, viewId, 'real service');
+          await t.readBody(browserId, viewId, 'loading');
+          const capture = t.runtime.contextCapture!;
+          const page = capture.resolvePageHandle({ browserSessionId: browserId, viewId })!;
+          await capture.transport.dispatchPageCommand({ ...page, method: 'Runtime.evaluate', params: {
+            expression: `document.cookie = ${JSON.stringify('fixture_cookie=' + recordingCredentials.cookie + '; Path=/')};
+              fetch(${JSON.stringify('/record-inline-data?api_key=' + recordingCredentials.query)},
+                { headers: { Authorization: ${JSON.stringify('Bearer ' + recordingCredentials.authorization)} } })
+                .then(async r => { document.body.textContent = r.ok && (await r.json()).message === 'safe replay' ? 'real service' : 'fixture refused'; })`,
+            awaitPromise: true,
+          } });
+          await t.readBody(browserId, viewId, 'real service');
+        });
         const snapshot = await t.accept(t.def([
           { kind: 'group', id: 'setup', purpose: 'setup', body: [setup] },
           { kind: 'workflow', id: 'member', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
-        ], { purpose: 'suite', ...(outcome === 'completed with failures' ? { alwaysAtEnd: [t.msg('alwaysFailed')] } : {}) }),
+        ], { purpose: 'suite', ...(declaredOutput ? { finalOutput: reference('member') } : {}),
+          ...(failed ? { alwaysAtEnd: [t.msg('alwaysFailed')] } : {}) }),
         child, undefined, randomUUID());
+        const secret = new Uint8Array(32).fill(7);
+        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
+        const accountEncryption: AvailableAutomationAccountEncryptionV1 = encrypted
+          ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material }
+          : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+        const witness = accountEncryption.witness;
+        const randomBytes = (length: number) => new Uint8Array(length).fill(5);
+        const census = encrypted ? await createEncryptedWorkflowRunKeyCensusFixture({ runId, accountId, witness,
+          recoverySecret: secret, randomBytes }) : undefined;
+        const prepared = census ? await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, census, randomBytes }) : null;
+        const runCrypto = prepared?.runCrypto ?? { mode: 'plain' as const };
+        const ownerEnvelope = prepared?.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
         const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
-          acceptedSnapshot: snapshot,
+          ...(runCrypto.mode === 'plain' ? runCrypto : { ...runCrypto, randomBytes }),
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot,
         }));
-        const home = createWorkflowRunStorageTestkit({ accountId, machineId, runId, origin: { kind: 'direct' }, acceptedEnvelope });
-        const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+        const home = createWorkflowRunStorageTestkit({ accountId, machineId, runId, origin: { kind: 'direct' }, acceptedEnvelope,
+          ...(census ? { state: 'claimed', keyCensus: { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope } } : {}) });
         const statesAtWrite: ReturnType<typeof home.run>['state'][] = [];
         t.beforeSaveRecording(() => { statesAtWrite.push(home.run().state); });
         const rejectedVerdict = new Error('Home did not commit the verdict');
+        const publicationError = outcome === 'inline refused publication'
+          ? Object.assign(new Error('Home refused the recording'), { code: 'storage_unavailable' })
+          : new Error('Home did not acknowledge the recording');
+        const publications: string[] = [];
         const storage = {
           observeChanges: home.observeChanges,
           execute: async (...args: Parameters<typeof home.execute>) => {
             const [operation] = args;
+            if (operation.operation === 'invocations.fact' && operation.resolution === 'root_answer_recording') {
+              publications.push(operation.suiteAnswerRecordingEnvelope ? 'attachment' : 'status');
+              if (outcome === 'inline Home stays away') throw publicationError;
+              if (operation.suiteAnswerRecordingEnvelope) {
+                if (outcome === 'inline refused publication' || outcome === 'inline lost publication') throw publicationError;
+                if (outcome === 'inline missed attachment' || outcome === 'inline lost attachment reply') {
+                  await home.execute(outcome === 'inline missed attachment'
+                    ? { ...operation, suiteAnswerRecordingEnvelope: undefined } : operation);
+                  throw publicationError;
+                }
+              }
+            }
             if (operation.operation === 'transition' && operation.state === 'succeeded') {
               if (outcome === 'lost verdict') throw rejectedVerdict;
-              if (outcome === 'Stop at verdict') home.requestControl('cancelled');
+              if (stopped) home.requestControl('cancelled');
               if (outcome === 'write conflict') await writeFile(location, 'concurrent edit');
             }
             return home.execute(...args);
@@ -1123,17 +1217,17 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
               observeRun: async () => { throw new Error('unexpected observation'); } },
           },
           resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
-          resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+          resolveAccountEncryption: async () => accountEncryption,
           isAcceptedAuthorizationCurrent: async () => true,
           workspaceScm: {
             realizeWorktree: async () => { throw new Error('unexpected worktree'); },
             inspectLocation: async () => ({ canonicalPath: t.root,
-              inspection: { rootPath: t.root, isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' } }),
+              inspection: { rootPath: t.root, isGitRepository: !inline, isWorktree: false, branch: 'main', committedRevision: 'abc' } }),
             verifyRecordedWorkspace: async () => 'available',
           },
         });
         const readProgress = (row: ReturnType<typeof home.rows>[number]) => openWorkflowProgressSnapshotV1({
-          mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+          ...runCrypto, envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
           binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
             sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
             memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
@@ -1143,7 +1237,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         if (outcome === 'lost verdict') {
           await expect(result).rejects.toThrow(rejectedVerdict);
           expect(home.run().state).toBe('running');
-        } else if (outcome === 'Stop at verdict') {
+        } else if (stopped) {
           await expect(result).resolves.toMatchObject({ state: 'cancelled' });
           expect(home.run().state).toBe('cancelled');
         } else {
@@ -1153,7 +1247,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
             return progress.kind === 'available' ? [progress.content.invocationPath.blockId, progress.content.reason?.code] : [progress.kind];
           });
           expect(value, JSON.stringify(reasons)).toMatchObject({ state: 'succeeded',
-            ...(outcome === 'completed with failures' ? { completedWithFailures: true } : {}) });
+            ...(failed ? { completedWithFailures: true } : {}) });
           expect(home.run().state).toBe('succeeded');
         }
         const shouldWrite = outcome === 'saved' || outcome === 'write conflict';
@@ -1167,9 +1261,79 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           status: 'unsaved', errorCode: 'browser_request_rules_recording_unavailable',
         });
         expect(await readFile(location, 'utf8')).toBe(bytes);
-        if (outcome === 'lost verdict' || outcome === 'Stop at verdict') return;
+        if (outcome === 'lost verdict' || stopped) return;
         const row = home.rows().find(row => row.index.parentRecordId === null)!;
         const opened = readProgress(row);
+        if (inline) {
+          expect(opened.kind).toBe('available');
+          if (opened.kind !== 'available') throw new Error('Expected the requester’s root content');
+          expect(opened.content.result).toBeUndefined();
+          if (declaredOutput) {
+            const producer = home.rows().map(readProgress).find(read => read.kind === 'available'
+              && read.content.invocationPath.blockId === observed.id);
+            if (producer?.kind !== 'available') throw new Error('Expected the called test output');
+            expect(producer.content.result).toBeDefined();
+            const final = openWorkflowFinalResultStoredEnvelopeV1({
+              ...runCrypto, envelope: parseWorkflowStoredContentEnvelopeV1(home.resultEnvelope()),
+              binding: { v: 1, purpose: 'final_result', accountId, runId },
+            });
+            expect(final).toMatchObject({ kind: 'available', content: { result: { value: producer.content.result } } });
+          }
+          expect(row.contentEnvelope).not.toContain('suite-answer-recording');
+          const exact = await home.execute({ operation: 'invocations.get', runId, invocationId: row.index.id });
+          expect(exact).toHaveProperty('invocation.index.id', row.index.id);
+          const openedAttachment = row.filmEnvelope === undefined ? undefined : openWorkflowInvocationFilmStoredEnvelopeV1({
+            ...runCrypto, envelope: parseWorkflowStoredContentEnvelopeV1(row.filmEnvelope),
+            binding: { v: 1, purpose: 'invocation_film', accountId, runId, recordId: row.index.id },
+          });
+          const recording = openedAttachment?.kind === 'available' && openedAttachment.content.status === 'suite_answers'
+            ? openedAttachment.content.recording : undefined;
+          if (failed) {
+            expect(recording).toBeUndefined();
+            expect(opened.content.answerRecording).toMatchObject({ status: 'unsaved', errorCode: 'browser_har_run_did_not_pass' });
+            return;
+          }
+          if (outcome === 'inline Home stays away') {
+            expect(recording).toBeUndefined();
+            expect(opened.content.answerRecording).toMatchObject({ status: 'recording', count: 2 });
+            expect(publications).toEqual(['attachment', 'status']);
+            return;
+          }
+          if (outcome === 'inline refused publication' || outcome === 'inline lost publication' || outcome === 'inline missed attachment') {
+            expect(recording).toBeUndefined();
+            expect(opened.content.answerRecording).toMatchObject({ status: 'unsaved', count: 2,
+              errorCode: outcome === 'inline refused publication' ? 'storage_unavailable' : 'browser_har_recording_lost' });
+            expect(publications).toEqual(['attachment', 'status']);
+            return;
+          }
+          if (outcome === 'inline lost attachment reply') expect(publications).toEqual(['attachment']);
+          expect(recording).toMatchObject({ serviceId: 'outside' });
+          if (!recording) throw new Error('Expected inline answers');
+          expect(recording.answers).toHaveLength(2);
+          expect(opened.content.answerRecording).toBeUndefined();
+          for (const credential of Object.values(recordingCredentials)) {
+            expect(JSON.stringify(recording)).not.toContain(credential);
+          }
+          const location = '/record-inline-data';
+          expect(recording.answers.find(answer => answer.path === location)).toMatchObject({
+            query: 'api_key=REDACTED', headers: expect.not.objectContaining({ 'set-cookie': expect.anything() }),
+          });
+          const replay = createPreparedBrowserRequests({ v: 1, services: [{ id: 'outside', name: 'Payments',
+            mode: 'answers', origins: [t.address], answers: recording.answers }] });
+          expect(replay.answerRequest({ method: 'GET', address: t.address + location + '?api_key=another-credential' }))
+            .toMatchObject({ kind: 'answer', answer: { status: 200, body: { data: expect.stringContaining('safe replay') } } });
+          if (encrypted) {
+            expect(row.filmEnvelope).not.toContain('safe replay');
+            expect(openWorkflowProgressSnapshotV1({
+              mode: 'e2ee', runDataKey: new Uint8Array(32).fill(9),
+              envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+              binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
+                sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+                memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+            }).kind).not.toBe('available');
+          }
+          return;
+        }
         expect(opened).toMatchObject({ kind: 'available', content: { answerRecording: outcome === 'saved'
           ? { status: 'saved', count: 1, file, serviceId: 'outside' }
           : { status: 'unsaved', count: 1, errorCode: outcome === 'write conflict' ? 'hash_mismatch' : 'browser_har_run_did_not_pass' },

@@ -184,6 +184,18 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                 return selectLocalServiceLaunchTargets(state);
             } finally { release(); }
         };
+        const readCheckoutRoot: SuiteStartingStateSources['readCheckoutRoot'] = async signal => {
+            const { machineScmStatusSnapshot } = await import('@/sync/ops/scm/machineScm');
+            const status = await machineScmStatusSnapshot(machineId, { cwd: directory, detail: 'facts' },
+                { serverId, accountId: binding.scope.accountId, signal });
+            if (!status.success && status.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) return null;
+            if (!status.success) throw unavailable(status.errorCode ?? SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);
+            const repo = 'snapshot' in status ? status.snapshot?.repo : undefined;
+            if (repo?.isRepo === false) return null;
+            const root = repo?.rootPath;
+            if (!root) throw unavailable(SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);
+            return root;
+        };
         return {
             get context() {
                 const workspaceId = readWorkspaceRef()?.id;
@@ -255,6 +267,7 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                 const path = await openMachinePathBrowserModal({ machineId, serverId, rootDirectoryPath: root, selectionMode: 'file', title: t('workflowSuites.start.answersFile') });
                 return path === null ? null : resolvePathRelativeToRoot({ path, root, preservePathSpelling: true });
             },
+            readCheckoutRoot,
             readRecordingHash: async (path, signal) => {
                 const file = await workspaceStatFile(filesystemScope, path, { includeContentHash: true, signal });
                 if (!file.success) throw unavailable(file.errorCode ?? file.error);
@@ -265,13 +278,8 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             readRecordingCommit: async (path, signal) => {
                 const absolute = resolveWorkspaceSubpathV1(directory, path);
                 if (!absolute.ok) throw unavailable(absolute.reason);
-                const { machineScmStatusSnapshot } = await import('@/sync/ops/scm/machineScm');
-                const status = await machineScmStatusSnapshot(machineId, { cwd: directory, detail: 'facts' },
-                    { serverId, accountId: binding.scope.accountId, signal });
-                if (!status.success && status.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) return null;
-                if (!status.success) throw unavailable(status.errorCode ?? SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);
-                const root = 'snapshot' in status ? status.snapshot?.repo.rootPath : undefined;
-                if (!root) throw unavailable(SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);
+                const root = await readCheckoutRoot(signal);
+                if (root === null) return null;
                 const repositoryPath = resolvePathRelativeToRoot({ path: absolute.path, root, preservePathSpelling: true });
                 if (!repositoryPath || repositoryPath === '.') throw unavailable('outside_root');
                 const { fetchWorkspaceFileAtRevision } = await import('@/scm/files/fetchWorkspaceFileAtRevision');

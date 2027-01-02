@@ -1,6 +1,7 @@
 import { createMaskedBrowserHar, type BrowserHarExchange } from '@happier-dev/protocol/browser/diagnostics/egress/har';
 import { configuration } from '@/configuration';
-import type { WorkflowAnswerRecordingV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { BrowserPreparedAnswerV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import type { WorkflowAnswerRecordingV1, WorkflowSuiteAnswerRecordingResultV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SaveReviewedHar } from '../../diagnostics/saveHar';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
 import type {
@@ -294,7 +295,8 @@ export async function beginBrowserHarRecording(input: CaptureInput & Readonly<{ 
 }
 
 const unavailable = 'browser_request_rules_recording_unavailable';
-type AnswerRecordingOutcome = Exclude<WorkflowAnswerRecordingV1, { status: 'recording' }>;
+type AnswerRecordingOutcome = Exclude<WorkflowAnswerRecordingV1, { status: 'recording' }> | WorkflowSuiteAnswerRecordingResultV1;
+type ReviewedHarDestination = Awaited<ReturnType<SaveReviewedHar>> | { inline: { answers: BrowserPreparedAnswerV1[]; omittedCount: number } };
 
 export function createWorkflowBrowserHarRecording(serviceId: string) {
     // At most the existing Workspace recording read limit may be retained or published.
@@ -345,7 +347,7 @@ export function createWorkflowBrowserHarRecording(serviceId: string) {
                 count += batch.size;
             })();
         },
-        async publish(write: (bytes: string) => ReturnType<SaveReviewedHar>): Promise<AnswerRecordingOutcome> {
+        async publish(write: (bytes: string) => Promise<ReviewedHarDestination>): Promise<AnswerRecordingOutcome> {
             const unsaved = (errorCode: string): AnswerRecordingOutcome => ({ status: 'unsaved', count, errorCode });
             if (ended || open.size) {
                 dispose();
@@ -361,6 +363,13 @@ export function createWorkflowBrowserHarRecording(serviceId: string) {
                 if (!entries.length) return unsaved('browser_har_no_answers');
                 if (Buffer.byteLength(bytes) >= maxBytes) return unsaved(unavailable);
                 const result = await write(bytes);
+                if ('inline' in result) {
+                    const { answers, omittedCount } = result.inline;
+                    if (answers.length) return { kind: 'suite-answer-recording.v1', serviceId, answers,
+                        ...(omittedCount > 0 ? { omittedCount } : {}) };
+                    if (omittedCount > 0) return { status: 'unsaved', errorCode: 'browser_har_answers_withheld', count: omittedCount };
+                    return unsaved('browser_har_no_answers');
+                }
                 return 'recordingFile' in result
                     ? { status: 'saved', file: result.recordingFile, serviceId, count: entries.length }
                     : unsaved(result.errorCode);

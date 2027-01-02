@@ -6,9 +6,11 @@ import {
     type BrowserRequestRulesV1,
     type BrowserUnansweredRequestV1,
 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { BROWSER_HAR_CREDENTIAL_MASK } from '@happier-dev/protocol/browser/diagnostics/egress/har';
 import { z } from 'zod';
 
 const HarEntrySchema = z.object({
+    _omitted: z.object({ responseBody: z.string().optional() }).optional(),
     request: z.object({ method: z.string(), url: z.string() }),
     response: z.object({
         status: z.number(),
@@ -19,11 +21,33 @@ const HarEntrySchema = z.object({
 const HarSchema = z.object({ log: z.object({ version: z.literal('1.2'), entries: z.array(HarEntrySchema) }) });
 
 type RecordedQuery = readonly (readonly [string, string | null])[];
-type PreparedAnswer = BrowserPreparedAnswerV1 & { recordedQuery?: RecordedQuery };
 type Service = BrowserRequestRulesV1['services'][number];
-type MaterializedRules = Omit<BrowserRequestRulesV1, 'services'> & {
-    services: (Omit<Service, 'answers'> & { answers?: PreparedAnswer[] })[];
-};
+
+export function readBrowserHar(bytes: string) {
+    return HarSchema.parse(JSON.parse(bytes));
+}
+
+/** Project a reviewed HAR in request order, retaining the existing query and body encodings. */
+export function projectBrowserHarAnswers(har: ReturnType<typeof readBrowserHar>, matches: (address: string) => boolean, options?: { excludeWithheld: true }): { answers: BrowserPreparedAnswerV1[]; omittedCount: number } {
+    const answers: BrowserPreparedAnswerV1[] = [];
+    let omittedCount = 0;
+    for (const { request, response, _omitted } of har.log.entries) {
+        if (!matches(request.url)) continue;
+        if (options?.excludeWithheld && _omitted?.responseBody) {
+            omittedCount += 1;
+            continue;
+        }
+        const url = new URL(request.url);
+        answers.push(BrowserPreparedAnswerV1Schema.parse({
+            method: request.method, path: url.pathname, query: url.search.slice(1), status: response.status,
+            headers: Object.fromEntries(response.headers.map(({ name, value }) => [name, value])),
+            ...(response.content.text === undefined ? {} : {
+                body: { encoding: response.content.encoding ?? 'utf8', data: response.content.text },
+            }),
+        }));
+    }
+    return { answers, omittedCount };
+}
 
 function sortedQueryPairs(params: URLSearchParams) {
     const sorted = new URLSearchParams(params);
@@ -34,33 +58,16 @@ function sortedQueryPairs(params: URLSearchParams) {
 export async function materializeBrowserRequestRules(
     rules: BrowserRequestRulesV1,
     readRecording: (path: string) => Promise<Uint8Array>,
-): Promise<MaterializedRules> {
+): Promise<BrowserRequestRulesV1> {
     const decide = compileBrowserRequestOriginDecisionV1(rules);
     const recordings = new Map<string, Promise<z.infer<typeof HarSchema>>>();
     const services = await Promise.all(rules.services.map(async (service) => {
         if (service.mode !== 'answers' || service.recordingFile === undefined) return service;
         const path = service.recordingFile;
         const recording = recordings.get(path) ?? readRecording(path)
-            .then(bytes => HarSchema.parse(JSON.parse(Buffer.from(bytes).toString('utf8'))));
+            .then(bytes => readBrowserHar(Buffer.from(bytes).toString('utf8')));
         recordings.set(path, recording);
-        const answers: PreparedAnswer[] = [...(service.answers ?? [])];
-        for (const { request, response } of (await recording).log.entries) {
-            if (decide(request.url) !== service) continue;
-            const url = new URL(request.url);
-            const answer = BrowserPreparedAnswerV1Schema.parse({
-                method: request.method, path: url.pathname, query: url.search.slice(1), status: response.status,
-                headers: Object.fromEntries(response.headers.map(({ name, value }) => [name, value])),
-                ...(response.content.text === undefined ? {} : {
-                    body: { encoding: response.content.encoding ?? 'utf8', data: response.content.text },
-                }),
-            });
-            const pairs = sortedQueryPairs(url.searchParams);
-            // The HAR recorder writes a whole-value marker for redacted parameters.
-            const recordedQuery = pairs.some(([, value]) => value === 'REDACTED')
-                ? pairs.map(([name, value]) => [name, value === 'REDACTED' ? null : value] as const)
-                : undefined;
-            answers.push(recordedQuery ? { ...answer, recordedQuery } : answer);
-        }
+        const answers = [...(service.answers ?? []), ...projectBrowserHarAnswers(await recording, address => decide(address) === service).answers];
         const { recordingFile: _recordingFile, ...materialized } = service;
         return { ...materialized, answers };
     }));
@@ -73,7 +80,7 @@ const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 type AnswerSequence = { answers: BrowserPreparedAnswerV1[]; index: number };
 
-export function createPreparedBrowserRequests(rules: MaterializedRules) {
+export function createPreparedBrowserRequests(rules: BrowserRequestRulesV1) {
     const originDecision = compileBrowserRequestOriginDecisionV1(rules);
     const stats = new Map(rules.services.map(service => [service.id, {
         serviceId: service.id, mode: service.mode, answerCount: service.answers?.length ?? 0, answeredCount: 0, blockedCount: 0,
@@ -82,8 +89,12 @@ export function createPreparedBrowserRequests(rules: MaterializedRules) {
         const exact = new Map<string, AnswerSequence>();
         const masked = new Map<string, Map<string, { query: RecordedQuery; sequence: AnswerSequence }>>();
         const preparedPaths = service.unanswered === 'pass' ? new Set<string>() : undefined;
-        for (const { recordedQuery, ...answer } of service.answers ?? []) {
+        for (const answer of service.answers ?? []) {
             preparedPaths?.add(answer.path);
+            const pairs = sortedQueryPairs(new URLSearchParams(answer.query));
+            const recordedQuery = pairs.some(([, value]) => value === BROWSER_HAR_CREDENTIAL_MASK)
+                ? pairs.map(([name, value]) => [name, value === BROWSER_HAR_CREDENTIAL_MASK ? null : value] as const)
+                : undefined;
             if (recordedQuery) {
                 const route = JSON.stringify([answer.method, answer.path]);
                 const patterns = masked.get(route) ?? new Map();

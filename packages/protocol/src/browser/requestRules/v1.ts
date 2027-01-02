@@ -43,10 +43,16 @@ export const BrowserPreparedAnswerV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type BrowserPreparedAnswerV1 = z.infer<typeof BrowserPreparedAnswerV1Schema>;
 
-const BrowserAnswerRecordingV1Schema = lazyZodSchema(() => z.strictObject({
+const BrowserFileAnswerRecordingV1Schema = lazyZodSchema(() => z.strictObject({
     file: z.string().check(z.refine(isPortableRelativePath)),
     expectedHash: z.union([z.literal('absent'), z.string().check(z.regex(/^[a-f0-9]{64}$/))]),
 }));
+export type BrowserFileAnswerRecordingV1 = z.infer<typeof BrowserFileAnswerRecordingV1Schema>;
+
+const BrowserAnswerRecordingV1Schema = lazyZodSchema(() => z.union([
+    BrowserFileAnswerRecordingV1Schema,
+    z.strictObject({ destination: z.literal('suite') }),
+]));
 export type BrowserAnswerRecordingV1 = z.infer<typeof BrowserAnswerRecordingV1Schema>;
 
 const BrowserRequestServiceV1Schema = lazyZodSchema(() => z.strictObject({

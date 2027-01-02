@@ -176,7 +176,7 @@ export type WorkflowSuiteCopy = Readonly<{
         isLive: (params: Readonly<{ name: string }>) => string; isFaked: (params: Readonly<{ name: string }>) => string; isBlocked: (params: Readonly<{ name: string }>) => string;
         seeAnswers: string; newService: string; address: string; addressInvalid: string; addressTaken: string; removeService: string;
         answersTitle: (params: Readonly<{ name: string }>) => string; answersLead: string; answersFile: string; answersFilePick: string; answersFileInvalid: string;
-        noAnswers: string; noAnswersNote: string; keysRemoved: string; keysMaskedNote: string; besideCode: string;
+        noAnswers: string; noAnswersNote: string; keysMaskedNote: string; keysMaskedFileNote: string; unsavedServiceChanged: string; answersWithheld: (params: { count: number }) => string; besideCode: string;
         /** Where a service of the suite answers now. */
         readyAt: (params: Readonly<{ address: string }>) => string;
         branchFrom: string; branchGone: string; fillCopyFrom: (params: Readonly<{ branch: string }>) => string;
@@ -189,7 +189,7 @@ export type WorkflowSuiteCopy = Readonly<{
         record: string; recordAgain: string; notRecorded: string; recordNoTests: string;
         recordingOn: (params: Readonly<{ name: string }>) => string; recordingCount: (params: Readonly<{ name: string }> & Count) => string; whileRecording: (params: Readonly<{ what: string }>) => string;
         /** Why a recording left nothing behind; a run that passed is said to have passed. */
-        unsavedStopped: string; unsavedNotPassed: string; unsavedNoAnswers: (params: Readonly<{ name: string }>) => string; unsavedChanged: string; unsavedLost: string; unsavedOther: string;
+        unsavedStopped: string; unsavedNotPassed: string; unsavedNoAnswers: (params: Readonly<{ name: string }>) => string; unsavedTooLarge: string; unsavedChanged: string; unsavedLost: string; unsavedOther: string;
         /** The app gets a test key of the service, or a mail server of the project, when a run starts it. */
         test: string; testNote: string; caught: string; caughtNote: string;
         /** One plain sentence in the service's own row. The Saved Secret's name ends the first. */

@@ -2,11 +2,11 @@ import { logger } from '@/ui/logger';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { parseActionExecuteFailure, projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteFailure, ActionExecutorContext, BrowserRequestRulesV1 } from '@happier-dev/protocol';
-import { BrowserRequestRulesV1Schema, hasBrowserRequestRulesV1, mergeBrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { BrowserRequestRulesV1Schema, compileBrowserRequestOriginDecisionV1, hasBrowserRequestRulesV1, mergeBrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createWorkflowBrowserHarRecording } from './diagnostics/har';
-import type { ReviewedHarFileInput, SaveReviewedHar } from '../diagnostics/saveHar';
-import { createPreparedBrowserRequests, materializeBrowserRequestRules, type PreparedBrowserRequests } from './preparedRequests';
+import { harFailure, type ReviewedHarFileInput, type SaveReviewedHar } from '../diagnostics/saveHar';
+import { createPreparedBrowserRequests, materializeBrowserRequestRules, projectBrowserHarAnswers, readBrowserHar, type PreparedBrowserRequests } from './preparedRequests';
 
 export type BrowserRequestRulesOwner = ReturnType<typeof createBrowserRequestRulesOwner>;
 
@@ -115,7 +115,9 @@ export function createBrowserRequestRulesOwner(input: BrowserRequestRulesLifecyc
             const inherited = options.suiteRules;
             const suiteRules = inherited?.rules;
             const selected = rules?.services.find(service => service.record !== undefined);
-            if (selected && (!options.answerRecording || !options.saveRecording || inherited)) return unsupported();
+            const intent = selected?.record;
+            const { answerRecording, saveRecording } = options;
+            if (intent && (!answerRecording || inherited || ('file' in intent && !saveRecording))) return unsupported();
             const preparedSuite = inherited && hasBrowserRequestRulesV1(inherited.rules) ? inherited : undefined;
             const suite = preparedSuite && readSuite(preparedSuite);
             if (preparedSuite && !suite) return unsupported();
@@ -145,16 +147,21 @@ export function createBrowserRequestRulesOwner(input: BrowserRequestRulesLifecyc
             const effective = suiteRules ? mergeBrowserRequestRulesV1(suiteRules, rules) : rules;
             if (suiteRules && !BrowserRequestRulesV1Schema.safeParse(effective).success) return unsupported();
             let recording = suite?.recording;
-            const intent = selected?.record;
-            const { answerRecording, saveRecording } = options;
-            if (selected && intent && answerRecording && saveRecording) {
+            if (selected && intent && answerRecording) {
                 const har = createWorkflowBrowserHarRecording(selected.id);
+                const decide = compileBrowserRequestOriginDecisionV1(rules);
                 const retained = await answerRecording.retain({
                     count: har.count,
                     dispose: har.dispose,
-                    finish: signal => har.publish(bytes => saveRecording({
-                        recordingFile: intent.file, expectedHash: intent.expectedHash, bytes,
-                    }, signal)),
+                    finish: signal => har.publish(async bytes => {
+                        signal?.throwIfAborted();
+                        if ('file' in intent) {
+                            return saveRecording
+                                ? saveRecording({ recordingFile: intent.file, expectedHash: intent.expectedHash, bytes }, signal)
+                                : harFailure('browser_request_rules_unsupported');
+                        }
+                        return { inline: projectBrowserHarAnswers(readBrowserHar(bytes), address => decide(address) === selected, { excludeWithheld: true }) };
+                    }),
                 });
                 options.signal?.throwIfAborted();
                 if (retained) recording = { serviceId: selected.id, har, browserClosed: answerRecording.browserClosed };

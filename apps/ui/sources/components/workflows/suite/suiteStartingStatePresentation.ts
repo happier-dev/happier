@@ -61,13 +61,15 @@ export function describeServices(services: SuiteOutsideServices, recording: Read
 }
 
 /** Why a recording left no answers behind. The Run keeps its own verdict: one that passed is said to have passed. */
-export function describeUnsavedAnswers(errorCode: string, name: string): string {
+export function describeUnsavedAnswers(errorCode: string, name: string, count = 0): string {
     switch (errorCode) {
         case 'cancelled': return t('workflowSuites.start.unsavedStopped');
         case 'browser_har_run_did_not_pass': return t('workflowSuites.start.unsavedNotPassed');
         case 'browser_har_no_answers': return t('workflowSuites.start.unsavedNoAnswers', { name });
         case 'hash_mismatch': case 'expected_file_missing': case 'expected_file_absent': return t('workflowSuites.start.unsavedChanged');
         case 'browser_har_recording_lost': case 'browser_request_rules_recording_unavailable': return t('workflowSuites.start.unsavedLost');
+        case 'workflow_suite_answers_too_large': return t('workflowSuites.start.unsavedTooLarge');
+        case 'browser_har_answers_withheld': return [t('workflowSuites.start.unsavedOther'), t('workflowSuites.start.answersWithheld', { count })].join(' · ');
         default: return t('workflowSuites.start.unsavedOther');
     }
 }
