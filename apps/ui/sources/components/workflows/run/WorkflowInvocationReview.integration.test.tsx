@@ -28,7 +28,7 @@ import {
     WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema} from '@happier-dev/protocol/workflows/actionsV1';
 import {
     openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
     validateWorkflowDefinition} from '@happier-dev/protocol/workflows/workflowValidationV1';
@@ -251,8 +251,8 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
     });
     if (!admitted.ok) throw new Error(`Review fixture admission failed: ${admitted.error.code}`);
     const acceptedSnapshot = admitted.snapshot;
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot }));
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId, runId, acceptedSnapshot });
     const admittedPlan = await materializeWorkflowAcceptedSnapshotV1({ definition: proposal, admission: { kind: 'user' },
         effects: { resolveTargetAvailability: async () => true }, context: { ...acceptedContext, metadata: { title: 'Implement the proposal' } } });
     if (!admittedPlan.ok) throw new Error(`Plan fixture admission failed: ${admittedPlan.error.code}`);
@@ -404,7 +404,7 @@ async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onW
             const request = operation.request as Readonly<{ runIds?: readonly string[]; projection?: string }>;
             const listed = request.runIds === undefined || request.runIds.includes(runId);
             return json({ projection: request.projection, runs: listed ? [run] : [],
-                acceptedEnvelopesByRunId: listed ? { [runId]: acceptedEnvelope } : {},
+                displayEnvelopesByRunId: listed ? { [runId]: displayEnvelope } : {},
                 keyCensusByRunId: listed ? { [runId]: { ...keyCensus, access: boundary.access } } : {} });
         }
         if (operation.operation === 'run-key.census') return json(operation.runId === planRunId ? { ...keyCensus, runId: planRunId } : keyCensus);

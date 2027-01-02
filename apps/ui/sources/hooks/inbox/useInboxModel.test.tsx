@@ -2074,7 +2074,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const body = JSON.parse(String(init?.body)) as { request: Record<string, unknown> };
                 const result = await listRuns({ filter: body.request });
                 return Response.json({ runs: result.runs, nextCursor: result.nextCursor,
-                    acceptedEnvelopesByRunId: result.acceptedEnvelopesByRunId ?? {}, keyCensusByRunId: result.keyCensusByRunId ?? {},
+                    displayEnvelopesByRunId: result.displayEnvelopesByRunId ?? {}, keyCensusByRunId: result.keyCensusByRunId ?? {},
                     heldProgressByRunId: result.heldProgressByRunId, projection: result.projection });
             }
             if (path === '/v2/session-organization/batch') {

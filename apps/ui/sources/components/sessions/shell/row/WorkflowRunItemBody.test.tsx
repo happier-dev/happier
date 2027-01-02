@@ -7,7 +7,7 @@ import {
 import { WorkflowProgressEnvelopeV1Schema} from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
     materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+import { sealWorkflowRunAcceptedEnvelopesV1,
     sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -116,8 +116,8 @@ async function initializeRun(triggerId?: string) {
                 : { origin: { kind: 'direct' as const } }), authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: summary.ownerAccountId, runId: summary.id }, acceptedSnapshot: materialized.snapshot }));
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId: summary.ownerAccountId, runId: summary.id, acceptedSnapshot: materialized.snapshot });
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: summary.id, ownerAccountId: summary.ownerAccountId,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
         ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
@@ -161,13 +161,13 @@ async function initializeRun(triggerId?: string) {
             if (input.operation === 'list') {
                 if (triggerId && (!('request' in input) || input.request === null || typeof input.request !== 'object'
                     || !('triggerId' in input.request) || input.request.triggerId !== triggerId)) {
-                    return { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
+                    return { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
                 }
                 const index = createWorkflowInvocationIndexFixture({ id: 'habit-root', runId: run.id, contentRevision: '8' });
                 const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
                     invocationPath: { blockId: '$root', scope: [] }, blockKind: 'root', attempt: '0', logicalInvocationRecordId: index.id,
                     ...(run.stepProgress ? { stepProgress: run.stepProgress } : {}) });
-                return { body: { runs: [run], acceptedEnvelopesByRunId: { [run.id]: acceptedEnvelope }, keyCensusByRunId: { [run.id]: keyCensus },
+                return { body: { runs: [run], displayEnvelopesByRunId: { [run.id]: displayEnvelope }, keyCensusByRunId: { [run.id]: keyCensus },
                     rootProgressByRunId: { [run.id]: { index,
                         contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
                             binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,

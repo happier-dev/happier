@@ -939,6 +939,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   invocationPath: WorkflowInvocationPathV1Schema,
   frame: z.optional(WorkflowInvocationFrameV1Schema),
   blockKind: WorkflowInvocationBlockKindV1Schema,
+  /** Visible authored position in the frame that recorded this invocation. */
+  stepOrdinal: zMini.optional(WorkflowDecimalV1Schema),
   /** First admitted settings of this occurrence. Without it the base settings applied. */
   definitionRevision: z.optional(WorkflowRunDefinitionRevisionV1Schema),
   /** Executing worker's private authored-step projection, retained on the root row only. */

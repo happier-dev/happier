@@ -7,7 +7,7 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import {
     materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1,
     serializeWorkflowStoredContentEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -60,7 +60,7 @@ async function initializeHome(serverUrl: string) {
 }
 
 async function storedPage(runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[], metadataByRunId: Readonly<Record<string, { title: string }>> = {}, invocationProvenance: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance']> = []) {
-    const acceptedEnvelopesByRunId: Record<string, string> = {};
+    const displayEnvelopesByRunId: Record<string, string> = {};
     const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
     const invocationProgressByRunId: Record<string, Array<{ index: ReturnType<typeof createWorkflowInvocationIndexFixture>; contentEnvelope: string }>> = {};
     const rootProgressByRunId: Record<string, { index: ReturnType<typeof createWorkflowInvocationIndexFixture>; contentEnvelope: string }> = {};
@@ -78,8 +78,8 @@ async function storedPage(runs: readonly ReturnType<typeof createWorkflowRunSumm
                 ...(metadataByRunId[run.id] ? { metadata: metadataByRunId[run.id] } : {}) },
         });
         if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-        acceptedEnvelopesByRunId[run.id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+        displayEnvelopesByRunId[run.id] = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+            accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
         keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
             access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, visibleTeamId: null, recipients: [],
             ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
@@ -89,9 +89,9 @@ async function storedPage(runs: readonly ReturnType<typeof createWorkflowRunSumm
                 binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
                     recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
                     memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress }));
-        invocationProgressByRunId[run.id] = facts.map(({ index }) => ({ index,
+        invocationProgressByRunId[run.id] = facts.map(({ index, stepOrdinal }) => ({ index,
             contentEnvelope: sealProgress(index, WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
-                invocationPath: { blockId: 'wait', scope: [] }, blockKind: 'wait', attempt: index.attempt,
+                invocationPath: { blockId: 'wait', scope: [] }, blockKind: 'wait', attempt: index.attempt, stepOrdinal,
                 logicalInvocationRecordId: index.id })),
         }));
         const root = createWorkflowInvocationIndexFixture({ id: `root-${run.id}`, runId: run.id });
@@ -102,7 +102,7 @@ async function storedPage(runs: readonly ReturnType<typeof createWorkflowRunSumm
                     fact.notificationCondition ? [[fact.index.id, { notificationCondition: fact.notificationCondition }]] : [])) })),
         };
     }
-    return { runs, acceptedEnvelopesByRunId, keyCensusByRunId, invocationProgressByRunId, rootProgressByRunId };
+    return { runs, displayEnvelopesByRunId, keyCensusByRunId, invocationProgressByRunId, rootProgressByRunId };
 }
 
 async function mountTranscript(messages: Message[], kind: SessionTranscriptSource['kind'] = 'app', serverId?: string) {

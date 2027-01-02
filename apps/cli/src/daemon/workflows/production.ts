@@ -1092,9 +1092,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       if (!parentRecordId) throw new Error('workflow_parent_invocation_missing');
       if (invocation.memberOrdinal === undefined) throw new Error('workflow_member_ordinal_missing');
       const memberOrdinal = invocation.memberOrdinal;
+      const stepOrdinal = this.stepProgress.readStepOrdinal(invocation.path);
       const progress: WorkflowProgressEnvelopeV1 = {
         kind: 'happier.workflow-progress.v1', invocationPath: invocation.path,
         blockKind: invocation.blockKind, attempt: '0',
+        ...(stepOrdinal === undefined ? {} : { stepOrdinal }),
         ...(invocation.definitionRevision && invocation.definitionRevision !== WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1
           ? { definitionRevision: invocation.definitionRevision } : {}),
         logicalInvocationRecordId: invocation.logicalInvocationRecordId ?? invocation.recordId,

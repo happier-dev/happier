@@ -7,7 +7,7 @@ import {
   openWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
-  sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowFinalResultStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
@@ -1279,9 +1279,9 @@ describe('workflow Run Actions', () => {
     const availableId = '11111111-1111-4111-8111-111111111111';
     const unavailableId = '22222222-2222-4222-8222-222222222222';
     const untitledId = '44444444-4444-4444-8444-444444444444';
-    const sealAccepted = (runId: string, metadata?: { title: string; description?: string }) =>
-      serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+    const sealDisplay = (runId: string, metadata?: { title: string; description?: string }) =>
+      sealWorkflowRunAcceptedEnvelopesV1({
+        mode: 'plain', accountId: 'account-1', runId,
         acceptedSnapshot: {
           startedBy: 'user', authoredDefinition: normalizedDefinition, workDepth: 0, materializedLeaves: [], frozenChildren: {},
           definition: normalizedDefinition, metadata: metadata ?? null,
@@ -1289,14 +1289,14 @@ describe('workflow Run Actions', () => {
           workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
           origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         },
-      }));
-    const acceptedEnvelope = sealAccepted(availableId, { title: 'Frozen inline title', description: 'Frozen summary' });
-    const untitledEnvelope = sealAccepted(untitledId);
+      }).displayEnvelope;
+    const displayEnvelope = sealDisplay(availableId, { title: 'Frozen inline title', description: 'Frozen summary' });
+    const untitledEnvelope = sealDisplay(untitledId);
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
       if (operation.operation === 'list') return {
         runs: [run(availableId), run(unavailableId), run(untitledId)],
-        acceptedEnvelopesByRunId: {
-          [availableId]: acceptedEnvelope,
+        displayEnvelopesByRunId: {
+          [availableId]: displayEnvelope,
           [unavailableId]: 'not-an-envelope',
           [untitledId]: untitledEnvelope,
         },
@@ -1321,7 +1321,7 @@ describe('workflow Run Actions', () => {
       nextCursor: 'next-page',
     });
     // A readable snapshot without authored metadata gets its frozen step title.
-    expect(page).not.toHaveProperty('acceptedEnvelopesByRunId');
+    expect(page).not.toHaveProperty('displayEnvelopesByRunId');
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
@@ -1359,17 +1359,15 @@ describe('workflow Run Actions', () => {
          restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
     const description = 'x'.repeat(240_000);
-    const envelopes = new Map(ids.map((runId) => [runId, serializeWorkflowStoredContentEnvelopeV1(
-      sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+    const envelopes = new Map(ids.map((runId) => [runId, sealWorkflowRunAcceptedEnvelopesV1({
+        mode: 'plain', accountId: 'account-1', runId,
         acceptedSnapshot: {
           startedBy: 'user', authoredDefinition: normalizedDefinition, workDepth: 0, materializedLeaves: [], frozenChildren: {},
           definition: normalizedDefinition, metadata: { title: 'Boundary', description },
           source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
           workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
           origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } },
-      }),
-    )]));
+      }).displayEnvelope]));
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
       if (operation.operation === 'list') {
         const request = operation.request as { limit?: number };
@@ -1377,7 +1375,7 @@ describe('workflow Run Actions', () => {
         const selected = request.limit === undefined ? ids.slice(0, 90) : ids.slice(0, request.limit);
         return {
           runs: selected.map(run),
-          acceptedEnvelopesByRunId: Object.fromEntries(selected.map((runId) => [runId, envelopes.get(runId)])),
+          displayEnvelopesByRunId: Object.fromEntries(selected.map((runId) => [runId, envelopes.get(runId)])),
           ...(selected.length < ids.length ? { nextCursor: 'replay-cursor' } : {}),
         };
       }

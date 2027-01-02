@@ -74,7 +74,7 @@ const OLD = 'role=button[name="Save filter"]';
 const AGENT = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const NEW = 'role=button[name="Save view"]';
 type Repair = 'verified' | Readonly<{ reason: 'no_answer' | 'no_replacement' | 'browser_proof_unavailable' | 'browser_proof_stale'; explanation?: string }>;
-type StoredRun = Readonly<{ run: WorkflowRunSummaryV1; acceptedEnvelope: unknown; rows: ReturnType<typeof storedRow>[] }>;
+type StoredRun = Readonly<{ run: WorkflowRunSummaryV1; acceptedEnvelope: string; displayEnvelope: string; rows: ReturnType<typeof storedRow>[] }>;
 
 const clickTest = (locator: string): WorkflowDefinitionV1 => WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', blocks: [{
     kind: 'action', id: 'save-filter', name: 'Click Save filter', actionId: 'browser.automation.click',
@@ -220,7 +220,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
             sourceArtifactId: definition.purpose === 'suite' ? SUITE : null, ...(state === 'failed' ? { errorCode: 'workflow_tests_failed' } : {}),
             finishedAt: over ? '2026-09-08T10:01:00.000Z' : null } as never);
         definitions.set(id, definition);
-        runs.set(id, { run, rows, acceptedEnvelope: sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: owner, runId: id, acceptedSnapshot: accepted.snapshot }).acceptedEnvelope });
+        runs.set(id, { run, rows, ...sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: owner, runId: id, acceptedSnapshot: accepted.snapshot }) });
         return run;
     };
     const savedSource = () => ({ kind: 'saved', definitionId: SUITE, revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null });
@@ -305,7 +305,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
                     const ids = operation.request?.runId ? [operation.request.runId] : operation.request?.runIds ?? operation.request?.filter?.runIds ?? [];
                     reads.push(...ids);
                     const found = listed(ids);
-                    return { runs: found.map(({ run }) => run), acceptedEnvelopesByRunId: Object.fromEntries(found.map((stored) => [stored.run.id, stored.acceptedEnvelope])),
+                    return { runs: found.map(({ run }) => run), displayEnvelopesByRunId: Object.fromEntries(found.map((stored) => [stored.run.id, stored.displayEnvelope])),
                         keyCensusByRunId: Object.fromEntries(found.map(({ run }) => [run.id, census(run.id, owner)])) };
                 }
                 case 'invocations.list': {

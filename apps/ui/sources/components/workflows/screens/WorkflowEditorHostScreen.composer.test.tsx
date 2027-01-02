@@ -30,7 +30,7 @@ import { WorkflowRunStartRequestV1Schema, WorkflowInvocationListRequestV1Schema,
     type WorkflowRunGetResultV1} from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -300,13 +300,13 @@ async function acceptedStorage(
         roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
         context: { ...context, authorization: { principal: { kind: 'host' } } } });
     if (!accepted.ok) throw new Error(`Fixture materialization failed: ${JSON.stringify(accepted.error)}`);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id },
-        acceptedSnapshot: executionSeed === undefined ? accepted.snapshot : { ...accepted.snapshot, executionSeed } }));
+    const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId: run.ownerAccountId, runId: run.id,
+        acceptedSnapshot: executionSeed === undefined ? accepted.snapshot : { ...accepted.snapshot, executionSeed } });
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null,
         recipients: [], visibleTeamId: run.visibleTeamId, ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
-    return { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus };
+    return { run, ...sealed, checkpointEnvelope: null, resultEnvelope: null, keyCensus };
 }
 
 function storedProgress(detail: WorkflowInvocationDetailV1, accountId: string) {
@@ -2487,7 +2487,7 @@ describe('editor workflow composer', () => {
         const detailIds: string[] = [];
         const page = (rows: readonly (typeof matching)[], nextCursor?: string) => ({ body: {
             runs: rows.map(row => row.run), ...(nextCursor === undefined ? {} : { nextCursor }),
-            acceptedEnvelopesByRunId: Object.fromEntries(rows.map(row => [row.run.id, row.acceptedEnvelope])),
+            displayEnvelopesByRunId: Object.fromEntries(rows.map(row => [row.run.id, row.displayEnvelope])),
             keyCensusByRunId: Object.fromEntries(rows.map(row => [row.run.id, row.keyCensus])),
         } });
         home.answer(appliedHome.serverId, storageRoute, { select: input => {

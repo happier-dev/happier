@@ -38,7 +38,7 @@ import {
     prepareWorkflowRunDataKeyV1} from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
@@ -515,13 +515,13 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`workflow_fixture_not_materialized:${materialized.error.code}`);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
         ...(preparedKey.runCrypto.mode === 'e2ee'
             ? { ...preparedKey.runCrypto, randomBytes }
             : preparedKey.runCrypto),
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        accountId, runId,
         acceptedSnapshot: materialized.snapshot,
-    }));
+    });
     const resultEnvelope = options.workflowResult ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
         ...(preparedKey.runCrypto.mode === 'e2ee' ? { ...preparedKey.runCrypto, randomBytes } : preparedKey.runCrypto),
         binding: { v: 1, purpose: 'final_result', accountId, runId },
@@ -693,7 +693,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         const operation = JSON.parse(String(init?.body)) as Readonly<Record<string, unknown>>;
         expect(operation).not.toHaveProperty('publisherMachineId');
         operations.push(operation);
-        if (operation.operation === 'get') return json({ run, acceptedEnvelope: options.malformed ? '{"t":"plain","v":"bad"}' : acceptedEnvelope, checkpointEnvelope: null, resultEnvelope, keyCensus });
+        if (operation.operation === 'get') return json({ run, acceptedEnvelope: options.malformed ? '{"t":"plain","v":"bad"}' : acceptedEnvelope, displayEnvelope, checkpointEnvelope: null, resultEnvelope, keyCensus });
         if (operation.operation === 'run-key.census') return json(keyCensus);
         if (operation.operation === 'invocations.list') return json({ invocations: [], parentRevision: run.revision });
         if (operation.operation === 'pause') return json({ run: { ...run, state: 'pause_requested', revision: 2 }, intent: 'pause_requested' });
@@ -1379,7 +1379,7 @@ describe('UI Workflow Action front door', () => {
                 listReads++;
                 const snapshot = await (await request(url, { ...init, body: JSON.stringify({ operation: 'get', runId }) })).json();
                 return json({ runs: [snapshot.run],
-                    acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+                    displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
                     keyCensusByRunId: { [runId]: snapshot.keyCensus } });
             }
             return request(url, init);

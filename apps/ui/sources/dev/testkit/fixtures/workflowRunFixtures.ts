@@ -174,7 +174,7 @@ export async function createWorkflowRunListStorageFixture(params: Readonly<{
     metadata?: Readonly<{ title: string }>;
 }>) {
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
-    const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+    const { sealWorkflowRunAcceptedEnvelopesV1 } = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
     const { WorkflowRunRecipientCensusResponseV1Schema } = await import('@happier-dev/protocol/workflows/workflowRunKeyV1');
     const entries = await Promise.all(params.runs.map(async run => {
         if (!run.machineId) throw new Error('The saved Workflow Run fixture requires a machine');
@@ -189,14 +189,16 @@ export async function createWorkflowRunListStorageFixture(params: Readonly<{
                 ...(params.metadata ? { metadata: params.metadata } : {}), authorization: { principal: { kind: 'host' } } },
         });
         if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-        const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+        const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+            accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: materialized.snapshot });
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
             access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
             ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
-        return { id: run.id, envelope, census };
+        return { id: run.id, ...sealed, census };
     }));
-    return { runs: params.runs, acceptedEnvelopesByRunId: Object.fromEntries(entries.map(row => [row.id, row.envelope])),
+    return { runs: params.runs,
+        displayEnvelopesByRunId: Object.fromEntries(entries.map(row => [row.id, row.displayEnvelope])),
+        acceptedEnvelopesByRunId: Object.fromEntries(entries.map(row => [row.id, row.acceptedEnvelope])),
         keyCensusByRunId: Object.fromEntries(entries.map(row => [row.id, row.census])) };
 }
 

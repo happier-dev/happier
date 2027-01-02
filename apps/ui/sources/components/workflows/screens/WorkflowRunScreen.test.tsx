@@ -282,7 +282,8 @@ const supplementalRecoveryLookupFailures: number[] = [];
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const storedRunDetails = new Map<string, Record<string, unknown>>();
 const retainedPlainRunIds = new Set<string>();
-const storedRunAcceptedEnvelopes = new Map<string, string>();
+type RunEnvelopes = Pick<ReturnType<typeof sealWorkflowRunAcceptedEnvelopesV1>, 'acceptedEnvelope' | 'displayEnvelope'>;
+const storedRunEnvelopes = new Map<string, RunEnvelopes>();
 /** What a change of steps stored beside the Run while it ran. */
 const storedRunRevisions = new Map<string, readonly Readonly<{ id: string; revision: number; contentEnvelope: string }>[]>();
 // The persistent storage boundary seals the same seed admission already produced.
@@ -644,9 +645,9 @@ async function renderRunScreen(overrides: Readonly<{
     // Home has the Run and its progress before any of the independent reads.
     storedRunDetails.set(run.id, detail);
     if (overrides.acceptedSnapshot) {
-        const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: run.ownerAccountId,
+        const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: run.ownerAccountId,
             runId: run.id, acceptedSnapshot: overrides.acceptedSnapshot });
-        storedRunAcceptedEnvelopes.set(run.id, acceptedEnvelope);
+        storedRunEnvelopes.set(run.id, sealed);
     }
     if (overrides.executionSeed) storedRunExecutionSeeds.set(run.id, overrides.executionSeed);
     detailActions.getRun.mockResolvedValue(detail);
@@ -1239,14 +1240,14 @@ async function materializeRunFixtureEnvelope(detail: WorkflowRunGetResultV1) {
     const executionSeed = storedRunExecutionSeeds.get(run.id);
     const acceptedSnapshot = executionSeed === undefined ? materialized.snapshot
         : WorkflowAcceptedSnapshotV1Schema.parse({ ...materialized.snapshot, executionSeed });
-    return sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot }).acceptedEnvelope;
+    return sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot });
 }
 
 async function acceptedStorage(value: unknown) {
     const detail = WorkflowRunGetResultV1Schema.parse(value);
     const run = detail.run;
     storedRunDetails.set(run.id, fixtureRecord(detail));
-    return { run, acceptedEnvelope: storedRunAcceptedEnvelopes.get(run.id) ?? await materializeRunFixtureEnvelope(detail),
+    return { run, ...(storedRunEnvelopes.get(run.id) ?? await materializeRunFixtureEnvelope(detail)),
         checkpointEnvelope: detail.checkpoint === null ? null : serializeWorkflowStoredContentEnvelopeV1(
             sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: run.ownerAccountId, runId: run.id },
                 checkpoint: detail.checkpoint })),
@@ -1294,10 +1295,10 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
             return { runs: page.runs, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
                 ...(page.heldProgressByRunId === undefined ? {} : { heldProgressByRunId: page.heldProgressByRunId }),
                 // The Home leaves the slot out when nothing was sealed for the Run; any other missing snapshot is an empty slot.
-                acceptedEnvelopesByRunId: Object.fromEntries((page.runs as unknown[]).map(fixtureRecord).flatMap(run =>
+                displayEnvelopesByRunId: Object.fromEntries((page.runs as unknown[]).map(fixtureRecord).flatMap(run =>
                     run.workflowCustodyState === 'pending' && (run.state === 'queued' || run.state === 'claimed')
                         || (page.runIdsWithoutContent as readonly unknown[] | undefined)?.includes(run.id) ? []
-                        : [[run.id, rows.find(row => row?.run.id === run.id)?.acceptedEnvelope ?? null]])),
+                        : [[run.id, rows.find(row => row?.run.id === run.id)?.displayEnvelope ?? null]])),
                 keyCensusByRunId: Object.fromEntries((page.runs as unknown[]).map(run => [fixtureRecord(run).id,
                     rows.find(row => row?.run.id === fixtureRecord(run).id)?.keyCensus
                         ?? runKeyCensus(String(fixtureRecord(run).id), canEditByRunId.get(String(fixtureRecord(run).id)) ?? true, String(fixtureRecord(run).ownerAccountId))])) };
@@ -1397,7 +1398,7 @@ beforeEach(async (context) => {
     socketCancellations.splice(0);
     storedRunDetails.clear();
     retainedPlainRunIds.clear();
-    storedRunAcceptedEnvelopes.clear();
+    storedRunEnvelopes.clear();
     storedRunRevisions.clear();
     storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
@@ -3733,7 +3734,7 @@ describe('WorkflowRunScreen', () => {
         const definition = createWorkflowDefinitionFixture({ blocks: [
             { kind: 'workflow', id: 'nested', workflowRef: childRef, input: {} },
         ] });
-        const stored = new Map<string, { run: ReturnType<typeof createWorkflowRunSummaryFixture>; acceptedEnvelope: string }>();
+        const stored = new Map<string, { run: ReturnType<typeof createWorkflowRunSummaryFixture> } & RunEnvelopes>();
         // Only persistent storage, workspace/Agent availability and mutable source reads
         // are host boundaries; opening, replay, role resolution and admission stay real.
         const owner = createWorkflowAccountRunActionOwner({
@@ -3761,7 +3762,7 @@ describe('WorkflowRunScreen', () => {
                 }
                 if (operation.operation === 'admit') {
                     const run = createWorkflowRunSummaryFixture({ id, ownerAccountId: 'account-a', state: 'queued', origin: { kind: 'direct' } });
-                    stored.set(id, { run, acceptedEnvelope: String(operation.acceptedEnvelope) });
+                    stored.set(id, { run, acceptedEnvelope: String(operation.acceptedEnvelope), displayEnvelope: String(operation.displayEnvelope) });
                     return { kind: 'created', run };
                 }
                 if (operation.operation === 'invocations.list') return { invocations: [] };
@@ -3778,7 +3779,8 @@ describe('WorkflowRunScreen', () => {
         expect(original.acceptedContext.materializedLeaves).toEqual(expect.arrayContaining([
             expect.objectContaining({ sourceKey: childRef, role: expect.objectContaining({ instructions: acceptedRole.instructions, workspaceWrites: 'deny' }) }),
         ]));
-        storedRunAcceptedEnvelopes.set(originalId, requireDefined(stored.get(originalId), 'Expected saved admission').acceptedEnvelope);
+        const { acceptedEnvelope, displayEnvelope } = requireDefined(stored.get(originalId), 'Expected saved admission');
+        storedRunEnvelopes.set(originalId, { acceptedEnvelope, displayEnvelope });
 
         for (const sourceState of ['changed', 'deleted'] as const) {
             liveChild = sourceState === 'changed' ? createWorkflowDefinitionFixture({ blocks: [{ ...child.blocks[0], id: 'replacement' }] }) : null;

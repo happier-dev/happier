@@ -7,7 +7,7 @@ import {
 import {
     materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -68,12 +68,12 @@ async function createRunStoragePage(run: ReturnType<typeof createWorkflowRunSumm
             origin: run.origin, authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-    const accepted = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run.id }, acceptedSnapshot: { ...materialized.snapshot, startedBy: run.startedBy ?? materialized.snapshot.startedBy } }));
+    const accepted = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId, runId: run.id, acceptedSnapshot: { ...materialized.snapshot, startedBy: run.startedBy ?? materialized.snapshot.startedBy } }).displayEnvelope;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: accountId,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
         ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
-    return { runs: [run], acceptedEnvelopesByRunId: { [run.id]: accepted }, keyCensusByRunId: { [run.id]: census } };
+    return { runs: [run], displayEnvelopesByRunId: { [run.id]: accepted }, keyCensusByRunId: { [run.id]: census } };
 }
 
 beforeEach(async () => {
@@ -123,10 +123,10 @@ describe('Session-managed Workflow exact Home reads through the real Account own
                 authorization: { principal: { kind: 'host' } } },
         });
         if (!materialized.ok) throw new Error('discussion_fixture_materialization_failed');
-        const accepted = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+        const accepted = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+            accountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
         home.answer(homeB, route, { body: { ...listResponse, runs: [addressedRun],
-            acceptedEnvelopesByRunId: { [run.id]: accepted } } });
+            displayEnvelopesByRunId: { [run.id]: accepted } } });
         getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, state: 'failed' })], { serverId: homeA, accountId });
         const requestedHomes = [homeB];
         const hook = await renderHook(() => {
@@ -184,7 +184,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
         };
         const answer = async (runs: typeof waiting, started?: string) => {
             const parts = await Promise.all(runs.map(createRunStoragePage));
-            home.answer(homeA, route, { body: { runs, acceptedEnvelopesByRunId: Object.assign({}, ...parts.map(part => part.acceptedEnvelopesByRunId)), keyCensusByRunId: Object.assign({}, ...parts.map(part => part.keyCensusByRunId)),
+            home.answer(homeA, route, { body: { runs, displayEnvelopesByRunId: Object.assign({}, ...parts.map(part => part.displayEnvelopesByRunId)), keyCensusByRunId: Object.assign({}, ...parts.map(part => part.keyCensusByRunId)),
                 rootProgressByRunId: Object.fromEntries(runs.map(({ id }) => [id, progress(id, id !== started)])) } });
         };
         await answer(waiting);
@@ -228,7 +228,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
             phase: 'loaded', refreshFailed: true, lastSuccessfulReadAt: readAt,
         });
         // A fresh empty result is authoritative even though the exact Run body remains loaded.
-        home.answer(homeA, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        home.answer(homeA, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
         await act(async () => { remounted.getCurrent().managedRuns.retry(); });
         await waitForTestEvent(remounted.subscribe, () => expect(remounted.getCurrent().projection.workflows).toEqual([]));
         expect(remounted.getCurrent().projection.workflows).toEqual([]);
@@ -322,7 +322,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
                 phase: 'loaded', refreshFailed: true, lastSuccessfulReadAt: 1_800_000_060_000,
             });
             // The existing retry re-reads the canonical window and may legitimately prove it empty.
-            home.answer(homeA, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+            home.answer(homeA, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
             await act(async () => { hook.getCurrent().managedRuns.retry(); });
             await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().projection.workflows).toEqual([]));
             expect(hook.getCurrent().projection.workflows).toEqual([]);

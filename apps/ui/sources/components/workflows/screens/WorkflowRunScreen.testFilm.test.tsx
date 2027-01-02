@@ -132,7 +132,7 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const run = createWorkflowRunSummaryFixture({ id: RUN, ownerAccountId: OWNER, state: 'failed', workflowCustodyState: 'settled', origin: { kind: 'direct' },
         errorCode: 'workflow_tests_failed', finishedAt: '2026-09-08T10:01:00.000Z' } as never);
-    const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ ...seal, accountId: OWNER, runId: RUN, acceptedSnapshot: accepted.snapshot });
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ ...seal, accountId: OWNER, runId: RUN, acceptedSnapshot: accepted.snapshot });
     const time = (seconds: number) => new Date(Date.parse('2026-09-08T10:00:00.000Z') + seconds * 1000).toISOString();
     const stored = rows.map((row, position) => {
         const index = createWorkflowInvocationIndexFixture({ id: row.id, runId: RUN, lifecycle: row.lifecycle, parentRecordId: row.parent,
@@ -158,7 +158,7 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
     const answer = (operation: Record<string, any>) => {
         switch (operation.operation) {
             case 'get': return { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus: census };
-            case 'list': return { runs: [run], acceptedEnvelopesByRunId: { [RUN]: acceptedEnvelope }, keyCensusByRunId: { [RUN]: census } };
+            case 'list': return { runs: [run], displayEnvelopesByRunId: { [RUN]: displayEnvelope }, keyCensusByRunId: { [RUN]: census } };
             case 'invocations.list': { const found = stored.filter((row) => !operation.lifecycles || operation.lifecycles.includes(row.index.lifecycle));
                 return { parentRevision: run.revision, invocations: found.map((row) => row.index), ...(operation.progressEnvelopes ? { keyCensus: census,
                     progressEnvelopesByInvocationId: Object.fromEntries(found.map((row) => [row.index.id, row.contentEnvelope])) } : {}) }; }

@@ -3,7 +3,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+    sealWorkflowRunAcceptedEnvelopesV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
     WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
@@ -111,7 +111,7 @@ export function boardDefinitionArtifact(id: string, title: string, accountId = '
 
 /** Stored Run pages carry sealed accepted content; the real owner projects starter and location. */
 export async function boardRunStoragePage(rows: readonly WorkflowRunSummaryV1[], nextCursor?: string) {
-    const acceptedEnvelopesByRunId: Record<string, string> = {};
+    const displayEnvelopesByRunId: Record<string, string> = {};
     const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
     const runs = [];
     for (const row of rows) {
@@ -130,15 +130,15 @@ export async function boardRunStoragePage(rows: readonly WorkflowRunSummaryV1[],
         });
         if (!accepted.ok) throw new Error(`Board Run fixture admission failed: ${accepted.error.code}`);
         runs.push({ ...row, ownerAccountId });
-        acceptedEnvelopesByRunId[row.id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerAccountId, runId: row.id },
+        displayEnvelopesByRunId[row.id] = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: 'plain', accountId: ownerAccountId, runId: row.id,
             acceptedSnapshot: { ...accepted.snapshot, startedBy: row.startedBy ?? 'user' },
-        }));
+        }).displayEnvelope;
         keyCensusByRunId[row.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({
             runId: row.id, ownerAccountId, visibleTeamId: null, encryptionMode: 'plain', access: 'owner',
             ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
             dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
         });
     }
-    return { runs, acceptedEnvelopesByRunId, keyCensusByRunId, ...(nextCursor ? { nextCursor } : {}) };
+    return { runs, displayEnvelopesByRunId, keyCensusByRunId, ...(nextCursor ? { nextCursor } : {}) };
 }

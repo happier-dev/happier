@@ -19,7 +19,7 @@ import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWork
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { WorkflowAttachedTriggerPageV1Schema, WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -110,7 +110,7 @@ async function saved(id = definitionId, title = 'Saved', description?: string) {
 }
 
 async function runPage(runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[], nextCursor?: string, destination?: string, title?: string) {
-    const acceptedEnvelopesByRunId: Record<string, string> = {};
+    const displayEnvelopesByRunId: Record<string, string> = {};
     const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
     for (const run of runs) {
         if (!run.machineId) throw new Error('Expected a Run on a Machine');
@@ -126,13 +126,13 @@ async function runPage(runs: readonly ReturnType<typeof createWorkflowRunSummary
                     kind: 'automationRun' as const, runId: run.id, automationId: run.origin.automationId, cause: { kind: 'manual' as const, invokedAt: 1 },
                 } }), ...(title ? { metadata: { title } } : {}), authorization: { principal: { kind: 'host' } } } });
         if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-        acceptedEnvelopesByRunId[run.id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+        displayEnvelopesByRunId[run.id] = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+            accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
         keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
             access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
             ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
     }
-    return { runs, acceptedEnvelopesByRunId, keyCensusByRunId, ...(nextCursor ? { nextCursor } : {}) };
+    return { runs, displayEnvelopesByRunId, keyCensusByRunId, ...(nextCursor ? { nextCursor } : {}) };
 }
 
 const run = (id: string, state: 'running' | 'failed' | 'succeeded' = 'running') => createWorkflowRunSummaryFixture({ id, state, ownerAccountId: accountId });
@@ -236,7 +236,7 @@ it('shows and clears pushed observation backoff in trigger History without rerea
         }],
     });
     storage.getState().applyAutomations([createAutomationDefinitionSummary(summary)], null);
-    home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    home.answer(serverId, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
     const commits = vi.fn();
     const screen = await renderScreen(<React.Profiler id="trigger-history" onRender={commits}>
         <WorkflowTriggerRunHistory automationId={automationId} triggerId={triggerId} />
@@ -290,7 +290,7 @@ it('shows and clears pushed observation backoff in trigger History without rerea
 });
 
 it('says when an empty trigger History runs next, in one sentence (07 S4)', async () => {
-    home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    home.answer(serverId, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
     // Noon, so that 22 minutes later is still today at every hour this test runs.
     vi.setSystemTime(new Date().setHours(12, 0, 0, 0));
     onTestFinished(() => { vi.useRealTimers(); });
@@ -311,7 +311,7 @@ it('lists a fired Once Run while its accepted snapshot is pending, then opens in
             cause: { kind: 'trigger', triggerId: AutomationTriggerIdSchema.parse('once-trigger'), triggerRevision: 0, triggerKind: 'schedule',
                 occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'once-trigger', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
                 occurredAt: 1, evidence: { scheduledFor: 1 } } } });
-    home.answer(serverId, route, { body: { runs: [pending], acceptedEnvelopesByRunId: {},
+    home.answer(serverId, route, { body: { runs: [pending], displayEnvelopesByRunId: {},
         keyCensusByRunId: { [pending.id]: WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: pending.id,
             ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null,
             callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
@@ -333,7 +333,7 @@ it('expands and pages addressed B trigger History while A stays focused, and kee
     const serverB = await home.addHome({ name: 'B history', serverUrl: 'https://workflow-history-b.test',
         accountId: 'account-b', active: false, currentAccount: true });
     home.answer(serverB, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-    home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    home.answer(serverId, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
     const bRows = ['history-b-first', 'history-b-next'].map(id => createWorkflowRunSummaryFixture({ id, ownerAccountId: 'account-b' }));
     const pages = [await runPage([bRows[0]!], 'b-next', undefined, 'B first Run'),
         await runPage([bRows[1]!], undefined, undefined, 'B next Run')];
@@ -458,7 +458,7 @@ it.each(['later-schedule', 'disabled-schedule', 'event', 'older-summary'] as con
     home.answer(serverId, route, { select: input => {
         const operation = input && typeof input === 'object' && 'operation' in input ? input.operation : null;
         if (operation !== 'list') throw new Error('Trigger History must use the canonical Run list');
-        return { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+        return { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } };
     } });
     const screen = await renderScreen(<WorkflowTriggerSection workflowDefinitionId={definitionId}
         testIDPrefix="team-workflow" set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}}
@@ -489,7 +489,7 @@ it('lists a shared trigger in the Canvas Starts card as in the card, with its ow
             schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' }, nextRunAt: null,
         }] }],
     } });
-    home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    home.answer(serverId, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
     const screen = await renderScreen(<WorkflowTriggerSection workflowDefinitionId={definitionId} presentation="sentence"
         testIDPrefix="canvas-starts" set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}}
         status="ready" onRetry={() => {}} stepsUnsaved={false}
@@ -1073,7 +1073,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         let signal: AbortSignal | null | undefined;
         home.answer(serverId, route, { select: (_input, request) => {
             signal = request.signal;
-            return { respondAfter: held.promise, body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+            return { respondAfter: held.promise, body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } };
         } });
         const first = await renderHook(() => useWorkflowRunWindow('all'));
         const second = await renderHook(() => useWorkflowRunWindow('all'));
@@ -2159,7 +2159,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
 
 describe('Workflow Run windows through real Account storage', () => {
     const membershipPage = (runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[], nextCursor?: string) => ({
-        projection: 'membership', runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, ...(nextCursor ? { nextCursor } : {}),
+        projection: 'membership', runs, displayEnvelopesByRunId: {}, keyCensusByRunId: {}, ...(nextCursor ? { nextCursor } : {}),
     });
 
     it('projects only selected Run bodies from machine history and preserves the continuation', async () => {

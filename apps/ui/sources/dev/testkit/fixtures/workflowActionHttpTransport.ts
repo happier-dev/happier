@@ -6,7 +6,7 @@ import { WorkflowDefinitionListResultV1Schema, WorkflowDefinitionGetResultV1Sche
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -244,7 +244,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             const response = await params.fixtureResponse('workflow.run.list', input);
             if (response instanceof Response) return response;
             const page = WorkflowRunListResultV1Schema.parse(readFixtureResult(response));
-            const acceptedEnvelopesByRunId: Record<string, string | null> = {};
+            const displayEnvelopesByRunId: Record<string, string | null> = {};
             const keyCensusByRunId: Record<string, unknown> = {};
             for (const run of page.runs) {
                 const metadata = page.metadataByRunId?.[run.id];
@@ -264,9 +264,9 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
                     ...(metadata?.kind === 'available' ? { metadata: metadata.value } : {}),
                 });
                 // The Home leaves the content out, instead of answering null, for a Run its computer hasn't taken on yet.
-                if (metadata || run.workflowCustodyState !== 'pending') acceptedEnvelopesByRunId[run.id] = metadata?.kind === 'unavailable' ? null
-                    : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-                        binding: { v: 1, purpose: 'accepted_snapshot', accountId: requestAccountId, runId: run.id }, acceptedSnapshot: accepted }));
+                if (metadata || run.workflowCustodyState !== 'pending') displayEnvelopesByRunId[run.id] = metadata?.kind === 'unavailable' ? null
+                    : sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+                        accountId: requestAccountId, runId: run.id, acceptedSnapshot: accepted }).displayEnvelope;
                 keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: requestAccountId,
                     access: 'owner', encryptionMode: 'plain', visibleTeamId: null,
                     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
@@ -274,7 +274,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             }
             return json({ ...(page.projection ? { projection: page.projection } : {}),
                 runs: page.runs.map(run => ({ ...run, ownerAccountId: requestAccountId })),
-                ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), acceptedEnvelopesByRunId, keyCensusByRunId });
+                ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), displayEnvelopesByRunId, keyCensusByRunId });
         }
         const bootstrap = createEmptyAccountBootstrapHttpResponse(target.pathname, init);
         if (bootstrap) return bootstrap;

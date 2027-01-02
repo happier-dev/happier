@@ -124,6 +124,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   accountId?: string;
   keyCensus?: WorkflowRunRecipientCensusResponseV1;
   acceptedEnvelope?: string;
+  displayEnvelope?: string;
   answeringAccountId?: string;
   /** Public metadata from sealWorkflowRunAcceptedEnvelopesV1, as persisted by Home. */
   hasCleanup?: boolean;
@@ -143,6 +144,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   const publishChange = () => { for (const observer of changeObservers) observer(); };
 
   let acceptedEnvelope: string | null = params.acceptedEnvelope ?? null;
+  let displayEnvelope = params.displayEnvelope;
   let sourceArtifactId: WorkflowRunSummaryV1['sourceArtifactId'] = null;
   let hasCleanup = params.hasCleanup;
   let managedCreationId: string | null = null;
@@ -259,6 +261,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           managedCreationId = operation.managedCreation === undefined ? null
             : SessionManagedCreationV1Schema.parse(operation.managedCreation).managedId;
           acceptedEnvelope = String(operation.acceptedEnvelope);
+          if (typeof operation.displayEnvelope === 'string') displayEnvelope = operation.displayEnvelope;
           sourceArtifactId = typeof operation.sourceArtifactId === 'string' ? operation.sourceArtifactId : null;
           hasCleanup = typeof operation.hasCleanup === 'boolean' ? operation.hasCleanup : undefined;
           const delivery = operation.resultDelivery;
@@ -277,6 +280,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (acceptedEnvelope === null) {
           retainAdmissionKeys(operation);
           acceptedEnvelope = String(operation.acceptedEnvelope);
+          if (typeof operation.displayEnvelope === 'string') displayEnvelope = operation.displayEnvelope;
           sourceArtifactId = typeof operation.sourceArtifactId === 'string' ? operation.sourceArtifactId : null;
           hasCleanup = typeof operation.hasCleanup === 'boolean' ? operation.hasCleanup : undefined;
           // The Home keeps the Session named here on the Run and says it in every later summary.
@@ -301,7 +305,8 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
       case 'list': {
         const root = ordered().find(row => row.index.parentRecordId === null);
         return { runs: acceptedEnvelope === null ? [] : [summary()],
-          acceptedEnvelopesByRunId: { [params.runId]: acceptedEnvelope }, keyCensusByRunId: { [params.runId]: keyCensus },
+          ...(displayEnvelope === undefined ? {} : { displayEnvelopesByRunId: { [params.runId]: displayEnvelope } }),
+          keyCensusByRunId: { [params.runId]: keyCensus },
           rootProgressByRunId: root ? { [params.runId]: root } : {} };
       }
       case 'summaries': {

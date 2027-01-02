@@ -11,7 +11,7 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { FollowReceiverRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -414,7 +414,7 @@ it('previews native loaded Runs only in their captured Home and Account', async 
         .toMatchObject({ ok: true, result: { coverage: 'partial', matchCount: 1,
             matches: [{ serverId, source: { kind: 'workflow_run', runId: run.id } }] } });
     homes.answer(serverId, '/v3/automations/runs/workflow-storage', { body: {
-        runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+        runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {},
     } });
     homes.answer(serverId, '/v2/sessions/query', { body: createSessionListSourceFixture({
         sessions: [], hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null,
@@ -449,16 +449,16 @@ it('previews an Under Run only from server-proved descendant membership', async 
             origin: { kind: 'direct', originSessionId: 'leaf' }, authorization: { principal: { kind: 'host' } },
             workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } } });
     if (!materialized.ok) throw new Error(`Invalid accepted fixture: ${materialized.error.code}`);
-    const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'alice', runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+    const envelope = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId: 'alice', runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: 'alice',
         access: 'owner', encryptionMode: 'plain', visibleTeamId: null, dataEncryptionKey: null,
         callerDataEncryptionKey: null, recipients: [], ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
     homes.answer(serverId, '/v3/automations/runs/workflow-storage', { select: body => {
         const operation = body as { request: { underSessionId?: string; cursor?: string } };
         expect(operation.request.underSessionId).toBe('manager');
-        return { body: operation.request.cursor ? { runs: [run], acceptedEnvelopesByRunId: { [run.id]: envelope },
-            keyCensusByRunId: { [run.id]: census } } : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, nextCursor: 'next-run-page' } };
+        return { body: operation.request.cursor ? { runs: [run], displayEnvelopesByRunId: { [run.id]: envelope },
+            keyCensusByRunId: { [run.id]: census } } : { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {}, nextCursor: 'next-run-page' } };
     } });
     const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: ['runs'], underSessionId: 'manager',
         scope: 'all_accessible', startedBy: ['you'] });

@@ -1,3 +1,4 @@
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunStepProgressV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -60,7 +61,7 @@ export class WorkflowStepProgress {
   private readonly observations = new Map<string, Observation>();
   private stages = new Map<string, Stage>();
   private readonly leafStages = new Map<string, Stage>();
-  private readonly workflowsBySource = new Map<string, Map<string, string>>();
+  private readonly leavesBySource = new Map<string, ReadonlyMap<string, { ordinal: string; workflowRef?: string }>>();
   private readonly destinationIndices = new Map<string, number[]>();
   private destinations: WorkflowRunStepProgressV1['destinations'];
   private completed = 0;
@@ -81,10 +82,8 @@ export class WorkflowStepProgress {
     destinations?: WorkflowRunStepProgressV1['destinations'];
   }>) {
     if (params.definition) this.setDefinition(params.definition);
-    const definitions = { ...params.frozenChildren, ...(params.definition ? { $root: params.definition } : {}) };
-    for (const [sourceKey, definition] of Object.entries(definitions)) {
-      this.workflowsBySource.set(sourceKey, new Map(collectWorkflowLeavesV1(definition)
-        .flatMap(leaf => leaf.kind === 'workflow' ? [[leaf.id, leaf.workflowRef] as const] : [])));
+    for (const [sourceKey, definition] of Object.entries(params.frozenChildren ?? {})) {
+      this.indexLeaves(sourceKey, definition);
     }
     this.destinations = params.destinations?.map(leaf => ({ ...leaf }));
     this.destinations?.forEach((leaf, index) => {
@@ -95,7 +94,21 @@ export class WorkflowStepProgress {
     });
   }
 
+  private indexLeaves(sourceKey: string, definition: WorkflowDefinitionV1): void {
+    const blocks = workflowDefinitionInvocationBlocksV1(definition);
+    const leaves = new Map<string, { ordinal: string; workflowRef?: string }>();
+    for (const [id, ordinal] of listWorkflowBlockOrdinalsV1(blocks)) {
+      leaves.set(id, { ordinal });
+    }
+    for (const leaf of collectWorkflowLeavesV1({ blocks })) {
+      const entry = leaves.get(leaf.id);
+      if (leaf.kind === 'workflow' && entry) entry.workflowRef = leaf.workflowRef;
+    }
+    this.leavesBySource.set(sourceKey, leaves);
+  }
+
   setDefinition(definition: WorkflowDefinitionV1): void {
+    this.indexLeaves('$root', definition);
     const previousStages = this.stages;
     this.stages = new Map();
     this.leafStages.clear();
@@ -194,11 +207,16 @@ export class WorkflowStepProgress {
     let sourceKey = '$root';
     for (const scope of scopePath) {
       if (scope.kind !== 'workflow') continue;
-      const ref = this.workflowsBySource.get(sourceKey)?.get(scope.blockId);
+      const ref = this.leavesBySource.get(sourceKey)?.get(scope.blockId)?.workflowRef;
       if (!ref) return null;
       sourceKey = ref;
     }
     return sourceKey;
+  }
+
+  readStepOrdinal(path: WorkflowProgressEnvelopeV1['invocationPath']): string | undefined {
+    const sourceKey = this.resolveSourceKey(path.scope);
+    return sourceKey === null ? undefined : this.leavesBySource.get(sourceKey)?.get(path.blockId)?.ordinal;
   }
 
   tracksDestination(progress: Pick<WorkflowProgressEnvelopeV1, 'invocationPath'>): boolean {

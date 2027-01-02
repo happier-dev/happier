@@ -539,19 +539,12 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.extend(Workf
     context.addIssue({ code: 'custom', path: ['repositoryWorkflowLookupKeys'], message: 'Repository Workflow history requires membership' });
   }
 })));
-/**
- * Whether a full list page must carry each Run's frozen program (accepted
- * snapshot): requested invocation provenance numbers authored steps and
- * settled reviews read the authored prompt.
- * Attention holds name their step from the display summary's step names.
- * Every other row reads its sealed display summary when the Run has one;
- * Runs admitted before summaries existed ship the snapshot.
- */
-export function workflowRunListRequiresAcceptedProgramV1(request: Readonly<{
+/** Ordinary Run lists read the sealed display summary and progress. */
+export function workflowRunListRequiresAcceptedProgramV1(_request: Readonly<{
   invocationProvenance?: ReadonlyArray<Readonly<{ invocationRecordIds: readonly unknown[] }>>;
   includeAnsweredReviews?: true;
 }>): boolean {
-  return request.includeAnsweredReviews === true || (request.invocationProvenance ?? []).some(ref => ref.invocationRecordIds.length > 0);
+  return false;
 }
 export const WorkflowRunPrivateMetadataV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('available'), value: WorkflowDefinitionMetadataV1Schema }),

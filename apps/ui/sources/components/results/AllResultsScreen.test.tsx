@@ -297,7 +297,7 @@ describe('/projects/results', () => {
             if (requested) exactReads.push(requested);
             const selected = runs.filter(run => requested?.includes(run.runs[0]!.id));
             return Response.json({ runs: selected.flatMap(run => run.runs),
-                acceptedEnvelopesByRunId: Object.assign({}, ...selected.map(run => run.acceptedEnvelopesByRunId)),
+                displayEnvelopesByRunId: Object.assign({}, ...selected.map(run => run.displayEnvelopesByRunId)),
                 keyCensusByRunId: Object.assign({}, ...selected.map(run => run.keyCensusByRunId)) });
         };
         fixture.inventory = await Promise.all(ids.map(async (runId, index) => {

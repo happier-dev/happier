@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -39,7 +39,7 @@ beforeEach(async () => {
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     storage.setState({ profileScope: { serverId, accountId } });
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-    home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    home.answer(serverId, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
 });
 afterEach(async () => {
     (await import('@/components/workflows/library/workflowLibraryReads')).resetWorkflowLibraryReadsForTests();
@@ -56,12 +56,12 @@ async function runPage(metadata?: { title: string }) {
             authorization: { principal: { kind: 'host' } }, ...(metadata ? { metadata } : {}) },
     });
     if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-    const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+    const envelope = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: accountId,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
         ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
-    return { runs: [run], acceptedEnvelopesByRunId: { [run.id]: envelope }, keyCensusByRunId: { [run.id]: census } };
+    return { runs: [run], displayEnvelopesByRunId: { [run.id]: envelope }, keyCensusByRunId: { [run.id]: census } };
 }
 
 function requests() {
@@ -95,13 +95,13 @@ it.each([false, true])('prefills with one starter-scoped page despite newer team
             if ('starter' in request && request.starter === 'current_account') {
                 if ('projection' in request && request.projection === 'membership') return { body: {
                     projection: 'membership', runs: hasOwnRun ? [own] : [],
-                    acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {},
+                    displayEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {},
                 } };
-                return { body: hasOwnRun ? ownPage : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+                return { body: hasOwnRun ? ownPage : { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } };
             }
             if (!('cursor' in request)) return { body: { ...teammatePage, nextCursor: 'teammate-page-2' } };
             if (request.cursor === 'teammate-page-2') return { body: { ...teammatePage, nextCursor: 'own-page' } };
-            return { body: hasOwnRun ? ownPage : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+            return { body: hasOwnRun ? ownPage : { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } };
         }
         if (input.operation === 'get') {
             if (!('runId' in input) || input.runId !== own.id) throw new Error('Prefill requested teammate detail');
@@ -126,7 +126,7 @@ describe('workflow Run list Action client through the Account storage transport'
         const storeId = workflowRunListWindowStoreKey(windowId, { serverId, accountId });
         const disposition = { v: 1, id: 'rejected-1', triggerId: 'trigger-1', automationId: 'automation-1',
             disposition: 'filter_rejected', observedAt: 25, contentLocked: true, filterRuleIndex: 0 };
-        const page = { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+        const page = { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} };
         home.answer(serverId, route, { select: input => {
             const request = (input as { request?: Record<string, unknown> })?.request;
             if (request?.cursor === 'next-run-page') return { body: page };
@@ -170,7 +170,7 @@ describe('workflow Run list Action client through the Account storage transport'
                     const start = request.cursor ? current.findIndex(row => row.id === request.cursor) + 1 : 0;
                     const selected = current.slice(start, start + (request.limit ?? current.length));
                     return { body: { runs: selected,
-                        acceptedEnvelopesByRunId: Object.fromEntries(selected.map(row => [row.id, corpus.acceptedEnvelopesByRunId[row.id]])),
+                        displayEnvelopesByRunId: Object.fromEntries(selected.map(row => [row.id, corpus.displayEnvelopesByRunId[row.id]])),
                         keyCensusByRunId: Object.fromEntries(selected.map(row => [row.id, corpus.keyCensusByRunId[row.id]])),
                         ...(start + selected.length < current.length ? { nextCursor: selected.at(-1)!.id } : {}),
                     } };
@@ -227,7 +227,7 @@ describe('workflow Run list Action client through the Account storage transport'
                 const start = request.cursor ? runs.findIndex(run => run.id === request.cursor) + 1 : 0;
                 const selected = runs.slice(start, start + (request.limit ?? runs.length));
                 const body = { runs: selected,
-                    acceptedEnvelopesByRunId: Object.fromEntries(selected.map(run => [run.id, corpus.acceptedEnvelopesByRunId[run.id]])),
+                    displayEnvelopesByRunId: Object.fromEntries(selected.map(run => [run.id, corpus.displayEnvelopesByRunId[run.id]])),
                     keyCensusByRunId: Object.fromEntries(selected.map(run => [run.id, corpus.keyCensusByRunId[run.id]])),
                     ...(start + selected.length < runs.length ? { nextCursor: selected.at(-1)!.id } : {}),
                 };
@@ -315,10 +315,10 @@ describe('workflow Run list Action client through the Account storage transport'
 
     it('keeps unopened accepted content unavailable with a typed reason', async () => {
         const page = await runPage();
-        home.answer(serverId, route, { body: { ...page, acceptedEnvelopesByRunId: { [run.id]: null } } });
+        home.answer(serverId, route, { body: { ...page, displayEnvelopesByRunId: { [run.id]: null } } });
         expect((await listWorkflowRuns()).metadataByRunId).toEqual({ [run.id]: { kind: 'unavailable', reason: 'content_unavailable' } });
         // The Home omits the slot of a Run it has sealed nothing for yet: that Run has no metadata, not unreadable metadata.
-        home.answer(serverId, route, { body: { ...page, acceptedEnvelopesByRunId: {} } });
+        home.answer(serverId, route, { body: { ...page, displayEnvelopesByRunId: {} } });
         expect((await listWorkflowRuns()).metadataByRunId).toEqual({ [run.id]: null });
     });
 
@@ -352,7 +352,7 @@ describe('workflow Run list Action client through the Account storage transport'
     });
 
     it('rejects malformed Run summaries before handing them to a screen', async () => {
-        home.answer(serverId, route, { body: { runs: [{ id: run.id }], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        home.answer(serverId, route, { body: { runs: [{ id: run.id }], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
         await expect(listWorkflowRuns()).rejects.toThrow();
     });
 

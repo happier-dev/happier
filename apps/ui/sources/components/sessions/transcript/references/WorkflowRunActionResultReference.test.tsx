@@ -150,11 +150,12 @@ async function getResult(
     // A present slot without readable bytes makes private content unavailable; the Home omits the slot of a Run
     // it has sealed nothing for yet. An opened snapshot without saved metadata can still supply its program's title.
     return { runs: [run], acceptedEnvelopesByRunId: { [runId]: metadata === null ? null : acceptedEnvelope },
+        displayEnvelopesByRunId: { [runId]: metadata === null ? null : displayEnvelope },
         keyCensusByRunId: { [runId]: keyCensus }, displayEnvelope };
 }
 
-type RunListBody = Omit<Awaited<ReturnType<typeof getResult>>, 'acceptedEnvelopesByRunId' | 'displayEnvelope'>
-    & Readonly<{ acceptedEnvelopesByRunId: Readonly<Record<string, string | null>> }>;
+type RunListBody = Omit<Awaited<ReturnType<typeof getResult>>, 'acceptedEnvelopesByRunId' | 'displayEnvelopesByRunId' | 'displayEnvelope'>
+    & Readonly<{ acceptedEnvelopesByRunId: Readonly<Record<string, string | null>>; displayEnvelopesByRunId: Readonly<Record<string, string | null>> }>;
 
 /** The Home's Run storage: the exact read and the invocation list answer in their own shapes, beside the row list. */
 function runStorage(body: RunListBody & Readonly<{ heldProgressByRunId?: unknown }>) {
@@ -487,7 +488,7 @@ describe('inline transcript workflow Run result', () => {
     });
 
     it('calls no content unavailable for a Run the Home has sealed nothing for yet', async () => {
-        home.answer(serverId, STORAGE_ROUTE, runStorage({ ...await getResult('running'), acceptedEnvelopesByRunId: {} }));
+        home.answer(serverId, STORAGE_ROUTE, runStorage({ ...await getResult('running'), acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: {} }));
         const screen = await renderCardRow();
         await settle();
 

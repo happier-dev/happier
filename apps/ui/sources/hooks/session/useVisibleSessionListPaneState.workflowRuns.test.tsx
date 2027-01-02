@@ -10,7 +10,7 @@ import {
     WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+    sealWorkflowRunAcceptedEnvelopesV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -144,7 +144,7 @@ function installPageAnswer(targetServerId: string, featureServerId = targetServe
         WorkflowRunListRequestV1Schema.parse(input.request);
         const page = await read();
         if (page.unavailable) return { status: 503, body: { error: 'content_unavailable' } };
-        const acceptedEnvelopesByRunId: Record<string, string> = {};
+        const displayEnvelopesByRunId: Record<string, string> = {};
         const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
         for (const run of page.runs) {
             if (!run.machineId) throw new Error('Expected the recorded Machine for the Workflow Run');
@@ -159,13 +159,13 @@ function installPageAnswer(targetServerId: string, featureServerId = targetServe
                         automationId: run.origin.automationId, cause: AutomationRunCauseSchema.parse(run.origin.cause) } } : {}) },
             });
             if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-            acceptedEnvelopesByRunId[run.id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-                binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+            displayEnvelopesByRunId[run.id] = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+                accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
             keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
                 access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
                 ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
         }
-        return { body: { runs: page.runs, acceptedEnvelopesByRunId, keyCensusByRunId, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) } };
+        return { body: { runs: page.runs, displayEnvelopesByRunId, keyCensusByRunId, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) } };
     } });
 }
 
@@ -197,7 +197,7 @@ describe('the mounted unified list feed', () => {
             metadata: { title: 'Private accepted title' },
         });
         const bodyFor = (page: readonly WorkflowRunSummaryV1[], nextCursor?: string) => ({
-            runs: page, acceptedEnvelopesByRunId: Object.fromEntries(page.map(run => [run.id, corpus.acceptedEnvelopesByRunId[run.id]])),
+            runs: page, displayEnvelopesByRunId: Object.fromEntries(page.map(run => [run.id, corpus.displayEnvelopesByRunId[run.id]])),
             keyCensusByRunId: Object.fromEntries(page.map(run => [run.id, corpus.keyCensusByRunId[run.id]])),
             ...(nextCursor ? { nextCursor } : {}),
         });

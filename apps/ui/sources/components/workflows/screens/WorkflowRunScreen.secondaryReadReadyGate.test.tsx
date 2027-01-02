@@ -16,7 +16,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1,
     sealWorkflowFinalResultStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
@@ -179,11 +179,11 @@ async function acceptedStorage(value: unknown) {
     const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(materialized.snapshot);
     return {
         run,
-        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...sealWorkflowRunAcceptedEnvelopesV1({
             mode: 'plain',
-            binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id },
+            accountId: run.ownerAccountId, runId: run.id,
             acceptedSnapshot: snapshot,
-        })),
+        }),
         checkpointEnvelope: null,
         resultEnvelope: detail.result === undefined ? null : serializeWorkflowStoredContentEnvelopeV1(
             sealWorkflowFinalResultStoredEnvelopeV1({
@@ -244,7 +244,7 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
             return {
                 runs: page.runs,
                 ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-                acceptedEnvelopesByRunId: Object.fromEntries(rows.filter(row => row !== null).map(row => [row.run.id, row.acceptedEnvelope])),
+                displayEnvelopesByRunId: Object.fromEntries(rows.filter(row => row !== null).map(row => [row.run.id, row.displayEnvelope])),
                 keyCensusByRunId: Object.fromEntries((page.runs as unknown[]).map(run => [
                     fixtureRecord(run).id,
                     rows.find(row => row?.run.id === fixtureRecord(run).id)?.keyCensus

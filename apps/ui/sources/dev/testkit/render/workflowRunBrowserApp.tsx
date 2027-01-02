@@ -15,7 +15,7 @@ import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflow
 import { WorkflowDefinitionV1Schema, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunStateV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -117,8 +117,8 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
             checkoutRootPath: columnProject ? '/home/ubuntu/happier' : seams ? '/home/ubuntu' : '/repo' } },
         origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } },
     });
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot }));
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId, runId, acceptedSnapshot });
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: accountId, encryptionMode: 'plain', access: 'owner',
         dataEncryptionKey: null, callerDataEncryptionKey: null, visibleTeamId: null, recipients: [{ recipientAccountId: accountId,
             contentKey: { status: 'unavailable', reason: 'plain_account' }, contentPublicKeyFingerprint: null,
@@ -148,16 +148,15 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
     const heldProgress = () => projectProgress([...rows.values()].find(row => row.index.lifecycle === 'waiting_for_review'));
     const operations: string[] = [];
     let pendingStart: { runId: string; resolve: (reply: unknown) => void } | null = null;
-    const admitted = new Map<string, { run: WorkflowRunSummaryV1; acceptedEnvelope: string }>();
+    const admitted = new Map<string, { run: WorkflowRunSummaryV1; acceptedEnvelope: string; displayEnvelope: string }>();
     if (columnProject) {
         const triggerRunId = '77777777-7777-4777-8777-777777777777';
         const origin = { kind: 'automation', automationId: 'release-trigger' } as const;
         const summary = createWorkflowRunSummaryFixture({ id: triggerRunId, ownerAccountId: accountId, machineId: 'machine-a',
             origin, state: 'succeeded', startedBy: 'trigger', availability: completedAvailability, workflowCustodyState: 'settled', where: project });
         const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshot, source: origin, startedBy: 'trigger', metadata: { title: 'Scheduled release review' } });
-        admitted.set(triggerRunId, { run: summary, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
-            sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: triggerRunId },
-                acceptedSnapshot: snapshot })) });
+        admitted.set(triggerRunId, { run: summary, ...sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId, runId: triggerRunId,
+                acceptedSnapshot: snapshot }) });
     }
     const transportReads: Array<Readonly<{ operation: string; state: WorkflowRunStateV1; revision: number }>> = [];
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -236,9 +235,9 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
         if (operation.operation === 'list') {
             const request = WorkflowRunListRequestV1Schema.parse(operation.request);
             const attention = request.attention === 'required';
-            const selected = (request.runId === runId ? [{ run, acceptedEnvelope }]
+            const selected = (request.runId === runId ? [{ run, displayEnvelope }]
                 : request.runId ? [admitted.get(request.runId)].filter(row => row !== undefined)
-                    : [{ run, acceptedEnvelope }, ...admitted.values()]).filter(row =>
+                    : [{ run, displayEnvelope }, ...admitted.values()]).filter(row =>
                 (!request.runIds || request.runIds.includes(row.run.id))
                 && (!request.states || request.states.includes(row.run.state))
                 && (!attention || row.run.attentionRequired));
@@ -248,7 +247,7 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
             return json({
                 projection: request.projection,
                 runs: selected.map(row => row.run),
-                acceptedEnvelopesByRunId: membership ? {} : Object.fromEntries(selected.map(row => [row.run.id, row.acceptedEnvelope])),
+                displayEnvelopesByRunId: membership ? {} : Object.fromEntries(selected.map(row => [row.run.id, row.displayEnvelope])),
                 keyCensusByRunId: membership ? {} : Object.fromEntries(selected.map(row => [row.run.id, { ...keyCensus, runId: row.run.id }])),
                 rootProgressByRunId: request.projection === undefined && includesMainRun
                     ? { [runId]: projectProgress(rows.get(rootId)) } : {},
@@ -370,8 +369,8 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
             else {
                 const next = createWorkflowRunSummaryFixture({ id: pending.runId, ownerAccountId: accountId,
                     machineId: 'machine-a', state: 'queued', origin: { kind: 'direct' } });
-                admitted.set(next.id, { run: next, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-                    mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: next.id }, acceptedSnapshot })) });
+                admitted.set(next.id, { run: next, ...sealWorkflowRunAcceptedEnvelopesV1({
+                    mode: 'plain', accountId, runId: next.id, acceptedSnapshot }) });
                 pending.resolve({ admission: 'created', run: next });
             }
         },

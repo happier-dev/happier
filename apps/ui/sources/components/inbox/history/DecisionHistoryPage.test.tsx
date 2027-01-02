@@ -360,6 +360,8 @@ it('combines Session answers with Workflow reviews and opens their exact attempt
                 timing: { startedAt: index.createdAt, finishedAt: '2026-09-08T10:01:00.000Z' },
                 review: { resultSource: { kind: 'human', accountId: 'other-person' },
                     decision: { kind: 'use_result', requestedFromContentRevision: '0' } },
+                ...(blockKind === 'wait' ? { input: { document: { text, references: [], attachments: [] }, input: [] },
+                    wait: { choices } } : {}),
                 result: blockKind === 'wait' ? 'yes' : 'Simple' },
         })) };
     }
@@ -424,12 +426,14 @@ it('keeps Workflow reviews to their Project and out of the History of one Sessio
                 timing: { startedAt: index.createdAt, finishedAt: '2026-09-08T10:01:00.000Z' },
                 review: { resultSource: { kind: 'human', accountId: 'other-person' },
                     decision: { kind: 'use_result', requestedFromContentRevision: '0' } },
+                input: { document: { text: runId === run.id ? releaseQuestion : sessionQuestion, references: [], attachments: [] }, input: [] },
+                wait: { choices: [{ id: 'yes', label: 'Approve' }] },
                 result: 'yes' },
         })) };
     };
     const runList = (tooLarge = false) => Response.json({
         runs: [run, fromSession],
-        acceptedEnvelopesByRunId: { ...releasePage.acceptedEnvelopesByRunId, ...sessionPage.acceptedEnvelopesByRunId },
+        displayEnvelopesByRunId: { ...releasePage.displayEnvelopesByRunId, ...sessionPage.displayEnvelopesByRunId },
         keyCensusByRunId: { ...releasePage.keyCensusByRunId, ...sessionPage.keyCensusByRunId },
         invocationProgressByRunId: { [run.id]: [finished(run.id)], [fromSession.id]: tooLarge ? null : [finished(fromSession.id)] },
     });

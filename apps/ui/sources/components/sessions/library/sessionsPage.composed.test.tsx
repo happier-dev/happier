@@ -929,7 +929,7 @@ it('orders two Workflow Runs and a Session by Updated in both directions', async
             }
             if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
                 return Response.json({ runs: [...newer.runs, ...older.runs],
-                    acceptedEnvelopesByRunId: { ...newer.acceptedEnvelopesByRunId, ...older.acceptedEnvelopesByRunId },
+                    displayEnvelopesByRunId: { ...newer.displayEnvelopesByRunId, ...older.displayEnvelopesByRunId },
                     keyCensusByRunId: { ...newer.keyCensusByRunId, ...older.keyCensusByRunId } });
             }
             return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,

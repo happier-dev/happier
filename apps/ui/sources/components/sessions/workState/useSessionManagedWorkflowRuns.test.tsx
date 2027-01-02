@@ -11,7 +11,7 @@ import {
 import {
     materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -76,7 +76,7 @@ beforeEach(async () => {
         }
         const request = WorkflowRunListRequestV1Schema.parse(input.request);
         const page = await readPage({ filter: request });
-        const acceptedEnvelopesByRunId: Record<string, string> = {};
+        const displayEnvelopesByRunId: Record<string, string> = {};
         const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
         for (const run of page.runs) {
             if (run.machineId === null) throw new Error('Workflow fixture requires a Machine');
@@ -94,13 +94,13 @@ beforeEach(async () => {
                     ...(metadata?.kind === 'available' ? { metadata: metadata.value } : {}) },
             });
             if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-            acceptedEnvelopesByRunId[run.id] = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-                binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+            displayEnvelopesByRunId[run.id] = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+                accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
             keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
                 access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
                 ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
         }
-        return { body: { runs: page.runs, acceptedEnvelopesByRunId, keyCensusByRunId,
+        return { body: { runs: page.runs, displayEnvelopesByRunId, keyCensusByRunId,
             ...(request.includeActiveWaits && parkedWaits.size > 0 ? { invocationProgressByRunId: Object.fromEntries(page.runs.flatMap(run => {
                 const wait = parkedWaits.get(run.id);
                 return wait ? [[run.id, [wait]]] : [];

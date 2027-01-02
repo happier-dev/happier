@@ -229,7 +229,7 @@ describe('Workflow per-run key admission', () => {
         // encryption and the partial-row projection remain beneath this fixture.
         storage: { execute: async operation => {
           if (operation.operation === 'list') return { runs: [run, { ...run, id: neighborId }],
-            acceptedEnvelopesByRunId: { [runId]: admitted?.acceptedEnvelope }, keyCensusByRunId: {
+            displayEnvelopesByRunId: { [runId]: admitted?.displayEnvelope }, keyCensusByRunId: {
               [runId]: { ...census, recipients: [...census.recipients, newRecipient.census] },
               [neighborId]: { ...census, runId: neighborId },
             } };

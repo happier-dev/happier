@@ -5,7 +5,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ArtifactSavedByV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -46,9 +46,9 @@ async function renderHistoryRow(savedBy: SavedBy, input: Readonly<{ people?: Rec
             workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
             authorization: { principal: { kind: 'host' } } } });
     if (!accepted.ok) throw new Error(`accepted_fixture_${accepted.error.code}`);
-    const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: VIEWER, runId: run.id },
-        acceptedSnapshot: accepted.snapshot }));
+    const envelope = sealWorkflowRunAcceptedEnvelopesV1({
+        mode: 'plain', accountId: VIEWER, runId: run.id,
+        acceptedSnapshot: accepted.snapshot }).displayEnvelope;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: VIEWER,
         encryptionMode: 'plain', visibleTeamId: null, access: 'owner', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
         ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
@@ -62,7 +62,7 @@ async function renderHistoryRow(savedBy: SavedBy, input: Readonly<{ people?: Rec
             savedBy: { kind: 'person', accountId: VIEWER } }) },
         storage: { execute: async operation => {
             if (operation.operation !== 'list') throw new Error('cold History must not read detail');
-            return { runs: [run], acceptedEnvelopesByRunId: { [run.id]: envelope }, keyCensusByRunId: { [run.id]: census } };
+            return { runs: [run], displayEnvelopesByRunId: { [run.id]: envelope }, keyCensusByRunId: { [run.id]: census } };
         } } });
     const page = WorkflowRunListResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }));
     storage.getState().upsertWorkflowRuns(page.runs.map(summary => workflowRunRowFromSummary(summary,

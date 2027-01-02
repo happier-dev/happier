@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -57,8 +57,8 @@ async function serveRun(metadata?: { title: string }, unopened = false,
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } }, ...(metadata ? { metadata } : {}) },
     });
     if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+    const acceptedEnvelope = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+        accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
         access, encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
         ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
@@ -71,11 +71,11 @@ async function serveRun(metadata?: { title: string }, unopened = false,
                 recordId: id, sequence: index.sequence, parentRecordId: index.parentRecordId,
                 memberOrdinal: index.memberOrdinal, attempt: index.attempt },
             progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait',
-                invocationPath: { blockId: 'wait', scope: [] }, attempt: index.attempt, logicalInvocationRecordId: id },
+                invocationPath: { blockId: 'wait', scope: [] }, stepOrdinal: '1', attempt: index.attempt, logicalInvocationRecordId: id },
         }));
         return { index, contentEnvelope };
     });
-    home.answer(serverId, route, { body: { runs: [run], acceptedEnvelopesByRunId: { [run.id]: unopened ? '{}' : acceptedEnvelope },
+    home.answer(serverId, route, { body: { runs: [run], displayEnvelopesByRunId: { [run.id]: unopened ? '{}' : acceptedEnvelope },
         keyCensusByRunId: { [run.id]: keyCensus }, invocationProgressByRunId: { [run.id]: invocationProgress } } });
 }
 
@@ -223,7 +223,7 @@ describe('refreshWorkflowRunById through the real Account summary and store owne
             access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
             ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
         home.answer(serverId, route, { body: { runs: [run, second],
-            acceptedEnvelopesByRunId: { [run.id]: '{}', [second.id]: '{}' },
+            displayEnvelopesByRunId: { [run.id]: '{}', [second.id]: '{}' },
             keyCensusByRunId: { [run.id]: keyCensus(run.id), [second.id]: keyCensus(second.id) } } });
 
         await refreshWorkflowRunsByIds([run.id, second.id, deleted.id]);
@@ -283,7 +283,7 @@ describe('refreshWorkflowRunById through the real Account summary and store owne
             }));
         }
         try {
-            home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+            home.answer(serverId, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
             const accountLifetime = captureActiveServerAccountScopeLifetime();
             if (!accountLifetime) throw new Error('Expected the test Home Account lifetime');
             await refreshWorkflowRunsByIds([run.id, second.id, run.id], { accountLifetime, fence: accountLifetime });
@@ -333,7 +333,7 @@ describe('refreshWorkflowRunById through the real Account summary and store owne
             summary: { id: deleted.id }, automation: { id: deleted.id },
         });
         expect(window).toMatchObject({ runIds: [automation.id], nextCursor: 'automation-tail' });
-        home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        home.answer(serverId, route, { body: { runs: [], displayEnvelopesByRunId: {}, keyCensusByRunId: {} } });
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Expected the test Home Account lifetime');
 

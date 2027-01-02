@@ -143,8 +143,10 @@ describe('durable review coordinator', () => {
   it.each([
     { answer: 'none' }, { answer: 'use_result' },
   ] as const)('goes on from a wait step only with its saved answer (answer: $answer)', async ({ answer }) => {
+    const choices = [{ id: 'keep', label: 'Keep it' }, { id: 'discard', label: 'Discard it' }];
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
-      { kind: 'wait', id: 'human', document: { text: 'Continue', references: [], attachments: [] } }] };
+      { kind: 'wait', id: 'human', document: { text: answer === 'none' ? 'Continue' : 'Keep this change?', references: [], attachments: [] },
+        ...(answer === 'none' ? {} : { choices }) }] };
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
         authoredDefinition: definition, definition, startedBy: 'user', workDepth: 0, metadata: null, frozenChildren: {},
@@ -169,6 +171,14 @@ describe('durable review coordinator', () => {
       } })({ runId, attempt: 0, expectedRevision: boundary.run().revision, acceptedEnvelope, accountCurrentness: encryption.witness });
     expect(await coordinate()).toMatchObject({ state: 'waiting_for_review' });
     const held = boundary.rows().find(row => row.index.lifecycle === 'waiting_for_review')!;
+    const readProgress = (row: typeof held) => openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id, sequence: row.index.sequence,
+        parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+    });
+    const text = answer === 'none' ? 'Continue' : 'Keep this change?';
+    expect(readProgress(held)).toMatchObject({ kind: 'available', content: { stepOrdinal: '1',
+      input: { document: { text } }, ...(answer === 'none' ? {} : { wait: { choices } }) } });
     if (answer === 'none') {
       await boundary.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
         invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
@@ -181,9 +191,11 @@ describe('durable review coordinator', () => {
       normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account needs no keys'); },
       definitions: { get: async () => { throw new Error('Review uses the accepted definition'); } }, storage: boundary });
     await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
-      invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: answer },
+      invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: answer, value: 'keep' },
       context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
     expect(await coordinate()).toMatchObject({ state: 'succeeded' });
+    expect(readProgress(boundary.rowById(held.index.id)!)).toMatchObject({ kind: 'available',
+      content: { stepOrdinal: '1', input: { document: { text } }, wait: { choices }, result: 'keep' } });
   });
   it.each(['transport', 'revoked'] as const)('renews admitted custody without re-reading accepted authority (%s)', async outcome => {
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [

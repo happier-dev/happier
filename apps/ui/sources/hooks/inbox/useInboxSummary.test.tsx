@@ -19,7 +19,7 @@ import { createAutomationDefinitionSummary } from '@/sync/domains/automations/au
 import { createDeferred } from '@/dev/testkit';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -415,15 +415,15 @@ describe('useInboxSummary workflow source', () => {
                 workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 origin: { kind: 'direct' }, metadata: { title: 'Release review' }, authorization: { principal: { kind: 'host' } } } });
         if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
-        const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-a', runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+        const envelope = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
+            accountId: 'account-a', runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: 'account-a', access: 'owner',
             encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
             ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
         const pending = createDeferred<void>();
         listRuns.mockImplementation(async input => input.request.projection === 'membership'
             ? { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} }
-            : (await pending.promise, { runs: [run], acceptedEnvelopesByRunId: { [run.id]: envelope }, keyCensusByRunId: { [run.id]: census } }));
+            : (await pending.promise, { runs: [run], displayEnvelopesByRunId: { [run.id]: envelope }, keyCensusByRunId: { [run.id]: census } }));
         let setOpen: (open: boolean) => void = () => {};
         let inbox: InboxModel | null = null;
         function ModelProbe() { inbox = useInboxModel(); return null; }
@@ -586,8 +586,8 @@ describe('useInboxSummary workflow source', () => {
         const root = createWorkflowInvocationIndexFixture({ id: 'record-root', runId: asks.id, sequence: '0', memberOrdinal: '0', parentRecordId: null });
         const binding = { v: 1, accountId: 'account-a', runId: asks.id } as const;
         listRuns.mockResolvedValue({ runs: [asks],
-            acceptedEnvelopesByRunId: { [asks.id]: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-                mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot: materialized.snapshot })) },
+            displayEnvelopesByRunId: { [asks.id]: sealWorkflowRunAcceptedEnvelopesV1({
+                mode: 'plain', accountId: binding.accountId, runId: binding.runId, acceptedSnapshot: materialized.snapshot }).displayEnvelope },
             keyCensusByRunId: { [asks.id]: { runId: asks.id, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
                 dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
                 ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } },

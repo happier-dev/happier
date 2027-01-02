@@ -570,10 +570,10 @@ it.each([
   { run: { state: 'queued' }, details: undefined, says: 'unavailable' },
   { run: null, details: undefined, says: 'unavailable' },
 ] as const)('says why a Run ended before its start, from the row its reader may list (%j)', async ({ run, details, says, ...row }) => {
-  const { run: base, keyCensus, acceptedEnvelope } = runSnapshot();
+  const { run: base, keyCensus, displayEnvelope } = runSnapshot();
   const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
     if (operation.operation === 'list') return { runs: run ? [{ ...base, workflowCustodyState: 'settled', ...run }] : [],
-      acceptedEnvelopesByRunId: 'sealed' in row ? { [runId]: acceptedEnvelope } : {}, keyCensusByRunId: { [runId]: keyCensus } };
+      displayEnvelopesByRunId: 'sealed' in row ? { [runId]: displayEnvelope } : {}, keyCensusByRunId: { [runId]: keyCensus } };
     throw Object.assign(new Error('HTTP 422'), { response: { status: 422, data: { error: 'content_unavailable' } } });
   } }));
   const outcome = await createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner })({
@@ -1274,6 +1274,13 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   expect(snapshots.get(runId)?.run.state).toBe('failed');
 });
 
+function sealPlainRunDisplay(acceptedSnapshot: WorkflowAcceptedSnapshotV1, id = runId): string {
+  return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunDisplaySummaryStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'display_summary', accountId: 'account-1', runId: id },
+    displaySummary: projectWorkflowRunDisplaySummaryV1(acceptedSnapshot),
+  }));
+}
+
 function runSnapshot() {
   if (!acceptedSnapshotResult.ok) throw new Error(`snapshot_fixture_failed: ${acceptedSnapshotResult.error.code}`);
   const run = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
@@ -1287,10 +1294,9 @@ function runSnapshot() {
   return {
     run,
     managedCreationId: null as string | null,
-    acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-      acceptedSnapshot: acceptedSnapshotResult.snapshot,
-    })),
+    ...sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId: 'account-1', runId, acceptedSnapshot: acceptedSnapshotResult.snapshot,
+    }),
     checkpointEnvelope: null, resultEnvelope: null,
     keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({
       runId, ownerAccountId: 'account-1', visibleTeamId: null, encryptionMode: 'plain', access: 'owner',
@@ -1464,15 +1470,15 @@ it.each(['person', 'own Agent', 'another person', 'Run-started', 'archived recip
     const origin = { kind: 'direct' as const, originSessionId: 'session-a',
       ...(caller === 'Run-started' ? { executionRunStarter: { kind: 'execution_run' as const, runId, sessionId: 'session-a' } } : {}) };
     snapshot.run.origin = { kind: 'direct', originSessionId: origin.originSessionId };
-    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+    Object.assign(snapshot, sealWorkflowRunAcceptedEnvelopesV1({
+      ...key.runCrypto, randomBytes, accountId: census.ownerAccountId, runId,
       acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, origin },
     }));
     let recipientSessionId = 'session-a';
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       if (operation.operation === 'get') return snapshot;
       if (operation.operation === 'list') return { runs: [snapshot.run],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus } };
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus } };
       if (operation.operation === 'delivery.handover') {
         if (caller === 'archived recipient') throw Object.assign(new Error('ineligible_state'), { code: 'ineligible_state' });
         if (operation.recipientSessionId === 'legacy-session') {
@@ -4948,12 +4954,12 @@ definition:
         encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
         dataEncryptionKey: prepared.recipientKeyEnvelopes[0]!.encryptedDataKey,
         callerDataEncryptionKey: prepared.recipientKeyEnvelopes[0]!.encryptedDataKey });
-      snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      Object.assign(snapshot, sealWorkflowRunAcceptedEnvelopesV1({
         mode: 'e2ee', runDataKey: prepared.runCrypto.runDataKey, randomBytes,
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: materialized.snapshot,
+        accountId: 'account-1', runId, acceptedSnapshot: materialized.snapshot,
       }));
       const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async () => ({ runs: [snapshot.run],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus } }) }),
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus } }) }),
       resolveEncryption: async () => encryption });
       await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
       // Every structural JSON walk and strict copy registers each object it
@@ -4982,14 +4988,14 @@ definition:
       const snapshot = runSnapshot();
       const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
         source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy } });
-      snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted,
+      Object.assign(snapshot, sealWorkflowRunAcceptedEnvelopesV1({
+        mode: 'plain', accountId: 'account-1', runId, acceptedSnapshot: accepted,
       }));
       const reads: string[] = [];
       const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
         reads.push(operation.operation);
         if (operation.operation !== 'list') throw new Error('unexpected_detail_read');
-        return { runs: [snapshot.run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+        return { runs: [snapshot.run], displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
           keyCensusByRunId: { [runId]: snapshot.keyCensus } };
       } }), definitions: { get: async () => { throw new Error('mutable_source_read'); } } });
       const page = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
@@ -5545,7 +5551,7 @@ definition:
           const index = WorkflowRunTriageSubjectIndexV1Schema.parse(operation.subjectIndex);
           const runs = [...acceptedRuns.values()].filter(({ run }) => subjectIndexes.get(run.id)?.subjectKey === index.subjectKey);
           return { runs: runs.map(snapshot => snapshot.run),
-            acceptedEnvelopesByRunId: Object.fromEntries(runs.map(snapshot => [snapshot.run.id, snapshot.acceptedEnvelope])),
+            displayEnvelopesByRunId: Object.fromEntries(runs.map(snapshot => [snapshot.run.id, snapshot.displayEnvelope])),
             keyCensusByRunId: Object.fromEntries(runs.map(snapshot => [snapshot.run.id, snapshot.keyCensus])) };
         }
         if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
@@ -5553,7 +5559,7 @@ definition:
         if (acceptedRuns.has(id)) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
         acceptedEnvelope = String(operation.acceptedEnvelope);
         const snapshot = runSnapshot();
-        const stored = { ...snapshot, acceptedEnvelope, run: { ...snapshot.run, id },
+        const stored = { ...snapshot, acceptedEnvelope, displayEnvelope: String(operation.displayEnvelope), run: { ...snapshot.run, id },
           keyCensus: { ...snapshot.keyCensus, runId: id } };
         acceptedRuns.set(id, stored);
         if (operation.subjectIndex !== undefined) {
@@ -5632,10 +5638,9 @@ definition:
       const storedReplay = acceptedRuns.get(admittedRunId)!;
       acceptedRuns.set(ownRunId, { ...storedReplay, run: { ...storedReplay.run, id: ownRunId },
         keyCensus: { ...storedReplay.keyCensus, runId: ownRunId },
-        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-          binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: ownRunId },
+        ...sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: 'account-1', runId: ownRunId,
           acceptedSnapshot: { ...opened.content, subject: personalTask },
-        })) });
+        }) });
       subjectIndexes.set(ownRunId, projectTriageEntryAutomationSubjectV1('home', { ...personalTask, collisionScope: 'account:account-1' }));
       const ownRepeatId = '55555555-5555-4555-8555-555555555555';
       await expect(start(ownRepeatId, ownRunId)).resolves.toMatchObject({ admission: 'created' });
@@ -5905,17 +5910,16 @@ definition:
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     let metadata: { title: string } | null = null;
     const operations: string[] = [];
-    const stored = () => ({ ...runSnapshot(), acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
-      sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-        acceptedSnapshot: { ...acceptedSnapshotResult.snapshot,
-          source: { kind: 'catalog', ref: 'builtin:fresh-opinions', version: 1 }, metadata },
-      })) });
+    const stored = () => ({ ...runSnapshot(), ...sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId: 'account-1', runId,
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot,
+        source: { kind: 'catalog', ref: 'builtin:fresh-opinions', version: 1 }, metadata },
+    }) });
     const deps = ownerDeps({ execute: async operation => {
       operations.push(operation.operation);
       const snapshot = stored();
       if (operation.operation === 'list') return { runs: [snapshot.run],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus } };
       if (operation.operation === 'get') return snapshot;
       if (operation.operation === 'invocations.list') return { invocations: [] };
@@ -5939,10 +5943,7 @@ definition:
     const admitted: Record<string, unknown> = {};
     const operations: string[] = [];
     const started = runSnapshot();
-    const legacyId = '33333333-3333-4333-8333-333333333333';
-    const legacyEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: legacyId },
-      acceptedSnapshot: acceptedSnapshotResult.snapshot }));
+    const unsealedRunId = '33333333-3333-4333-8333-333333333333';
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       operations.push(String(operation.operation));
       if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
@@ -5952,11 +5953,10 @@ definition:
           availability: { ...started.run.availability, newControl: true } } };
       }
       if (operation.operation === 'list') return {
-        runs: [started.run, { ...started.run, id: legacyId }],
-        // The storage owner ships a summarized row's summary in place of its snapshot.
-        acceptedEnvelopesByRunId: { [legacyId]: legacyEnvelope },
+        runs: [started.run, { ...started.run, id: unsealedRunId }],
+        acceptedEnvelopesByRunId: { [runId]: 'unreadable-program' },
         displayEnvelopesByRunId: { [runId]: admitted.displayEnvelope },
-        keyCensusByRunId: { [runId]: started.keyCensus, [legacyId]: { ...started.keyCensus, runId: legacyId } },
+        keyCensusByRunId: { [runId]: started.keyCensus, [unsealedRunId]: { ...started.keyCensus, runId: unsealedRunId } },
       };
       throw new Error('unexpected_storage_operation');
     } }), prepareWorkspace: async () => ({ ok: true, workspaceTarget: {
@@ -5980,13 +5980,12 @@ definition:
     const page = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
     expect(page.metadataByRunId).toEqual({
       [runId]: { kind: 'available', value: { title: 'work' } },
-      [legacyId]: { kind: 'available', value: { title: 'work' } },
     });
     expect(page.runs.map(run => [run.id, run.where, run.startedBy])).toEqual([
       [runId, { machineId: 'machine-a', directory: '/repo' }, 'user'],
-      [legacyId, { machineId: 'machine-a', directory: '/repo' }, 'user'],
+      [unsealedRunId, null, null],
     ]);
-    expect(page.supportsAnotherRoundByRunId).toEqual({ [runId]: false, [legacyId]: false });
+    expect(page.supportsAnotherRoundByRunId).toEqual({ [runId]: false });
     expect(operations).toEqual(['list']);
   });
 
@@ -6037,7 +6036,7 @@ definition:
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       operations.push(operation.operation);
       if (operation.operation === 'list') return { runs: [snapshot.run],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus } };
       throw new Error('run_name_must_use_the_listed_snapshot');
     } }), definitions: { get: async () => { throw new Error('run_name_must_not_read_a_mutable_definition'); } } });
@@ -6048,10 +6047,10 @@ definition:
 
   it('keeps listed facts readable when the first authored block cannot supply a title (FIN M3)', async () => {
     const snapshot = runSnapshot();
-    const envelope = JSON.parse(snapshot.acceptedEnvelope);
-    envelope.v.content.authoredDefinition.blocks = [{ kind: 'unknown_future_step' }];
+    const envelope = JSON.parse(snapshot.displayEnvelope);
+    envelope.v.content.authoredDefinition.displayTitle = null;
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => ({ runs: [snapshot.run],
-      acceptedEnvelopesByRunId: { [runId]: JSON.stringify(envelope) }, keyCensusByRunId: { [runId]: snapshot.keyCensus } }) }));
+      displayEnvelopesByRunId: { [runId]: JSON.stringify(envelope) }, keyCensusByRunId: { [runId]: snapshot.keyCensus } }) }));
     expect(await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} })).toMatchObject({
       runs: [{ id: runId, startedBy: 'user', where: { machineId: 'machine-a', directory: '/repo' } }], metadataByRunId: {},
     });
@@ -6069,7 +6068,7 @@ definition:
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       operations.push(operation.operation);
       if (operation.operation !== 'list') throw new Error('run_title_must_stay_lean');
-      return { runs: [snapshot.run], acceptedEnvelopesByRunId: { [runId]: JSON.stringify(envelope) },
+      return { runs: [snapshot.run], displayEnvelopesByRunId: { [runId]: sealPlainRunDisplay(envelope.v.content) },
         keyCensusByRunId: { [runId]: snapshot.keyCensus } };
     } }));
     expect(await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }))
@@ -6087,9 +6086,10 @@ definition:
       { ...step, id: 'named', name: 'Inspect the parser' },
     ];
     snapshot.acceptedEnvelope = JSON.stringify(envelope);
+    snapshot.displayEnvelope = sealPlainRunDisplay(envelope.v.content);
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation === 'list') return { runs: [snapshot.run],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus } };
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus } };
       if (operation.operation === 'get') return snapshot;
       if (operation.operation === 'invocations.list') return { invocations: [] };
       throw new Error('unexpected_storage_operation');
@@ -6236,8 +6236,7 @@ definition:
       definition: continuationDefinition, authoredDefinition: continuationDefinition,
       origin: { kind: 'direct', discussion: { discussion: { serverId: 'home', discussionId: 'discussion-1' },
         messageId: 'question-1', throughSeq: 7 } } });
-    const targetEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: targetId }, acceptedSnapshot: accepted }));
+    const targetEnvelope = sealPlainRunDisplay(accepted, targetId);
     const requests: unknown[] = [];
     let contentAvailable = true;
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
@@ -6246,7 +6245,7 @@ definition:
       const next = (operation.request as { originDiscussionId?: string; cursor?: string }).originDiscussionId === 'discussion-1'
         || (operation.request as { cursor?: string }).cursor === 'next-page';
       const run = next ? { ...first.run, id: targetId } : first.run;
-      return { runs: [run], acceptedEnvelopesByRunId: contentAvailable ? { [run.id]: next ? targetEnvelope : first.acceptedEnvelope } : {},
+      return { runs: [run], displayEnvelopesByRunId: contentAvailable ? { [run.id]: next ? targetEnvelope : first.displayEnvelope } : {},
         keyCensusByRunId: { [run.id]: { ...first.keyCensus, runId: run.id } }, ...(next ? {} : { nextCursor: 'next-page' }) };
     } }));
     const page = await owner.execute({ actionId: 'workflow.run.list', input: { originDiscussionId: 'discussion-1' },
@@ -6299,7 +6298,7 @@ definition:
         throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
       }
       if (operation.operation === 'list' && committed) return { runs: [committed.run],
-        acceptedEnvelopesByRunId: { [runId]: committed.acceptedEnvelope },
+        displayEnvelopesByRunId: { [runId]: committed.displayEnvelope },
         keyCensusByRunId: { [runId]: committed.keyCensus } };
       if (operation.operation === 'invocations.list') return { invocations: [] };
       if (operation.operation === 'invocations.get') {
@@ -6313,7 +6312,8 @@ definition:
       }
       if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
       admitted.push(operation);
-      committed = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope) };
+      committed = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope),
+        displayEnvelope: String(operation.displayEnvelope) };
       return { kind: 'created', run: committed.run };
     } }), prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
       machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
@@ -6889,21 +6889,21 @@ definition:
       return { ...snapshot, run: { ...snapshot.run, id },
         keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus, runId: id,
           encryptionMode: mode, ownerAccountCurrentness: encryption.witness, dataEncryptionKey: key, callerDataEncryptionKey: key }),
-        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-          ...prepared.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id },
+        ...sealWorkflowRunAcceptedEnvelopesV1({
+          ...prepared.runCrypto, randomBytes, accountId: 'account-1', runId: id,
           acceptedSnapshot: acceptedResult.snapshot,
-        })),
+        }),
       };
     }));
     const page = { runs: snapshots.map(snapshot => snapshot.run),
-      acceptedEnvelopesByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.acceptedEnvelope])),
+      displayEnvelopesByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.displayEnvelope])),
       keyCensusByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.keyCensus])) };
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       if (operation.operation !== 'list') throw new Error('list_must_use_batched_page');
       return page;
     } }), resolveEncryption: async () => encryption, randomBytes });
     const ciphertexts = new Set(snapshots.flatMap(snapshot => {
-      const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope);
+      const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.displayEnvelope);
       return envelope?.t === 'encrypted' ? [envelope.c.slice('wfr1:'.length)] : [];
     }));
     // Instrumentation only: both spies call the real codec. Filter out the
@@ -7065,11 +7065,10 @@ definition:
       return { ...snapshot, run: { ...snapshot.run, id },
         keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus, runId: id,
           encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness, dataEncryptionKey: key, callerDataEncryptionKey: key }),
-        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-          ...prepared.runCrypto, randomBytes,
-          binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id },
+        ...sealWorkflowRunAcceptedEnvelopesV1({
+          ...prepared.runCrypto, randomBytes, accountId: 'account-1', runId: id,
           acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, metadata: { title: 'Readable from the page' } },
-        })),
+        }),
       };
     }));
     // Storage is the system boundary. The authorized page already carries each
@@ -7077,7 +7076,7 @@ definition:
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       if (operation.operation !== 'list') throw new Error('redundant_census_unavailable');
       return { runs: snapshots.map(snapshot => snapshot.run),
-        acceptedEnvelopesByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.acceptedEnvelope])),
+        displayEnvelopesByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.displayEnvelope])),
         keyCensusByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.keyCensus])) };
     } }), resolveEncryption: async () => encryption, randomBytes });
     await expect(owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} })).resolves.toMatchObject({
@@ -7150,10 +7149,7 @@ definition:
       const request = WorkflowRunListRequestV1Schema.parse(operation.request);
       const carriesHold = request.attention === 'required' || request.runIds?.includes(runId);
       return { runs: [{ ...snapshot.run, state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true, heldCount }],
-        acceptedEnvelopesByRunId: carrier === 'snapshot' ? { [runId]: snapshot.acceptedEnvelope } : {},
-        ...(carrier === 'summary' ? { displayEnvelopesByRunId: { [runId]: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunDisplaySummaryStoredEnvelopeV1({
-          mode: 'plain', binding: { v: 1, purpose: 'display_summary', accountId: 'account-1', runId },
-          displaySummary: projectWorkflowRunDisplaySummaryV1(accepted) })) } } : {}),
+        displayEnvelopesByRunId: { [runId]: sealPlainRunDisplay(accepted) },
         keyCensusByRunId: { [runId]: snapshot.keyCensus },
         ...(carriesHold ? { heldProgressByRunId: { [runId]: heldFact } } : {}) };
     } }));
@@ -7191,7 +7187,7 @@ definition:
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation === 'get') return { ...snapshot, heldProgress: first };
       if (operation.operation !== 'list') throw new Error('attention_must_not_read_per_run_detail_or_session');
-      return { runs: [snapshot.run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+      return { runs: [snapshot.run], displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus }, heldProgressByRunId: { [runId]: first } };
     } }));
     const expected = { kind: 'child_session_permission', sessionId, invocationId: index.id, label: 'step' };
@@ -7469,10 +7465,10 @@ definition:
     const census = { ...base.keyCensus, encryptionMode: storedMode, ownerAccountCurrentness: current.encryption.witness,
       callerDataEncryptionKey: storedMode === 'e2ee' ? retained.encryptedDataKey : null };
     const binding = { v: 1 as const, accountId: base.keyCensus.ownerAccountId, runId };
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      ...runCrypto, randomBytes, binding: { ...binding, purpose: 'accepted_snapshot' },
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      ...runCrypto, randomBytes, ...binding,
       acceptedSnapshot: acceptedSnapshotResult.snapshot,
-    }));
+    });
     const index = WorkflowRunInvocationIndexV1Schema.parse({ id: 'historical-step', runId, sequence: '1',
       parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed',
       createdAt: run.createdAt, updatedAt: run.updatedAt });
@@ -7500,7 +7496,7 @@ definition:
           }
           if (operation.operation === 'get') return { ...base, run, keyCensus: census, acceptedEnvelope, resultEnvelope };
           if (operation.operation === 'list') return { runs: [run],
-            acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope }, keyCensusByRunId: { [runId]: census } };
+            displayEnvelopesByRunId: { [runId]: displayEnvelope }, keyCensusByRunId: { [runId]: census } };
           if (operation.operation === 'invocations.list') return { invocations: [index], parentRevision: 1,
             keyCensus: census, progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
           return { invocation: { index, contentEnvelope, parentRevision: 1 } };
@@ -7542,7 +7538,7 @@ definition:
       const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
         if (operation.operation === 'get') return snapshot;
         if (operation.operation === 'list') return { runs: [snapshot.run],
-          acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+          displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
           keyCensusByRunId: { [runId]: snapshot.keyCensus } };
         if (operation.operation === 'invocations.list') return { invocations: [{ id: 'held', runId,
           sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '1',
@@ -7603,44 +7599,24 @@ definition:
     await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} })).rejects.toBe(error);
   });
 
-  it.each(['root', 'nested', 'handler'] as const)('hydrates exact transcript references in the lean batch using authored %s step numbering', async placement => {
+  it('lists exact transcript provenance from sealed progress without the accepted program', async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const snapshot = runSnapshot();
-    if (placement === 'handler') {
-      if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
-      const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
-        definition: { ...definition, blocks: [{ ...definition.blocks[0]!, id: 'prelude' }], onRunFailure: definition.blocks },
-      });
-      snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted,
-      }));
-    }
-    if (placement === 'nested') {
-      if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
-      const parentDefinition = { ...definition, blocks: [
-        { ...definition.blocks[0]!, id: 'prelude' },
-        { kind: 'workflow' as const, id: 'nested', workflowRef: 'builtin:child', input: {} },
-      ] };
-      const nested = await materializeWorkflowAcceptedSnapshotV1({ definition: parentDefinition,
-        context: acceptedSnapshotResult.snapshot,
-        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
-          readWorkflowDefinition: async () => ({ sourceKey: 'builtin:child', definition }) } });
-      if (!nested.ok) throw new Error(`snapshot_fixture_failed: ${nested.error.code}`);
-      snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-        acceptedSnapshot: nested.snapshot,
-      }));
-    }
+    const { displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId: 'account-1', runId, acceptedSnapshot: acceptedSnapshotResult.snapshot,
+    });
     const id = 'transcript-step';
     const index = { id, runId, sequence: '87', parentRecordId: null, memberOrdinal: '8', attempt: '0',
       contentRevision: '1', lifecycle: 'completed' as const,
       createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt };
-    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
-        recordId: id, sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: '0' },
-      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
-        invocationPath: { blockId: definition.blocks[0]!.id,
-          scope: placement === 'nested' ? [{ kind: 'workflow', blockId: 'nested' }] : [] }, attempt: '0', logicalInvocationRecordId: id },
-    }));
+    const envelopeFor = (id: string, stepOrdinal?: string) =>
+      serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+          recordId: id, sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+          invocationPath: { blockId: definition.blocks[0]!.id, scope: [] }, attempt: '0', logicalInvocationRecordId: id,
+          ...(stepOrdinal ? { stepOrdinal } : {}) },
+      }));
     const rootIndex = { ...index, id: 'root', sequence: '0', memberOrdinal: '0', lifecycle: 'running' as const };
     const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
@@ -7652,17 +7628,19 @@ definition:
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation !== 'list') throw new Error('transcript_must_not_read_detail_or_history');
       requests.push(operation.request);
-      return { runs: [snapshot.run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
-        keyCensusByRunId: { [runId]: snapshot.keyCensus },
+      return { runs: [snapshot.run], acceptedEnvelopesByRunId: {},
+        displayEnvelopesByRunId: { [runId]: displayEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus },
         rootProgressByRunId: { [runId]: { index: rootIndex, contentEnvelope: rootEnvelope } },
-        invocationProgressByRunId: { [runId]: [{ index, contentEnvelope },
-          { index: { ...index, id: 'unrequested' }, contentEnvelope },
-          { index: { ...index, runId: 'foreign-run' }, contentEnvelope }] } };
+        invocationProgressByRunId: { [runId]: [
+          { index, contentEnvelope: envelopeFor(id, '2') },
+          { index: { ...index, id: 'legacy' }, contentEnvelope: envelopeFor('legacy') },
+          { index: { ...index, id: 'unrequested' }, contentEnvelope: envelopeFor('unrequested', '3') },
+          { index: { ...index, runId: 'foreign-run' }, contentEnvelope: envelopeFor(id, '4') },
+        ] } };
     } }));
-    const input = { runIds: [runId], invocationProvenance: [{ runId, invocationRecordIds: [id] }] };
+    const input = { runIds: [runId], invocationProvenance: [{ runId, invocationRecordIds: [id, 'legacy'] }] };
     const result = await owner.execute({ actionId: 'workflow.run.list', input, context: {} });
-    expect(result).toMatchObject({ invocationProvenance: [{ index, stepOrdinal: placement === 'handler' ? '2' : '1',
-      notificationCondition: 'suppressed' }] });
+    expect(result).toMatchObject({ invocationProvenance: [{ index, stepOrdinal: '2', notificationCondition: 'suppressed' }] });
     expect(result).toHaveProperty('invocationProvenance.length', 1);
     expect(requests).toEqual([input]);
   });
@@ -7695,42 +7673,52 @@ definition:
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } })).refused).toBe(false);
   });
 
-  it('gives answered reviews only to the signed-in person’s own app', async () => {
+  it.each(['plain', 'e2ee'] as const)('lists %s answered reviews from sealed progress only for the signed-in person’s own app', async mode => {
     const snapshot = runSnapshot();
     const definition = validateWorkflowDefinition({ version: 1, blocks: [{ kind: 'wait', id: 'approval',
       document: { text: 'Which answer stands?' }, result: { kind: 'text' } }] }).normalizedDefinition!;
     const index = { id: 'answered-wait', runId, sequence: '1', parentRecordId: null, memberOrdinal: '1',
       attempt: '0', contentRevision: '1', lifecycle: 'completed' as const,
       createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt };
-    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+    const encryptedAccount = mode === 'e2ee' ? await currentE2eeRunAccountFixture() : undefined;
+    const prepared = encryptedAccount && await prepareWorkflowRunDataKeyV1({
+      accountId: 'account-1', encryption: encryptedAccount.encryption, census: encryptedAccount.census, randomBytes,
+    });
+    const crypto = prepared ? { ...prepared.runCrypto, randomBytes } : { mode: 'plain' as const };
+    const ownKey = prepared?.recipientKeyEnvelopes[0]?.encryptedDataKey;
+    const keyCensus = encryptedAccount ? WorkflowRunRecipientCensusResponseV1Schema.parse({
+      ...encryptedAccount.census, dataEncryptionKey: ownKey, callerDataEncryptionKey: ownKey,
+    }) : snapshot.keyCensus;
+    const seal = (kind: 'answer' | 'continue' | 'missing') => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...crypto, binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
         recordId: index.id, sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: '0' },
       progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', invocationPath: { blockId: 'approval', scope: [] },
         attempt: '0', logicalInvocationRecordId: index.id, result: 'Cup',
+        ...(kind === 'missing' ? {} : { input: { document: { text: 'Which answer stands?', references: [], attachments: [] }, input: [] } }),
+        ...(kind === 'continue' ? {} : { wait: { choices: [{ id: 'cup', label: 'Cup' }, { id: 'bowl', label: 'Bowl' }] } }),
         timing: { startedAt: index.createdAt, finishedAt: index.updatedAt },
         review: { resultSource: { kind: 'human', accountId: 'account-1' },
           decision: { kind: 'use_result', requestedFromContentRevision: '0' } } },
     }));
     const originSessionId = 'shared';
     let lists = 0;
-    const attempt = async (context: ActionExecutorContext, facts: unknown = [{ index, contentEnvelope }]) => {
+    const attempt = async (context: ActionExecutorContext, facts: unknown = [{ index, contentEnvelope: seal('answer') }]) => {
       const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
         context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
           workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
           origin: { kind: 'direct', originSessionId }, authorization: { principal: { kind: 'host' } } },
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
       if (!accepted.ok) throw new Error(accepted.error.code);
-      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-        acceptedSnapshot: { ...accepted.snapshot, targetSessionIds: ['shared'] },
-      }));
+      const { displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+        ...crypto, accountId: 'account-1', runId, acceptedSnapshot: { ...accepted.snapshot, targetSessionIds: ['shared'] },
+      });
       const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
         if (operation.operation !== 'list') throw new Error('unexpected_storage_operation');
         lists += 1;
         return { runs: [{ ...snapshot.run, origin: { kind: 'direct', originSessionId } }],
-          acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus },
-          invocationProgressByRunId: { [runId]: facts } };
-      } }), sessionRead: async ({ sessionIds, underSessionId }) => createSessionMembershipReadFixture(sessionIds,
+          acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayEnvelope },
+          keyCensusByRunId: { [runId]: keyCensus }, invocationProgressByRunId: { [runId]: facts } };
+      } }), ...(encryptedAccount ? { resolveEncryption: async () => encryptedAccount.encryption, randomBytes } : {}), sessionRead: async ({ sessionIds, underSessionId }) => createSessionMembershipReadFixture(sessionIds,
         underSessionId === 'shared' ? ['shared', 'led'] : []) });
       return owner.execute({ actionId: 'workflow.run.list', input: { targetSessionId: 'shared', includeAnsweredReviews: true },
         context: { serverId: 'home', runtimeAccountId: 'account-1', ...context } });
@@ -7751,7 +7739,16 @@ definition:
       await expect(attempt(context), who).rejects.toMatchObject({ code: 'present_user_required' });
     }
     expect(lists).toBe(0);
-    await expect(attempt(app)).resolves.toMatchObject({ answeredReviews: [{ answer: 'Cup' }] });
+    const current = await attempt(app);
+    expect(current).toMatchObject({ runs: [{ id: runId }], answeredReviews: [{ question: 'Which answer stands?',
+      choices: [{ id: 'cup', label: 'Cup' }, { id: 'bowl', label: 'Bowl' }], answer: 'Cup' }] });
+    expect(current).not.toHaveProperty('answeredReviewsIncomplete');
+    await expect(attempt(app, [{ index, contentEnvelope: seal('missing') }])).resolves.toMatchObject({
+      runs: [{ id: runId }], answeredReviews: [], answeredReviewsIncomplete: true,
+    });
+    const continueOnly = await attempt(app, [{ index, contentEnvelope: seal('continue') }]);
+    expect(continueOnly).toMatchObject({ answeredReviews: [] });
+    expect(continueOnly).not.toHaveProperty('answeredReviewsIncomplete');
     // The Home couldn't fit this Run's reviews into one response: the Run stays listed and the page says so.
     await expect(attempt(app, null)).resolves.toMatchObject({ runs: [{ id: runId }], answeredReviews: [], answeredReviewsIncomplete: true });
   });
@@ -7776,7 +7773,7 @@ definition:
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation !== 'list') throw new Error('Wait projection must stay in the Session Run page');
       requests.push(operation.request);
-      return { runs: [sessionRun], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+      return { runs: [sessionRun], displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus },
         invocationProgressByRunId: { [runId]: [
           { index, contentEnvelope },
@@ -10414,7 +10411,7 @@ definition:
     const snapshot = runSnapshot();
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async (operation) => {
       if (operation.operation !== 'list') throw new Error('lean_list_must_not_read_detail');
-      return { runs: [snapshot.run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+      return { runs: [snapshot.run], displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus } };
     } }));
     // The snapshot fixture is admitted by the real user materializer, not an origin/depth guess.
@@ -10439,17 +10436,15 @@ definition:
         if (requests.length === 1) {
           if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
           const otherId = 'other-project-run';
-          const otherEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: otherId },
-            acceptedSnapshot: { ...acceptedSnapshotResult.snapshot,
-              workspaceTarget: { project: { machineId: 'machine-a', directory: '/other-project', checkoutRootPath: '/other-project' } } },
-          }));
+          const otherEnvelope = sealPlainRunDisplay({ ...acceptedSnapshotResult.snapshot,
+            workspaceTarget: { project: { machineId: 'machine-a', directory: '/other-project', checkoutRootPath: '/other-project' } },
+          }, otherId);
           return { runs: [{ ...snapshot.run, id: otherId }, { ...snapshot.run, id: 'unreadable-run' }],
-            acceptedEnvelopesByRunId: { [otherId]: otherEnvelope, 'unreadable-run': 'not-an-envelope' },
+            displayEnvelopesByRunId: { [otherId]: otherEnvelope, 'unreadable-run': 'not-an-envelope' },
             keyCensusByRunId: Object.fromEntries([otherId, 'unreadable-run'].map(id => [id, { ...snapshot.keyCensus, runId: id }])),
             nextCursor: 'matching-project-page' };
         }
-        return { runs: [snapshot.run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+        return { runs: [snapshot.run], displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
           keyCensusByRunId: { [runId]: snapshot.keyCensus } };
       } }));
       await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: { externalActionTarget: target } }))
@@ -10496,17 +10491,16 @@ definition:
     // Accepted 0.3 snapshots before HB did not carry the stored projection.
     const beforeHb = { ...account.snapshot };
     delete beforeHb.targetSessionIds;
-    const envelope = (acceptedSnapshot: typeof scoped.snapshot, id: string) => serializeWorkflowStoredContentEnvelopeV1(
-      sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id }, acceptedSnapshot }));
     const requested: unknown[] = [];
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation !== 'list') throw new Error('destination_filter_must_stay_lean');
       requested.push(operation.request);
       if (requested.length === 1) return { runs: [snapshot.run],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus }, nextCursor: 'next-page' };
       return { runs: ['habit-run', 'account-run'].map(id => ({ ...snapshot.run, id })),
-        acceptedEnvelopesByRunId: { 'habit-run': envelope(scoped.snapshot, 'habit-run'), 'account-run': envelope(beforeHb, 'account-run') },
+        displayEnvelopesByRunId: { 'habit-run': sealPlainRunDisplay(scoped.snapshot, 'habit-run'),
+          'account-run': sealPlainRunDisplay(beforeHb, 'account-run') },
         keyCensusByRunId: Object.fromEntries(['habit-run', 'account-run'].map(id => [id, { ...snapshot.keyCensus, runId: id }])) };
     } }));
     const result = await owner.execute({ actionId: 'workflow.run.list', input: { targetSessionId: 'destination' }, context: {} });
@@ -10524,8 +10518,6 @@ definition:
         authorization: { principal: { kind: 'host' } } },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
     if (!target.ok) throw new Error('target_fixture_failed');
-    const envelope = (id: string, acceptedSnapshot: WorkflowAcceptedSnapshotV1) => serializeWorkflowStoredContentEnvelopeV1(
-      sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id }, acceptedSnapshot }));
     const originId = '22222222-2222-4222-8222-222222222222';
     const targetId = '33333333-3333-4333-8333-333333333333';
     const listSessions = vi.fn(async ({ query }: Parameters<NonNullable<WorkflowAccountRunActionDeps['sessionList']>>[0]) =>
@@ -10535,12 +10527,12 @@ definition:
       attentionNextCursor: null, attentionHasNext: false }));
     const storage = vi.fn(async (operation: Parameters<WorkflowAccountRunActionDeps['storage']['execute']>[0]) => {
       if (operation.operation !== 'list') throw new Error('unexpected_storage_operation');
-      if (!operation.request?.cursor) return { runs: [base.run], acceptedEnvelopesByRunId: { [runId]: base.acceptedEnvelope },
+      if (!operation.request?.cursor) return { runs: [base.run], displayEnvelopesByRunId: { [runId]: base.displayEnvelope },
         keyCensusByRunId: { [runId]: base.keyCensus }, nextCursor: 'next-run-page' };
       return { runs: [{ ...base.run, id: originId, origin: { kind: 'direct', originSessionId: 'leaf' } },
           { ...base.run, id: targetId }],
-        acceptedEnvelopesByRunId: { [originId]: envelope(originId, { ...acceptedSnapshotResult.snapshot, origin: { kind: 'direct', originSessionId: 'leaf' } }),
-          [targetId]: envelope(targetId, target.snapshot) },
+        displayEnvelopesByRunId: { [originId]: sealPlainRunDisplay({ ...acceptedSnapshotResult.snapshot, origin: { kind: 'direct', originSessionId: 'leaf' } }, originId),
+          [targetId]: sealPlainRunDisplay(target.snapshot, targetId) },
         keyCensusByRunId: { [originId]: { ...base.keyCensus, runId: originId }, [targetId]: { ...base.keyCensus, runId: targetId } } };
     });
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: storage }), sessionList: listSessions });
@@ -10560,8 +10552,8 @@ definition:
   ] as const)('opens the same authored progress and accepted placement in direct Run detail and the lean list (%j)', async sessionPlacement => {
     const snapshot = runSnapshot();
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
-    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+    Object.assign(snapshot, sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId: 'account-1', runId,
       acceptedSnapshot: { ...acceptedSnapshotResult.snapshot,
         workspaceTarget: { ...acceptedSnapshotResult.snapshot.workspaceTarget,
           ...(sessionPlacement === undefined ? {} : { sessionPlacement }) } },
@@ -10585,7 +10577,7 @@ definition:
       if (operation.operation !== 'list') throw new Error('lean_list_must_not_read_detail_or_invocations');
       return {
         runs: [snapshot.run, { ...snapshot.run, id: unreadableId }],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope, [unreadableId]: snapshot.acceptedEnvelope },
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope, [unreadableId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus, [unreadableId]: { ...snapshot.keyCensus, runId: unreadableId } },
         rootProgressByRunId: { [runId]: { index, contentEnvelope }, [unreadableId]: { index, contentEnvelope } },
       };
@@ -10637,8 +10629,8 @@ definition:
     snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
       ...census, dataEncryptionKey: dataKey, callerDataEncryptionKey: dataKey,
     });
-    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+    Object.assign(snapshot, sealWorkflowRunAcceptedEnvelopesV1({
+      ...key.runCrypto, randomBytes, accountId: census.ownerAccountId, runId,
       acceptedSnapshot: acceptedSnapshotResult.snapshot,
     }));
     const root = storedRootInvocation(snapshot);
@@ -10660,7 +10652,7 @@ definition:
           if (operation.operation === 'get') return { ...snapshot, run, rootProgress };
           if (operation.operation !== 'list') throw new Error('unexpected_storage_read');
           return {
-            runs: [run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+            runs: [run], displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
             keyCensusByRunId: { [runId]: snapshot.keyCensus }, rootProgressByRunId: { [runId]: rootProgress },
           };
         } }), resolveEncryption: async () => encryption, randomBytes,
@@ -10692,7 +10684,7 @@ definition:
         ...(scenario === 'missing' ? {} : { rootProgress: { index, contentEnvelope } }) };
       if (operation.operation === 'invocations.list') return { invocations: [] };
       if (operation.operation !== 'list') throw new Error('lean_list_must_not_read_detail');
-      return { runs: [snapshot.run], acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+      return { runs: [snapshot.run], displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus },
         rootProgressByRunId: scenario === 'missing' ? {} : { [runId]: { index, contentEnvelope } } };
     } }));
@@ -10712,7 +10704,7 @@ definition:
       const request = operation.request as Readonly<{ machineId?: string }>;
       return {
         runs: request.machineId === 'machine-a' ? [snapshot.run] : [],
-        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope },
+        displayEnvelopesByRunId: { [runId]: snapshot.displayEnvelope },
         keyCensusByRunId: { [runId]: snapshot.keyCensus },
       };
     } }));
