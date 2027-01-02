@@ -1421,6 +1421,69 @@ it('keeps the next unsent Ask when an earlier request finishes on the same propo
     expect(field(cleared)?.value).toBe('');
 });
 
+it('keeps a newer note written while an earlier approval is settling', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId, requireHandoffApproval: 'child' });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as {
+        firstMessage: { messageRef: ProposalRef };
+    };
+    const device = deviceDraftHost();
+    const approval = Promise.withResolvers<void>();
+    const snapshotTaken = Promise.withResolvers<void>();
+    const resumeDevice = Promise.withResolvers<void>();
+    let holdSettlement = false;
+    onTestFinished(() => { approval.resolve(); resumeDevice.resolve(); });
+
+    async function open() {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: first.firstMessage.messageRef, refinement: true,
+            async waitForHandoffApproval(receipt) {
+                await approval.promise;
+                return home.readHandoffApproval(receipt.artifactId);
+            },
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}),
+                async deviceState(request) {
+                    const snapshot = await device(request);
+                    if (holdSettlement && request.operation === 'read' && request.key.endsWith(':proposalAsk')) {
+                        holdSettlement = false;
+                        snapshotTaken.resolve();
+                        await resumeDevice.promise;
+                    }
+                    return snapshot;
+                } },
+        }); });
+        return view;
+    }
+    const field = (view: Awaited<ReturnType<typeof open>>) =>
+        view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]')!;
+    const view = await open();
+    await view.askAgain('The submitted note.');
+    await act(async () => field(view).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await view.press('Ask for another change');
+    holdSettlement = true;
+    await act(async () => {
+        expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+        approval.resolve();
+        await snapshotTaken.promise;
+    });
+    const next = 'The newer unsent note.';
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(view), next);
+        field(view).dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => resumeDevice.resolve());
+    expect(field(view).value).toBe(next);
+    await view.close();
+    const reopened = await open();
+    expect(reopened.review()).not.toContain('Waiting for approval');
+    await reopened.press('Ask for another change');
+    expect(field(reopened).value).toBe(next);
+    expect(home.sends.map(({ input }) => input.text)).toEqual(['The submitted note.']);
+});
+
 it.each(['send the original Ask', 'cancel in the original proposal', 'cancel in the reply'] as const)('preserves proposal-specific Ask drafts through a reply and reopening to %s', async outcome => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);

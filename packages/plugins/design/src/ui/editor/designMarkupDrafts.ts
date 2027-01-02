@@ -72,13 +72,12 @@ export function writeDesignProposalAskSubmission(device: DesignDraftDevice, prop
 }
 
 export async function settleDesignProposalAskSubmission(device: DesignDraftDevice, proposalId: string,
-  submission: DesignProposalAskSubmission, delivered: boolean) {
+  submission: DesignProposalAskSubmission) {
   const key = designProposalAskSubmissionKey(proposalId);
   const drafts = await readDesignProposalAskDrafts(device);
   const current = drafts?.[key];
   if (!current || typeof current === 'string' || current.receipt.artifactId !== submission.receipt.artifactId) return;
-  const answered = delivered && designProposalAskText(drafts, proposalId) === submission.text;
-  await updateDesignProposalAskDraft(device, { unset: answered ? [key, proposalId] : [key] });
+  await updateDesignProposalAskDraft(device, { unset: [key] });
 }
 
 async function updateDesignProposalAskDraft(device: DesignDraftDevice, update: { set?: Record<string, JsonValue>; unset?: string[] }) {

@@ -2088,8 +2088,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           return { accepted: false, handoff: { ...handoff, outcome: designMarkupApprovalInbox(handoff.outcome) } };
         }
         handoff = settled;
+        if (observationSignal.aborted) return;
         if (device && saved) {
-          await settleDesignProposalAskSubmission(device, id, saved, handoff.delivered && handoff.sendResult !== undefined)
+          await settleDesignProposalAskSubmission(device, id, saved)
             .catch(reportDraftFailure);
         }
         nextContinuation.pending = undefined;
