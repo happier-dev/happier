@@ -18,7 +18,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { Modal } from '@/modal';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { resolveAccountActorOwnName, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -181,10 +181,9 @@ export const MachineSharedWorkflowRunsSection = React.memo(
         description={t('machineDetailPage.sharedRunsDescription')}
       >
         {state.runs.map((run) => {
-          const profile = profiles.get(run.ownerAccountId)?.profile;
           const name =
-            (profile && formatAccountDisplayName(profile)) ||
-            t('accountDisplay.unnamed');
+            resolveAccountActorOwnName(profiles.get(run.ownerAccountId)) ??
+            resolveUnknownAccountActorName('value');
           return (
             <SharedRunRow
               key={run.id}

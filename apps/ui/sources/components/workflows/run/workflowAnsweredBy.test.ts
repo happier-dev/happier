@@ -20,23 +20,24 @@ const human = { kind: 'human', accountId: 'acct-ada' } as const;
 
 describe('resolveAnsweredByLabel', () => {
     it('names the viewer as "you" and a known person by their Account name', () => {
-        expect(resolveAnsweredByLabel({ resultSource: human, viewerAccountId: 'acct-ada', profile: NAMED }))
+        expect(resolveAnsweredByLabel({ resultSource: human, viewerAccountId: 'acct-ada', actor: { profile: NAMED } }))
             .toBe('workflows.run.answeredByYou');
-        expect(resolveAnsweredByLabel({ resultSource: human, viewerAccountId: 'acct-bo', profile: NAMED }))
+        expect(resolveAnsweredByLabel({ resultSource: human, viewerAccountId: 'acct-bo', actor: { profile: NAMED } }))
             .toBe('workflows.run.answeredBy:{"name":"Ada Chen"}');
     });
 
-    it('falls back to an anonymous person instead of guessing when no authorized profile is held', () => {
-        expect(resolveAnsweredByLabel({ resultSource: human, viewerAccountId: 'acct-bo', profile: null }))
-            .toBe('workflows.run.answeredByPerson');
-        expect(resolveAnsweredByLabel({ resultSource: human, viewerAccountId: 'acct-bo', profile: UNNAMED }))
-            .toBe('workflows.run.answeredByPerson');
+    it('tells a person nobody told us about, one without a name and a former member apart, as the Run header does', () => {
+        const label = (actor: Parameters<typeof resolveAnsweredByLabel>[0]['actor']) =>
+            resolveAnsweredByLabel({ resultSource: human, viewerAccountId: 'acct-bo', actor });
+        expect(label(undefined)).toBe('workflows.run.answeredByPerson');
+        expect(label({ profile: UNNAMED })).toBe('workflows.run.answeredBy:{"name":"accountDisplay.unnamed"}');
+        expect(label({ profile: null })).toBe('workflows.run.answeredBy:{"name":"message.accountActorFormerMember"}');
     });
 
     it('says nothing for results that no person answered', () => {
-        expect(resolveAnsweredByLabel({ resultSource: { kind: 'execution_input' }, viewerAccountId: 'acct-bo', profile: NAMED })).toBeNull();
-        expect(resolveAnsweredByLabel({ resultSource: { kind: 'published', by: 'agent' }, viewerAccountId: 'acct-bo', profile: NAMED })).toBeNull();
-        expect(resolveAnsweredByLabel({ resultSource: undefined, viewerAccountId: 'acct-bo', profile: NAMED })).toBeNull();
+        expect(resolveAnsweredByLabel({ resultSource: { kind: 'execution_input' }, viewerAccountId: 'acct-bo', actor: { profile: NAMED } })).toBeNull();
+        expect(resolveAnsweredByLabel({ resultSource: { kind: 'published', by: 'agent' }, viewerAccountId: 'acct-bo', actor: { profile: NAMED } })).toBeNull();
+        expect(resolveAnsweredByLabel({ resultSource: undefined, viewerAccountId: 'acct-bo', actor: { profile: NAMED } })).toBeNull();
     });
 });
 
@@ -73,7 +74,10 @@ describe('useAnsweredByLabel cold Account profiles', () => {
         } finally { finish(Response.json({ users: [] })); await home.dispose(); }
     });
 
-    it.each([200, 403])('uses the anonymous fallback only after the People read settles unavailable (%s)', async status => {
+    it.each([
+        { status: 200, label: 'workflows.run.answeredBy:{"name":"message.accountActorFormerMember"}' },
+        { status: 403, label: 'workflows.run.answeredByPerson' },
+    ])('says former member only when the Home answered without the person ($status)', async ({ status, label }) => {
         let finish!: (response: Response) => void;
         const response = new Promise<Response>(resolve => { finish = resolve; });
         const home = await serveAccountHomes({ homes: [{ key: 'primary', serverUrl: `https://workflow-answer-unavailable-${status}.test`, accountId: 'viewer' }],
@@ -82,7 +86,7 @@ describe('useAnsweredByLabel cold Account profiles', () => {
             const hook = await renderHook(() => useAnsweredByLabel({ kind: 'human', accountId: 'missing-teammate' }));
             expect(hook.getCurrent()).toBeNull();
             await act(async () => { finish(Response.json(status === 200 ? { users: [] } : { error: 'forbidden' }, { status })); });
-            await vi.waitFor(() => expect(hook.getCurrent()).toBe('workflows.run.answeredByPerson'));
+            await vi.waitFor(() => expect(hook.getCurrent()).toBe(label));
             expect(home.requests.filter(request => request.path === '/v1/user/profiles')).toHaveLength(1);
             await hook.unmount();
         } finally { finish(Response.json({ users: [] })); await home.dispose(); }

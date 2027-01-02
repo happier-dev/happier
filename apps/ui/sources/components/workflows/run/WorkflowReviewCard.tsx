@@ -3,6 +3,7 @@ import * as React from 'react';
 import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { classifyWorkflowHoldV1, WorkflowAuthoredInputV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { workflowInputTitle, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
@@ -690,7 +691,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
         const answers = hasChoices ? compared ? [] : offered : (decisionChoices ?? []).map((value) => ({ id: value, label: value, requireNote: undefined }));
         const notedChoice = !compared && !props.readOnly && selectedChoice?.requireNote ? selectedChoice : undefined;
         const answerButtons = answers.length === 0 || notedChoice ? <></> : <View testID={`${prefix}-answers`} role="group"
-            accessibilityLabel={props.waitIdentity?.prompt} style={styles.cardActions}>
+            accessibilityLabel={props.waitIdentity?.prompt ? stripMarkdown(props.waitIdentity.prompt) : undefined} style={styles.cardActions}>
             {answers.map(({ id, label, requireNote }, index) => <RoundButton key={id} testID={`${prefix}-wait-choice-${id}`} size="small"
                 display={index === 0 && !props.readOnly ? 'default' : 'secondary'} title={label} titleNumberOfLines="complete"
                 loading={props.pending === true && shown === id} disabled={blocked && !(props.pending === true && shown === id)}

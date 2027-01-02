@@ -1,7 +1,7 @@
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
-import { projectWorkflowPromptLabelsV1, readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { projectWorkflowPromptLabelsV1, projectWorkflowPromptPlainTextV1, readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { readWorkflowBrowserSizeItemV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatWorkflowWaitRule } from './workflowWaitDate';
@@ -167,9 +167,11 @@ export function resolveWorkflowUnnamedHeading(block: WorkflowBlock): WorkflowUnn
 
 /** Read the authored prompt with its mentions under their chip labels. A dot inside a word ("plan.md") ends no sentence. */
 export function readWorkflowPromptPreview(document: WorkflowStep['document'], extent: 'full' | 'firstSentence'): string | null {
-  const prompt = projectWorkflowPromptLabelsV1(document).trim();
-  const end = extent === 'firstSentence' ? prompt.search(/[.!?](?=\s|$)|\n/u) : -1;
-  return (end < 0 ? prompt : prompt.slice(0, end)).trim() || null;
+  if (extent === 'full') return projectWorkflowPromptLabelsV1(document).trim() || null;
+  const firstLine = document.text.trimStart().split(/\r?\n/u, 1)[0]!;
+  const words = projectWorkflowPromptPlainTextV1({ text: firstLine, references: document.references });
+  const end = words.search(/[.!?](?=\s|$)/u);
+  return (end < 0 ? words : words.slice(0, end)).trim() || null;
 }
 
 function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | null {

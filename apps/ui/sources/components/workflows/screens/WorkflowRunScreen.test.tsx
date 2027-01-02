@@ -86,6 +86,7 @@ import { t } from '@/text';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { clearMachineRequestReachabilityForMachine, isMachineReachable, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen as renderTestScreen, invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -582,6 +583,10 @@ async function renderSelectedPermissionRequests(contentRevision = '0', viewer = 
     await act(async () => readContentProps()?.onSelectInvocation('44444444-4444-4444-8444-444444444444'));
     await act(async () => {});
     return screen;
+}
+
+function colleagueProfile(name: string | null) {
+    return { id: 'colleague', name, firstName: '', lastName: null, username: '', avatar: null, bio: null, status: 'none', publicKey: null };
 }
 
 async function renderRunScreen(overrides: Readonly<{
@@ -3576,11 +3581,31 @@ describe('WorkflowRunScreen', () => {
     it('shows Team visibility and the starter for a viewer without Run controls', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'running', visibleTeamId: 'team-qa', ownerAccountId: 'colleague',
             startedBy: 'user', availability: { cancel: true } });
+        homeComputer = path => path === '/v1/user/profiles' ? { users: [colleagueProfile('Ada Chen')] } : undefined;
         const screen = await renderRunScreen({ run, canEdit: false });
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-team')).not.toBeNull());
+        await vi.waitFor(() => expect(readContentProps()?.starterLabel).toBe('Ada Chen'));
         expect(screen.findByTestId('workflow-run-starter')).not.toBeNull();
         expect(screen.findByTestId('workflow-run-access')).not.toBeNull();
         expect(screen.findByTestId('workflow-run-cancel')).toBeNull();
+    });
+
+    it.each([
+        { starter: 'an Account that is gone', answer: { users: [] }, label: 'message.accountActorFormerMember' },
+        { starter: 'an Account without a name', answer: { users: [colleagueProfile(null)] }, label: 'accountDisplay.unnamed' },
+        { starter: 'a person the Home could not tell us about', answer: { users: 'unreadable' }, label: null },
+    ])('names $starter in the header only as far as the Home said', async ({ answer, label }) => {
+        const answered = createDeferred<unknown>();
+        homeComputer = path => path === '/v1/user/profiles' ? answered.promise : undefined;
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', visibleTeamId: 'team-qa', ownerAccountId: 'colleague', startedBy: 'user' });
+        const screen = await renderRunScreen({ run, canEdit: false });
+        await vi.waitFor(() => expect(homeRequestPaths).toContain('/v1/user/profiles'));
+        expect(screen.findByTestId('workflow-run-team')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-starter')).toBeNull();
+        await act(async () => { answered.resolve(answer); });
+        if (label === null) await flushHookEffects();
+        else await vi.waitFor(() => expect(readContentProps()?.starterLabel).toBe(label));
+        expect(screen.findByTestId('workflow-run-starter') === null).toBe(label === null);
     });
 
     it('opens the exact off-page failed step in the editor when History requests it on a phone', async () => {

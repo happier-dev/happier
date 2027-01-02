@@ -12,6 +12,7 @@ const mockState = vi.hoisted(() => ({
     filters: {} as Record<string, unknown>,
     header: vi.fn(),
     inlineTitles: new Map<string, string | null>(),
+    profiles: new Map<string, { profile: { name: string | null } | null }>(),
 }));
 
 vi.mock('@/text', async () => ({
@@ -77,7 +78,7 @@ vi.mock('../triggers/useWorkflowTriggerSetsById', () => ({
 
 vi.mock('../useWorkflowSourcePeople', () => ({
     useWorkflowSourcePeople: () => ({
-        profiles: new Map(),
+        profiles: mockState.profiles,
         viewerAccountId: 'account-1',
     }),
 }));
@@ -97,6 +98,7 @@ vi.mock('./workflowLibraryProjectGroups', () => ({
 afterEach(() => {
     mockState.inlineTitles = new Map();
     mockState.filters = {};
+    mockState.profiles = new Map();
     standardCleanup();
     vi.clearAllMocks();
 });
@@ -158,6 +160,24 @@ describe('useWorkflowRunCollection workflow group title', () => {
         await renderScreen(<Harness />);
         const [row] = snapshots.at(-1)!;
         expect(row?.workflow).toEqual({ key: '21b9a4fe-2fa1-4f37-b640-f3d761ff5871', title: 'Nightly dependency check' });
+    });
+});
+
+describe('useWorkflowRunCollection starter', () => {
+    it('says former member only for an Account that is gone, and nothing for one not read', async () => {
+        mockState.profiles = new Map([['named', { profile: { name: 'Ada Chen' } }], ['unnamed', { profile: { name: null } }], ['gone', { profile: null }]]);
+        mockState.rows = ['named', 'unnamed', 'gone', 'unread'].map(ownerAccountId => {
+            const run = makeRun(ownerAccountId, 'succeeded');
+            return { ...run, summary: { ...run.summary, ownerAccountId, startedBy: 'user' } } as unknown as WorkflowRunRow;
+        });
+        const snapshots: (readonly WorkflowRunCollectionRow[])[] = [];
+        function Harness() {
+            snapshots.push(useWorkflowRunCollection(true).rows);
+            return null;
+        }
+        await renderScreen(<Harness />);
+        expect(snapshots.at(-1)!.map(row => row.startedBy))
+            .toEqual(['Ada Chen', 'accountDisplay.unnamed', 'message.accountActorFormerMember', null]);
     });
 });
 

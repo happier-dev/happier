@@ -92,6 +92,7 @@ const { projectWorkflowInvocationRecovery } = await import('./workflowRunDetailP
 const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
 const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
 const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+const { MarkdownView } = await import('@/components/markdown/MarkdownView');
 const { ModalProvider, useModal } = await import('@/modal');
 const originalState = storage.getState();
 const originalAppliedSnapshot = getAppliedActiveServerSnapshot();
@@ -151,6 +152,11 @@ const questionProgress = progressWith({
         },
     },
 });
+
+/** The question as its Markdown reading receives it; words drawn any other way would show a link's source. */
+function readQuestion(screen: Awaited<ReturnType<typeof renderDetail>>): string | undefined {
+    return screen.findAllByType(MarkdownView).find(node => node.props.testID === 'workflow-run-invocation-question')?.props.markdown;
+}
 
 async function renderDetail(overrides: Partial<WorkflowInvocationDetailProps>) {
     let modals: ReturnType<typeof useModal>['state']['modals'] = [];
@@ -447,7 +453,7 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.getTextContent()).toContain('Partial findings');
         // A stopped Wait that was never answered keeps its question, and says it went unanswered.
         const unanswered = await renderDetail({ progress: null, lifecycle, waitPrompt: 'Does #1482 fix the crash?' });
-        expect(unanswered.getTextContent()).toContain('Does #1482 fix the crash?');
+        expect(readQuestion(unanswered)).toBe('Does #1482 fix the crash?');
         expect(unanswered.findByTestId('workflow-run-invocation-unanswered')).not.toBeNull();
     });
     it('says once, in the App’s own words, that an answer came too late', async () => {
@@ -573,9 +579,17 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
             invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'continued',
             timing: { startedAt: '2026-10-12T10:00:00.000Z', finishedAt: '2026-10-12T11:05:00.000Z' } };
         const screen = await renderDetail({ progress, lifecycle: 'completed', waitPrompt: 'Does #1482 fix the crash?' });
-        expect(screen.getTextContent()).toContain('Does #1482 fix the crash?');
+        expect(readQuestion(screen)).toBe('Does #1482 fix the crash?');
         expect(screen.findByTestId('workflow-run-invocation-continued')).not.toBeNull();
         expect(screen.findByTestId('workflow-run-invocation-unanswered')).toBeNull();
+    });
+    it('keeps the link in a finished Wait\'s question a link, as it was while it waited', async () => {
+        const waitPrompt = 'Read the [continuity note](https://home.test/artifacts/one) first.';
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'wait',
+            invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'answered', result: 'Done' };
+        const screen = await renderDetail({ progress, lifecycle: 'completed', waitPrompt });
+        expect(readQuestion(screen)).toBe(waitPrompt);
+        expect(screen.findByTestId('workflow-run-invocation-result-value')).not.toBeNull();
     });
     afterEach(async () => {
         standardCleanup();

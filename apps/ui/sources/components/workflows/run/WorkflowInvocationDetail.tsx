@@ -5,6 +5,7 @@ import { readReturnedLines } from '@/components/results/returnedLines';
 import * as React from 'react';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -28,6 +29,7 @@ import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { workStatusSurfaceStyle } from '@/components/work/status/workStatusTreatment';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { LabelledWords } from '@/components/ui/text/LabelledWords';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -1062,7 +1064,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 // sits in the review card's own rows (DESIGN-16 D4, D5). Any other step's own result heads
                 // "Result"; "Final output" is the Run's, and only one step carries it.
                 <View testID={`${testIDPrefix}-invocation-result`}><ListPresentationProvider value="page">
-                    <ItemGroup title={props.waitPrompt ?? t('workflows.input.result')}
+                    <ItemGroup {...(props.waitPrompt ? {
+                        // The question is Markdown here as it was while it waited, so its links still open.
+                        title: <View accessibilityRole="header" aria-level={2}>
+                            <MarkdownView testID={`${testIDPrefix}-invocation-question`} markdown={props.waitPrompt} textStyle={styles.answeredQuestion} />
+                        </View>,
+                        accessibilityLabel: stripMarkdown(props.waitPrompt),
+                    } : { title: props.waitPrompt ?? t('workflows.input.result') })}
                         // A Wait decided without a value reads as a decided line under its question, not as a field
                         // holding the word (U8 R4 A3, lab `prauto-approved`).
                         {...(visibleResult === undefined ? { surface: 'none' as const } : {})}

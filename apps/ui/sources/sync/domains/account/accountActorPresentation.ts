@@ -24,6 +24,16 @@ export function resolveAccountActorName(actor: Pick<TranscriptAccountActor, 'pro
     return localizeAccountActorLabel(classifyAccountActorLabelV1(actor, isSelf));
 }
 
+/**
+ * An Account named as itself rather than as somebody's member. `undefined` is a person nobody has told us about yet (still
+ * loading, or the read failed): no name, never "former". Only the Home saying that the Account is gone makes it one.
+ */
+export function resolveAccountActorOwnName(actor: Pick<TranscriptAccountActor, 'profile' | 'accessibility'> | undefined): string | null {
+    if (actor === undefined) return null;
+    const classification = classifyAccountActorLabelV1(actor, false);
+    return classification.kind === 'unnamed' ? t('accountDisplay.unnamed') : localizeAccountActorLabel(classification);
+}
+
 /** The name to write into something others or agents will read, where "You" would be somebody else; null without one. */
 export function resolveAccountActorWrittenName(actor: Pick<TranscriptAccountActor, 'profile' | 'accessibility'>): string | null {
     const classification = classifyAccountActorLabelV1(actor, false);

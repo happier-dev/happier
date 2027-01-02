@@ -5,7 +5,7 @@ import { Typography } from '@/constants/Typography';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TOOLBAR_BUTTON_MD_HEIGHT_PX } from '@/components/ui/buttons/ToolbarButton';
 import { GROUPED_SURFACE_RADIUS_PX } from '@/components/ui/lists/pageListMetrics';
-import { HAPPIER_PAGE_METRICS, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HAPPIER_STATE_LINE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_MARK_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX } from '../editor/workflowEditorStyles';
 
 /**
@@ -243,6 +243,12 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
     /** The number a step reports leads its detail. */
     readingValue: {
         ...Typography.variant('title'),
+        color: theme.colors.text.primary,
+    },
+    /** The question an answer stands under: the section title's look, for words that are Markdown. */
+    answeredQuestion: {
+        ...Typography.default('bold'),
+        ...happierPageTextMetrics('sectionTitle'),
         color: theme.colors.text.primary,
     },
     decidedWord: {

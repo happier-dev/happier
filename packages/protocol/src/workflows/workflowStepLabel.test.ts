@@ -80,6 +80,21 @@ describe('workflow step label', () => {
     expect(formatWorkflowStepSessionTitle({ step: named, stepOrdinal: '3' })).toBe(`3 · ${name}`);
   });
 
+  it('names an unnamed step by the words of its Markdown, a link without its address, before shortening', () => {
+    const label = (text: string) => workflowStepPromptLabel({ document: { ...step.document, text } });
+    expect(label('Read the [Ninth look Team continuity note](https://home.test/artifacts/0f8fad5b-d9cd-469f-a165-70867728950e) first.'))
+      .toBe('Read the Ninth look Team continuity note first.');
+    expect(label('## Check the **release** `a|b`\nDetails')).toBe('Check the release a|b');
+    expect(label('---\nDetails')).toBeNull();
+  });
+
+  it('keeps the characters of a mention that look like Markdown', () => {
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.file, 'pkg/__init__.py');
+    const token = '@pkg/__init__.py';
+    expect(workflowStepPromptLabel({ document: { ...step.document, text: `Update ${token} now`,
+      references: [{ kind: MENTION_KIND_V1.file, ref, token, label: '__init__.py' }] } })).toBe('Update __init__.py now');
+  });
+
   it('uses the placed chip labels before shortening an unnamed prompt for a Run', () => {
     const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
     const token = formatInlineReferenceTokenV1({ label: 'Previous draft', ref });

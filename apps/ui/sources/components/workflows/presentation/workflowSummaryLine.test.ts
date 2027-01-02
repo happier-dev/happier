@@ -34,6 +34,11 @@ describe('formatWorkflowSummaryLine', () => {
     expect(formatWorkflowSummaryStepName(block)).toBe(label);
   });
 
+  it('reads a Markdown link by its name, without its address', () => {
+    expect(formatWorkflowSummaryStepName(step('read', undefined, 'Read the [continuity note](https://home.test/artifacts/one). Then go on.\nMore')))
+      .toBe('read the continuity note');
+  });
+
   it('names a mentioned file as its chip does and does not end the sentence inside its name', () => {
     const file = { kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, 'docs/launch-plan.md'), token: '@docs/launch-plan.md', label: 'launch-plan.md' };
     const block = step('update', undefined, `Update ${file.token} with the dates. Keep it short.`);

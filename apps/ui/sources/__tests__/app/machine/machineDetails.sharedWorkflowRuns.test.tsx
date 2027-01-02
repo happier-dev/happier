@@ -386,6 +386,18 @@ describe("Machine page: other people's Workflow Runs on an owned Machine", () =>
     }
   });
 
+  it('names a starter whose Account is gone a former member', async () => {
+    machineRuns = [{ id: 'run-gone', ownerAccountId: 'guest-gone', createdAt: new Date().toISOString(), state: 'running' }];
+    const screen = await renderPage();
+    try {
+      await waitForHomeGovernance(() =>
+        expect(sharedRows(screen).map((row) => row.props.title)).toEqual(['message.accountActorFormerMember']),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('sends nothing when the owner declines the confirmation', async () => {
     machineRuns = [
       {

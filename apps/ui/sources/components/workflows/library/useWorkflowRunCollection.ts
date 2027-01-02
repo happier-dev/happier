@@ -18,7 +18,8 @@ import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCo
 import { useWorkflowRunDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { useMachineDisplayNamesById, useProjectAccountRows, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { resolveAccountActorOwnName } from '@/sync/domains/account/accountActorPresentation';
+import { resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { registerWorkflowViewScopeActionOwner, type WorkflowRunViewActionController } from '@/sync/ops/actions/scopeActionFamily';
 import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
@@ -187,10 +188,9 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
             const projectTitle = projectKey === null ? null : projectDisplay?.get(projectKey)?.title;
             const startedBy = summary?.startedBy;
             const cause = (summary?.origin.kind === 'automation' ? summary.origin.cause : undefined) ?? run.automation?.cause;
-            const starterProfile = summary && profiles.get(summary.ownerAccountId)?.profile;
             const startedByLabel = startedBy === 'user' && summary
                 ? summary.ownerAccountId === viewerAccountId ? resolveViewerAccountDisplayName(viewerName)
-                    : (starterProfile && formatAccountDisplayName(starterProfile)) || t('accountDisplay.unnamed')
+                    : resolveAccountActorOwnName(profiles.get(summary.ownerAccountId))
                 : cause ? formatAutomationRunCauseLabel(cause)
                     : startedBy == null ? null : t(`workflows.destination.display.starter.${startedBy}`);
             const createdAtSource = summary?.createdAt ?? run.automation?.createdAt;

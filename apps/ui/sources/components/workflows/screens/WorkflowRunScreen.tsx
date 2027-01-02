@@ -212,7 +212,8 @@ import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfaceP
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
 import { useSyncedAccountName } from '@/components/account/useSyncedAccountName';
-import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { resolveAccountActorOwnName } from '@/sync/domains/account/accountActorPresentation';
+import { resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
 
 /**
@@ -1450,11 +1451,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ? [{ kind: 'person' as const, accountId: starterAccountId }] : [], [starterAccountId]);
     const starterPeople = useWorkflowSourcePeople(starterSources, accountLifetime);
     const viewerName = useSyncedAccountName(starterAccountId === starterPeople.viewerAccountId ? activeAccountScope : null)?.label;
-    const starterProfile = starterAccountId ? starterPeople.profiles.get(starterAccountId)?.profile : null;
     const starterLabel = visibleTeamId === null || starter == null ? null
         : starter === 'user' && starterAccountId === starterPeople.viewerAccountId ? resolveViewerAccountDisplayName(viewerName)
-        : starter === 'user' && starterProfile ? formatAccountDisplayName(starterProfile) ?? t('accountDisplay.unnamed')
-        : starter === 'user' ? t('accountDisplay.unnamed')
+        : starter === 'user' ? resolveAccountActorOwnName(starterPeople.profiles.get(starterAccountId ?? ''))
         : summary?.origin.kind === 'automation' && summary.origin.cause ? formatAutomationRunCauseLabel(summary.origin.cause)
         : t(`workflows.destination.display.starter.${starter}`);
     const teamAccessLabel = visibleTeamId !== null && callerAccess !== undefined
