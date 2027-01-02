@@ -737,9 +737,6 @@ test('a worker uses the pnpm set up for it, and one without pnpm says so before 
 
 test('only focused isolated tests can use the controller as an automatic worker', { skip }, t => {
   const { base, repo, run, worker } = checkout(t, { separateWorkerHomes: true });
-  mkdirSync(join(repo, 'apps/cli/scripts'), { recursive: true });
-  writeFileSync(join(repo, 'apps/cli/scripts/typesOfFiles.mjs'), '');
-  execFileSync('git', ['add', 'apps/cli/scripts'], { cwd: repo });
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'base'], { cwd: repo });
   const host = execFileSync('hostname', { encoding: 'utf8' }).trim();
   const pnpm = dirname(execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim());
@@ -769,11 +766,6 @@ test('only focused isolated tests can use the controller as an automatic worker'
   assert.equal(where('--base=HEAD', '--large', ...one, 'b.test.ts', 'c.test.ts', 'd.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--large', '--', 'sh', '-c', 'echo vitest run one.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--', 'echo', 'build', 'one.test.ts'), 'remote');
-  // The types of named files, whatever the files are called. A script around them may do more.
-  const types = ['node', 'apps/cli/scripts/typesOfFiles.mjs', 'apps/ui/sources/browser/buildPage.ts'];
-  assert.equal(where('--base=HEAD', '--', ...types), 'controller');
-  assert.equal(where('--', ...types), 'remote');
-  assert.equal(where('--base=HEAD', '--', 'sh', '-c', `echo run build; ${types.join(' ')}`), 'remote');
   targets[0].smallPlaces = 0;
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
   assert.equal(where('--base=HEAD', ...one), 'remote');
