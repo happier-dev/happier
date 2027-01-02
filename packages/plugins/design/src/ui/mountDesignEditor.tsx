@@ -1024,6 +1024,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     // A read begun before the local decision can return the earlier open state.
     if (disposition && disposition.state !== 'open' && message.docEditProposalDispositionV1?.state === 'open') return false;
     discussion.messages.set(message.id, { ...projectDesignDiscussionMessage(message, input.selfAccountId), order, reactionWriteStart });
+    if (message.docEditProposalDispositionV1?.state === 'declined' && disposition?.state !== 'declined') {
+      void retireProducerBadge(message.messageRef);
+    }
     if (continuation?.ref.discussion.discussionId === discussion.first.discussionId) {
       const content = message.content;
       const target = content && 'kind' in content && content.kind === 'canvas_edit_proposal' ? content.proposal.target : undefined;
@@ -2168,11 +2171,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         input.onStatus(message);
       }
     }, ({ result: { revision }, frameId, frameRevision }) => reopen({ frameId, frameRevision }, revision));
-    else void applyDecision().then(async receipt => {
-      const disposition = receipt?.docEditProposalDispositionV1;
-      if (!disposition) return;
-      render();
-      if (disposition.state === 'declined') await retireProducerBadge(proposalRef);
+    else void applyDecision().then(receipt => {
+      if (receipt?.docEditProposalDispositionV1) render();
     }).catch(async error => {
       const message = await refusalText(error, say('plugins.design.ui.theProposalCouldNotBe', 'The proposal could not be decided.'));
       if (root && !input.signal.aborted) input.onStatus(message);

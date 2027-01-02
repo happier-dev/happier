@@ -915,11 +915,14 @@ it.each([
     { badge: 'replaced badge', decision: 'Accept' },
     { badge: 'untouched badge', decision: 'Decline' },
     { badge: 'replaced badge', decision: 'Decline' },
+    { badge: 'untouched badge', decision: 'peer decline' },
+    { badge: 'replaced badge', decision: 'peer decline' },
 ] as const)('retires the unused producer composer selection on $decision with $badge', async ({ badge, decision }) => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
     const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
     let notify!: (event: MountedAction) => void;
+    let listed!: () => void;
     let composer: ComposerSnapshotV1 = {
         revision: 1, ref: { kind: 'session', sessionId: session.sessionId }, text: '', references: [], attachments: [],
         layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true },
@@ -944,6 +947,7 @@ it.each([
         element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
         executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
         initialProposalRef: first.firstMessage.messageRef, refinement: true, startRefinement: true,
+        watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
         reopen: async now => ({ artifactId: ref.artifactId, revision: now ?? home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
         editorOptions: { focusNodeId: frameId, initialSelection: { frameId, layerId: 'card' } },
         hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}), readComposer: async () => ({ status: 'ready', snapshot: composer }), applyComposer,
@@ -951,7 +955,7 @@ it.each([
     }); });
     expect(composer.attachments).toHaveLength(1);
     let parent = first.firstMessage.messageRef;
-    const adjustments = decision === 'Decline' ? [] : [['Make it shorter.', 'Shorter'], ['Use a stronger verb.', 'Direct']] as const;
+    const adjustments = decision !== 'Accept' ? [] : [['Make it shorter.', 'Shorter'], ['Use a stronger verb.', 'Direct']] as const;
     for (const [request, resultText] of adjustments) {
         await view.askAgain(request);
         const sent = home.sends.at(-1)!;
@@ -972,7 +976,12 @@ it.each([
     const newer = { ...kept, key: replacement.key, value: replacement.value };
     composer = { ...composer, revision: composer.revision + 1, text: 'My next note',
         attachments: badge === 'replaced badge' ? [newer] : [kept] };
-    await view.press(decision);
+    if (decision === 'peer decline') {
+        await home.decideProposal({ proposalRef: parent, decision: 'decline' });
+        await act(async () => listed());
+    } else {
+        await view.press(decision);
+    }
     if (decision === 'Accept') {
         expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Direct' });
     } else {
