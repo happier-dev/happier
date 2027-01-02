@@ -83,18 +83,26 @@ for (const { mode, answer } of [
       };
       const { ui, execute } = await connect();
       const agent = await bindSessionMcpAgent({ sessionId, executeAsPerson: execute, logPath: vendor.logPath });
-      const [{ StructuredMessageBlock }, { renderMountedCurrentUiContext }, { deriveTranscriptInteractionFromSession }, { storage }] =
+      const [
+        { StructuredMessageBlock }, { AppSessionTranscriptSourceProvider }, { renderMountedCurrentUiContext },
+        { deriveTranscriptInteractionFromSession }, { storage },
+      ] =
         await Promise.all([
           import('../../../../apps/ui/sources/components/sessions/transcript/structured/StructuredMessageBlock'),
+          import('../../../../apps/ui/sources/components/sessions/transcript/source/appSessionTranscriptSource'),
           import('../../../../apps/ui/sources/dev/testkit/harness/mountedCurrentUiContext'),
           import('../../../../apps/ui/sources/utils/sessions/deriveTranscriptInteraction'),
           import('../../../../apps/ui/sources/sync/domains/state/storage'),
         ]);
       const isEnabled = (node: { props: { accessibilityState?: { disabled?: boolean } } }) => node.props.accessibilityState?.disabled !== true;
-      const renderOffer = (message: Message, serverId: string) => renderMountedCurrentUiContext(createElement(StructuredMessageBlock, {
-        message, sessionId, serverId, onJumpToAnchor: () => undefined,
-        interaction: deriveTranscriptInteractionFromSession(storage.getState().sessions[sessionId]),
-      }));
+      const renderOffer = (message: Message, serverId: string) => {
+        const interaction = deriveTranscriptInteractionFromSession(storage.getState().sessions[sessionId]);
+        return renderMountedCurrentUiContext(createElement(AppSessionTranscriptSourceProvider,
+          { sessionId, serverId, interaction, children: createElement(StructuredMessageBlock, {
+            message, sessionId, serverId, interaction, onJumpToAnchor: () => undefined,
+          }) },
+        ));
+      };
       const commandId = randomUUID();
       const authoredTasks = [
         { id: 'events', title: 'Handle keyboard events' },
