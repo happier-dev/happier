@@ -36,6 +36,21 @@ import {
   readArtifactAudienceFactsV1,
   readArtifactPublicNetworkPolicyV1,
 } from './artifactSharingV1.js';
+import { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 } from '../registries/index.js';
+import {
+  APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+  PROMPT_BUNDLE_ARTIFACT_KIND_V2,
+  PROMPT_DOC_ARTIFACT_KIND_V2,
+  THEME_PROFILE_ARTIFACT_KIND_V1,
+} from './artifactKindV1.js';
+import { roleArtifactSharingAdapterV1 } from '../prompts/roles/roleArtifactSharingV1.js';
+import { launchProfileArtifactSharingAdapterV1, LaunchProfileArtifactV1Schema } from '../launchProfiles/launchProfileArtifactV1.js';
+import { botTemplateArtifactSharingAdapterV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
+import { HOME_HUB_ARTIFACT_KIND_V1 } from '../home/homeHubArtifactV1.js';
+import { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } from '../widgets/widgetLayoutFragmentArtifactV1.js';
+import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '../prompts/library/memoryDocV1.js';
+import { workBoardArtifactSharingAdapterV1 } from './artifactSharingV1.js';
 
 const artifact = {
   artifactId: 'definition-1', ownerAccountId: 'owner', access: 'owner' as const,
@@ -62,22 +77,7 @@ describe('Document sharing kind owner', () => {
       publicLinkAllowed: false, peopleSharingAllowed: true, addressedReadAllowed: true, bodyPreviewAllowed: false });
   });
 
-  it('admits approved Wave 2 Store Artifact kinds while keeping personal/excluded kinds non-publishable (B-C1)', async () => {
-    const { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 } = await import('../registries/index.js');
-    const {
-      APPROVAL_PROFILE_ARTIFACT_KIND_V1,
-      PROMPT_BUNDLE_ARTIFACT_KIND_V2,
-      PROMPT_DOC_ARTIFACT_KIND_V2,
-      THEME_PROFILE_ARTIFACT_KIND_V1,
-    } = await import('./artifactKindV1.js');
-    const { roleArtifactSharingAdapterV1 } = await import('../prompts/roles/roleArtifactSharingV1.js');
-    const { launchProfileArtifactSharingAdapterV1 } = await import('../launchProfiles/launchProfileArtifactV1.js');
-    const { botTemplateArtifactSharingAdapterV1 } = await import('../bots/templates/botTemplateArtifactSharingV1.js');
-    const { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } = await import('../widgets/widgetDefinitionArtifactV1.js');
-    const { HOME_HUB_ARTIFACT_KIND_V1 } = await import('../home/homeHubArtifactV1.js');
-    const { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } = await import('../widgets/widgetLayoutFragmentArtifactV1.js');
-    const { MEMORY_DOC_ARTIFACT_KIND_V1 } = await import('../prompts/library/memoryDocV1.js');
-    const { workBoardArtifactSharingAdapterV1 } = await import('./artifactSharingV1.js');
+  it('admits approved Wave 2 Store Artifact kinds while keeping personal/excluded kinds non-publishable (B-C1)', () => {
     const wave2ArtifactKinds = [
       [roleArtifactSharingAdapterV1.kind, 'role'],
       [launchProfileArtifactSharingAdapterV1.kind, 'launchProfile'],
@@ -112,7 +112,6 @@ describe('Document sharing kind owner', () => {
   });
 
   it('publishes the Preset without the author’s Machine, checkout path, or Provider connection', async () => {
-    const { LaunchProfileArtifactV1Schema } = await import('../launchProfiles/launchProfileArtifactV1.js');
     const profile = { kind: 'launch-profile.v1', profile: {
       id: 'release-preset', v: 2, name: 'Portable start',
       placement: { fixed: { serverId: 'private-home', machineId: 'personal-machine' }, directory: '/fixture/private-folder' },
