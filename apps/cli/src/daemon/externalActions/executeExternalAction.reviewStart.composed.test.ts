@@ -145,8 +145,9 @@ const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
 ));
 vi.mock('node:fs', async importOriginal => createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>()));
 
-let reviewTurn: ReturnType<typeof createDeferred> | undefined;
+let reviewTurn: ReturnType<typeof createDeferred<void>> | undefined;
 let reviewReturnsFinding = true;
+let reviewDeliveries = 0;
 let materializeReviewPool: Parameters<typeof import('@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv').resolveExecutionRunConnectedServicesEnv>[0]['requestMaterialization'];
 
 // The vendor process is the boundary. The receiver still admits and retains the Run.
@@ -171,6 +172,7 @@ vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', 
     });
     if (!turn) return runtime;
     return { ...runtime, async deliverInput(...args: Parameters<typeof runtime.deliverInput>) {
+      reviewDeliveries++;
       const [, input] = args;
       const answersQuestion = input.text.includes('Where is it checked?');
       runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify(answersQuestion ? { answerMarkdown: 'In the input parser.' } : {
@@ -229,6 +231,7 @@ type ReviewRequest = Readonly<{
   stopAfterCancel?: true;
   replayAfterLostReply?: boolean;
   replayFinishedProjectReview?: true;
+  replayNewRoundAfterLostReply?: true;
   /** 'left': the first caller is gone by the time the held write goes on. */
   replayDuringPreparation?: 'waiting' | 'left';
   /** The repeat arrives the moment the first caller leaves, while its start is still ending. */
@@ -262,6 +265,7 @@ type ReviewRequest = Readonly<{
   executorKeyPin?: 'missing' | 'mismatched';
   checkOtherTarget?: boolean;
   repeatReviewerFromRunRead?: boolean;
+  replayDetachedRound?: true;
   tryApp?: boolean;
   checkRunProofRequired?: boolean;
   checkClaimedWorkflow?: boolean;
@@ -364,7 +368,8 @@ async function startReview(request: ReviewRequest = {}) {
     const inspectRunner = !request.cancelReviewAt && request.detachedEngine && request.encrypted && !request.restricted && !request.newRoundOf
       && !request.agentSession && custodianAccountId !== requesterId;
     const inspectPlainFindings = request.detachedEngine && !request.encrypted && !request.restricted
-      && !request.restrictedInstallation && !request.newRoundOf && !request.agentSession && custodianAccountId !== requesterId;
+      && !request.restrictedInstallation && !request.newRoundOf && !request.agentSession
+      && (custodianAccountId !== requesterId || request.replayDetachedRound);
     const turn = inspectRunner || inspectPlainFindings || request.attachedEngine || request.cancelReviewAt
       ? createDeferred() : undefined;
     if (turn) onTestFinished(() => turn.resolve());
@@ -688,6 +693,7 @@ async function startReview(request: ReviewRequest = {}) {
       }
       if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
       if (path === `/v1/actions/${actionId}/execution-authorization/verify`
+        || request.replayDetachedRound && path === `/v1/actions/${REVIEW_NEW_ROUND_ACTION_ID_V1}/execution-authorization/verify`
         || request.checkRunProofRequired && [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1]
           .some(id => path === `/v1/actions/${id}/execution-authorization/verify`)) {
         homeVerifications[verificationPhase]++;
@@ -1794,14 +1800,28 @@ async function startReview(request: ReviewRequest = {}) {
         const nextTurn = createDeferred();
         onTestFinished(() => nextTurn.resolve());
         reviewTurn = nextTurn;
-        const next = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
-          runId: run.runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { fresh: true },
+        // The App's Session RPC carries the chosen settings and the source Run, without
+        // the outer Action request ID. This is the unchanged-reviewer form.
+        const press = (runId: string) => sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
+          runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+          input: request.replayNewRoundAfterLostReply ? {} : { fresh: true },
         }, {
           verifiedPeerAuthority: 'present_user',
           localActionContext: { surface: 'ui', authority: 'present_user' },
           admissionResult: { ok: true, localSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } },
         });
-        const nextRun = ReviewNativeNewRoundResultV1Schema.parse(next);
+        const reviewBefore = await readWith(reviewId, credentials);
+        const firstCount = executionRuns.listPublic().length;
+        const reviewerCount = reviewDeliveries;
+        const deliver = (reachesSession: boolean) => reachesSession
+          ? press(run.runId) : Promise.reject(new Error('Reply lost before delivery'));
+        if (request.replayNewRoundAfterLostReply) {
+          await expect(deliver(false)).rejects.toThrow('Reply lost before delivery');
+          expect(await readWith(reviewId, credentials)).toEqual(reviewBefore);
+          expect(executionRuns.listPublic()).toHaveLength(firstCount);
+          expect(reviewDeliveries).toBe(reviewerCount);
+        }
+        const nextRun = ReviewNativeNewRoundResultV1Schema.parse(await deliver(true));
         expect(nextRun.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
         expect(nextRun.runId).not.toBe(run.runId);
         expect(executionRuns.get(nextRun.runId)?.sessionId).toBe(sessionId);
@@ -1815,6 +1835,23 @@ async function startReview(request: ReviewRequest = {}) {
         expect(body.rounds.map(round => round.runs)).toMatchObject([
           [{ kind: 'execution', runId: run.runId }], [{ kind: 'execution', runId: nextRun.runId }],
         ]);
+        if (request.replayNewRoundAfterLostReply) {
+          // The first reply never got back to the App, so it still names the previous Run.
+          const repeated = ReviewNativeNewRoundResultV1Schema.parse(await deliver(true));
+          await executionRuns.waitForTerminal(repeated.runId);
+          const reread = await readWith(reviewId, credentials);
+          expect(ReviewArtifactBodyV1Schema.parse(JSON.parse(String(reread?.body))).rounds.map(round => round.ordinal))
+            .toEqual([1, 2]);
+          expect(executionRuns.listPublic()).toHaveLength(firstCount + 1);
+          expect(reviewDeliveries).toBe(reviewerCount + 1);
+          expect(repeated).toMatchObject({ runId: nextRun.runId, reviewRound: { reviewId, roundOrdinal: 2 } });
+
+          const later = ReviewNativeNewRoundResultV1Schema.parse(await press(nextRun.runId));
+          await executionRuns.waitForTerminal(later.runId);
+          expect(later).toMatchObject({ reviewRound: { reviewId, roundOrdinal: 3 } });
+          expect(executionRuns.listPublic()).toHaveLength(firstCount + 2);
+          expect(reviewDeliveries).toBe(reviewerCount + 2);
+        }
       }
     }
     if (request.useAppDefaultFolder) {
@@ -1916,6 +1953,63 @@ async function startReview(request: ReviewRequest = {}) {
     if (inspectPlainFindings && runs[0]) {
       turn?.resolve();
       await executionRuns?.waitForTerminal(runs[0].runId);
+    }
+    if (request.replayDetachedRound) {
+      const first = runs[0];
+      if (!executionRuns || !first) throw new Error('Expected the original detached Review');
+      const reviewRound = executionRuns.get(first.runId)?.intentInput as { reviewRound?: { reviewId: string } } | undefined;
+      const reviewId = reviewRound?.reviewRound?.reviewId;
+      if (!reviewId) throw new Error('Expected the saved Review binding');
+      const readOrdinals = async () => {
+        const artifact = await readWith(reviewId, credentials);
+        return ReviewArtifactBodyV1Schema.parse(JSON.parse(String(artifact?.body))).rounds.map(round => round.ordinal);
+      };
+      const press = async (requestId: string, runId = first.runId, reachesDaemon = true) => {
+        if (!reachesDaemon) throw new Error('Lost before delivery');
+        const input = { runId, continuedReviewId: reviewId, target: { kind: 'detached' as const } };
+        const outgoing = { v: 1 as const, requestId, target, input };
+        const nextAuthorization = sealExternalActionRequesterAccountContextV1({
+          authorization: { v: 1, token: requestId, binding: { ...rootAuthorization.binding,
+            actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(outgoing) } },
+          credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
+          purpose: { kind: 'external_action' }, ...recipient, randomBytes,
+          invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+        });
+        const reply = parseExternalActionDaemonDispatchResult(await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
+          ...dispatch, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, envelope: outgoing, executionAuthorization: nextAuthorization,
+        }, { authorization: ACTION_API_SERVER_ORIGIN, machineAdmission, signal: new AbortController().signal }));
+        const response = reply?.kind === 'response' ? reply.prepared.response : undefined;
+        const execution = response?.v === 1 ? response.execution : reply;
+        expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true });
+        if (response?.v !== 1 || !response.execution.ok) throw new Error('The round was refused');
+        return ReviewNativeNewRoundResultV1Schema.parse(response.execution.result);
+      };
+      const startAndFinish = async (id: string, source?: string) => {
+        const nextTurn = createDeferred();
+        onTestFinished(() => nextTurn.resolve());
+        reviewTurn = nextTurn;
+        const result = await press(id, source);
+        nextTurn.resolve();
+        await executionRuns.waitForTerminal(result.runId);
+        return result;
+      };
+      const initialDeliveries = reviewDeliveries;
+      await expect(press('round-dropped', first.runId, false)).rejects.toThrow('Lost before delivery');
+      expect(await readOrdinals()).toEqual([1]);
+      expect(executionRuns.listPublic()).toHaveLength(1);
+      expect(reviewDeliveries).toBe(initialDeliveries);
+      const started = await startAndFinish('round-start');
+      expect(started.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
+      const repeated = await startAndFinish('round-repeat');
+      expect(await readOrdinals()).toEqual([1, 2]);
+      expect(executionRuns.listPublic()).toHaveLength(2);
+      expect(reviewDeliveries).toBe(initialDeliveries + 1);
+      expect(repeated).toMatchObject({ runId: started.runId, reviewRound: started.reviewRound });
+      const later = await startAndFinish('later-round', started.runId);
+      expect(later.reviewRound).toEqual({ reviewId, roundOrdinal: 3 });
+      expect(executionRuns.listPublic()).toHaveLength(3);
+      expect(reviewDeliveries).toBe(initialDeliveries + 2);
     }
     if (request.checkRunProofRequired) {
       const firstRun = runs[0];
@@ -2078,7 +2172,7 @@ beforeAll(async () => {
     runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.opencode', 'happier.provider.cliproxyapi', 'happier.review.roborev', 'happier.scm.backend.git'] } });
 });
 afterAll(async () => { await runtimeFixture?.dispose(); });
-afterEach(() => { reviewRuntimeOptions.length = 0; reviewTurn = undefined; reviewReturnsFinding = true; vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
+afterEach(() => { reviewRuntimeOptions.length = 0; reviewDeliveries = 0; reviewTurn = undefined; reviewReturnsFinding = true; vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
 
 describe('a Review with a model reviewer sent to the Machine that holds its Session', () => {
   it.each([false, true])('admits a Try it Review for an agent requester on a different Account’s Machine (encrypted: %s)', async encrypted => {
@@ -2205,6 +2299,10 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
 
   it.each([undefined, 'machine-custodian'])('returns the same attached Review and Run after a lost reply (installed by %s)', async installedAccountId => {
     await startReview({ attachedEngine: true, installedAccountId, replayAfterLostReply: true });
+  });
+
+  it('reopens the same attached native new round when the person presses again after losing the reply', async () => {
+    await startReview({ attachedEngine: true, replayNewRoundAfterLostReply: true });
   });
 
   it('returns the same attached Review Workflow when Start is replayed after its reply was lost', async () => {
@@ -2425,6 +2523,11 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.runOwnerEntered).toBe(false);
     expect(review.artifacts.size).toBe(0);
     expect(review.launched).toEqual([]);
+  });
+
+  it('replays a settled plain detached new round without admitting a second Run', async () => {
+    reviewReturnsFinding = false;
+    await startReview({ detachedEngine: true, replayDetachedRound: true });
   });
 
   it('lets a plain guest name their own finished Run for a new round', async () => {

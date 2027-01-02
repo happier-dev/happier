@@ -1,5 +1,5 @@
 import { agentTarget, workspace, credentials, harness } from './builtins.composed.testkit';
-import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { projectReviewBeforeAfterV1 } from '@happier-dev/protocol/reviews/reviewBeforeAfterV1';
@@ -14,7 +14,7 @@ import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol/actions';
 import tweetnacl from 'tweetnacl';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
-import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorContext, ActionsSettingsV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorContext, type JsonValue, ActionsSettingsV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol';
 import type { RpcHandler } from '@/api/rpc/types';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -422,10 +422,16 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     ]));
   });
 
-  it.each(['failed_only', 'everything'] as const)('starts %s through the signed Review root after the only Try it step was blocked', async tryItScope => {
+  it.each([
+    ['failed_only', undefined], ['everything', undefined], ['reviewerIds', undefined],
+    ['failed_only', 'failed'], ['failed_only', 'cancelled'],
+    ['reviewerIds', 'failed'], ['reviewerIds', 'cancelled'],
+  ] as const)('recovers the %s round through the signed Review root (preparation: %s)', async (tryItScope, priorEnd) => {
     let sourceAccess: 'owner' | 'view' = 'owner';
     let sessionNumber = 0;
+    let beforeReviewComparison: (() => Promise<boolean>) | undefined;
     const h = harness({
+      emptyReviewComparison: async () => await beforeReviewComparison?.() ?? false,
       workflowRunAccess: () => sourceAccess,
       useWorkflowActionIngress: true,
       actionAutomations: createEmptyActionAutomationPort('account'),
@@ -441,7 +447,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
       directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
     const start = await h.executeAction('review.start', ReviewStartInputSchema.parse({
-      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try Ledger',
+      sessionId: 'origin', cwd: workspace.directory, scope: priorEnd ? 'changes' : 'repository', reviewers: [tester], instructions: 'Try Ledger',
       steps: [{ kind: 'try', instructions: 'Open Ledger', reviewers: [{ ...tester, targetIds: ['phone'] }],
         tryIt: { app: { url: 'https://ledger.example.test', name: 'Ledger' },
           targets: [{ targetId: 'phone', kind: 'browser', viewport: { width: 390, height: 844 } }] },
@@ -471,7 +477,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       executor: { execute: h.executeAction },
     });
     const target = { kind: 'machine' as const, machineId: workspace.machineId };
-    const receiveSigned = async (actionId: 'review.new_round' | 'workflow.run.start', requestId: string, input: unknown) => {
+    const receiveSigned = async (actionId: 'review.new_round' | 'workflow.run.start', requestId: string, input: JsonValue) => {
       const dispatch = authorizedDispatch({
         actionId,
         envelope: { v: 1, target, requestId, input },
@@ -480,14 +486,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       });
       const receive = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
       const result = parseExternalActionDaemonDispatchResultV1(
-        await receive(dispatch, { authorization: ACTION_API_SERVER_ORIGIN }));
+        await receive(dispatch, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal }));
       if (result?.kind !== 'response' || result.prepared.response.v !== 1) {
         throw new Error(`The signed Action response was not a plain relay response: ${JSON.stringify(result)}`);
       }
       return result.prepared.response.execution;
     };
-    const startAgain = (requestId: string) => receiveSigned('review.new_round', requestId,
-      { runId: run.id, continuedReviewId: reviewId, tryItScope });
+    const startAgain = (requestId: string, runId = run.id, reachesDaemon = true) => reachesDaemon
+      ? receiveSigned('review.new_round', requestId,
+      { runId, continuedReviewId: reviewId,
+        ...(tryItScope === 'reviewerIds' ? { reviewerIds: ['step-1-reviewer-1'] } : { tryItScope }) })
+      : Promise.reject(new Error('Reply lost before delivery'));
     if (tryItScope === 'failed_only') {
       // The old App sent just this child. A valid requester and target do not supply the reviewed parent.
       await expect(receiveSigned('workflow.run.start', 'standalone-failed-only', {
@@ -500,12 +509,92 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect((await h.readReview(reviewId))?.rounds).toEqual(first);
       sourceAccess = 'owner';
     }
+    // The first envelope is dropped before reaching the daemon. A second press still admits the round.
+    await expect(startAgain('dropped-before-admission', run.id, false)).rejects.toThrow('Reply lost before delivery');
+    expect((await h.readReview(reviewId))?.rounds).toEqual(first);
     const retried = await startAgain('owner-retry');
     expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { admission: 'created' } });
     if (!retried.ok) throw new Error('Try it retry declined');
+    let retryRunId = (retried.result as { run: { id: string } }).run.id;
+    const firstInvocations = h.sessionInputs.length;
     await h.store.commitFrontier({ nextBlockOrdinal: 0 });
-    await expect(h.runRetained((retried.result as { run: { id: string } }).run.id)).resolves.toMatchObject({ state: 'succeeded' });
-    expect((await h.readReview(reviewId))?.rounds).toHaveLength(2);
+    if (priorEnd) {
+      const preparing = Promise.withResolvers<void>();
+      const releasePreparation = Promise.withResolvers<void>();
+      const ui = { surface: 'ui' } as const;
+      beforeReviewComparison = async () => {
+        preparing.resolve();
+        await releasePreparation.promise;
+        return true;
+      };
+      const ending = h.runRetained(retryRunId);
+      try {
+        await Promise.race([preparing.promise, ending.then((result: unknown) => {
+          throw new Error(`The Run ended before the comparison was captured: ${JSON.stringify(result)}`);
+        })]);
+        const preparingReplay = await startAgain('while-preparing');
+        expect(preparingReplay, JSON.stringify(preparingReplay)).toMatchObject({
+          ok: true, result: { admission: 'existing', run: { id: retryRunId } },
+        });
+        if (priorEnd === 'cancelled') {
+          const opened = await h.executeAction('workflow.run.get', { runId: retryRunId }, ui);
+          if (!opened.ok) throw new Error(JSON.stringify(opened));
+          const { run } = opened.result as { run: { revision: number } };
+          await expect(h.executeAction(WORKFLOW_RUN_CANCEL_ACTION_ID_V1,
+            { runId: retryRunId, expectedRevision: run.revision }, ui))
+            .resolves.toMatchObject({ ok: true, result: { intent: 'cancel_requested' } });
+        }
+      } finally {
+        releasePreparation.resolve();
+        beforeReviewComparison = undefined;
+      }
+      // The failed prepare leaf retains its error and the parent Run goes to interrupted.
+      await expect(ending).resolves.toMatchObject(priorEnd === 'failed'
+        ? { state: 'interrupted', reason: 'no_changes_in_scope' }
+        : { state: 'cancelled' });
+      expect((await h.readReview(reviewId))?.rounds).toEqual(first);
+      expect(h.sessionInputs).toHaveLength(firstInvocations);
+      const replacement = await startAgain('after-unrecorded-prepare');
+      expect(replacement, JSON.stringify(replacement)).toMatchObject({
+        ok: true, result: { admission: 'created', run: { id: expect.any(String) } },
+      });
+      if (!replacement.ok) throw new Error('The next Try it run was refused');
+      const replacementRunId = (replacement.result as { run: { id: string } }).run.id;
+      expect(replacementRunId).not.toBe(retryRunId);
+      retryRunId = replacementRunId;
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    }
+    await expect(h.runRetained(retryRunId)).resolves.toMatchObject({ state: 'succeeded' });
+
+    // The App did not receive that result. The dialog still sends the same source with a new request ID.
+    const recovered = await startAgain('second-press');
+    if (recovered.ok) {
+      const receivedRunId = (recovered.result as { run: { id: string } }).run.id;
+      if (receivedRunId !== retryRunId) {
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        await h.runRetained(receivedRunId);
+      }
+    }
+    const rounds = (await h.readReview(reviewId))?.rounds;
+    expect(rounds?.map(round => ({ ordinal: round.ordinal, runs: round.runs }))).toEqual([
+      { ordinal: 1, runs: expect.arrayContaining([expect.objectContaining({ runId: run.id })]) },
+      { ordinal: 2, runs: [expect.objectContaining({ kind: 'workflow', runId: retryRunId })] },
+    ]);
+    expect(h.sessionInputs).toHaveLength(firstInvocations + 1);
+    expect(recovered, JSON.stringify(recovered)).toMatchObject({
+      ok: true, result: { admission: 'existing', run: { id: retryRunId } },
+    });
+
+    // After using the returned round, the same control can start another round from its Run.
+    const later = await startAgain('next-round', retryRunId);
+    expect(later, JSON.stringify(later)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!later.ok) throw new Error('Later Try it round declined');
+    const laterRunId = (later.result as { run: { id: string } }).run.id;
+    expect(laterRunId).not.toBe(retryRunId);
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await expect(h.runRetained(laterRunId)).resolves.toMatchObject({ state: 'succeeded' });
+    expect((await h.readReview(reviewId))?.rounds.map(round => round.ordinal)).toEqual([1, 2, 3]);
+    expect(h.sessionInputs).toHaveLength(firstInvocations + 2);
   });
 
   it('finishes executable coverage while a required human verdict remains visible without a Workflow hold', async () => {

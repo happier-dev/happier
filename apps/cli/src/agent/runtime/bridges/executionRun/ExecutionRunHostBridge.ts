@@ -7899,6 +7899,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         runs: this.runs,
         controllers: this.controllers,
         voiceAgentManager: this.voiceAgentManager,
+        recoverRetainedRun: async id => { await this.recoverRetainedRun(id); },
+        requestedBy,
         startRun: async (startParams) => {
           startParams = { ...startParams,
             ...(opts?.accountSettings ? { accountSettings: opts.accountSettings } : {}),

@@ -30,7 +30,7 @@ import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJson
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
-import { deriveReviewContinuationRunIdV1 } from '../../../workflows/workflowInvocationIdentityV1.js';
+import { deriveReviewWorkflowNewRoundRunIdV1 } from '../../../workflows/workflowInvocationIdentityV1.js';
 import { resolveSessionProjectKeyV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResolutionV1 } from '../../../projects/projectListProjectionV1.js';
 
@@ -590,7 +590,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       return readActionFailureEnvelope(result) ?? { ok: true, result };
     }
     const workflowInput = {
-      runId: input.reviewerIds || input.tryItScope === 'failed_only' ? globalThis.crypto.randomUUID() : deriveReviewContinuationRunIdV1(input.runId, input.subject?.bodyVersion),
+      runId: deriveReviewWorkflowNewRoundRunIdV1(input.runId, input),
       // Replay admission opens the accepted program and inputs once at their owner.
       source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
         ...(input.subject ? { subject: input.subject } : {}),

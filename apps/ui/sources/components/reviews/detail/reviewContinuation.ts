@@ -1,10 +1,9 @@
 import * as React from 'react';
 
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { deriveReviewContinuationRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { deriveReviewWorkflowNewRoundRunIdV1, followReviewWorkflowContinuationV1,
+  hasReviewWorkflowRunEndedV1 as hasReviewRunEnded } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 
-import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -12,10 +11,7 @@ import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/work
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowRun } from '@/sync/store/hooks';
 
-/** Nothing of the Run works any more, so another round may start from it: an interrupted one runs nothing either. */
-export function hasReviewRunEnded(state: WorkflowRunStateV1): boolean {
-  return isTerminalWorkflowRunState(state) || state === 'interrupted';
-}
+export { hasReviewRunEnded };
 
 type ReviewContinuation = Readonly<{
   /** The last Run that ended: another round starts from it. */
@@ -34,18 +30,17 @@ export async function followReviewContinuation(
   runId: string,
   readRun: (runId: string) => Promise<WorkflowRunGetResultV1>,
 ): Promise<ReviewContinuation> {
-  let latest: ReviewContinuation = { sourceRunId: runId, runningRunId: null, detail: null };
-  for (;;) {
-    const next = deriveReviewContinuationRunIdV1(latest.sourceRunId);
+  const next = await followReviewWorkflowContinuationV1(runId, {}, async id => {
     try {
-      const detail = await readRun(next);
-      if (!hasReviewRunEnded(detail.run.state)) return { ...latest, runningRunId: next, detail };
-      latest = { sourceRunId: next, runningRunId: null, detail };
+      const detail = await readRun(id);
+      return { state: detail.run.state, value: detail };
     } catch (error) {
-      if (error instanceof WorkflowActionError && error.code === 'run_not_found') return latest;
+      if (error instanceof WorkflowActionError && error.code === 'run_not_found') return null;
       throw error;
     }
-  }
+  });
+  return { sourceRunId: next.sourceRunId, runningRunId: next.incumbent ? next.nextRunId : null,
+    detail: next.incumbent ?? next.previous };
 }
 
 /**
@@ -66,7 +61,7 @@ export function useReviewContinuation(runId: string | null, lifetime: ServerAcco
   const current = read && read.runId === runId && read.lifetime === lifetime ? read : null;
   const found = current && 'found' in current ? current.found : null;
   const sourceRunId = found?.sourceRunId ?? runId;
-  const watchedId = found?.runningRunId ?? (sourceRunId === null ? null : deriveReviewContinuationRunIdV1(sourceRunId));
+  const watchedId = found?.runningRunId ?? (sourceRunId === null ? null : deriveReviewWorkflowNewRoundRunIdV1(sourceRunId, {}));
   const watched = useWorkflowRun(watchedId, { scope: lifetime?.scope ?? null })?.summary;
   React.useEffect(() => {
     if (!lifetime || watchedId === null) return;

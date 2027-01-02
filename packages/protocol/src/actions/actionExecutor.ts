@@ -8527,6 +8527,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 ...common, context: withOrdinaryChildAction(ctx) });
             case 'workflow.run.start':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common,
+                readReviewRecord: deps.reviewRecords
+                  ? (reviewId, caller) => deps.reviewRecords!(caller).read(reviewId, caller.signal)
+                  : undefined,
                 readReviewDocumentEdition: (subject, caller) => readReviewDocumentEditionV1(subject, caller, executeHostChild) });
             case WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1:
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });

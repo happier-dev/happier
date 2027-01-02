@@ -225,7 +225,7 @@ type Fixtures = {
   observeWorkerWorkspace?: (workspace: WorkflowWorkspaceDescriptor,
     base: ActionExecutorContext['sessionStartBaseProvenance']) => void;
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
-  emptyReviewComparison?: boolean;
+  emptyReviewComparison?: boolean | (() => Promise<boolean>);
   readPullRequestComparisonPage?: ReadPullRequestComparisonPage;
   realReviewComparison?: boolean;
   sourceMetadata?: import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1').SessionOwnerMetadataV1['work'];
@@ -936,7 +936,8 @@ export function harness(fixtures: Fixtures = {}) {
         const id = capture.comparisonId ?? 'c'.repeat(64);
         return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: { id, source,
           repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete',
-          files: fixtures.emptyReviewComparison ? [] : [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+          files: (typeof fixtures.emptyReviewComparison === 'function'
+            ? await fixtures.emptyReviewComparison() : fixtures.emptyReviewComparison) ? [] : [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
           evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { source, sourceKey: id } });
       }

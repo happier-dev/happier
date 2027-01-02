@@ -12,6 +12,10 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import {
@@ -29,6 +33,7 @@ import type {
   ExecutionRunActionParams,
   ExecutionRunActionResult,
   ExecutionRunManagerStartParams,
+  ExecutionRunRequestedBy,
   ExecutionRunStartResult,
   ExecutionRunState,
 } from './executionRunTypes';
@@ -38,6 +43,7 @@ import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffec
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
 import { resolveRetainedExecutionRunStartOptions } from './resolveExecutionRunResumeBackendOptions';
+import { projectExistingExecutionRunStartResult } from './startExecutionRun';
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -50,6 +56,8 @@ type ApplyExecutionRunActionArgs = Readonly<{
   controllers: ReadonlyMap<string, ExecutionRunController>;
   voiceAgentManager: VoiceAgentManager;
   startRun: (params: ExecutionRunManagerStartParams) => Promise<ExecutionRunStartResult>;
+  recoverRetainedRun?: (runId: string) => Promise<void>;
+  requestedBy?: ExecutionRunRequestedBy;
   enqueueCommittedAcp?: (
     provider: ACPProvider,
     body: ACPMessageData,
@@ -137,9 +145,6 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     // This stays runtime-owned because follow-up orchestration needs the live run and
     // startRun/retention plumbing, not just a pure profile transform.
     const current = projectExecutionRunPublicState(run, args.controllers.get(args.runId) ?? null);
-    if (isExecutionRunActive(current) || current.lifecycle?.state === 'recovering') {
-      return { ok: false, errorCode: 'execution_run_busy', error: 'The review is still running or retiring' };
-    }
     const newRound = args.params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
       ? ReviewNativeNewRoundInputV1Schema.safeParse(args.params.input ?? {}) : null;
     if (newRound && !newRound.success) {
@@ -154,6 +159,42 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       ...args.reviewRoundCustody,
     };
     const retainedStartContext = { ...reviewCustody, ...(run.roleId ? { roleId: run.roleId } : {}) };
+
+    let roundRequestId: string | undefined;
+    // A detached guest's signed start can bind its choice receipt to a different Run ID.
+    if (newRound?.success && (run.sessionId !== null || reviewCustody.installedReviewCustody !== 'refused')) {
+      const requester = args.requestedBy;
+      const caller = typeof requester === 'object'
+        ? { requester: requester.requester, persona: requester.persona, origin: requester.origin, fromAnotherPerson: requester.fromAnotherPerson }
+        : requester;
+      const { fresh, reviewer, scope, subject } = newRound.data;
+      // The dialog repeats the same source round and choices with a fresh transport ID.
+      roundRequestId = deriveWorkflowReplacementId([REVIEW_NEW_ROUND_ACTION_ID_V1, run.runId,
+        projectNativeJsonValueForTransport({ caller, admittedAccountId: reviewCustody.admittedAccountId,
+          requesterAccountId: reviewCustody.requesterWorkAttributionV1?.accountId,
+          fresh: fresh === true, reviewer, scope, subject })]);
+      const childId = deriveExecutionRunIdFromActionRequestId(roundRequestId);
+      await args.recoverRetainedRun?.(childId);
+      const child = args.runs.get(childId);
+      if (child) {
+        const input = readRecord(child.intentInput);
+        const round = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
+        const source = ReviewRoundBindingV1Schema.safeParse(readRecord(run.intentInput).reviewRound);
+        const previous = ReviewRoundBindingV1Schema.safeParse(readRecord(input.previousRoundContext).reviewRound);
+        if (child.sessionId !== run.sessionId || child.intent !== 'review' || !round.success
+          || !source.success || !previous.success || previous.data.reviewId !== source.data.reviewId
+          || previous.data.roundOrdinal !== source.data.roundOrdinal || round.data.reviewId !== source.data.reviewId
+          || round.data.roundOrdinal <= source.data.roundOrdinal) {
+          return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+        }
+        const comparisonId = readNonEmptyString(input.comparisonId);
+        return { ok: true, result: { ...projectExistingExecutionRunStartResult(child), reviewRound: round.data,
+          ...(comparisonId ? { comparisonId } : {}) } };
+      }
+    }
+    if (isExecutionRunActive(current) || current.lifecycle?.state === 'recovering') {
+      return { ok: false, errorCode: 'execution_run_busy', error: 'The review is still running or retiring' };
+    }
 
     if (newRound?.success) {
       const { reviewer } = newRound.data;
@@ -191,6 +232,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           reviewFindings: freshReview ? null : readRetainedReviewFindings(run),
         };
         started = await args.startRun({ ...retainedStart, ...retainedStartContext,
+          ...(roundRequestId ? { actionRequestId: roundRequestId } : {}),
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           ...changedSelection,
           ...(reviewer?.profileId ? { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody } : {}),

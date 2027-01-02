@@ -1,7 +1,10 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
+import type { WorkflowRunStateV1 } from './workflowRunStateV1.js';
+import { isTerminalAutomationRunStateV3 } from '../automations/automationRunStateV3.js';
 import type { ActionId } from '../actions/actionIds.js';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
@@ -12,6 +15,40 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MA
 /** A whole Review round has one continuation address in its source Run's Home. */
 export function deriveReviewContinuationRunIdV1(sourceRunId: string, documentVersion?: unknown): string {
   return deriveWorkflowReplacementId([REVIEW_NEW_ROUND_ACTION_ID_V1, sourceRunId, ...(documentVersion === undefined ? [] : [documentVersion])]);
+}
+
+/** A selective retry keeps the source round and the exact selection the person pressed. */
+export function deriveReviewWorkflowNewRoundRunIdV1(sourceRunId: string, input: Readonly<Record<string, unknown>>): string {
+  const { reviewerIds, reviewers, scope, subject, tryItScope, continuedReviewId } = input;
+  if (reviewerIds === undefined && tryItScope !== 'failed_only') {
+    return deriveReviewContinuationRunIdV1(sourceRunId,
+      subject && typeof subject === 'object' && 'bodyVersion' in subject ? subject.bodyVersion : undefined);
+  }
+  return deriveWorkflowReplacementId([REVIEW_NEW_ROUND_ACTION_ID_V1, sourceRunId,
+    projectNativeJsonValueForTransport({ reviewerIds, reviewers, scope, subject, tryItScope, continuedReviewId })]);
+}
+
+export function hasReviewWorkflowRunEndedV1(state: WorkflowRunStateV1): boolean {
+  return state === 'interrupted' || isTerminalAutomationRunStateV3(state);
+}
+
+/** Advance through ended attempts that never recorded a round. A missing Run names the next admission. */
+export async function followReviewWorkflowContinuationV1<T>(
+  sourceRunId: string,
+  choices: Readonly<Record<string, unknown>>,
+  read: (runId: string) => Promise<{ state: WorkflowRunStateV1; value: T } | null>,
+  hasRound?: (runId: string, value: T) => Promise<boolean>,
+): Promise<{ sourceRunId: string; nextRunId: string; incumbent: T | null; previous: T | null }> {
+  let previous: T | null = null;
+  for (;;) {
+    const nextRunId = deriveReviewWorkflowNewRoundRunIdV1(sourceRunId, choices);
+    const found = await read(nextRunId);
+    if (!found || !hasReviewWorkflowRunEndedV1(found.state) || await hasRound?.(nextRunId, found.value)) {
+      return { sourceRunId, nextRunId, incumbent: found?.value ?? null, previous };
+    }
+    sourceRunId = nextRunId;
+    previous = found.value;
+  }
 }
 
 /** Home and the combined Setup producer bind storage to the same original invocation. */
