@@ -790,7 +790,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         color: theme.colors.text.secondary,
         fontVariant: ['tabular-nums'],
     },
-    // A column's described row: its title meta joins the description line, which yields first.
+    // A column's described row: its title meta joins the description line.
     columnMetaLine: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -807,6 +807,21 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         flexShrink: 1,
         minWidth: 0,
         fontVariant: ['tabular-nums'],
+    },
+    // Beside plain prose the short fact ("Only in docs") keeps its words, up to half the line, and the prose yields.
+    columnMetaProse: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    columnMetaFact: {
+        flexShrink: 0,
+        maxWidth: '50%',
+    },
+    // A composed meta and its separator are one piece: where there is no room for the words, no dot is left behind.
+    columnMetaComposed: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        overflow: 'hidden',
     },
     // The qualifier as a run inside a wrapping title: the meta face and ink, flowing after the name's last word.
     titleQualifierInline: {
@@ -2145,16 +2160,18 @@ function ItemRow(props: ItemProps & Readonly<{
         }) : null;
         const renderColumnMetaLine = (line: React.ReactNode) => columnTitleMeta == null ? line : (
             <View style={styles.columnMetaLine}>
-                {line == null ? null : <View style={styles.columnMetaLead}>{line}</View>}
+                {line == null ? null : <View style={typeof subtitle === 'string' ? styles.columnMetaProse : styles.columnMetaLead}>{line}</View>}
                 {typeof columnTitleMeta === 'string' || typeof columnTitleMeta === 'number' ? (
-                    <Text numberOfLines={1} style={[styles.subtitle, subtitleSizeStyle, subtitleInkStyle, styles.columnMetaText, metaFigureStyle(String(columnTitleMeta))]}>
+                    <Text numberOfLines={1} style={[styles.subtitle, subtitleSizeStyle, subtitleInkStyle, styles.columnMetaText, line != null && typeof subtitle === 'string' ? styles.columnMetaFact : null, metaFigureStyle(String(columnTitleMeta))]}>
                         {/* A no-break space: a leading plain space collapses at the start of its own text box. */}
                         {line == null ? String(columnTitleMeta) : `\u00A0· ${columnTitleMeta}`}
                     </Text>
-                ) : <>
-                    {line == null ? null : <Text style={[styles.subtitle, subtitleSizeStyle, subtitleInkStyle]}>{'\u00A0·\u00A0'}</Text>}
-                    {columnTitleMeta}
-                </>}
+                ) : line == null ? columnTitleMeta : (
+                    <View style={[styles.columnMetaComposed, typeof subtitle === 'string' ? styles.columnMetaFact : styles.columnMetaProse]}>
+                        <Text style={[styles.subtitle, subtitleSizeStyle, subtitleInkStyle]}>{'\u00A0·\u00A0'}</Text>
+                        {columnTitleMeta}
+                    </View>
+                )}
             </View>
         );
         return (
@@ -2493,6 +2510,9 @@ function ItemRow(props: ItemProps & Readonly<{
         styles.columnMetaLine,
         styles.columnMetaLead,
         styles.columnMetaText,
+        styles.columnMetaProse,
+        styles.columnMetaFact,
+        styles.columnMetaComposed,
         leftAccessory,
         loading,
         pageRowMetrics,

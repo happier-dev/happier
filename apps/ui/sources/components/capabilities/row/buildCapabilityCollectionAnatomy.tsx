@@ -27,5 +27,5 @@ export function buildCapabilityCollectionAnatomy<Item>(
 }
 
 const styles = StyleSheet.create((theme) => ({
-    summary: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
+    summary: { flexShrink: 1, color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
 }));

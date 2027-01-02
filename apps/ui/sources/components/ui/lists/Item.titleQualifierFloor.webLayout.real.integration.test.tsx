@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 
 import {
@@ -70,6 +70,38 @@ it('keeps a qualified title at the title floor before its qualifier ellipsizes',
     expect(title.width).toBeGreaterThanOrEqual(119);
     // The qualifier still shows what it can beside the name rather than vanishing.
     expect(layout.textRects(QUALIFIER)[0]!.width).toBeGreaterThan(0);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+// Settings > Skills: a long description pushed "Only in emil-skills" off the line and left its dot alone.
+it.each([
+  { kind: 'a long description', speaking: false, whole: 'fact', composed: false },
+  { kind: 'a long description, composed', speaking: false, whole: 'fact', composed: true },
+  { kind: 'a speaking status', speaking: true, whole: 'lead', composed: false },
+] as const)('gives the joined column line to what matters beside $kind', async ({ speaking, whole, composed }) => {
+  const { HappierCollectionListRowScope } = await import('@happier-dev/plugin-ui/presentation');
+  const lead = speaking ? 'Unreachable · API key here' : 'Build animations in React Native and Expo with springs and gestures';
+  const fact = 'Only in docs';
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <View style={{ width: 240 }}>
+        <HappierCollectionListRowScope>
+          <Item testID="row" rowRole="catalogRow" density="compact" title="animate-expo" titleMeta={composed ? <Text numberOfLines={1} style={{ flexShrink: 1 }}>{fact}</Text> : fact}
+            subtitle={speaking ? <Text numberOfLines={1}>{lead}</Text> : lead} showChevron={false} onPress={() => {}} />
+        </HappierCollectionListRowScope>
+      </View>,
+    ));
+    const joined = composed ? fact : `\u00a0· ${fact}`;
+    const layout = await measureWebLayout(host, { viewport: { width: 400, height: 200 }, texts: [lead, joined], settle: (replay) => act(replay) });
+    const text = layout.textRects(whole === 'fact' ? joined : lead)[0]!;
+    expect(text.width).toBeGreaterThan(20);
+    expect(text.scrollWidth!).toBeLessThanOrEqual(Math.ceil(text.width));
   } finally {
     await act(async () => root.unmount());
     host.remove();
