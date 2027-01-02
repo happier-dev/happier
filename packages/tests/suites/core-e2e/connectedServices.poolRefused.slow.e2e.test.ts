@@ -6,6 +6,7 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -37,6 +38,9 @@ const service = OPENAI_CONNECTED_ACCOUNT_SERVICE;
 // zero events is Pi's definite refusal to accept the prompt.
 async function installPiBoundary(dir: string, logPath: string, refusalGate: string): Promise<string> {
   const script = join(dir, 'pi.cjs');
+  const appInputContextSuffix = `\n\n${renderSessionInputContextBlockV1({
+    provenance: { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'fixture-person' } },
+  })}`;
   await writeFile(script, `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync, watch } = require('node:fs');
 const { join } = require('node:path');
@@ -67,7 +71,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (request.type !== 'prompt') return respond(true, {});
   const key = account();
-  const text = request.message.replace(/^<happier_input_context[^>]*>[\\s\\S]*?<\\/happier_input_context>\\s*/, '');
+  const prompt = request.message.replace(/^<happier_input_context[^>]*>[\\s\\S]*?<\\/happier_input_context>\\s*/, '');
+  const contextSuffix = ${JSON.stringify(appInputContextSuffix)};
+  const text = prompt.endsWith(contextSuffix) ? prompt.slice(0, -contextSuffix.length) : prompt;
   appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ account: key, text,
     model: model.provider + '/' + model.id, pid: process.pid, atMs: Date.now() }) + '\\n');
   if (key?.endsWith('-a') && text === 'move this input') {
