@@ -155,6 +155,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         ? 'inline' : storageDestination;
     const scale = 'scale' in parsed.data ? parsed.data.scale : undefined;
     const filledValues = 'filledValues' in parsed.data ? parsed.data.filledValues : undefined;
+    const answeredOnly = 'filledAnswersOnly' in parsed.data && parsed.data.filledAnswersOnly === true;
     const reportUnavailable = 'reportUnavailable' in parsed.data && parsed.data.reportUnavailable === true;
     const artifact = parsed.data.source === 'artifact' ? parsed.data : undefined;
     const tryMounted = artifact && operation.kind !== 'pdf' && filledValues === undefined
@@ -220,7 +221,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         resolveRenderFrame(content, requested);
         const effective = designWorkWithEffectiveTokens(content.work, content.repoTokenModes);
         const [filled] = applyDesignParameters(effective, content.media, { rows: [{ values: filledValues }],
-            frameIds: [requested.frameId] });
+            frameIds: [requested.frameId] }, undefined, undefined, { answeredOnly });
         const selected = filled!.frames[0]!;
         sceneTarget = { ...requested, frameId: selected.frameId, frameRevision: selected.frameRevision,
             modeId: selected.modeId ?? requested.modeId };

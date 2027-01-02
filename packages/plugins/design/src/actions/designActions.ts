@@ -521,7 +521,7 @@ export function readWorkBreakpoints(
 }
 
 export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof designCodeFrameAddress>>
-    & { format: DesignCodeExportFormat; filledValues?: DesignParameterBatchInput['rows'][number]['values'] },
+    & { format: DesignCodeExportFormat; filledAnswersOnly?: true | undefined; filledValues?: DesignParameterBatchInput['rows'][number]['values'] },
     context: PluginAccountActionContext) {
     const basis = await openSelectedWork(context, input.ref, input.revision, {
         repoAssetDemand: 'scene', repoSaveBasis: input.repoSaveBasis,
@@ -529,7 +529,7 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
     });
     const repoTokenModes = 'repoSaveBasis' in basis ? basis.repoTokenModes : undefined;
     const { work, media } = input.filledValues
-        ? fillDesignFrames(designWorkWithEffectiveTokens(basis.work, repoTokenModes), basis.media, input.filledValues, [input.frameId])
+        ? fillDesignFrames(designWorkWithEffectiveTokens(basis.work, repoTokenModes), basis.media, input.filledValues, [input.frameId], input.filledAnswersOnly)
         : basis;
     const frame = readDesignFrame(work, input.frameId);
     const projection = frame.viewportId === undefined ? await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis) : undefined;

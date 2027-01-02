@@ -21,13 +21,16 @@ const artifactInput = z.strictObject({ ...scene, ref: designArtifactRef, revisio
     clientId: z.string().trim().min(1).optional() });
 const repoInput = DesignRepoRenderTargetSchema;
 const renderTargetInput = z.union([artifactInput, repoInput]);
-const filledValues = DesignParameterBatchInputSchema.shape.rows.element.shape.values.optional();
-const lintFields = { scale: z.literal(DESIGN_RASTER_SCALES).optional(), filledValues };
+const fillFields = {
+    filledValues: DesignParameterBatchInputSchema.shape.rows.element.shape.values.optional(),
+    filledAnswersOnly: z.literal(true).optional(),
+};
+const lintFields = { scale: z.literal(DESIGN_RASTER_SCALES).optional(), ...fillFields };
 const lintInput = z.union([artifactInput.extend(lintFields), repoInput.extend(lintFields)]);
 const pdfPage = z.strictObject(scene);
 const captureFields = {
     format: z.enum(['png', 'pdf']).optional(), destination: z.literal('artifact').optional(),
-    pages: z.array(pdfPage).optional(), filledValues, reportUnavailable: z.literal(true).optional(),
+    pages: z.array(pdfPage).optional(), ...fillFields, reportUnavailable: z.literal(true).optional(),
 };
 const captureInput = z.union([artifactInput.extend({
     ...captureFields, draftScene: DesignWorkV1Schema.optional(), preferManaged: z.literal(true).optional(),
@@ -52,16 +55,16 @@ function workTarget(input: z.output<typeof renderTargetInput>) {
 }
 
 export const renderInput = {
-    [DESIGN_ACTION_IDS.screenshot]: captureInput.transform(({ format, destination, pages, filledValues, reportUnavailable, ...target }) => {
+    [DESIGN_ACTION_IDS.screenshot]: captureInput.transform(({ format, destination, pages, filledValues, filledAnswersOnly, reportUnavailable, ...target }) => {
         const draftScene = 'draftScene' in target ? target.draftScene : undefined;
         const preferManaged = 'preferManaged' in target ? target.preferManaged : undefined;
-        return { ...workTarget(target), destination, pages, filledValues, reportUnavailable, preferManaged, operation: format === 'pdf'
+        return { ...workTarget(target), destination, pages, filledValues, filledAnswersOnly, reportUnavailable, preferManaged, operation: format === 'pdf'
             ? { kind: 'pdf' } as const : { kind: 'screenshot', ...(draftScene ? { draftScene } : {}) } as const };
     }),
     [DESIGN_ACTION_IDS.stylesRead]: stylesInput.transform(({ nodeIds, properties, ...target }) =>
         ({ ...artifactTarget(target), operation: { kind: 'styles', nodeIds, properties } as const })),
-    [DESIGN_ACTION_IDS.lint]: lintInput.transform(({ scale, filledValues, ...target }) =>
-        ({ ...workTarget(target), scale, filledValues, operation: { kind: 'lint/geometry' } as const })),
+    [DESIGN_ACTION_IDS.lint]: lintInput.transform(({ scale, filledValues, filledAnswersOnly, ...target }) =>
+        ({ ...workTarget(target), scale, filledValues, filledAnswersOnly, operation: { kind: 'lint/geometry' } as const })),
 } satisfies Record<RenderActionId, z.ZodType>;
 
 function declaration(title: PluginActionDeclaration['title'], cli: string[], input: typeof lintInput | typeof stylesInput | typeof captureInput) {

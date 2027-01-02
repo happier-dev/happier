@@ -3089,18 +3089,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } } : {}),
   };
 
-  async function createFromTemplate(request: DesignFillCreateRequest) {
+  async function createFromTemplate(request: DesignFillCreateRequest): ReturnType<DesignFillControls['onCreate']> {
     const checkout = repo;
     if (checkout && designParameterBatchUpdatesWork(request)) {
       const sourceWork = work;
+      const waitedForSave = writes > 0;
       const batch = {
         rows: [...request.rows],
         ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
         ...(request.viewportId ? { viewportId: request.viewportId } : {}),
       };
-      function fillEntry(snapshot: DesignWorkV1) {
-        const source = projectWork(snapshot);
-        const [filled] = applyDesignParameters(source, media, batch, undefined, undefined, { inPlace: true });
+      function fillEntry(snapshot: DesignWorkV1, checkoutRead?: DesignRepoEditorOpened) {
+        const source = projectWork(snapshot, checkoutRead);
+        const [filled] = applyDesignParameters(source, checkoutRead ? checkoutRead.media : media, batch, undefined, undefined, { inPlace: true });
         if (!filled) return;
         const steps: DesignLayerHistoryStep[] = deriveObservedDesignLayerUndoSteps({ ...source, parameters: filled.work.parameters }, filled.work) ?? [];
         if (!pluginJsonValuesEqual(source.parameters, filled.work.parameters)) {
@@ -3120,16 +3121,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return;
       }
       if (entry) checkout.pendingEdits.set(entry, false);
-      await enqueueReopeningMutation(async (refuse, snapshot) => {
-        try {
-          if (entry && (checkout.pendingEdits.get(entry) || historyLost(entry, sourceWork, snapshot))) {
+      const checkFillBasis = (snapshot: DesignWorkV1, checkoutRead?: DesignRepoEditorOpened) => {
+        if (entry && (checkout.pendingEdits.get(entry) || historyLost(entry, sourceWork, snapshot))) {
+          throw new PluginError({ code: 'version_mismatch' });
+        }
+        if (snapshot !== sourceWork) {
+          // An answer equal to the displayed value has no inverse until a peer changes its target.
+          const currentEntry = fillEntry(snapshot, checkoutRead);
+          if (currentEntry && historyLost(currentEntry, sourceWork, snapshot)) {
             throw new PluginError({ code: 'version_mismatch' });
           }
-          if (snapshot !== sourceWork) {
-            // An answer equal to the displayed value has no inverse until a peer changes its target.
-            const currentEntry = fillEntry(snapshot);
-            if (currentEntry && historyLost(currentEntry, sourceWork, snapshot)) {
-              throw new PluginError({ code: 'version_mismatch' });
+        }
+      };
+      await enqueueReopeningMutation(async (refuse, snapshot) => {
+        try {
+          checkFillBasis(snapshot);
+          if (waitedForSave) {
+            // Files can change after the earlier Action took its receipt.
+            const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
+            if (stopped()) return;
+            if (!matchesRepoSceneBasis(checkout.basis, current.repoSaveBasis)) {
+              checkFillBasis(current.work, current);
+              markPendingCheckoutOverlaps(checkout, current.work);
+              installRepoWork(current);
             }
           }
           const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
@@ -3216,8 +3230,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       work: saved.scene.work,
       media: saved.scene.rasterMedia,
       fonts: saved.scene.rasterMedia ? readFonts(saved.scene.rasterMedia) : undefined,
-      filledExports: (values: DesignBulkRow['values'], frameIds?: readonly string[]) =>
-        filledExports(values, frameIds, () => Promise.resolve(saved)),
+      filledExports: (values, frameIds, answeredOnly) =>
+        filledExports(values, frameIds, answeredOnly, () => Promise.resolve(saved)),
     };
   }
   async function addFillFormat(sourceFrameId: string, viewport: DesignWorkV1['viewports'][number]) {
@@ -3250,6 +3264,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
       draft: fillDraft,
       onCreate: createFromTemplate,
+      singleInPlace: Boolean(repo),
       filledExports,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
@@ -3257,7 +3272,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (source !== saved.scene.work && !pluginJsonValuesEqual(source, saved.scene.work)) {
           throw new PluginError({ code: 'stale_renderer', message: say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.') });
         }
-        await sendFormatsToSocial(saved, formats, values);
+        await sendFormatsToSocial(saved, formats, { filledValues: values, ...(repo ? { filledAnswersOnly: true } : {}) });
       } } : {}),
       canCreatePerRow: true,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
@@ -3396,8 +3411,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
   type PreparedExports = Awaited<ReturnType<RenderExports['prepare']>>;
-  /** `filledValues`: the saved design as Fill shows it; the Actions fill their own read of that version with them. */
-  type ExportBasis = Pick<Awaited<ReturnType<typeof exportBasis>>, 'work' | 'exportTarget' | 'scene'> & { filledValues?: DesignBulkRow['values'] };
+  /** The Actions fill their own read of the saved version with the same answers as the preview. */
+  type FilledExportAnswers = { filledValues: DesignBulkRow['values']; filledAnswersOnly?: true };
+  type ExportBasis = Pick<Awaited<ReturnType<typeof exportBasis>>, 'work' | 'exportTarget' | 'scene'> & { fill?: FilledExportAnswers };
   type ExportTarget = Parameters<PreparedExports['preflight']>[0];
   const readCodeAtBasis = (saved: ExportBasis): PreparedExports['readCode'] => async (frameId, format, modeId, viewportId, nodeId) => {
     const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
@@ -3406,7 +3422,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       {
         ...saved.exportTarget, format,
         ...(frameFormat ? { frameId, ...(modeId ? { modeId } : {}), ...(viewportId ? { viewportId } : {}), ...(nodeId ? { nodeId } : {}),
-          ...(saved.filledValues ? { filledValues: projectNativeJsonValueForTransport(saved.filledValues) } : {}) } : {}),
+          ...(saved.fill ? { ...saved.fill, filledValues: projectNativeJsonValueForTransport(saved.fill.filledValues) } : {}) } : {}),
       },
       options,
     );
@@ -3431,14 +3447,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   type AddressedExport = ReturnType<typeof addressedExport>;
   type ExportScale = NonNullable<Parameters<PreparedExports['preflight']>[1]>;
-  async function checkFrame(target: AddressedExport, scale: ExportScale = 1, filledValues?: DesignBulkRow['values']) {
+  async function checkFrame(target: AddressedExport, scale: ExportScale = 1, fill?: FilledExportAnswers) {
     const result = await input.executeAction(DESIGN_ACTION_IDS.lint, {
-      ...target, ...(scale !== 1 ? { scale } : {}), ...(filledValues ? { filledValues } : {}),
+      ...target, ...(scale !== 1 ? { scale } : {}), ...fill,
     }, options);
     input.signal.throwIfAborted();
     const parsed = DesignLintResultV1Schema.safeParse(result);
     if (!parsed.success) throw new Error(say('plugins.design.ui.preflightResultsAreUnavailable', 'Preflight results are unavailable.'));
-    if (filledValues === undefined) lastCheck = { target, scale, result: parsed.data };
+    if (fill === undefined) lastCheck = { target, scale, result: parsed.data };
     return parsed.data;
   }
   let lastCheck: { target: AddressedExport; scale: ExportScale; result: Awaited<ReturnType<typeof checkFrame>> } | undefined;
@@ -3447,9 +3463,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return lastCheck?.scale === 1 && pluginJsonValuesEqual(lastCheck.target, target) ? lastCheck.result : checkFrame(target);
   }
 
-  async function captureImage(target: AddressedExport, filledValues?: DesignBulkRow['values']) {
+  async function captureImage(target: AddressedExport, fill?: FilledExportAnswers) {
     const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, {
-      ...target, destination: 'artifact', ...(filledValues ? { filledValues } : {}),
+      ...target, destination: 'artifact', ...fill,
     }, options);
     input.signal.throwIfAborted();
     if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveTheCaptureToSave', 'Approve the capture to save the image.'));
@@ -3457,7 +3473,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   const openSurface = input.hostApi?.openSurface?.bind(input.hostApi);
-  async function sendFormatsToSocial(saved: ExportBasis, formats: readonly { target: ExportTarget; scene?: DesignCaptureAltScene }[], filledValues?: DesignBulkRow['values']) {
+  async function sendFormatsToSocial(saved: ExportBasis, formats: readonly { target: ExportTarget; scene?: DesignCaptureAltScene }[], fill?: FilledExportAnswers) {
     if (!openSurface) throw new Error(say('plugins.design.ui.socialIsUnavailable', 'Social is unavailable.'));
     const scenes = await Promise.all(formats.map(async ({ target, scene }) => {
       const addressed = addressedExport(saved, target);
@@ -3472,12 +3488,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         viewport, ...(tokens ? { tokens } : {}), signal: input.signal,
         ...(assets ? { resolveAsset: designImageResolver(() => assets) } : {}),
       });
-      const check = filledValues === undefined ? await checkedFrame(addressed) : await checkFrame(addressed, 1, filledValues);
+      const check = fill === undefined ? await checkedFrame(addressed) : await checkFrame(addressed, 1, fill);
       return { addressed, check, altText };
     }));
     const issues = scenes.flatMap(({ addressed, check }) => check.issues.map(issue => ({ issue, viewportId: addressed.viewportId })));
     const captures = await Promise.all(scenes.map(async ({ addressed, check, altText }) => ({
-      result: await captureImage(addressed, filledValues),
+      result: await captureImage(addressed, fill),
       altText,
       designReport: check,
     })));
@@ -3511,26 +3527,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     },
     async preflight(target, scale) {
-      const result = await checkFrame(addressedExport(saved, target), scale, saved.filledValues);
+      const result = await checkFrame(addressedExport(saved, target), scale, saved.fill);
       return { checks: result.checks, issues: result.issues.map(issue => ({ issue, viewportId: target.viewportId })) };
     },
     ...(canSaveImage ? { saveImage: async (target: ExportTarget) => {
       const addressed = addressedExport(saved, target);
-      const check = saved.filledValues ? await checkFrame(addressed, 1, saved.filledValues) : await checkedFrame(addressed);
-      if (!readDesignCaptureReceipt(await captureImage(addressed, saved.filledValues))) {
+      const check = saved.fill ? await checkFrame(addressed, 1, saved.fill) : await checkedFrame(addressed);
+      if (!readDesignCaptureReceipt(await captureImage(addressed, saved.fill))) {
         throw new Error(say('plugins.design.ui.theSavedImageReceiptIs', 'The saved image receipt is unavailable.'));
       }
       return check.issues.map(issue => ({ issue, viewportId: target.viewportId }));
     } } : {}),
     ...(canSendToSocial ? { sendToSocial: (targets: readonly ExportTarget[]) =>
-      sendFormatsToSocial(saved, targets.map(target => ({ target })), saved.filledValues) } : {}),
+      sendFormatsToSocial(saved, targets.map(target => ({ target })), saved.fill) } : {}),
   });
   /** Export of what Fill shows: the same panel and Actions over the saved version, filled and not yet created. */
-  const filledExports = (values: DesignBulkRow['values'], frameIds?: readonly string[], readBasis: () => Promise<ExportBasis> = exportBasis): ReturnType<DesignFillControls['filledExports']> => {
+  const filledExports = (values: DesignBulkRow['values'], frameIds?: readonly string[], answeredOnly = false,
+    readBasis: () => Promise<ExportBasis> = exportBasis): ReturnType<DesignFillControls['filledExports']> => {
     const basis = async (): Promise<ExportBasis> => {
       const saved = await readBasis();
-      const { work, media } = fillDesignFrames(saved.scene.work, saved.scene.rasterMedia, values, frameIds);
-      return { ...saved, work, filledValues: values, scene: { ...saved.scene, work, rasterMedia: media } };
+      const { work, media } = fillDesignFrames(saved.scene.work, saved.scene.rasterMedia, values, frameIds, answeredOnly);
+      return { ...saved, work, fill: { filledValues: values, ...(answeredOnly ? { filledAnswersOnly: true } : {}) },
+        scene: { ...saved.scene, work, rasterMedia: media } };
     };
     return {
       readCode: async (...target) => readCodeAtBasis(await basis())(...target),
@@ -3612,8 +3630,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       work: DesignWorkV1Schema.parse(result.work) };
   }
 
-  function projectWork(snapshot: DesignWorkV1) {
-    return designWorkWithEffectiveTokens(designWorkWithEffectiveViewports(snapshot, breakpointProjection), repoTokenModes);
+  function projectWork(snapshot: DesignWorkV1, checkoutRead?: DesignRepoEditorOpened) {
+    return designWorkWithEffectiveTokens(designWorkWithEffectiveViewports(snapshot, checkoutRead?.breakpointProjection ?? breakpointProjection),
+      checkoutRead ? checkoutRead.repoTokenModes : repoTokenModes);
   }
 
   function scheduleSavedCover() {

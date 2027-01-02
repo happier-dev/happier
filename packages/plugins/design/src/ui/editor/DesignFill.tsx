@@ -24,6 +24,7 @@ import { errorMessage, refusalText, readableDesignMessage } from '../designMessa
 import {
   applyDesignParameters,
   designFillParameters,
+  designParameterBatchUpdatesWork,
   fillDesignFrames,
   designParameterIsShown,
   designParameterDefaultValue as defaultOf,
@@ -90,11 +91,12 @@ export type DesignFillControls = Readonly<{
   draft: DesignFillDraft;
   media?: DesignParameterMedia;
   canCreatePerRow?: boolean;
+  singleInPlace?: boolean;
   onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
   onSendToSocial?(source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<void>;
   onAskAgent?(frameId: string): void;
   /** What the Export panel reads for these values; `frameIds` are the filled frames, all of them when left out. */
-  filledExports(values: DesignBulkRow['values'], frameIds?: readonly string[]): FilledExports;
+  filledExports(values: DesignBulkRow['values'], frameIds?: readonly string[], answeredOnly?: boolean): FilledExports;
   onCreate(request: DesignFillCreateRequest): Promise<DesignFillBatch | void>;
 }>;
 
@@ -144,12 +146,13 @@ function applyRow(
   media: DesignParameterMedia | undefined,
   row: DesignBulkRow,
   frameIds?: readonly string[],
+  inPlace = false,
 ): Applied {
   try {
     const [result] = applyDesignParameters(work, media, {
       rows: [row],
       ...(frameIds ? { frameIds: [...frameIds] } : {}),
-    });
+    }, undefined, undefined, { inPlace });
     return {
       ok: true,
       work: result!.work,
@@ -256,13 +259,14 @@ function FramePreview(props: {
 }
 
 /** The design Fill shows, in the Export panel of the Studio. In Bulk it is the selected row's one format. */
-function FilledExport({ work, media, values, frameId, viewportId, oneFrame, filledExports, modeId, resolveAsset, fonts, copyText }: {
+function FilledExport({ work, media, values, frameId, viewportId, oneFrame, answeredOnly, filledExports, modeId, resolveAsset, fonts, copyText }: {
   work: DesignWorkV1;
   media: DesignParameterMedia | undefined;
   values: DesignBulkRow['values'];
   frameId: string;
   viewportId: string;
   oneFrame: boolean;
+  answeredOnly: boolean;
   copyText?: ((text: string) => Promise<void>) | undefined;
   filledExports: DesignFillControls['filledExports'];
   modeId: string | null;
@@ -270,12 +274,13 @@ function FilledExport({ work, media, values, frameId, viewportId, oneFrame, fill
   fonts?: readonly DesignFontFace[] | undefined;
 }) {
   const filled = useMemo(() => {
-    const result = fillDesignFrames(work, media, values, oneFrame ? [frameId] : undefined);
+    const result = fillDesignFrames(work, media, values, oneFrame ? [frameId] : undefined, answeredOnly);
     if (!oneFrame) return result;
     return { ...result, work: { ...result.work, roots: [frameId],
       nodes: { [frameId]: result.work.nodes[frameId]! }, frames: { [frameId]: result.work.frames[frameId]! } } };
-  }, [work, media, values, oneFrame, frameId]);
-  const exports = useMemo(() => filledExports(values, oneFrame ? [frameId] : undefined), [filledExports, values, oneFrame, frameId]);
+  }, [work, media, values, oneFrame, frameId, answeredOnly]);
+  const exports = useMemo(() => filledExports(values, oneFrame ? [frameId] : undefined, answeredOnly),
+    [filledExports, values, oneFrame, frameId, answeredOnly]);
   const filledAsset = useMemo(() => filled.media && filled.media !== media ? designImageResolver(() => filled.media!.assets) : resolveAsset,
     [filled, media, resolveAsset]);
   const placement = filled.work.roots.flatMap(page => designFramePlacements(filled.work, page))
@@ -1646,7 +1651,7 @@ export function DesignFill(props: {
   onShare?: (() => void) | undefined;
 }) {
   const { work, controls } = props;
-  const { draft } = controls;
+  const { draft, singleInPlace = false } = controls;
   const media = controls.media;
   const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
   const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead, sendingSocial, socialError } = fill;
@@ -1701,8 +1706,8 @@ export function DesignFill(props: {
   // Single: the typed row through the owner, deferred so typing stays ahead of the preview.
   const deferred = useDeferredValue(values);
   const single = useMemo(
-    () => applyRow(work, media, { values: { ...deferred } }),
-    [work, media, deferred],
+    () => applyRow(work, media, { values: { ...deferred } }, undefined, singleInPlace),
+    [work, media, deferred, singleInPlace],
   );
   const lastGood = useRef<Extract<Applied, { ok: true }> | null>(null);
   if (single.ok) lastGood.current = single;
@@ -1724,7 +1729,7 @@ export function DesignFill(props: {
     });
   };
   const sendFilledFormats = () => {
-    const result = applyRow(work, media, { values: { ...values } });
+    const result = applyRow(work, media, { values: { ...values } }, undefined, singleInPlace);
     if (!result.ok) return;
     void draft.sendToSocial(async () => {
       const formats = fillPlacements(work, result.frames).map(({ sourceFrameId, frameId, viewport }) => {
@@ -1759,7 +1764,18 @@ export function DesignFill(props: {
     };
     draft.cancelBulkFileRead();
     draft.set({ creating: true });
-    void controls.onCreate(request).then(settled => {
+    // A one-row Bulk save can update the source. It still uses the defaults shown in Bulk's preview.
+    const save = singleInPlace && designParameterBatchUpdatesWork(request)
+      ? { ...request, rows: request.rows.map(row => {
+        const values = { ...row.values };
+        for (const parameter of formatParameters) {
+          const value = defaultOf(parameter);
+          if (value !== undefined && !Object.hasOwn(values, parameter.key)) values[parameter.key] = value;
+        }
+        return { ...row, values };
+      }) }
+      : request;
+    void controls.onCreate(save).then(settled => {
       if (!settled || draft.getSnapshot().bulk?.source !== inputRows.source) return;
       const outcomes: (DesignBulkRowOutcome | undefined)[] = rows.map(() => undefined);
       for (const outcome of settled.outcomes) {
@@ -1947,6 +1963,7 @@ export function DesignFill(props: {
     const sourceBatch = exportsRow ? batch : undefined;
     return format ? <FilledExport work={exportsRow ? bulkWork : work} media={exportsRow ? bulkMedia : media}
       values={values} frameId={format.sourceFrameId} viewportId={format.viewport.id} oneFrame={exportsRow}
+      answeredOnly={!exportsRow && singleInPlace}
       filledExports={sourceBatch?.filledExports ?? controls.filledExports} copyText={props.copyText} modeId={props.modeId}
       resolveAsset={exportsRow ? bulkResolveAsset : props.resolveAsset} fonts={exportsRow ? bulkFonts : props.fonts} /> : null;
   };

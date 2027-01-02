@@ -5029,7 +5029,11 @@ async function mountCheckoutFill(diagnosed = false, configure?: (work: ReturnTyp
   const sourceBytes = () => Promise.all([manifestPath, ...Object.values(manifest.frames)
     .flatMap(frame => [frame.file, ...(frame.stylesheetFile ? [frame.stylesheetFile] : [])])
     .map(file => join(dirname(manifestPath), file))].map(file => readFile(file)));
-  return { directory, manifest, mount, open, sourceBytes, invoke };
+  async function currentFrameFile(frameId: string) {
+    const current = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+    return join(dirname(manifestPath), current.frames[frameId]!.file);
+  }
+  return { directory, manifest, mount, open, sourceBytes, invoke, currentFrameFile };
 }
 
 async function playNext(root: HTMLElement) {
@@ -5103,7 +5107,10 @@ it('retries opening the saved grouped copy when its route was unavailable', asyn
 
 it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk with %s', async scenario => {
   const multiple = scenario === 'one usable row of two';
-  const fixture = await mountCheckoutFill();
+  const fixture = await mountCheckoutFill(false, work => {
+    checkoutCaption(work);
+    work.frames[FRAME]!.layerTree.nodes['caption-text'] = { kind: 'text', text: 'Current caption' };
+  });
   const original = await fixture.sourceBytes();
   const studio = await fixture.mount();
   const csv = 'headline,other\nFirst offer,one' + (multiple ? '\n,two' : '');
@@ -5114,7 +5121,9 @@ it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk
   const result = await studio.executeAction.mock.results[index]!.value;
   if (!multiple) {
     expect(result).toMatchObject({ works: [{ ref: REPO }] });
-    expect(filledHeadline((await fixture.open()).work)).toBe('First offer');
+    const { work } = await fixture.open();
+    expect(filledHeadline(work)).toBe('First offer');
+    expect(work.frames[FRAME]!.layerTree.nodes['caption-text']).toMatchObject({ text: 'Declared caption' });
     expect(studio.replacePageLocation).not.toHaveBeenCalled();
     return;
   }
@@ -5137,6 +5146,7 @@ it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk
   await vi.waitFor(() => {
     const placement = reopened.root.querySelector('[data-dce-placement]');
     expect(placement?.shadowRoot?.querySelector('h1')?.textContent).toBe('First offer');
+    expect(placement?.shadowRoot?.querySelector('[data-sc-layer="caption"]')?.textContent).toBe('Declared caption');
   });
 });
 
@@ -5243,8 +5253,8 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
       }
       return result;
     });
-    const path = (id: string) => join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames[id]!.file);
-    const file = path(change === 'another frame' ? 'checkout' : FRAME);
+    const peerFrameId = change === 'another frame' ? 'checkout' : FRAME;
+    const file = await fixture.currentFrameFile(peerFrameId);
     const original = await readFile(file, 'utf8');
     const overlaps = change === 'target text' || (unchanged && !change.startsWith('unrelated'));
     const peer = overlaps ? original.replace('Original', 'Peer')
@@ -5260,6 +5270,7 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
     expect(mountedFillHeadline(studio.root)).toBe('Original');
     await press('Fill');
     await press('Single');
+    if (unchanged) await setFillHeadline(studio.root, 'Temporary answer');
     await setFillHeadline(studio.root, unchanged ? 'Original' : 'Local');
     if (hasSecondAnswer) {
       const field = studio.root.querySelector<HTMLInputElement>('input[aria-label="Subtitle"]')!;
@@ -5276,10 +5287,10 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
       await vi.waitFor(() => expect(fillSend || studio.root.querySelector('#work [role="alert"]')).toBeTruthy());
       if (fillSend) {
         await act(async () => { await fillSend; });
-        expect(await readFile(file, 'utf8')).toBe(peer);
+        expect(await readFile(await fixture.currentFrameFile(peerFrameId), 'utf8')).toBe(peer);
       }
       expect(fillSend, 'no Fill write may leave Studio after the overlapping receipt').toBeUndefined();
-      expect(await readFile(file, 'utf8')).toBe(peer);
+      expect(await readFile(await fixture.currentFrameFile(peerFrameId), 'utf8')).toBe(peer);
       expect(studio.root.querySelector('#work [role="alert"]')?.textContent ?? '')
         .toContain('The checkout changed before this edit was saved.');
       await press('Refresh');
@@ -5297,7 +5308,7 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
         if (hasSecondAnswer) expect(latest.frames[FRAME]!.layerTree.nodes['subtitle-text']).toMatchObject({ text: 'Edited subtitle' });
       });
       expect(fillSend).toBeDefined();
-      expect(await readFile(file, 'utf8')).toContain({
+      expect(await readFile(await fixture.currentFrameFile(peerFrameId), 'utf8')).toContain({
         'another field': 'title="Peer"', 'another layer': 'Peer link', 'another frame': 'Peer plan',
         'target text': 'Peer', 'unchanged answer': 'Peer', 'unchanged answer beside a changed one': 'Peer',
         'unrelated peer edit beside an unchanged answer': 'Peer link',
@@ -5305,6 +5316,154 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
     }
   },
 );
+
+function checkoutCaption(work: ReturnType<typeof linkedFillWork>, repeated = false) {
+  const tree = work.frames[FRAME]!.layerTree;
+  for (const id of repeated ? ['caption', 'caption-copy'] : ['caption']) {
+    tree.nodes[id] = { kind: 'element', namespace: 'html', tag: 'p',
+      attributes: { 'data-design-param': 'caption' }, styles: {}, children: [`${id}-text`] };
+    tree.nodes[`${id}-text`] = { kind: 'text', text: 'Declared caption' };
+    tree.roots.push(id);
+  }
+  work.parameters!.push({ key: 'caption', kind: 'text', label: 'Caption', required: false, defaultValue: 'Declared caption' });
+}
+
+it.each([
+  { timing: 'behind New page', queued: true, overlaps: false },
+  { timing: 'behind New page with a changed headline', queued: true, overlaps: true },
+  { timing: 'after reopening', queued: false, overlaps: false },
+])('settles checkout Fill after a peer edit $timing', async ({ queued, overlaps }) => {
+  const fixture = await mountCheckoutFill(false, work => checkoutCaption(work, !queued));
+  const file = await fixture.currentFrameFile(FRAME);
+  const writePeer = async () => {
+    const original = await readFile(file, 'utf8');
+    expect(original).toContain('Declared caption');
+    const updated = original.replace('Declared caption', 'Peer caption').replace('Declared caption', 'Other peer caption');
+    await writeFile(file, overlaps ? updated.replace('Original', 'Peer headline') : updated);
+  };
+  const pageSaved = Promise.withResolvers<void>();
+  const releasePage = Promise.withResolvers<void>();
+  onTestFinished(releasePage.resolve);
+  const fillSent = vi.fn();
+  const fillSettled = vi.fn();
+  if (!queued) await writePeer();
+  const studio = await fixture.mount(REPO.path, async (id, value) => {
+    if (id === DESIGN_ACTION_IDS.templateApply) fillSent();
+    const result = await fixture.invoke(id, value);
+    if (id === DESIGN_ACTION_IDS.pages) {
+      pageSaved.resolve();
+      await releasePage.promise;
+    }
+    if (id === DESIGN_ACTION_IDS.templateApply) fillSettled();
+    return result;
+  });
+  const press = (label: string) => act(async () => button(studio.root, label).click());
+  const notice = () => studio.root.querySelector('#work [role="alert"]')?.textContent;
+  if (queued) {
+    await press('New page');
+    await pageSaved.promise;
+    await writePeer();
+  } else {
+    const canvas = studio.root.querySelector(`[data-dce-placement^="${FRAME}:"]`);
+    expect(canvas?.shadowRoot?.querySelector('[data-sc-layer="caption"]')?.textContent).toBe('Peer caption');
+  }
+  await press('Fill');
+  await press('Single');
+  await setFillHeadline(studio.root, 'Local headline');
+  const previewLayer = (id: string) => [...studio.root.querySelectorAll('.dcf-frb *')]
+    .map(element => element.shadowRoot?.querySelector(`[data-sc-layer="${id}"]`))
+    .find(layer => layer)?.textContent;
+  await vi.waitFor(() => expect(previewLayer('headline')).toBe('Local headline'));
+  const previewCaption = previewLayer('caption');
+  const previewOtherCaption = previewLayer('caption-copy');
+  await press('Create design');
+  if (queued) {
+    expect(fillSent).not.toHaveBeenCalled();
+    await act(async () => releasePage.resolve());
+  }
+  await act(async () => vi.waitFor(() => expect(fillSettled.mock.calls.length || notice()).toBeTruthy()));
+  const saved = await readFile(await fixture.currentFrameFile(FRAME), 'utf8');
+  expect.soft(saved).toContain('Peer caption');
+  if (overlaps) {
+    expect(fillSent).not.toHaveBeenCalled();
+    expect(saved).toContain('Peer headline');
+    expect(notice()).toContain('The checkout changed before this edit was saved.');
+    return;
+  }
+  expect.soft(saved).toContain('Local headline');
+  expect.soft(notice()).toBeUndefined();
+  await vi.waitFor(() => expect(previewLayer('caption')).toBe('Peer caption'));
+  if (!queued) {
+    expect.soft(saved).toContain('Other peer caption');
+    expect.soft(previewCaption).toBe('Peer caption');
+    expect(previewOtherCaption).toBe('Other peer caption');
+  }
+});
+
+it('leaves an unanswered checkout picture, visibility and theme alone', async () => {
+  const declared = createDesignPackageAssetV1('image/png', decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'));
+  const current = createDesignPackageAssetV1('image/png', decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'));
+  const fixture = await mountCheckoutFill(false, work => {
+    const frame = work.frames[FRAME]!;
+    frame.layerTree = importDesignHtml('<h1 data-node-id="headline" data-design-param="headline">Original</h1>'
+      + '<img data-node-id="photo" data-design-param="photo" alt="Bound picture">'
+      + '<p data-node-id="badge" data-design-param="badge" style="display:none">Badge</p>',
+      { repo: { issue: () => {}, frameStyles: () => {} } });
+    const photo = frame.layerTree.nodes.photo;
+    if (photo?.kind !== 'element') throw new Error('Missing fixture picture.');
+    photo.assetId = current.assetId;
+    frame.modeId = 'dark';
+    work.assets = [declared.assetId, current.assetId];
+    work.themeModes = [
+      { id: 'light', name: 'Light', kind: 'light', tokens: {} },
+      { id: 'dark', name: 'Dark', kind: 'dark', tokens: {} },
+    ];
+    work.parameters!.push(
+      { key: 'photo', kind: 'image', label: 'Photo', required: false, defaultAssetId: declared.assetId },
+      { key: 'badge', kind: 'boolean', label: 'Show badge', defaultValue: true },
+      { key: 'theme', kind: 'mode', label: 'Theme', required: false, defaultModeId: 'light' },
+    );
+    return { assets: [declared, current] };
+  });
+  const studio = await fixture.mount();
+  const press = (label: string) => act(async () => button(studio.root, label).click());
+  await press('Fill');
+  await press('Single');
+  await setFillHeadline(studio.root, 'Local headline');
+  await press('Create design');
+  await act(async () => vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('Local headline')));
+  const saved = await fixture.open();
+  const frame = saved.work.frames[FRAME]!;
+  expect.soft(frame.layerTree.nodes.photo).toMatchObject({ assetId: current.assetId });
+  expect.soft(frame.layerTree.nodes.badge).toMatchObject({ styles: { display: 'none' } });
+  expect.soft(frame.modeId).toBe('dark');
+  expect(studio.root.querySelector('#work [role="alert"]')).toBeNull();
+});
+
+it.each(['Declared caption', ''])('saves an explicit checkout caption answer: %j', async answer => {
+  const fixture = await mountCheckoutFill(false, work => checkoutCaption(work));
+  const file = join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames[FRAME]!.file);
+  await writeFile(file, (await readFile(file, 'utf8')).replace('Declared caption', 'Peer caption'));
+  const studio = await fixture.mount();
+  const press = (label: string) => act(async () => button(studio.root, label).click());
+  await press('Fill');
+  await press('Single');
+  const setCaption = (text: string) => act(async () => {
+    const field = studio.root.querySelector<HTMLInputElement>('input[aria-label="Caption"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await setCaption('Temporary caption');
+  await setCaption(answer);
+  await setFillHeadline(studio.root, 'Local headline');
+  await press('Create design');
+  await act(async () => vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('Local headline')));
+  const node = (await fixture.open()).work.frames[FRAME]!.layerTree.nodes;
+  const caption = node.caption;
+  if (caption?.kind !== 'element') throw new Error('Missing caption.');
+  expect(caption.children.map(id => node[id]).flatMap(child => child?.kind === 'text' ? [child.text] : []).join('')).toBe(answer);
+  expect(studio.root.querySelector('#work [role="alert"]')).toBeNull();
+});
 
 it('fills one repository design and undoes the saved frame edits', async () => {
   const fixture = await mountCheckoutFill();
@@ -5611,20 +5770,20 @@ it.each(['unchanged', 'earlier edit', 'new edit'] as const)(
       await fill('Earlier headline');
       await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
     }
-    const file = join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames.checkout!.file);
+    const file = await fixture.currentFrameFile('checkout');
     const original = await readFile(file, 'utf8');
     expect(original).toContain('Team plan');
     const peer = original.replace('Team plan', 'Peer plan');
     await writeFile(file, peer);
     await fill(kind === 'new edit' ? 'New headline' : undefined);
-    expect(await readFile(file, 'utf8')).toBe(peer);
+    expect(await readFile(await fixture.currentFrameFile('checkout'), 'utf8')).toBe(peer);
     if (kind === 'unchanged') {
       expect(button(studio.root, 'Undo').disabled).toBe(true);
     } else {
       expect(button(studio.root, 'Undo').disabled).toBe(false);
       await press('Undo');
       await vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('Original'));
-      expect(await readFile(file, 'utf8')).toBe(peer);
+      expect(await readFile(await fixture.currentFrameFile('checkout'), 'utf8')).toBe(peer);
     }
   },
 );

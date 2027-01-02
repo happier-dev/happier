@@ -13,7 +13,9 @@ it('declares parameters on an existing Work and creates validated copies for a S
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const ref = { serverId: 'home', artifactId: 'template' };
     const header = { kind: 'design_work.v1', title: 'Template' };
-    const tree = importDesignHtml('<h1 data-design-param="headline">Before</h1><p data-design-param="legal" data-design-lock="full" data-design-target="story">Legal text</p>');
+    const tree = importDesignHtml('<h1 data-design-param="headline">Before</h1>'
+        + '<p data-design-param="legal" data-design-lock="full" data-design-target="story">Legal text</p>'
+        + '<p data-design-param="caption">Source caption</p>');
     const locked = tree.nodes[tree.roots[1]!]!;
     if (locked.kind !== 'element') throw new Error('Expected a locked text layer.');
     let body = JSON.stringify({
@@ -65,7 +67,8 @@ it('declares parameters on an existing Work and creates validated copies for a S
     try {
         const context = { surface: 'agent', sessionId: 'design-session', accountScope } as const;
         const parameters = [{ kind: 'text', key: 'headline', label: 'Headline', required: true },
-            { kind: 'text', key: 'legal', label: 'Legal copy' }];
+            { kind: 'text', key: 'legal', label: 'Legal copy' },
+            { kind: 'text', key: 'caption', label: 'Caption', defaultValue: 'Declared caption' }];
         await kit.invokeAction(ids.update, { ref, expectedRevision: { ...revision }, parameters }, context);
         expect(JSON.parse(body).parameters).toEqual(parameters);
         const openedBeforeDeclaration = { ...revision };
@@ -91,6 +94,8 @@ it('declares parameters on an existing Work and creates validated copies for a S
             .toMatchObject({ 'data-design-lock': 'full', 'data-design-target': copiedStory });
         expect(copies[0]).toContain('"text":"After"');
         expect(copies[0]).toContain('"text":"Legal text"');
+        expect(copies[0]).toContain('"text":"Declared caption"');
+        expect(body).toContain('"text":"Source caption"');
         expect(body).toContain('"text":"Before"');
         await expect(kit.invokeAction(ids.templateApply, { ...input, rows: [...input.rows, { values: {} }] }, context))
             .rejects.toMatchObject({ code: 'design_template_invalid_values', details: { rowIndex: 1, key: 'headline' } });

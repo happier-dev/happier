@@ -101,12 +101,19 @@ it('lints rendered repo geometry, unmeasured contrast, and a retained parameter 
     expect(effects.persist).not.toHaveBeenCalled();
 });
 
-it.each([ids.lint, ids.screenshot])('renders a required Fill mode inherited by a repository scene through %s', async id => {
+it.each([
+    { id: ids.lint, answeredOnly: false }, { id: ids.screenshot, answeredOnly: false },
+    { id: ids.lint, answeredOnly: true }, { id: ids.screenshot, answeredOnly: true },
+])('renders a checkout Fill mode through $id (answers only: $answeredOnly)', async ({ id, answeredOnly }) => {
     const effects = renderFixture();
     const filledEffects: DesignRenderEffects = {
         ...effects,
         openRepo: async () => ({
-            work: { ...work, parameters: [{ key: 'appearance', kind: 'mode', label: 'Appearance', required: true }] },
+            work: { ...work,
+                ...(answeredOnly ? { frames: { story: { ...frame, modeId: 'dark' } } } : {}),
+                parameters: [{ key: 'appearance', kind: 'mode', label: 'Appearance', required: true,
+                    ...(answeredOnly ? { defaultModeId: 'light' } : {}) }],
+            },
             repoTokenModes: [
                 { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
                 { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
@@ -121,7 +128,9 @@ it.each([ids.lint, ids.screenshot])('renders a required Fill mode inherited by a
             return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
         },
     };
-    const input = { ...repoTarget, modeId: 'light', filledValues: { appearance: 'dark' } };
+    const input = { ...repoTarget, modeId: 'light',
+        ...(answeredOnly ? { filledValues: {}, filledAnswersOnly: true } : { filledValues: { appearance: 'dark' } }),
+    } as const;
     await expect(runDesignRenderAction(id, input, filledEffects)).resolves.toMatchObject({
         placement: 'daemon', ...(id === ids.screenshot ? screenshot : { issues: expect.any(Array) }),
     });

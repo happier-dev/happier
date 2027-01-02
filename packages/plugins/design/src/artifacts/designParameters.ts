@@ -148,7 +148,7 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
 }
 
 function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParameterAssets | undefined, row: ParameterRow, rowIndex: number,
-    parameters: ReadonlyMap<string, DesignParameterV1>, applicable: readonly DesignParameterV1[], modes: ReadonlySet<string>) {
+    parameters: ReadonlyMap<string, DesignParameterV1>, applicable: readonly DesignParameterV1[], modes: ReadonlySet<string>, answeredOnly: boolean) {
     const bindings = new Map<string, Binding>();
     const added = new Map<string, DesignPackageAssetV1>();
     const filled = new Map<string, DesignParameterV1>();
@@ -161,8 +161,9 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
         if (!designParameterIsShown(parameter, parameters, row.values)) continue;
         const { key } = parameter;
         const supplied = Object.hasOwn(row.values, key);
-        const value = supplied ? row.values[key] : parameter.kind === 'mode' && row.modeId !== undefined
-            ? row.modeId : designParameterDefaultValue(parameter);
+        const rowMode = parameter.kind === 'mode' ? row.modeId : undefined;
+        if (answeredOnly && !supplied && rowMode === undefined) continue;
+        const value = supplied ? row.values[key] : rowMode ?? designParameterDefaultValue(parameter);
         if (value === undefined) {
             if ('required' in parameter && parameter.required) invalidValue(rowIndex, key, 'A value is required.');
             continue;
@@ -758,7 +759,7 @@ export function copyCollidingDesignPlacementFields(frame: DesignFrameV1, declara
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
     input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets,
-    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false } = {}): DesignParameterWork[] {
+    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false, answeredOnly = inPlace }: { inPlace?: boolean; answeredOnly?: boolean } = {}): DesignParameterWork[] {
     const { rows, frameIds, viewportId: selectedViewportId, output } = DesignParameterBatchInputSchema.parse(input);
     const selected = frameIds === undefined ? Object.keys(work.frames) : [...new Set(frameIds)];
     if (!selected.length || selected.some(id => !Object.hasOwn(work.frames, id))) {
@@ -804,7 +805,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     }
     const combined = perRow ? undefined : newWork(rows.length === 1 ? rows[0]!.title : undefined);
     for (const [rowIndex, row] of rows.entries()) {
-        const resolved = resolveRow(workAssets, existingAssets, row, rowIndex, parameters, applicable, modes);
+        const resolved = resolveRow(workAssets, existingAssets, row, rowIndex, parameters, applicable, modes, answeredOnly);
         const result = combined ?? newWork(row.title);
         // Reopened, a Work made from one row shows its own values in Fill, not the template's.
         if (!group && work.parameters) {
@@ -860,8 +861,8 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
 
 /** The Work with these frames filled under their own ids, before a new design is made of it: what Fill shows. */
 export function fillDesignFrames(work: DesignWorkV1, media: DesignParameterMedia | undefined,
-    values: DesignParameterBatchInput['rows'][number]['values'], frameIds?: readonly string[]): DesignParameterWork {
+    values: DesignParameterBatchInput['rows'][number]['values'], frameIds?: readonly string[], answeredOnly = false): DesignParameterWork {
     const [filled] = applyDesignParameters(work, media, { rows: [{ values }], ...(frameIds ? { frameIds: [...frameIds] } : {}) },
-        undefined, undefined, { inPlace: true });
+        undefined, undefined, { inPlace: true, answeredOnly });
     return filled!;
 }
