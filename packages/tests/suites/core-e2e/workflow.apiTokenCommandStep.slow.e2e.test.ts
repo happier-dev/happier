@@ -101,7 +101,7 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
   expect.soft(ran).toMatchObject({ asked: true, ended: { observation: 'terminal', run: { state: 'succeeded' } },
     command: { index: { lifecycle: 'completed' }, progress: { result: { exitCode: 0, stdout: expect.stringContaining('ready') } } } });
 
-  // Its other steps on the computer run too: making a folder, listing skills and creating a branch.
+  // Its other steps on the computer run too: making a folder, listing skills and services, and creating a branch.
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', ...args],
     { cwd: computer.workspaceDir, encoding: 'utf8' });
   git('init'); git('commit', '--allow-empty', '-m', 'start');
@@ -109,8 +109,10 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
   const full = await mint(owner, API_TOKEN_FULL_GRANT_V1, false);
   const worked = await startAndFollow(full, { version: 1, blocks: [makeFolder('made-by-token'),
     actionStep('skills', 'skills.found.list', { machineId }),
+    actionStep('services', 'machines.services.list', { serverId: home.serverId, machineId }),
     actionStep('branch', 'scm.branch.create', { cwd: computer.workspaceDir, name: 'from-token', checkout: false })] });
-  expect.soft(worked.ended, JSON.stringify(['folder', 'skills', 'branch'].map(id => worked.step(id)?.progress.reason)))
+  expect.soft(worked.step('services')?.progress).toMatchObject({ result: { kind: 'snapshot' } });
+  expect.soft(worked.ended, JSON.stringify(['folder', 'skills', 'services', 'branch'].map(id => worked.step(id)?.progress.reason)))
     .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
   expect.soft(existsSync(join(computer.workspaceDir, 'made-by-token'))).toBe(true);
   expect.soft(git('branch', '--list', 'from-token')).toContain('from-token');

@@ -31,7 +31,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { createMachineServiceControlAction } from './machineServiceControl';
 import { createMachineServiceExecAction } from './machineServiceExec';
 import { machineServiceAdmissionFailure } from '@/daemon/local/services/launch/machineServiceFailure';
-import { projectVerifiedExternalActionRequesterContext, readRetainedVerifiedExternalActionRequester, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { projectVerifiedExternalActionRequesterContext, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -58,6 +58,18 @@ export function createCliMachineResourceActionDeps(
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => CliProjectAdmissionFailure;
   }>,
 ): Pick<ActionExecutorDeps, 'machineScheduledAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceExec' | 'machineServiceLogsRead' | 'machineAdminAccessAction' | 'machineReboot' | 'machineReachabilityAction' | 'machineResourcesPolicyAction' | 'machineRolesAction' | 'machineIsolationAction' | 'machineGuardAction' | 'usageSourceAction'> {
+  // A Run's own transport carries the admission its step on this computer needs: its requester, their role and
+  // this installation. The signed start the Run saved keeps no private sign-in, so it can't answer for it.
+  const isAdmittedByRun = (machineId: string, context: ActionExecutorContext): boolean => {
+    const direct = params.machineActionDirectTargetTransport;
+    return direct?.machineId === machineId && context.executionRunWorkflowRunId !== undefined
+      && direct.workflowRunId === context.executionRunWorkflowRunId;
+  };
+  const admitMachineRequester = (serverId: string, machineId: string, context: ActionExecutorContext) =>
+    (isAdmittedByRun(machineId, context) ? projectHomeAdmission : projectAccountAdmission)(serverId, context);
+  const assertMachineRequesterCurrent = async (machineId: string, context: ActionExecutorContext): Promise<void> => {
+    if (!isAdmittedByRun(machineId, context)) await assertProjectRequesterCurrent(context);
+  };
   const admitCapturedMachineAccount = async (serverId: string, context: ActionExecutorContext, signal?: AbortSignal) => {
     const denied = await projectAccountAdmission(serverId, context);
     if (denied) return denied;
@@ -113,7 +125,7 @@ export function createCliMachineResourceActionDeps(
   };
   const admitMachineService = async (serverId: string, actionContext: ActionExecutorContext, machineId: string,
     method: string): Promise<CliProjectAdmissionFailure | null> => {
-    const denied = await projectAccountAdmission(serverId, actionContext);
+    const denied = await admitMachineRequester(serverId, machineId, actionContext);
     if (denied || params.machineActionDirectTargetTransport?.machineId !== machineId) return denied;
     const required = resolveMachineRpcRoutePolicy(method).sharedMachineAccess;
     if (required === 'use') return null;
@@ -151,8 +163,7 @@ export function createCliMachineResourceActionDeps(
       ? true : { ok: false, errorCode: 'service_unavailable', error: 'service_unavailable' };
   };
   const readServiceRequesterAccountId = (context: ActionExecutorContext) =>
-    readRetainedVerifiedExternalActionRequester(context.externalActionExecutionAuthorization)?.authorization.binding.accountId
-      ?? context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId
+    context.externalActionExecutionAuthorization?.binding.accountId
       ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
   return {
     machineServiceExec: createMachineServiceExecAction({
@@ -160,10 +171,10 @@ export function createCliMachineResourceActionDeps(
       serverId: projectHomeId, callMachineAction, admit: admitMachineService,
       canReadIncompleteOutput: (context, machineId) =>
         canReadIncompleteServiceOutput(context, selectServiceRequester(context, machineId).identity),
-      assertCurrent: async context => {
+      assertCurrent: async (context, machineId) => {
         context.signal?.throwIfAborted();
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        await assertProjectRequesterCurrent(context);
+        await assertMachineRequesterCurrent(machineId, context);
       },
       canExecuteEnvironment: async (serverId, environmentId, context) => {
         const result = await readEnvironmentAccess({ serverId, environmentIds: [environmentId] }, context, 'machines.services.exec');
@@ -176,17 +187,13 @@ export function createCliMachineResourceActionDeps(
     machineReboot: async ({ input, context, signal }) => {
       const direct = params.machineActionDirectTargetTransport;
       const restartHere = direct?.machineId === input.machineId ? direct.machineReboot : undefined;
-      // A Run's own transport carries the admission this restart needs: its requester, their role and this
-      // installation. The signed start the Run saved keeps no private sign-in, so it can't answer for it.
-      const admittedByRun = restartHere !== undefined && context.executionRunWorkflowRunId !== undefined
-        && direct?.workflowRunId === context.executionRunWorkflowRunId;
-      const denied = await (admittedByRun ? projectHomeAdmission : projectAccountAdmission)(input.serverId, context);
+      const denied = await admitMachineRequester(input.serverId, input.machineId, context);
       if (denied) return denied;
       return withProjectHome(() => executeCapturedMachineAction({ actionId: 'machines.reboot', assertCurrent: async () => {
         signal?.throwIfAborted();
         if (params.isCredentialCurrent && !await params.isCredentialCurrent())
           throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        if (!admittedByRun) await assertProjectRequesterCurrent(context);
+        await assertMachineRequesterCurrent(input.machineId, context);
         signal?.throwIfAborted();
       }, invoke: options => {
         // Only the receiving factory installs this private callback, with its
@@ -207,10 +214,10 @@ export function createCliMachineResourceActionDeps(
     machineServiceControl: createMachineServiceControlAction({
       ...(params.machineActionDirectTargetTransport ? { directMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
       serverId: projectHomeId, callMachineAction, admit: admitMachineService,
-      assertCurrent: async context => {
+      assertCurrent: async (context, machineId) => {
         context.signal?.throwIfAborted();
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        await assertProjectRequesterCurrent(context);
+        await assertMachineRequesterCurrent(machineId, context);
       },
       canControlEnvironment: async (serverId, environmentId, context) => {
         const result = await readEnvironmentAccess({ serverId, environmentIds: [environmentId] }, context, 'machines.services.control');
@@ -243,11 +250,11 @@ export function createCliMachineResourceActionDeps(
       });
     },
     machineScheduledAction: async ({ actionId, input, context, signal }) => {
-      const denied = await projectAccountAdmission(input.serverId, context);
+      const denied = await admitMachineRequester(input.serverId, input.machineId, context);
       if (denied) return denied;
       const assertCurrent = async () => {
         signal?.throwIfAborted();
-        await assertProjectRequesterCurrent(context);
+        await assertMachineRequesterCurrent(input.machineId, context);
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
       };
       return withProjectHome(() => executeCapturedMachineAction({ actionId, assertCurrent,
@@ -380,7 +387,7 @@ export function createCliMachineResourceActionDeps(
       return withProjectHome(() => executeCapturedMachineAction({ actionId, assertCurrent: async () => {
         signal?.throwIfAborted();
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        await assertProjectRequesterCurrent(context);
+        await assertMachineRequesterCurrent(input.machineId, context);
         signal?.throwIfAborted();
       }, invoke: async options => {
         const direct = params.machineActionDirectTargetTransport;
@@ -403,7 +410,7 @@ export function createCliMachineResourceActionDeps(
     machineServiceScope: async ({ actionId, input, context }) => {
       const direct = params.machineActionDirectTargetTransport;
       if (!direct || direct.machineId !== input.machineId) return null;
-      const denied = await projectAccountAdmission(input.serverId, context);
+      const denied = await admitMachineRequester(input.serverId, input.machineId, context);
       if (denied) return denied;
       const { withMachineServiceTarget, withMachineServiceLogTarget } = await import('@/daemon/local/services/launch/machineServiceTarget');
       const select = actionId === MACHINE_SERVICE_LOGS_READ_ACTION_ID ? withMachineServiceLogTarget : withMachineServiceTarget;
@@ -414,7 +421,7 @@ export function createCliMachineResourceActionDeps(
         ...(scopeRequester.kind !== 'unknown' ? { requester: scopeRequester.requester } : {}),
         ...(context.signal ? { signal: context.signal } : {}), assertCurrent: async () => {
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-          await assertProjectRequesterCurrent(context);
+          await assertMachineRequesterCurrent(input.machineId, context);
         } }, async handle => {
         if (handle.kind !== 'environment') return handle.actionScope;
         const allowed = await canReadServiceEnvironment(input.serverId, handle.environmentId, context);
@@ -422,7 +429,7 @@ export function createCliMachineResourceActionDeps(
       });
     },
     machineServiceLogsRead: async ({ input, context, signal, approvalScope }) => {
-      const denied = await projectAccountAdmission(input.serverId, context);
+      const denied = await admitMachineRequester(input.serverId, input.machineId, context);
       if (denied) return denied;
       const direct = params.machineActionDirectTargetTransport;
       if (!direct || direct.machineId !== input.machineId) return callMachineAction({ machineId: input.machineId,
@@ -437,7 +444,7 @@ export function createCliMachineResourceActionDeps(
         ...(logRequester.kind !== 'unknown' ? { requester: logRequester.requester } : {}),
         ...(signal ? { signal } : {}), ...(approvalScope ? { approvalScope } : {}), assertCurrent: async () => {
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-          await assertProjectRequesterCurrent(context);
+          await assertMachineRequesterCurrent(input.machineId, context);
         } }, async handle => {
         if (!approvalScope) return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
         const observation = resource?.observation;
@@ -578,11 +585,13 @@ export function createCliMachineResourceActionDeps(
     },
     machineRolesAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
+      // The reads open the saved Machine row with the person's sign-in; only Set runs on the computer.
+      const admittedByRun = actionId === 'machines.roles.set' && isAdmittedByRun(input.machineId, context);
+      const denied = await (admittedByRun ? projectHomeAdmission : projectAccountAdmission)(serverId, context);
       if (denied) return denied;
       const current = async () => {
         if (signal?.aborted || params.isCredentialCurrent && !await params.isCredentialCurrent()) return false;
-        await assertProjectRequesterCurrent(context);
+        if (!admittedByRun) await assertProjectRequesterCurrent(context);
         return true;
       };
       return withProjectHome(async () => {
@@ -612,11 +621,13 @@ export function createCliMachineResourceActionDeps(
     },
     machineIsolationAction: async ({ actionId, input, context, signal }) => {
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
+      // The reads open the saved Machine row with the person's sign-in; only Set runs on the computer.
+      const admittedByRun = actionId === MACHINE_ISOLATION_SET_ACTION_ID_V1 && isAdmittedByRun(input.machineId, context);
+      const denied = await (admittedByRun ? projectHomeAdmission : projectAccountAdmission)(serverId, context);
       if (denied) return denied;
       const current = async () => {
         if (signal?.aborted || params.isCredentialCurrent && !await params.isCredentialCurrent()) return false;
-        await assertProjectRequesterCurrent(context);
+        if (!admittedByRun) await assertProjectRequesterCurrent(context);
         return true;
       };
       return withProjectHome(async () => {

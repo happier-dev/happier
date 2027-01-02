@@ -11,7 +11,7 @@ export function createMachineServiceExecAction(input: Readonly<{
   serverId: string;
   callMachineAction: CliMachineActionCall;
   admit(serverId: string, context: ActionExecutorContext, machineId: string, method: string): Promise<ActionExecuteFailure | null>;
-  assertCurrent(context: ActionExecutorContext): Promise<void>;
+  assertCurrent(context: ActionExecutorContext, machineId: string): Promise<void>;
   canReadIncompleteOutput?(context: ActionExecutorContext, machineId: string): Promise<boolean>;
   canExecuteEnvironment(serverId: string, environmentId: string, context: ActionExecutorContext): Promise<true | ActionExecuteFailure>;
 }>): NonNullable<ActionExecutorDeps['machineServiceExec']> {
@@ -25,7 +25,7 @@ export function createMachineServiceExecAction(input: Readonly<{
       return { kind: 'outcome_unknown' as const };
     };
     if (input.directMachineId !== request.machineId) {
-      await input.assertCurrent(context);
+      await input.assertCurrent(context, request.machineId);
       try {
         return await input.callMachineAction({ machineId: request.machineId, serverId: request.serverId,
           method: RPC_METHODS.MACHINES_SERVICE_EXEC, request, authority: context.authority, context,
@@ -46,7 +46,7 @@ export function createMachineServiceExecAction(input: Readonly<{
       serverId: request.serverId, machineId: request.machineId,
       serviceId: target.serviceId, expectedGeneration: target.expectedGeneration,
     }, machineId: input.directMachineId, serverId: input.serverId, approvalScope,
-      ...(signal ? { signal } : {}), assertCurrent: () => input.assertCurrent(context) }, async handle => {
+      ...(signal ? { signal } : {}), assertCurrent: () => input.assertCurrent(context, request.machineId) }, async handle => {
       if (!handle.executeServiceCommand) return {
         ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable',
       };

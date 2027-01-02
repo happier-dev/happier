@@ -113,6 +113,70 @@ it("says that an Action needing the person's own signature can't run in an API t
   expect(throughHome).not.toHaveBeenCalled();
 }, 60_000);
 
+const noRoles = { active: [] };
+const noIsolation = { configuredSandboxes: {}, workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } } };
+
+/** The steps whose owner first admits the Run's requester, before it calls this computer. */
+function computerSteps({ fixture, step }: Awaited<ReturnType<typeof claimWorkflowRun>>) {
+  const target = { serverId: fixture.serverId, machineId: 'machine' };
+  return {
+    services: () => step('machines.services.list', target),
+    watchService: () => step('machines.services.watch', { ...target, candidateId: 'some-service', expectedRevision: 'r1', lifecyclePurpose: 'development' }),
+    scheduled: () => step('machines.scheduled.list', { ...target, pageSize: 1 }),
+    setRoles: () => step('machines.roles.set', { ...target, expectedMetadataVersion: 0, expectedPolicy: noRoles, policy: noRoles }),
+    setIsolation: () => step('machines.isolation.set', { ...target, expectedMetadataVersion: 0, expectedPolicy: noIsolation, policy: noIsolation }),
+  };
+}
+
+it.each([
+  { who: 'an API token that allows it', grant: API_TOKEN_FULL_GRANT_V1 },
+  { who: 'the signed-in person', grant: undefined },
+])("asks this computer for its services and scheduled jobs, and sets its roles and isolation, in a Workflow Run of $who", async ({ grant }) => {
+  const run = await claimWorkflowRun(owner, 'manage', grant);
+  const throughHome = refuseTheNetwork();
+  const steps = computerSteps(run);
+  const scheduled = await steps.scheduled();
+  expect.soft(scheduled, JSON.stringify(scheduled)).toMatchObject({ ok: true, result: { kind: 'snapshot' } });
+  // No plugins run here, so the service owner answers that it has nothing to read. That answer shows that it was asked.
+  const services = await steps.services();
+  expect.soft(services, JSON.stringify(services)).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+  await steps.setRoles();
+  await steps.setIsolation();
+  expect.soft(run.localServices).toEqual(['machines.services.list']);
+  expect.soft(run.localMethods).toEqual([RPC_METHODS.MACHINES_SCHEDULED_LIST, RPC_METHODS.MACHINES_ROLES_SET, RPC_METHODS.MACHINES_ISOLATION_SET]);
+  expect(throughHome).not.toHaveBeenCalled();
+}, 60_000);
+
+it('asks this computer for none of them in a Workflow Run whose API token does not allow the Action', async () => {
+  const run = await claimWorkflowRun(owner, 'manage', onlyActions('skills.found.list'));
+  refuseTheNetwork();
+  for (const [name, call] of Object.entries(computerSteps(run))) {
+    const answer = await call();
+    expect.soft(answer, `${name} ${JSON.stringify(answer)}`).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+  }
+  expect(run.localServices).toEqual([]);
+  expect(run.localMethods).toEqual([]);
+}, 60_000);
+
+it.each([
+  { who: "a guest's API token", grant: API_TOKEN_FULL_GRANT_V1 },
+  { who: 'the signed-in guest', grant: undefined },
+])('lets $who only look at the services of a computer they may use', async ({ grant }) => {
+  const run = await claimWorkflowRun('member', 'use', grant);
+  refuseTheNetwork();
+  const steps = computerSteps(run);
+  const services = await steps.services();
+  expect.soft(services, JSON.stringify(services)).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+  expect.soft(run.serviceRequesters).toEqual(['member']);
+  for (const [name, call, errorCode] of [['watch', steps.watchService, 'access_denied'], ['scheduled', steps.scheduled, 'custodian_only'],
+    ['roles', steps.setRoles, 'access_denied'], ['isolation', steps.setIsolation, 'access_denied']] as const) {
+    const answer = await call();
+    expect.soft(answer, `${name} ${JSON.stringify(answer)}`).toMatchObject({ ok: false, errorCode });
+  }
+  expect(run.localServices).toEqual(['machines.services.list']);
+  expect(run.localMethods).toEqual([]);
+}, 60_000);
+
 async function claimWorkflowRun(accountId: string, role: 'use' | 'manage', grant?: ApiTokenGrantV1) {
   const token = signIn(accountId);
   const fixture = await createInstalledFilesystemMachineFixture({
@@ -133,6 +197,8 @@ async function claimWorkflowRun(accountId: string, role: 'use' | 'manage', grant
   const attribution = { serverId: fixture.serverId, accountId, machineId: 'machine', installationId };
   const credentials = { token, encryption: null };
   const localMethods: string[] = [];
+  const localServices: string[] = [];
+  const serviceRequesters: (string | null)[] = [];
   const claim = createWorkflowRunMachineTransport({
     runId: 'run-1', credentials, isCurrent: async () => true, requesterWorkAttributionV1: attribution,
     machineAdmission: { actorAccountId: accountId, custodianAccountId: owner, machineId: 'machine', installationId, role, encryptionMode: 'plain' },
@@ -142,6 +208,11 @@ async function claimWorkflowRun(accountId: string, role: 'use' | 'manage', grant
       invoke: (method, request, options) => {
         localMethods.push(method);
         return fixture.machine.invokeLocalMachineAction(method, request, options);
+      },
+      machineServiceAction: request => {
+        localServices.push(request.actionId);
+        serviceRequesters.push(request.requesterAccountId);
+        return fixture.machine.executeMachineServiceAction(request);
       } },
   });
   const executor = createCliActionExecutor({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
@@ -164,5 +235,5 @@ async function claimWorkflowRun(accountId: string, role: 'use' | 'manage', grant
   const step = (actionId: ActionId, input: Readonly<Record<string, unknown>> = grant ? {} : { machineId: 'machine' }) => executor.execute(actionId, input, {
     ...buildWorkflowActionContext({ runId: 'run-1', authorization, workspace: { machineId: 'machine' } }, attribution),
     ...requester, runtimeAccountId: accountId, serverId: fixture.serverId, actionRequestId: 'run-1/step/0', bypassApprovals: true });
-  return { fixture, localMethods, step };
+  return { fixture, localMethods, localServices, serviceRequesters, step };
 }

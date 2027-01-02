@@ -10,7 +10,7 @@ export function createMachineServiceControlAction(input: Readonly<{
   serverId: string;
   callMachineAction: CliMachineActionCall;
   admit(serverId: string, context: ActionExecutorContext, machineId: string, method: string): Promise<ActionExecuteFailure | null>;
-  assertCurrent(context: ActionExecutorContext): Promise<void>;
+  assertCurrent(context: ActionExecutorContext, machineId: string): Promise<void>;
   canControlEnvironment(serverId: string, environmentId: string, context: ActionExecutorContext): Promise<true | ActionExecuteFailure>;
 }>): NonNullable<ActionExecutorDeps['machineServiceControl']> {
   return async ({ input: request, context, signal, approvalScope }) => {
@@ -24,7 +24,7 @@ export function createMachineServiceControlAction(input: Readonly<{
     if (!approvalScope) return { ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
     const { withMachineServiceControlTarget } = await import('@/daemon/local/services/launch/machineServiceTarget');
     return withMachineServiceControlTarget({ request, machineId: input.directMachineId, serverId: input.serverId,
-      approvalScope, ...(signal ? { signal } : {}), assertCurrent: () => input.assertCurrent(context) }, async handle => {
+      approvalScope, ...(signal ? { signal } : {}), assertCurrent: () => input.assertCurrent(context, request.machineId) }, async handle => {
       if (handle.kind === 'environment') {
         const admitted = await input.canControlEnvironment(request.serverId, handle.environmentId, context);
         if (admitted !== true) return admitted;
@@ -39,7 +39,7 @@ export function createMachineServiceControlAction(input: Readonly<{
           failureCause: { phase: 'service.control.admission', errorClass: 'Error',
             errorCode: 'service_operation_admission_unavailable', httpStatus: null } };
       }
-      await input.assertCurrent(context);
+      await input.assertCurrent(context, request.machineId);
       return controlNativeServiceForHost({ handle, operation: request.operation, operationId: acceptance.operationId,
         context, ...(signal ? { signal } : {}) });
     });
