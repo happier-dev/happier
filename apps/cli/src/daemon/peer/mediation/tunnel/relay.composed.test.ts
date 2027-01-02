@@ -21,9 +21,9 @@ import type { Server } from 'socket.io';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
 import {
-    createLocalServicePreviewRegistry, registerLocalServicePreview, resolveLocalServicePreviewApplication,
+    createLocalServicePreviewRegistry, registerLocalServicePreview, resolveLocalServicePreviewApplication, unregisterLocalServicePreview,
 } from '@/daemon/local/services/preview/registry';
-import { localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { localServicePreviewDirectBindingV1, type LocalServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 
 type RelayModule = typeof import('./relay');
 let previewRegistry: ReturnType<typeof createLocalServicePreviewRegistry>;
@@ -123,6 +123,7 @@ function createRelayAuthorization(
         exp?: number;
         signatureBase64Url?: string;
         unbound?: boolean;
+        preview?: LocalServicePreviewDirectBindingV1;
         targetMachineId?: string;
         relaySocketId?: string;
         applicationKind?: 'speech_transcription';
@@ -133,8 +134,8 @@ function createRelayAuthorization(
     const destination = overrides?.destination ?? { host: '127.0.0.1', port: 3000 };
     const flowKind = overrides?.flowKind ?? 'tcp_tunnel';
     const targetMachineId = overrides?.targetMachineId ?? 'machine_1';
-    let preview;
-    if (flowKind === 'tcp_tunnel' && !overrides?.unbound) {
+    let preview = overrides?.preview;
+    if (flowKind === 'tcp_tunnel' && !overrides?.unbound && !preview) {
         const registered = registerLocalServicePreview(previewRegistry, {
             previewId: tunnelId,
             machineId: targetMachineId,
@@ -350,6 +351,47 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
                 frame: expect.objectContaining({ kind: 'abort', reasonCode: 'destination_port_not_allowed' }),
             }));
             expect(connectTcp).not.toHaveBeenCalled();
+        } finally {
+            await terminator.dispose();
+        }
+    });
+
+    it('reaches only the port of an opened preview, and only while it is open, whatever the Home signs', async () => {
+        const mod = await loadRelayModule();
+        if (!mod) throw new Error('Relay module unavailable');
+        const opened = registerLocalServicePreview(previewRegistry, {
+            previewId: 'opened', machineId: 'machine_1', owner: { kind: 'user', id: 'user_1' },
+            target: { scheme: 'http', host: '127.0.0.1', port: 3000 },
+            initialPath: { pathname: '/', search: '' }, display: { title: 'Preview', addressLabel: 'Preview' }, originMode: 'host',
+        });
+        if (!opened.ok) throw new Error(opened.reasonCode);
+        const binding = localServicePreviewDirectBindingV1(opened.resource);
+        const socket = createSocket();
+        const connectTcp = vi.fn(async (_target: Readonly<{ host: string; port: number }>) => ({
+            write: vi.fn(async () => undefined), close: vi.fn(async () => undefined),
+        }));
+        const terminator = mod.registerPeerTcpTunnelRelayTerminator({
+            accountId: 'user_1', machineId: 'machine_1', socket,
+            nowMs: () => 2_000, resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots, connectTcp,
+        });
+        const request = async (tunnelId: string, preview: LocalServicePreviewDirectBindingV1, port: number) => {
+            const destination = { host: '127.0.0.1', port };
+            await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createOpenEnvelope(tunnelId, {
+                destination, relayAuthorization: createRelayAuthorization(tunnelId, { destination, preview }),
+            }));
+            await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT,
+                createBinarySubstreamEnvelope({ tunnelId, substreamId: 'http_1', kind: 'open' }));
+        };
+        const ports = () => connectTcp.mock.calls.map(([target]) => target.port);
+        try {
+            await request('same_port', binding, 3000);
+            expect(ports()).toEqual([3000]);
+            await request('other_port', { ...binding, target: { ...binding.target, port: 5432 } }, 5432);
+            await request('unknown_preview', { ...binding, previewId: 'never_opened' }, 3000);
+            expect(ports()).toEqual([3000]);
+            unregisterLocalServicePreview(previewRegistry, binding.previewId);
+            await request('closed_preview', binding, 3000);
+            expect(ports()).toEqual([3000]);
         } finally {
             await terminator.dispose();
         }
