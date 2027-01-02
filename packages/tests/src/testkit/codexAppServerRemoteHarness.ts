@@ -128,6 +128,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
    */
   askPermission?: Readonly<{ text: string; command: string }>;
   initialGoal?: FakeCodexAppServerGoal | null;
+  supportGoalThreadSettings?: boolean;
   goalSetBehavior?: 'objectiveRequired' | 'nativePartial';
   vendorPlugins?: readonly FakeCodexAppServerVendorPlugin[];
   skills?: readonly FakeCodexAppServerSkill[];
@@ -311,6 +312,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const expectedResumeThreadId = ${JSON.stringify(expectedResumeThreadId)};`,
     `const goalStatePath = ${JSON.stringify(join(params.dir, 'fake-codex-app-server.goal.json'))};`,
     `let currentGoal = ${JSON.stringify(initialGoal)};`,
+    `const supportGoalThreadSettings = ${JSON.stringify(params.supportGoalThreadSettings ?? false)};`,
     `const goalSetBehavior = ${JSON.stringify(goalSetBehavior)};`,
     `const vendorPlugins = ${JSON.stringify(vendorPlugins)};`,
     `const skills = ${JSON.stringify(skills)};`,
@@ -522,6 +524,12 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  }',
     '  if (msg.method === "account/rateLimits/read" && configuredRateLimitsSnapshot !== null) {',
     '    write(JSON.stringify({ id: msg.id, result: configuredRateLimitsSnapshot }) + "\\n");',
+    '    return;',
+    '  }',
+    '  if (supportGoalThreadSettings && msg.method === "thread/settings/update") {',
+    '    const response = typeof msg.params?.threadId === "string" && msg.params.threadId.length > 0',
+    '      ? { result: {} } : { error: { code: -32602, message: "threadId required" } };',
+    '    write(JSON.stringify({ id: msg.id, ...response }) + "\\n");',
     '    return;',
     '  }',
     '  if (msg.method === "thread/goal/get") {',
@@ -837,6 +845,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
   runId: string;
   testName: string;
   goalSetBehavior?: 'objectiveRequired' | 'nativePartial';
+  supportGoalThreadSettings?: boolean;
   cliEnvOverrides?: NodeJS.ProcessEnv;
   manifestEnv?: Record<string, string>;
   metadataOverrides?: Record<string, unknown>;
@@ -894,6 +903,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     dir: params.testDir,
     requestLogPath,
     goalSetBehavior: params.goalSetBehavior,
+    supportGoalThreadSettings: params.supportGoalThreadSettings,
     holdTurn: params.holdTurn,
   });
 

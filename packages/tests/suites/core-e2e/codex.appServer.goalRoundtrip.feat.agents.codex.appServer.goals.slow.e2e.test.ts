@@ -178,6 +178,7 @@ describe('core e2e: Codex app-server goal session controls', () => {
       testDir,
       runId: run.runId,
       testName: 'codex-app-server-goal-roundtrip',
+      supportGoalThreadSettings: true,
     });
     const goalSession = harness;
     const { auth, requestLogPath, secret, serverBaseUrl, sessionId } = goalSession;
@@ -264,6 +265,10 @@ describe('core e2e: Codex app-server goal session controls', () => {
     const requests = await readFakeCodexAppServerRequestLog(requestLogPath);
     expect(requests).toEqual(expect.arrayContaining([
       expect.objectContaining({
+        method: 'thread/settings/update',
+        params: expect.objectContaining({ threadId: 'thread-started', approvalsReviewer: 'user' }),
+      }),
+      expect.objectContaining({
         method: 'thread/goal/set',
         params: expect.objectContaining({ threadId: 'thread-started', objective }),
       }),
@@ -284,6 +289,7 @@ describe('core e2e: Codex app-server goal session controls', () => {
       testDir,
       runId: run.runId,
       testName: 'codex-app-server-inactive-goal-controls',
+      supportGoalThreadSettings: true,
       goalSetBehavior: 'nativePartial',
     });
     const goalSession = harness;
