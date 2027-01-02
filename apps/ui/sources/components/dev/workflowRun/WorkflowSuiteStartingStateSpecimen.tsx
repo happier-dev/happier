@@ -77,15 +77,15 @@ const DATABASES: Partial<SuiteStartingStateSources> = {
 type Scene = Readonly<{ sources?: Partial<SuiteStartingStateSources>; blocks: readonly WorkflowBlock[]; seen?: SuiteAnswerRuns['outsideServices']; end?: readonly WorkflowBlock[]; answers?: SuiteAnswerRun }>;
 const tests = TESTS.map((name, index) => test(`t${index}`, name));
 /** Google Maps waits for its answers; `state` and `recording` say how far the Run that records them is. */
-const recording = (state: SuiteAnswerRun['state'], outcome: SuiteAnswerRun['recording']): Scene => ({
+const recording = (state: SuiteAnswerRun['state'], outcome: SuiteAnswerRun['recording'], maps: Readonly<Record<string, Literal['value']>> = {}, ...others: readonly Literal['value'][]): Scene => ({
     blocks: [setup(script('seed', 'db:reset'), app(), action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
         { id: 'stripe', name: 'Stripe', origins: ['https://api.stripe.com'], mode: 'passThrough' },
-        { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers' },
+        { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers', ...maps }, ...others,
         { id: 'sentry', name: 'Sentry', origins: ['https://ingest.sentry.io'], mode: 'block' },
     ] }) }), browser('accountant')), ...tests],
     ...(outcome === undefined ? {} : { answers: { id: 'recorded', state, recording: outcome, serviceId: 'maps', startedHere: false } }),
 });
-const unsaved = (state: SuiteAnswerRun['state'], errorCode: string) => recording(state, { status: 'unsaved', count: 4, errorCode });
+const unsaved = (state: SuiteAnswerRun['state'], errorCode: string, maps?: Parameters<typeof recording>[2]) => recording(state, { status: 'unsaved', count: 4, errorCode }, maps);
 const SCENES = {
     nothing: { blocks: tests },
     plain: { blocks: [setup(browser()), ...tests] },
@@ -112,6 +112,10 @@ const SCENES = {
     record: recording('queued', undefined),
     recordOn: recording('running', { status: 'recording', count: 4 }),
     recordStopped: unsaved('cancelled', 'browser_har_run_did_not_pass'),
+    recordStoppedKept: unsaved('cancelled', 'browser_har_run_did_not_pass', { recordingFile: '.happier/recordings/checkout.har' }),
+    recordStoppedLive: unsaved('cancelled', 'browser_har_run_did_not_pass', { mode: 'passThrough' }),
+    recordBlocked: recording('queued', undefined, {}, { ...EMAIL, mode: 'answers' }),
+    recordAgainBlocked: recording('queued', undefined, { recordingFile: '.happier/recordings/checkout.har' }, { ...EMAIL, mode: 'answers' }),
     recordNotPassed: unsaved('failed', 'browser_har_run_did_not_pass'),
     recordNoAnswers: unsaved('succeeded', 'browser_har_no_answers'),
     recordChanged: unsaved('succeeded', 'hash_mismatch'),
@@ -123,7 +127,7 @@ type SceneId = keyof typeof SCENES;
 export const isWorkflowSuiteStartingStateScene = (scene: string | undefined): scene is SceneId => scene !== undefined && scene in SCENES;
 
 const RECORDING = JSON.stringify({ log: { entries: [
-    ['GET', '/maps/api/js?key=REDACTED', 200, 312_400], ['GET', '/maps/api/geocode/json?address=x', 200, 4_812], ['POST', '/v1/places:searchText', 200, 9_140], ['GET', '/maps/vt/icon', 404, 1_210],
+    ['GET', '/maps/api/js?key=REDACTED', 200, 312_400], ['GET', '/maps/api/geocode/json?address=x', 200, 4_812], ['POST', '/v1/places:searchText', 200, 9_140], ['GET', '/maps/vt/icon', 404, 1_210], ['OPTIONS', '/v1/places:searchText', 204, 0],
 ].map(([method, path, status, size]) => ({ startedDateTime: '2026-12-12T09:14:00', request: { method, url: `https://maps.googleapis.com${path}` }, response: { status, content: { size } } })) } });
 
 /** What the pickers would read on the suite's computer; no request leaves the page. */

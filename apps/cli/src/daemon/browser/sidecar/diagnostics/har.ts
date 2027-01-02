@@ -7,6 +7,7 @@ import type { SurfaceInputControl } from '../../../surfaces/inputControl';
 import type {
     BrowserSidecarCdpCommandScope, BrowserSidecarCdpEventNotification, BrowserSidecarCdpPageHandle, BrowserSidecarContextCaptureSurface,
 } from '../controlAdapter';
+import { isBrowserCorsPreflight } from '../corsPreflight';
 import { headersField } from './cdpEventSource';
 import { readSidecarNetworkBody } from './requestDetails';
 
@@ -344,7 +345,9 @@ export function createWorkflowBrowserHarRecording(serviceId: string) {
                 open.delete(capture.dispose);
                 if (ended) return;
                 partial ||= incomplete;
-                count += batch.size;
+                for (const exchange of batch.values()) {
+                    if (!isBrowserCorsPreflight(exchange.method, Object.keys(exchange.requestHeaders ?? {}))) count += 1;
+                }
             })();
         },
         async publish(write: (bytes: string) => Promise<ReviewedHarDestination>): Promise<AnswerRecordingOutcome> {
@@ -371,7 +374,7 @@ export function createWorkflowBrowserHarRecording(serviceId: string) {
                     return unsaved('browser_har_no_answers');
                 }
                 return 'recordingFile' in result
-                    ? { status: 'saved', file: result.recordingFile, serviceId, count: entries.length }
+                    ? { status: 'saved', file: result.recordingFile, serviceId, count }
                     : unsaved(result.errorCode);
             } catch {
                 dispose();

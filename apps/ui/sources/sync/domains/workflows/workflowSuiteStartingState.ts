@@ -519,6 +519,15 @@ function writeSuiteBrowserRules(
     return place ? insertWorkflowBlock(place.draft, { list: place.list, index: 0, block }) : draft;
 }
 
+export const hasSuiteServiceAnswers = (service: SuiteOutsideService): boolean => Boolean(service.recordingFile || service.answers?.length);
+
+/** Faked, with nothing to answer from: neither answers of its own nor a file. */
+export const isFakedWithoutAnswers = (service: SuiteOutsideService): boolean => service.mode === 'answers' && !hasSuiteServiceAnswers(service);
+
+/** The other services a run that records `serviceId` would stop at, as it does at any request without an answer. */
+export const listSuiteRecordingBlockers = (services: SuiteOutsideServices, serviceId: string): SuiteOutsideServices =>
+    services.filter(service => service.id !== serviceId && isFakedWithoutAnswers(service) && service.unanswered !== 'pass');
+
 /** Apply the intent only to the definition passed to Start with changes. */
 export function prepareSuiteAnswerRecording(
     draft: WorkflowEditorDraft, serviceId: string, record: BrowserAnswerRecordingV1,
@@ -545,7 +554,7 @@ export function readSuiteAnswerRecording(
         case 'failed':
         case 'cancelled':
         case 'skipped':
-            return { status: 'unsaved', count: recording.count, errorCode: 'browser_har_run_did_not_pass' };
+            return { status: 'unsaved', count: recording.count ?? 0, errorCode: 'browser_har_run_did_not_pass' };
         default:
             return recording;
     }

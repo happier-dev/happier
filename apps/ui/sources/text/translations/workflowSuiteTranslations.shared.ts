@@ -190,6 +190,10 @@ export type WorkflowSuiteCopy = Readonly<{
         recordingOn: (params: Readonly<{ name: string }>) => string; recordingCount: (params: Readonly<{ name: string }> & Count) => string; whileRecording: (params: Readonly<{ what: string }>) => string;
         /** Why a recording left nothing behind; a run that passed is said to have passed. */
         unsavedStopped: string; unsavedNotPassed: string; unsavedNoAnswers: (params: Readonly<{ name: string }>) => string; unsavedTooLarge: string; unsavedChanged: string; unsavedLost: string; unsavedOther: string;
+        /** After the reason, where the service still has the answers from before. */
+        unsavedKept: string;
+        /** Other faked services without an answer would stop the run that records. */
+        recordBlocked: (params: Readonly<{ names: string; count: number }>) => string;
         /** The app gets a test key of the service, or a mail server of the project, when a run starts it. */
         test: string; testNote: string; caught: string; caughtNote: string;
         /** One plain sentence in the service's own row. The Saved Secret's name ends the first. */

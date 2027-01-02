@@ -7003,7 +7003,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               if (outcome && 'status' in outcome && outcome.status === 'saved') {
                 await durableStore.commitFact({ ...fact, answerRecording: outcome });
               } else {
-                const count = outcome ? ('kind' in outcome ? outcome.answers.length : outcome.count) : rootRow.answerRecording?.count ?? 0;
+                const count = (outcome && 'kind' in outcome ? outcome.answers.length : outcome?.count)
+                  ?? rootRow.answerRecording?.count ?? 0;
                 const errorCode = (isAxiosError(error) ? readAxiosResponseErrorCode(error) : readActionErrorCodeV1(error))
                   ?? 'browser_har_recording_lost';
                 await durableStore.commitFact({ ...fact, answerRecording: { status: 'unsaved', count, errorCode } });

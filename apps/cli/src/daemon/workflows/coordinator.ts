@@ -1879,10 +1879,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             throw new Error('browser_request_rules_recording_unavailable');
           }
           recording = next;
-          await publishRecording({ status: 'recording', count: 0 });
+          await publishRecording({ status: 'recording' });
           return true;
         },
-        browserClosed: count => signal?.aborted ? Promise.resolve() : publishRecording({ status: 'recording', count }),
+        browserClosed: count => signal?.aborted || count === 0 ? Promise.resolve() : publishRecording({ status: 'recording', count }),
       } : undefined;
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,

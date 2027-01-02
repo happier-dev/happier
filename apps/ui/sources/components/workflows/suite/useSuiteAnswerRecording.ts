@@ -8,7 +8,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
-import { applySuiteRecordedAnswers, prepareSuiteAnswerRecording, readSuiteAnswerRecording, readSuiteStartingState, type SuiteOutsideService, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { applySuiteRecordedAnswers, hasSuiteServiceAnswers, prepareSuiteAnswerRecording, readSuiteAnswerRecording, readSuiteStartingState, type SuiteOutsideService, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
 import { createWorkflowEditorReadable, type WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
@@ -79,7 +79,7 @@ async function chooseRecordingDestination(service: BrowserRequestServiceV1, serv
 function readRun(run: SuiteAnswerRun | null): WorkflowAnswerRecordingV1 | undefined {
     if (run === null || run.inline?.result) return undefined;
     if (!run.recording && !run.startedHere) return undefined;
-    const recording = run.recording ?? { status: 'recording', count: 0 };
+    const recording: WorkflowAnswerRecordingV1 = run.recording ?? { status: 'recording' };
     // Only the editor that started this Run waits for publication after it passes.
     if (run.startedHere && run.state === 'succeeded' && recording.status === 'recording') return recording;
     return readSuiteAnswerRecording(run.state, recording);
@@ -92,7 +92,8 @@ function readRun(run: SuiteAnswerRun | null): WorkflowAnswerRecordingV1 | undefi
 export function useSuiteAnswerRecording({ draftStore, onChange, sources }: Pick<SuiteSheetTarget, 'draftStore' | 'onChange' | 'sources'>, runs: SuiteAnswerRuns | null, editable: boolean): WorkflowEditorReadable<SuiteAnswerRecording> {
     const [starting, setStarting] = React.useState<Readonly<{ serviceId: string; controller: AbortController }> | null>(null);
     const [stopping, setStopping] = React.useState<string | null>(null);
-    const [inlineNotice, setInlineNotice] = React.useState<Readonly<{ runId: string; serviceId: string; reason: string }> | null>(null);
+    /** What the person should know of answers that came in; another file chosen since then ends it. */
+    const [notice, setNotice] = React.useState<Readonly<{ runId: string; file: string | undefined; reason: string }> | null>(null);
     const here = React.useRef(true);
     React.useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
 
@@ -109,14 +110,16 @@ export function useSuiteAnswerRecording({ draftStore, onChange, sources }: Pick<
         const services = readSuiteStartingState(draft).services;
         if (inline?.result) {
             const current = services.find(service => service.id === inline.service.id);
-            const reason = !sameStrictJsonValue(current, inline.service)
-                ? t('workflowSuites.start.unsavedServiceChanged')
+            const changed = !sameStrictJsonValue(current, inline.service);
+            const reason = changed ? t('workflowSuites.start.unsavedServiceChanged')
                 : inline.result.omittedCount ? t('workflowSuites.start.answersWithheld', { count: inline.result.omittedCount }) : null;
-            setInlineNotice(reason === null ? null : { runId: finished.id, serviceId: inline.service.id, reason });
+            setNotice(reason === null ? null : { runId: finished.id, file: changed ? current?.recordingFile : undefined, reason });
             const next = applySuiteRecordedAnswers(draft, inline.result, inline.service);
             if (next !== draft) onChange(next);
         } else if (saved?.status === 'saved') {
             const service = services.find(candidate => candidate.id === saved.serviceId);
+            // A person who changed it while this page recorded learns why it has no answers; its file keeps them.
+            if (finished.startedHere && service && service.mode !== 'answers' && !service.recordingFile) setNotice({ runId: finished.id, file: undefined, reason: t('workflowSuites.start.unsavedServiceChanged') });
             // Only a service that still waits for its answers takes them.
             if (service?.mode !== 'answers' || service.recordingFile) return;
             const next = applySuiteRecordedAnswers(draft, saved);
@@ -171,13 +174,14 @@ export function useSuiteAnswerRecording({ draftStore, onChange, sources }: Pick<
     // Another file chosen since then has the answers this Run didn't save.
     const [missed, setMissed] = React.useState<Readonly<{ runId: string; file: string | undefined }> | null>(null);
     if (run && unsavedId !== null && outcome?.status === 'unsaved' && missed?.runId !== run.id) setMissed({ runId: run.id, file: unsavedService?.recordingFile });
-    const notice = starting === null && run && inlineNotice?.runId === run.id ? inlineNotice : null;
-    const reason = notice?.reason ?? (starting || !run || outcome?.status !== 'unsaved' || (missed?.runId === run.id && missed.file !== unsavedService?.recordingFile) ? null
-        : describeUnsavedAnswers(run.state === 'cancelled' ? 'cancelled' : outcome.errorCode, unsavedService?.name ?? '', outcome.count));
+    const told = starting === null && run && notice?.runId === run.id && notice.file === unsavedService?.recordingFile ? notice.reason : null;
+    const reason = told ?? (starting || !run || outcome?.status !== 'unsaved' || (missed?.runId === run.id && missed.file !== unsavedService?.recordingFile) ? null
+        : describeUnsavedAnswers(run.state === 'cancelled' ? 'cancelled' : outcome.errorCode, unsavedService?.name ?? '', outcome.count,
+            unsavedService !== undefined && hasSuiteServiceAnswers(unsavedService)));
     const canRecord = editable && sources !== null && runs !== null;
     const activeId = starting ? starting.serviceId : goesOn ? run?.serviceId ?? null : null;
     const active = starting !== null || goesOn;
-    const count = starting === null && outcome?.status === 'recording' ? outcome.count : null;
+    const count = starting === null && outcome?.status === 'recording' ? outcome.count ?? null : null;
     const stoppable = active && editable && (starting ? true : run !== null && stopping !== run.id && !isTerminalWorkflowRunState(run.state));
     const savedBy = run && outcome?.status === 'saved' ? run.id : null;
     const unsaved = React.useMemo(() => reason !== null && unsavedId !== null ? { serviceId: unsavedId, reason } : null,

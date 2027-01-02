@@ -9,12 +9,15 @@ import {
 import { BROWSER_HAR_CREDENTIAL_MASK } from '@happier-dev/protocol/browser/diagnostics/egress/har';
 import { z } from 'zod';
 
+import { isBrowserCorsPreflight } from './corsPreflight';
+
+const HarHeaderSchema = z.object({ name: z.string(), value: z.string() });
 const HarEntrySchema = z.object({
     _omitted: z.object({ responseBody: z.string().optional() }).optional(),
-    request: z.object({ method: z.string(), url: z.string() }),
+    request: z.object({ method: z.string(), url: z.string(), headers: z.array(HarHeaderSchema).optional() }),
     response: z.object({
         status: z.number(),
-        headers: z.array(z.object({ name: z.string(), value: z.string() })),
+        headers: z.array(HarHeaderSchema),
         content: z.object({ text: z.string().optional(), encoding: z.literal('base64').optional() }),
     }),
 });
@@ -33,6 +36,8 @@ export function projectBrowserHarAnswers(har: ReturnType<typeof readBrowserHar>,
     let omittedCount = 0;
     for (const { request, response, _omitted } of har.log.entries) {
         if (!matches(request.url)) continue;
+        // The replay policy answers preflights from the answers to the page's actual requests.
+        if (isBrowserCorsPreflight(request.method, request.headers?.map(({ name }) => name) ?? [])) continue;
         if (options?.excludeWithheld && _omitted?.responseBody) {
             omittedCount += 1;
             continue;

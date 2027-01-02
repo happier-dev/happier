@@ -10,7 +10,7 @@ import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAc
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 
 const actions = vi.hoisted(() => ({ calls: [] as { actionId: string; input: Record<string, unknown>; project?: unknown }[],
@@ -31,6 +31,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 }));
 
 const { useSuiteAnswerRuns } = await import('./useSuiteAnswerRuns');
+const { useSuiteAnswerRecording } = await import('./useSuiteAnswerRecording');
+const { createWorkflowEditorReadable, useWorkflowEditorSelector } = await import('../editor/workflowEditorDraftStore');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -94,20 +96,31 @@ beforeEach(() => {
 afterEach(standardCleanup);
 
 it('runs the saved suite with the recording, follows its count and stops it', async () => {
-    const hook = await open();
     const draft = { ...createWorkflowEditorDraft({ draftId: 'suite', name: 'Nightly' }), purpose: 'suite' as const };
-    await act(async () => { await hook.getCurrent()!.start({ serviceId: 'maps', definition: DEFINITION, draft }); });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>(draft);
+    const hook = await renderHook(() => {
+        const runs = useSuiteAnswerRuns(SUITE, PLACE, lifetime);
+        const recording = useSuiteAnswerRecording({ draftStore, onChange: draftStore.set, sources: null }, runs, true);
+        return { runs, active: useWorkflowEditorSelector(recording, state => state.active) };
+    });
+    await act(async () => { await hook.getCurrent()!.runs!.start({ serviceId: 'maps', definition: DEFINITION, draft }); });
 
     expect(inputsOf('workflow.run.start')).toEqual([expect.objectContaining({
         source: { kind: 'inline', sourceArtifactId: SUITE, definition: DEFINITION }, metadata: expect.objectContaining({ title: 'Nightly' }) })]);
     const runId = run!.id;
-    expect(hook.getCurrent()!.latest).toMatchObject({ id: runId, state: 'running', serviceId: 'maps', startedHere: true });
+    expect(hook.getCurrent()!.runs!.latest).toMatchObject({ id: runId, state: 'running', serviceId: 'maps', startedHere: true });
+
+    expect(hook.getCurrent()!.runs!.latest?.recording).toBeUndefined();
+    expect(hook.getCurrent()!.active).toMatchObject({ serviceId: 'maps', count: null });
+    await act(async () => arrive({ answerRecording: { status: 'recording' } }));
+    expect(hook.getCurrent()!.active).toMatchObject({ serviceId: 'maps', count: null });
 
     await act(async () => arrive({ answerRecording: { status: 'recording', count: 4 } }));
-    expect(hook.getCurrent()!.latest).toMatchObject({ id: runId, recording: { status: 'recording', count: 4 } });
+    expect(hook.getCurrent()!.active).toMatchObject({ serviceId: 'maps', count: 4 });
+    expect(hook.getCurrent()!.runs!.latest).toMatchObject({ id: runId, recording: { status: 'recording', count: 4 } });
 
     const revision = run!.revision;
-    await act(async () => { await hook.getCurrent()!.stop(runId); });
+    await act(async () => { await hook.getCurrent()!.runs!.stop(runId); });
     expect(inputsOf('workflow.run.cancel')).toEqual([expect.objectContaining({ runId, expectedRevision: revision })]);
 });
 

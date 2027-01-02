@@ -368,6 +368,9 @@ describe('suite Starting state after saving and reopening', () => {
         expect(run && validateWorkflowEditorDraft(run).valid).toBe(false);
         expect(run && validateWorkflowEditorDraft(run, { allowOutsideServiceRecording: true }).valid).toBe(true);
         expect(readSuiteAnswerRecording('running', { status: 'recording', count: 1 })).toEqual({ status: 'recording', count: 1 });
+        expect(readSuiteAnswerRecording('interrupted', { status: 'recording' })).toEqual({
+            status: 'unsaved', count: 0, errorCode: 'browser_har_run_did_not_pass',
+        });
         const interrupted = readSuiteAnswerRecording('interrupted', { status: 'recording', count: 1 });
         expect(interrupted).toEqual({ status: 'unsaved', count: 1, errorCode: 'browser_har_run_did_not_pass' });
         expect(applySuiteRecordedAnswers(suite, interrupted)).toBe(suite);

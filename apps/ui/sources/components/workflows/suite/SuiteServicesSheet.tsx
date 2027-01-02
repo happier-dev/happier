@@ -16,11 +16,12 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
-import { readSuiteStartingState, setSuiteOutsideServices, type SuiteOutsideService } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { isFakedWithoutAnswers, readSuiteStartingState, setSuiteOutsideServices, type SuiteOutsideService } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -29,7 +30,7 @@ import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { RecordingFileField, showSuiteAnswersSheet, useSuiteRecording, useSuiteService, writeSuiteService } from './SuiteAnswersSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
 import { describeLaunch, launchNeeds, showSuiteServiceLaunchSheet, useSuiteLaunchChoices, type SuiteLaunchChoices, type SuiteLaunchMode } from './SuiteServiceLaunchSheet';
-import { anyLaunchRefusal, describeServiceRun } from './suiteStartingStatePresentation';
+import { anyLaunchRefusal, describeRecordingBlocker, describeServiceRun } from './suiteStartingStatePresentation';
 import type { SuiteAnswerRecording } from './useSuiteAnswerRecording';
 
 const MODES = ['passThrough', 'test', 'answers', 'caught', 'block'] as const satisfies readonly (BrowserRequestServiceV1['mode'] | SuiteLaunchMode)[];
@@ -59,14 +60,18 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; /** 
     const suiteName = useWorkflowEditorSelector(props.draftStore, readSuiteName);
     const recording = useWorkflowEditorSelector(props.recording, readWhole);
     const refused = useWorkflowEditorSelector(props.draftStore, anyLaunchRefusal);
+    const blocker = useWorkflowEditorSelector(props.draftStore, draft => describeRecordingBlocker(draft, props.serviceId));
     const saved = useSuiteRecording(props.sources, service, recording.savedBy);
     if (service === null) return null;
     const testID = `${props.testID}-service:${service.id}`;
     const chosen: Mode = service.launch?.mode ?? service.mode;
-    const withoutAnswers = service.mode === 'answers' && !service.recordingFile && !service.answers?.length;
+    const withoutAnswers = isFakedWithoutAnswers(service);
     const active = recording.active?.serviceId === service.id ? recording.active : null;
-    const unsaved = recording.unsaved?.serviceId === service.id && service.mode === 'answers' ? recording.unsaved.reason : null;
+    const unsaved = active === null && recording.unsaved?.serviceId === service.id ? recording.unsaved.reason : null;
     const records = withoutAnswers && props.editable ? recording.record : null;
+    // While another one records, that is what holds this one back.
+    const blocked = records && recording.active === null ? blocker : null;
+    const names = withoutAnswers && props.editable && !records && !active;
     const said = saved.error ?? (records ? t('workflowSuites.start.notRecorded') : service.launch ? describeLaunch(service.launch, props.choices) : describeServiceRun(service, saved.recording));
     const takeFile = async () => {
         const recordingFile = await props.sources?.chooseFile();
@@ -89,54 +94,61 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; /** 
     };
     const words = modeWords(chosen).title;
     return (
-        <View testID={testID} style={[styles.row, phone ? styles.rowPhone : null, props.first ? null : styles.ruled]}>
-            <View style={styles.what}>
-                <Icon name={chosen === 'caught' ? 'envelope' : 'globe'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                <View style={styles.facts}>
-                    <View style={[styles.named, phone ? styles.namedPhone : null]}>
+        <View testID={testID} style={[styles.row, props.first ? null : styles.ruled]}>
+            <View style={[styles.head, phone ? styles.headPhone : null]}>
+                <View style={styles.what}>
+                    <View style={styles.glyph}><Icon name={chosen === 'caught' ? 'envelope' : 'globe'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
+                    {/* One fact a line, so that a button beside them never changes how tall the row is. */}
+                    <View style={styles.facts}>
                         <Text variant="body" style={styles.title}>{namedByHost(service) ? shownAddress(service.origins) : service.name}</Text>
                         {namedByHost(service) ? null : <Text variant="meta" style={styles.host}>{shownAddress(service.origins)}</Text>}
+                        {active || (withoutAnswers && unsaved) ? null : <Text variant="meta" style={styles.sentence}>{said}</Text>}
                     </View>
+                    {active ? !props.editable ? null : (
+                        <RoundButton testID={`${testID}-stop`} display="secondary" size="small" title={t('common.stop')} disabled={active.stop === null} onPress={() => active.stop?.()} />
+                    ) : records ? (
+                        <RoundButton testID={`${testID}-record`} display="secondary" size="small" title={t('workflowSuites.start.record')} disabled={recording.active !== null || blocker !== null}
+                            leading={<Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} onPress={() => records(service.id)} />
+                    ) : service.mode !== 'answers' || withoutAnswers ? null : (
+                        <View><TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta" tone="strong"
+                            onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable)} /></View>
+                    )}
+                </View>
+                {!props.editable ? <Text variant="body" style={styles.mode}>{words}</Text> : (
+                    <View style={phone ? styles.modePhone : styles.mode}>
+                        <DropdownMenu testID={`${testID}-mode-menu`} open={open} onOpenChange={setOpen} selectedId={chosen} separateCategories matchTriggerWidth={false} minWidth={MODE_MENU_PX} maxWidthCap={MODE_MENU_PX} popoverAnchorAlign="end"
+                            popoverPhonePresentation="sheet" popoverAccessibilityLabel={service.name}
+                            items={[...MODES.map(mode => {
+                                // What can't work for this service stays in the list, with what it needs.
+                                const needs = mode === 'test' || mode === 'caught' ? refused ?? launchNeeds(props, service, mode, props.choices) : null;
+                                return { id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode', checked: mode === chosen, ...(needs === null ? {} : { subtitle: needs, disabled: mode !== chosen }) };
+                            }),
+                                { id: 'file', title: t('workflowSuites.start.answersFilePick'), category: 'more', ...(props.sources === null ? { subtitle: t('workflowSuites.start.noPlace'), disabled: true } : {}) },
+                                ...(own === null ? [] : [{ id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'more' }])]}
+                            onSelect={choose}
+                            trigger={({ toggle }) => (
+                                <HappierPressable testID={`${testID}-mode`} accessibilityRole="button" accessibilityLabel={[service.name, words].join('. ')} expanded={open} onPress={toggle}>
+                                    {renderDropdownItemTriggerRightElement({ detail: words, open, detailColor: theme.colors.text.secondary, chevronColor: theme.colors.text.secondary,
+                                        field: resolveFieldBoxColors(theme, open ? 'focused' : 'idle'), fieldSpan: 'row' })}
+                                </HappierPressable>
+                            )} />
+                    </View>
+                )}
+            </View>
+            {active || unsaved || blocked || names ? (
+                <View style={styles.beneath}>
                     {active ? (
                         <View style={styles.recording} accessibilityLiveRegion="polite">
                             <ActivitySpinner size={ICON_SIZE.xxs} />
                             <Text testID={`${testID}-recording`} variant="meta" style={[styles.sentence, styles.recordingWords]}>{active.count === null ? t('workflowSuites.start.recordingOn', { name: suiteName })
                                 : t('workflowSuites.start.recordingCount', { name: suiteName, count: active.count })}</Text>
                         </View>
-                    ) : withoutAnswers && unsaved ? null : <Text variant="meta" style={styles.sentence}>{said}</Text>}
-                    {unsaved && !active ? <Text testID={`${testID}-unsaved`} accessibilityLiveRegion="polite" variant="meta" style={styles.sentence}>{unsaved}</Text> : null}
-                    {withoutAnswers && props.editable && !records && !active ? <View style={styles.file}><RecordingFileField {...props} testID={testID} service={service} /></View> : null}
+                    ) : null}
+                    {unsaved ? <Text testID={`${testID}-unsaved`} accessibilityLiveRegion="polite" variant="meta" style={styles.sentence}>{unsaved}</Text> : null}
+                    {blocked ? <Text testID={`${testID}-blocked`} variant="meta" style={styles.sentence}>{blocked}</Text> : null}
+                    {names ? <View style={styles.file}><RecordingFileField {...props} testID={testID} service={service} /></View> : null}
                 </View>
-                {active ? !props.editable ? null : (
-                    <RoundButton testID={`${testID}-stop`} display="secondary" size="small" title={t('common.stop')} disabled={active.stop === null} onPress={() => active.stop?.()} />
-                ) : records ? (
-                    <RoundButton testID={`${testID}-record`} display="secondary" size="small" title={t('workflowSuites.start.record')} disabled={recording.active !== null}
-                        leading={<Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} onPress={() => records(service.id)} />
-                ) : service.mode !== 'answers' || withoutAnswers ? null : (
-                    <View><TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta" tone="strong"
-                        onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable)} /></View>
-                )}
-            </View>
-            {!props.editable ? <Text variant="body" style={styles.mode}>{words}</Text> : (
-                <View style={phone ? styles.modePhone : styles.mode}>
-                    <DropdownMenu testID={`${testID}-mode-menu`} open={open} onOpenChange={setOpen} selectedId={chosen} separateCategories matchTriggerWidth={false} minWidth={MODE_MENU_PX} maxWidthCap={MODE_MENU_PX} popoverAnchorAlign="end"
-                        popoverPhonePresentation="sheet" popoverAccessibilityLabel={service.name}
-                        items={[...MODES.map(mode => {
-                            // What can't work for this service stays in the list, with what it needs.
-                            const needs = mode === 'test' || mode === 'caught' ? refused ?? launchNeeds(props, service, mode, props.choices) : null;
-                            return { id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode', checked: mode === chosen, ...(needs === null ? {} : { subtitle: needs, disabled: mode !== chosen }) };
-                        }),
-                            { id: 'file', title: t('workflowSuites.start.answersFilePick'), category: 'more', ...(props.sources === null ? { subtitle: t('workflowSuites.start.noPlace'), disabled: true } : {}) },
-                            ...(own === null ? [] : [{ id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'more' }])]}
-                        onSelect={choose}
-                        trigger={({ toggle }) => (
-                            <HappierPressable testID={`${testID}-mode`} accessibilityRole="button" accessibilityLabel={[service.name, words].join('. ')} expanded={open} onPress={toggle}>
-                                {renderDropdownItemTriggerRightElement({ detail: words, open, detailColor: theme.colors.text.secondary, chevronColor: theme.colors.text.secondary,
-                                    field: resolveFieldBoxColors(theme, open ? 'focused' : 'idle'), fieldSpan: 'row' })}
-                            </HappierPressable>
-                        )} />
-                </View>
-            )}
+            ) : null}
         </View>
     );
 }
@@ -210,8 +222,12 @@ function ServicesSheet(props: ServicesSheetProps): React.ReactElement {
             )}
             <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
                 {rows.map((row, index) => <ServiceRow key={row.id} {...target} serviceId={row.id} seen={row.seen} editable={props.editable} first={index === 0} choices={choices} />)}
-                {!props.editable ? null : adding ? <NewService {...target} onDone={() => setAdding(false)} />
-                    : <ItemAddRow testID={`${testID}-add`} title={t('workflowSuites.start.newService')} onPress={() => setAdding(true)} />}
+                {!props.editable ? null : (
+                    <View style={rows.length > 0 ? styles.ruled : null}>
+                        {adding ? <NewService {...target} onDone={() => setAdding(false)} />
+                            : <ItemAddRow testID={`${testID}-add`} title={t('workflowSuites.start.newService')} onPress={() => setAdding(true)} />}
+                    </View>
+                )}
             </ItemGroup>
         </SuiteSheetBody>
     );
@@ -221,22 +237,24 @@ export const showSuiteServicesSheet = (target: SuiteSheetTarget, editable: boole
     showSuiteSheet<ServicesSheetProps>(ServicesSheet, { title: t('workflowSuites.start.services'), subtitle: t('workflowSuites.start.servicesLead'), width: 'rows' }, { ...target, editable });
 
 const styles = StyleSheet.create(theme => ({
-    row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 56, paddingVertical: theme.space.s10, paddingStart: theme.space.s14, paddingEnd: theme.space.s12 },
-    rowPhone: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s8 },
+    // The edges and the icon column of the "Add a service" row below, which is an ordinary list row.
+    row: { minHeight: 56, justifyContent: 'center', gap: theme.space.s4, paddingVertical: theme.space.s10, paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
+    head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+    headPhone: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s8 },
+    beneath: { gap: theme.space.s2, paddingStart: PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx },
     ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     what: { flexGrow: 1, flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+    glyph: { width: PAGE_LIST_METRICS.rowLeadingColumnPx, alignItems: 'center', marginEnd: PAGE_LIST_METRICS.rowLeadingGapPx - theme.space.s12 },
     facts: { flex: 1, minWidth: 0 },
-    named: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8 },
-    namedPhone: { flexDirection: 'column', alignItems: 'flex-start' },
     title: { color: theme.colors.text.primary, ...Typography.default('medium') },
-    host: { color: theme.colors.text.tertiary, flexShrink: 1 },
+    host: { color: theme.colors.text.tertiary },
     sentence: { color: theme.colors.text.secondary },
     recording: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     recordingWords: { flexShrink: 1 },
-    file: { marginTop: theme.space.s8 },
+    file: { marginTop: theme.space.s4 },
     mode: { width: 196, color: theme.colors.text.primary },
-    modePhone: { marginStart: ICON_SIZE.sm + theme.space.s12 },
-    form: { gap: theme.space.s12, padding: theme.space.s14 },
+    modePhone: { marginStart: PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx },
+    form: { gap: theme.space.s12, paddingVertical: theme.space.s14, paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
     pair: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12 },
     name: { flexGrow: 1, flexBasis: 160 },
     address: { flexGrow: 2, flexBasis: 240 },

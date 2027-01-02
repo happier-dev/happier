@@ -911,7 +911,7 @@ export const WORKFLOW_TEST_EVENT_VALUE_MISSING = 'workflow_test_event_value_miss
 export const WorkflowAnswerRecordingV1Schema = lazyZodSchema(() => {
   const count = z.number().check(z.int(), z.nonnegative());
   return z.discriminatedUnion('status', [
-    z.strictObject({ status: z.literal('recording'), count }),
+    z.strictObject({ status: z.literal('recording'), count: z.optional(count) }),
     z.strictObject({ status: z.literal('saved'), count, serviceId: z.string(), file: z.string() }),
     z.strictObject({ status: z.literal('unsaved'), count, errorCode: z.string() }),
   ]);

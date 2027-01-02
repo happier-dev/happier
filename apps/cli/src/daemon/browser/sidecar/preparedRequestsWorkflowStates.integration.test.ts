@@ -41,7 +41,7 @@ import {
 } from '@happier-dev/protocol';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
-import { createPreparedBrowserRequests } from './preparedRequests';
+import { createPreparedBrowserRequests, projectBrowserHarAnswers, readBrowserHar } from './preparedRequests';
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { writeReviewedHar } from '../diagnostics/saveHar';
@@ -135,6 +135,16 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           'X-Api-Key': recordingCredentials.apiKey,
         });
         r.end(JSON.stringify({ access_token: recordingCredentials.body, password: recordingCredentials.password, message: 'safe replay' }));
+        return;
+      }
+      if (q.url === '/corr6-preflight-only') { r.writeHead(403).end(); return; }
+      if (q.url === '/corr5-cors' || q.url === '/corr5-real-options') {
+        r.setHeader('Access-Control-Allow-Origin', q.headers.origin ?? '*');
+        r.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        r.setHeader('Access-Control-Allow-Headers', 'X-Fixture');
+        if (q.headers['access-control-request-method']) r.writeHead(204).end();
+        else if (q.method === 'OPTIONS') r.writeHead(200, { 'Content-Type': 'application/json' }).end('invalid JSON');
+        else r.writeHead(200, { 'Content-Type': 'text/plain' }).end('cross-origin answer');
         return;
       }
       if (q.url === '/record-inline') {
@@ -918,7 +928,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       await t.store.ensureIntent({ key: rootKey, recordId: rootKey, logicalInvocationRecordId: rootKey,
         runId, blockId: '$root', blockKind: 'root', memberOrdinal: '0', path: { blockId: '$root', scope: [] },
         attempt: 0, lifecycle: 'running', acceptedAtMs: 1 });
-      let observedFirst: unknown;
+      const activeRecordings: unknown[] = [];
       let fileBeforeSecond: string | undefined;
       let openedSecond = false;
       let bodyProbeFailed = false;
@@ -927,9 +937,9 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         catch (error) { bodyProbeFailed = true; throw error; }
       });
       t.beforeOpenView(async input => {
+        activeRecordings.push((await t.store.readInvocationBindingRow(rootKey))?.progress.answerRecording);
         if (!JSON.stringify(input).includes('/record-second')) return;
         openedSecond = true;
-        observedFirst = (await t.store.readInvocationBindingRow(rootKey))?.progress.answerRecording;
         fileBeforeSecond = await readFile(location, 'utf8');
         if (outcome === 'conflict') await writeFile(location, 'concurrent edit');
         if (outcome === 'stop') controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
@@ -946,7 +956,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       const diagnostic = JSON.stringify({ state: result.state, reason: result.reason, rows: t.rows() });
       expect(bodyProbeFailed, diagnostic).toBe(false);
       expect(openedSecond, diagnostic).toBe(true);
-      expect(observedFirst).toEqual({ status: 'recording', count: outcome === 'empty' ? 0 : 1 });
+      expect(activeRecordings).toEqual([{ status: 'recording' },
+        outcome === 'empty' ? { status: 'recording' } : { status: 'recording', count: 1 }]);
       expect(fileBeforeSecond).toBe(old);
       expect(result.state, diagnostic).toBe(outcome === 'fail' ? 'failed' : outcome === 'stop' ? 'cancelled' : 'succeeded');
       expect(await readFile(location, 'utf8')).toBe(outcome === 'conflict' ? 'concurrent edit' : old);
@@ -965,6 +976,95 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         const status = finish ?? (await t.store.readInvocationBindingRow(rootKey))?.progress.answerRecording;
         expect(status).toMatchObject({ status: 'unsaved', errorCode });
       }
+    } finally { await t.close(); }
+  });
+
+  it.each(['file-backed', 'preflight only', 'replay'] as const)('handles Chromium preflights in a %s recording', async variant => {
+    const t = await setup();
+    try {
+      const file = 'cors.har';
+      const preflightOnly = variant === 'preflight only';
+      const checksReplay = variant === 'replay';
+      const outside = t.address.replace('localhost', '127.0.0.1');
+      const service = { id: 'outside', name: 'Outside', origins: [outside] };
+      const child = t.def([
+        t.leaf('open', 'browser.view.open', { kind: 'openView', platform: 'web', engineOverride: 'managed',
+          target: { kind: 'externalUrl', targetId: 'cors', url: t.address + '/record-inline' } }),
+        automaticBrowserActions(t).list,
+      ], { purpose: 'test' });
+      const runId = randomUUID();
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      await t.store.ensureIntent({ key: rootKey, recordId: rootKey, logicalInvocationRecordId: rootKey,
+        runId, blockId: '$root', blockKind: 'root', memberOrdinal: '0', path: { blockId: '$root', scope: [] },
+        attempt: 0, lifecycle: 'running', acceptedAtMs: 1 });
+      const run = async (rules: Parameters<typeof t.leaf>[2]['rules'], store: WorkflowCoordinatorStore, retain?: (recording: Recording) => void) => {
+        const snapshot = await t.accept(t.def([
+          { kind: 'group', id: 'setup', purpose: 'setup', body: [t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { rules })] },
+          { kind: 'workflow', workflowRef: t.childRef, id: 'member', input: {} },
+        ], { purpose: 'suite' }), child, undefined, retain ? randomUUID() : undefined);
+        return t.coordinator(store, undefined, undefined, retain).run({ ...snapshot, runId: retain ? runId : randomUUID(), observesRunFromStart: true });
+      };
+      let replay = false;
+      t.inspectOpenView(async (browserId, viewId) => {
+        await t.readBody(browserId, viewId, 'loading');
+        const capture = t.runtime.contextCapture!;
+        const page = capture.resolvePageHandle({ browserSessionId: browserId, viewId })!;
+        await capture.transport.dispatchPageCommand({ ...page, method: 'Runtime.evaluate', params: {
+          expression: `(async () => {
+            ${replay || !checksReplay ? '' : `await (await fetch(${JSON.stringify(t.address + '/corr5-real-options')}, { method: 'OPTIONS' })).text();`}
+            const response = await fetch(${JSON.stringify(outside + (preflightOnly ? '/corr6-preflight-only' : '/corr5-cors'))},
+                { method: 'POST', headers: { 'X-Fixture': 'value' } })
+                .catch(error => { if (!${preflightOnly}) throw error; return new Response('preflight rejected'); });
+            document.body.textContent = await response.text();
+          })()`, awaitPromise: true,
+        } });
+        await t.readBody(browserId, viewId, preflightOnly ? 'preflight rejected' : 'cross-origin answer');
+      });
+      const retained: Recording[] = [];
+      expect(await run({ v: 1, services: [{ ...service, origins: checksReplay ? [outside, t.address] : [outside], mode: 'passThrough', record: { file, expectedHash: 'absent' } }] },
+        t.store, recording => retained.push(recording))).toMatchObject({ state: 'succeeded' });
+      const active = (await t.store.readInvocationBindingRow(rootKey))?.progress.answerRecording;
+      const saved = await retained[0]?.finish();
+      if (preflightOnly) {
+        expect(t.leaked.filter(path => path === '/corr6-preflight-only')).toHaveLength(1);
+        expect({ active, saved }).toEqual({
+          active: { status: 'recording' },
+          saved: { status: 'unsaved', count: 0, errorCode: 'browser_har_no_answers' },
+        });
+        await expect(readFile(join(t.root, file))).rejects.toMatchObject({ code: 'ENOENT' });
+        return;
+      }
+      expect(saved).toMatchObject({ status: 'saved', file });
+      const bytes = await readFile(join(t.root, file), 'utf8');
+      if (!checksReplay) {
+        expect({ active, saved }).toMatchObject({
+          active: { status: 'recording', count: 1 },
+          saved: { status: 'saved', count: 1, file },
+        });
+        const har = readBrowserHar(bytes);
+        expect(har.log.entries.map(({ request }) => request.method).sort()).toEqual(['OPTIONS', 'POST']);
+        expect(projectBrowserHarAnswers(har, url => url === outside + '/corr5-cors', { excludeWithheld: true }))
+          .toMatchObject({ answers: [expect.objectContaining({ method: 'POST' })], omittedCount: 0 });
+        return;
+      }
+      expect(JSON.parse(bytes).log.entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ request: expect.objectContaining({ method: 'OPTIONS', url: outside + '/corr5-cors',
+          headers: expect.arrayContaining([expect.objectContaining({ name: expect.stringMatching(/^access-control-request-method$/i), value: 'POST' })]),
+        }), _omitted: expect.objectContaining({ responseBody: expect.any(String) }) }),
+        expect.objectContaining({ request: expect.objectContaining({ method: 'OPTIONS', url: t.address + '/corr5-real-options',
+          headers: expect.not.arrayContaining([expect.objectContaining({ name: expect.stringMatching(/^access-control-request-method$/i) })]),
+        }), _omitted: expect.objectContaining({ responseBody: expect.any(String) }) }),
+      ]));
+      const projected = projectBrowserHarAnswers(readBrowserHar(bytes), url =>
+        url === outside + '/corr5-cors' || url === t.address + '/corr5-real-options', { excludeWithheld: true });
+      expect(projected.omittedCount).toBe(1);
+      expect(projected.answers).toEqual([expect.objectContaining({ method: 'POST', path: '/corr5-cors' })]);
+
+      replay = true;
+      t.leaked.length = 0;
+      expect(await run({ v: 1, services: [{ ...service, mode: 'answers', answers: projected.answers }] },
+        createInMemoryWorkflowCoordinatorStore())).toMatchObject({ state: 'succeeded' });
+      expect(t.leaked).not.toContain('/corr5-cors');
     } finally { await t.close(); }
   });
 

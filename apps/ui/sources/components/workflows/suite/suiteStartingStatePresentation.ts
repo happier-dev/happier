@@ -7,11 +7,12 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
-    readSuiteCommand, readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, SUITE_BRANCH_PLATFORM, trySetSuiteTestData,
+    listSuiteRecordingBlockers, readSuiteCommand, readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, SUITE_BRANCH_PLATFORM, trySetSuiteTestData,
     trySetSuiteOutsideServices, type SuiteMoment, type SuiteOutsideService, type SuiteOutsideServices, type SuiteOutsideServicesWriteResult, type SuiteStartingStateContext, type SuiteTestData, type SuiteTestDataWriteResult,
 } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { joinList } from '@/utils/text/joinList';
 
 import { workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import type { readRecordedAnswerDetails } from './suiteRecordedAnswers';
@@ -60,13 +61,27 @@ export function describeServices(services: SuiteOutsideServices, recording: Read
     return recording !== null && !named?.some(service => service.id === recording.serviceId) ? t('workflowSuites.start.whileRecording', { what: line }) : line;
 }
 
-/** Why a recording left no answers behind. The Run keeps its own verdict: one that passed is said to have passed. */
-export function describeUnsavedAnswers(errorCode: string, name: string, count = 0): string {
+/** Why the service can't be recorded yet, with the way out; null when nothing stands in its way. */
+export function describeRecordingBlocker(draft: WorkflowEditorDraft, serviceId: string): string | null {
+    const blockers = listSuiteRecordingBlockers(readSuiteStartingState(draft).services, serviceId);
+    return blockers.length === 0 ? null : t('workflowSuites.start.recordBlocked', { names: joinList(blockers.map(({ name }) => name)), count: blockers.length });
+}
+
+/** Why a recording left no new answers behind, and that the service keeps those it had (`kept`). The Run keeps its own verdict: one that passed is said to have passed. */
+export function describeUnsavedAnswers(errorCode: string, name: string, count: number, kept: boolean): string {
+    const reason = unsavedReason(errorCode, name, count);
+    // A changed file already says that it stays.
+    return kept && !FILE_CHANGED.has(errorCode) ? [reason, t('workflowSuites.start.unsavedKept')].join(' · ') : reason;
+}
+
+const FILE_CHANGED: ReadonlySet<string> = new Set(['hash_mismatch', 'expected_file_missing', 'expected_file_absent']);
+
+function unsavedReason(errorCode: string, name: string, count: number): string {
+    if (FILE_CHANGED.has(errorCode)) return t('workflowSuites.start.unsavedChanged');
     switch (errorCode) {
         case 'cancelled': return t('workflowSuites.start.unsavedStopped');
         case 'browser_har_run_did_not_pass': return t('workflowSuites.start.unsavedNotPassed');
         case 'browser_har_no_answers': return t('workflowSuites.start.unsavedNoAnswers', { name });
-        case 'hash_mismatch': case 'expected_file_missing': case 'expected_file_absent': return t('workflowSuites.start.unsavedChanged');
         case 'browser_har_recording_lost': case 'browser_request_rules_recording_unavailable': return t('workflowSuites.start.unsavedLost');
         case 'workflow_suite_answers_too_large': return t('workflowSuites.start.unsavedTooLarge');
         case 'browser_har_answers_withheld': return [t('workflowSuites.start.unsavedOther'), t('workflowSuites.start.answersWithheld', { count })].join(' · ');

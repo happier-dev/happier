@@ -25,7 +25,7 @@ import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../edi
 import { readInlineAnswers, readRecordedAnswerDetails } from './suiteRecordedAnswers';
 import { SuiteNoPlace } from './SuitePickSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
-import { recordedAt } from './suiteStartingStatePresentation';
+import { describeRecordingBlocker, recordedAt } from './suiteStartingStatePresentation';
 import type { SuiteStartingStateSources } from './suiteStartingStateSources';
 import type { SuiteAnswerRecording } from './useSuiteAnswerRecording';
 import { useSuiteRead } from './useSuiteRead';
@@ -108,6 +108,7 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
     const [naming, setNaming] = React.useState(false);
     const service = useSuiteService(draftStore, serviceId);
     const recorder = useWorkflowEditorSelector(props.recording, readWhole);
+    const blocker = useWorkflowEditorSelector(draftStore, draft => describeRecordingBlocker(draft, serviceId));
     const phone = useDeviceType() === 'phone';
     const text = useSuiteRecording(sources, service, recorder.savedBy);
     const { file, reading: loading, recording } = text;
@@ -124,7 +125,7 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
     const subtitle = recording?.firstRequestAt ? t('workflowSuites.start.answersFrom', { when: recordedAt(recording.firstRequestAt) }) : t('workflowSuites.start.answersLead');
     // The services stand behind this sheet and show how the recording goes.
     const again = !editable || service === null || recorder.record === null ? null : {
-        testID: `${testID}-record`, title: t('workflowSuites.start.recordAgain'), display: 'secondary' as const, disabled: recorder.active !== null,
+        testID: `${testID}-record`, title: t('workflowSuites.start.recordAgain'), display: 'secondary' as const, disabled: recorder.active !== null || blocker !== null,
         leading: <Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />,
         onPress: () => { recorder.record?.(serviceId); onClose(); },
     };
@@ -166,6 +167,7 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
                                 </View>
                             </>
                         )}
+            {again === null || recorder.active !== null || blocker === null ? null : <Text testID={`${testID}-blocked`} variant="meta" style={styles.blocked}>{blocker}</Text>}
         </SuiteSheetBody>
     );
 }
@@ -177,7 +179,8 @@ export const showSuiteAnswersSheet = (target: SuiteSheetTarget, service: Browser
 const styles = StyleSheet.create(theme => ({
     answer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s8 },
     ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
-    method: { width: 34, color: theme.colors.text.tertiary, ...Typography.mono() },
+    // OPTIONS is the longest method a browser sends; every path starts behind the same column.
+    method: { width: 52, color: theme.colors.text.tertiary, ...Typography.mono() },
     what: { flex: 1, minWidth: 0 },
     path: { color: theme.colors.text.primary, ...Typography.mono() },
     masked: { color: theme.colors.text.tertiary, ...Typography.mono() },
@@ -187,5 +190,6 @@ const styles = StyleSheet.create(theme => ({
     factRows: { gap: theme.space.s12, paddingHorizontal: theme.space.s4 },
     fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     title: { color: theme.colors.text.primary, ...Typography.default('medium') },
+    blocked: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s4 },
     quiet: { color: theme.colors.text.secondary },
 }));

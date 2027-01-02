@@ -38,6 +38,16 @@ import {
   applyWorkflowInvocationFactV1,
 } from './workflowProgressV1.js';
 
+it('accepts recording progress with or without a count', () => {
+  const root = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] }, blockKind: 'root', attempt: '0', logicalInvocationRecordId: 'root' });
+  const began = applyWorkflowInvocationFactV1(root, { answerRecording: { status: 'recording' } });
+  expect(began.answerRecording).toEqual({ status: 'recording' });
+  const counted = applyWorkflowInvocationFactV1(began, { answerRecording: { status: 'recording', count: 4 } });
+  expect(counted.answerRecording).toEqual({ status: 'recording', count: 4 });
+  expect(applyWorkflowInvocationFactV1(counted, { answerRecording: { status: 'saved', count: 4, file: 'answers.har', serviceId: 'outside' } }).answerRecording)
+    .toMatchObject({ status: 'saved', count: 4 });
+});
+
 describe('workflow progress v1', () => {
   it('reads the retained approval receipt for an admitted contributed Workflow Action', () => {
     const actionId = formatQualifiedPluginActionId({ pluginId: 'external.check', localId: 'check' });
