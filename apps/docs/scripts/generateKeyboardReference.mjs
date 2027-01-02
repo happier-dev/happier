@@ -287,6 +287,10 @@ and keeps the open session; leaving the window opens the highlighted session.
 Native session navigation opens each session immediately. The desktop
 Control+Tab default remains Recent Places.
 
+In unreleased 0.3 development source, on web and desktop, Escape leaves the open
+session for Home when nothing else is open and you aren't typing in a text field;
+your draft is kept.
+
 ${grouped.join('\n\n')}
 ${extras}
 ${commands.has('workspace.tab.new') ? `The development-only 0.3 workspace adds tab shortcuts for the focused pane.
