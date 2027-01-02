@@ -111,6 +111,10 @@ export type MessagingActionInputById = {
         } | {
             kind: 'pull_request';
             url: string;
+            headSha?: string | undefined;
+            notKept?: undefined | {
+                code: string;
+            };
         } | {
             kind: 'screenshot';
             artifactId: string;
@@ -133,6 +137,9 @@ export type MessagingActionInputById = {
                 };
             } | ActionDtoShape_b874adb8e223fb18;
             checks?: ActionDtoShape_f7b553881ba470ed;
+            notKept?: undefined | {
+                code: string;
+            };
         } | {
             kind: 'workspace_file';
             sessionId: string;
