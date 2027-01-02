@@ -374,6 +374,18 @@ test('opens the next version while a whole column is selected, and goes to a pla
     });
 }, 60_000);
 
+test('a jump to cells that can be read already leaves the sheet where it stands', async () => {
+    await withWorkbook(await readFile(workbook), `
+        window.visit = range => office.goTo({ format: 'xlsx', sheet: 'Prices', range });`, async page => {
+        await page.locator('#workbook').evaluate(element => { element.style.height = '190px'; });
+        const scroll = page.getByTestId('xlsx-scroll');
+        await scroll.evaluate(element => { element.scrollTop = 20; });
+        await page.evaluate(() => (window as unknown as { visit: (range: string) => Promise<void> }).visit('B5'));
+        await expect(page.getByTestId('xlsx-selection').count()).resolves.toBeGreaterThan(0);
+        expect(await scroll.evaluate(element => element.scrollTop)).toBe(20);
+    });
+}, 60_000);
+
 test('shows where a place begins, also under merged cells, and arrow keys go on there', async () => {
     const files = unzipSync(await readFile(workbook));
     const sheet = 'xl/worksheets/sheet1.xml';

@@ -19,6 +19,7 @@ type MountedEditor = {
     element: HTMLDivElement; root: Root; pointed: boolean; latestRead: number;
     sessionId?: string;
     review?: WordMarks;
+    geometry?: DocxOverlayProps['geometry'];
 };
 type Before = { text: string; look: WordLook; family?: string; room?: { zoom: number; height: number } };
 type WordMarks = {
@@ -241,6 +242,17 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (fits ? top < 0 : top > scroll.clientHeight - 2 * revealAir || bottom < 2 * revealAir) scroll.scrollTop += top;
         else if (fits && bottom > scroll.clientHeight) scroll.scrollTop += bottom - scroll.clientHeight;
     }
+    /** Whether the whole paragraph can be read where the letter stands now. */
+    async function standsInView(paragraph: number) {
+        const mount = active;
+        const answers = mount?.sessionId ? await mount.geometry?.readAnchorGeometries([paragraphAnchor({ paragraph }, mount.sessionId)]) : undefined;
+        const answer = answers?.[0];
+        const scroll = mount?.element.querySelector(scrollSelector)?.getBoundingClientRect();
+        const layer = mount?.element.querySelector(overlaySelector)?.getBoundingClientRect();
+        if (!answer?.ok || !scroll || !layer) return false;
+        const rects = answer.rects.length ? answer.rects : [answer.anchor];
+        return rects.every(rect => layer.top + rect.y >= scroll.top && layer.top + rect.y + rect.height <= scroll.bottom);
+    }
     /** The height the field gives its words, without the edge and the air that stand around the paragraph. */
     function measureField() {
         const style = field && getComputedStyle(field);
@@ -386,6 +398,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         const { sessionId, review } = mount;
         const current = context.snapshot.layout?.id === geometry.layout.id;
         const shown = active === mount;
+        useLayoutEffect(() => { mount.geometry = geometry; }, [geometry, mount]);
         const selected = shown && current && place && sessionId ? geometry.getAnchorGeometry(paragraphAnchor(place, sessionId)) : null;
         const reviewGeometry = context.geometry;
         const anchors = new Map(current && sessionId ? review?.marks.map(({ place }) => [
@@ -794,6 +807,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         find: { kind: 'document', async open() { await editor().commands.execute('find', null); } },
         async goTo(place) {
             if (place.format !== 'docx') throw new PluginError({ code: 'office_place_unavailable' });
+            // The library puts the paragraph at the top edge even where it can be read already.
+            if (await standsInView(place.paragraph)) return;
             if (!await editor().scrollToParagraph(docxParagraphAt(place.paragraph).paraId)) {
                 throw new PluginError({ code: 'office_place_unavailable' });
             }

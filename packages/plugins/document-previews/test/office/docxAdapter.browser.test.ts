@@ -956,6 +956,47 @@ test('on a phone a change comes into view with its earlier words, and what is po
     });
 }, 60_000);
 
+test('a jump leaves a letter where it stands when the paragraph can be read there, and otherwise shows all of it with air above', async () => {
+    const lines = Array.from({ length: 24 }, (_, index) => `Paragraph ${index} of a letter that is longer than the screen of a phone.`);
+    const letter = await wordFixture(lines.map(text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 600 });
+        const scroll = () => page.evaluate(() => document.querySelector('.docx-editor__scroll-container')!.scrollTop);
+        const goTo = (paragraph: number) => page.evaluate(place => window.word.adapter.goTo(place), { format: 'docx', paragraph, text: lines[paragraph] } as const);
+        // Above and below the paragraph, inside the part of the letter that is in view.
+        const air = async (paragraph: number) => {
+            await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'change' }]), { format: 'docx', paragraph, text: lines[paragraph] } as const);
+            const marks = page.locator(`.office-docx-mark[data-paragraph="${paragraph}"]`);
+            await expect.poll(() => marks.count()).toBeGreaterThan(0);
+            return marks.evaluateAll(marks => {
+                const frame = document.querySelector('.docx-editor__scroll-container')!.getBoundingClientRect();
+                const boxes = marks.map(mark => mark.getBoundingClientRect());
+                return { above: Math.min(...boxes.map(box => box.top)) - frame.top, below: frame.bottom - Math.max(...boxes.map(box => box.bottom)) };
+            });
+        };
+        // At once after opening, as a page does that was opened at a change.
+        await page.evaluate(async place => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+            await window.word.adapter.goTo(place);
+        }, { format: 'docx', paragraph: 2, text: lines[2] } as const);
+        expect(await scroll()).toBe(0);
+        expect((await air(2)).above).toBeGreaterThan(0);
+
+        await goTo(14);
+        const down = await scroll();
+        expect(down).toBeGreaterThan(0);
+        const first = await air(14);
+        expect(first.above).toBeGreaterThan(10);
+        expect(first.below).toBeGreaterThanOrEqual(0);
+        await goTo(15);
+        expect(await scroll()).toBe(down);
+
+        await goTo(1);
+        expect(await scroll()).toBeLessThan(down);
+        expect((await air(1)).above).toBeGreaterThan(10);
+    });
+}, 60_000);
+
 test('Word keeps the letter painted at the same scroll position while opening newer bytes', async () => {
     const pages = ['Opening paragraph', 'Second page paragraph', 'Closing paragraph'];
     const documentPages = (values: string[]) => values.map((text, index) =>
