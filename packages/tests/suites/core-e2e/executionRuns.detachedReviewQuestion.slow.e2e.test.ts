@@ -44,6 +44,7 @@ it('reopens an anchored sentence when a mixed roster chooses a different saved D
         const { target: { machineId } } = await home.enrollDaemon(account, {
             workspaceDir, env: {
                 HAPPIER_CLAUDE_PATH: agent.executablePath,
+                HAPPIER_E2E_FAKE_CLAUDE_REVIEW_ONLY_QUOTED_FINDINGS: '1',
                 HAPPIER_E2E_FAKE_CLAUDE_REVIEW_FINDINGS: JSON.stringify([{ id: 'precise', title: 'State the switch behavior',
                     severity: 'low', category: 'style', summary: 'The reader may miss how this starts.', evidence: chosenText }]),
             },
@@ -146,7 +147,7 @@ it('reopens an anchored sentence when a mixed roster chooses a different saved D
                     if (!chosenArtifact) throw new Error('Selected edition is absent');
                     expect(chosenArtifact.revision.bodyVersion).toBe(chosenSubject.bodyVersion);
                     const findings = ReviewCommentListResponseV1Schema.parse(listed.result);
-                    const anchor = findings.items.find(comment => comment.anchor.kind === 'doc_passage')?.anchor;
+                    const anchor = findings.items.find(comment => comment.finding?.id === 'precise')?.anchor;
                     expect(anchor).toMatchObject({ kind: 'doc_passage', passage: {
                         ref: { kind: 'doc', artifactId: chosenSubject.artifactId, serverId: home.serverId },
                         revision: chosenArtifact.revision, quote: chosenText,
