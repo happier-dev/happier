@@ -1785,6 +1785,10 @@ async function runSdkStreamUntilEof() {
         await waitForRuntimeContinuityReleaseFile();
       }
       const findingsJson = process.env.HAPPIER_E2E_FAKE_CLAUDE_REVIEW_FINDINGS;
+      const configuredFindings = findingsJson === undefined ? undefined : JSON.parse(findingsJson);
+      const findings = process.env.HAPPIER_E2E_FAKE_CLAUDE_REVIEW_ONLY_QUOTED_FINDINGS === '1'
+        ? configuredFindings?.filter(finding => typeof finding.evidence === 'string' && promptText.includes(finding.evidence))
+        : configuredFindings;
       const assistant = createAssistantMessage([
         {
           type: 'text',
@@ -1794,7 +1798,7 @@ async function runSdkStreamUntilEof() {
             overviewMarkdown: 'Synthetic native Review fixture.',
             questions: [],
             assumptions: [],
-            findings: findingsJson === undefined ? [
+            findings: findings ?? [
               {
                 id: `f_${turn}_1`,
                 title: 'Fake finding',
@@ -1806,7 +1810,7 @@ async function runSdkStreamUntilEof() {
                 endLine: 1,
                 suggestion: 'No-op',
               },
-            ] : JSON.parse(findingsJson),
+            ],
           }),
         },
       ]);

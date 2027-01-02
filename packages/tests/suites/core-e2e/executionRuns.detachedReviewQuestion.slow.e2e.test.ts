@@ -252,13 +252,15 @@ it('starts and reopens a Review of the selected saved Document edition', async (
     try {
         const account = await home.createAccount('saved-document-review-owner');
         const editionText = 'Edition one says the switch is manual.';
-        const chosenText = 'Edition two says the switch is automatic.';
-        const latestText = 'Edition three says the switch is scheduled.';
+        const implicitText = 'Edition two says the switch is manual only in winter.';
+        const chosenText = 'Edition three says the switch is automatic.';
+        const latestText = 'Edition four says the switch is scheduled.';
         const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent'),
             captureEnvironmentKeys: [], captureStartupInstructions: true, logFullStdin: true, scenario: 'review-json' });
         const { target: { machineId } } = await home.enrollDaemon(account, {
             workspaceDir, env: {
                 HAPPIER_CLAUDE_PATH: agent.executablePath,
+                HAPPIER_E2E_FAKE_CLAUDE_REVIEW_ONLY_QUOTED_FINDINGS: '1',
                 HAPPIER_E2E_FAKE_CLAUDE_REVIEW_FINDINGS: JSON.stringify([{ id: 'precise', title: 'State the switch behavior',
                     severity: 'low', category: 'style', summary: 'The reader may miss how this starts.', evidence: chosenText }]),
             },
@@ -269,7 +271,7 @@ it('starts and reopens a Review of the selected saved Document edition', async (
             { kind: 'engine', engineId: 'claude', connectedServices: null },
         ] satisfies NonNullable<ReviewStartInput['reviewers']>;
         const header = { v: 1, kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Release notes' };
-        const reviewId = await account.withPersonActionClient(async execute => {
+        const initial = await account.withPersonActionClient(async execute => {
             const created = await execute('artifact.create', { header,
                 body: JSON.stringify({ v: 1, markdown: editionText, createdAtMs: 1, updatedAtMs: 1 }) });
             if (!created.ok) throw new Error(`Document creation refused: ${created.errorCode}`);
@@ -292,37 +294,53 @@ it('starts and reopens a Review of the selected saved Document edition', async (
             const startedWithEdition = async () => (await readFakeClaudeLogEvents(agent.logPath))
                 .filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(editionText));
             expect(await startedWithEdition()).toHaveLength(1);
+            return { artifactId, revision, review, reviewRound: review.reviewRound, subject, startedWithEdition };
+        });
+        const reviewId = await account.withPersonActionClient(async execute => {
+            const { artifactId, revision, review, reviewRound, subject, startedWithEdition } = initial;
+            const result = await execute('review.get', { reviewId: reviewRound.reviewId, includeContentArtifact: true });
+            if (!result.ok) throw new Error(`First Review reopen refused: ${result.errorCode} ${JSON.stringify(result.failureCause)}`);
+            const { review: reopened, contentArtifact } = ReviewGetResponseV1Schema.parse(result.result);
+            expect(reopened).toMatchObject({ subjectKind: 'document', currentRoundOrdinal: 1 });
+            const store = createCredentialedAccountArtifactStore(account.credentials, { serverIdentityId: home.serverId });
+            const opened = await runWithServerHttpBaseUrl(home.server.baseUrl, () => store.openAdmittedContent(contentArtifact));
+            if (!opened) throw new Error('First Review did not reopen its authorized content');
+            expect(openReviewArtifactV1(opened).rounds).toMatchObject([{ ordinal: 1, state: 'completed', subject }]);
             const updated = await execute('artifact.update', { artifactId, header, expectedRevision: revision,
-                body: JSON.stringify({ v: 1, markdown: chosenText, createdAtMs: 1, updatedAtMs: 2 }) });
+                body: JSON.stringify({ v: 1, markdown: implicitText, createdAtMs: 1, updatedAtMs: 2 }) });
             if (!updated.ok) throw new Error(`Document update refused: ${updated.errorCode}`);
+            const implicitRevision = ArtifactActionOutputSchemasV1['artifact.update'].parse(updated.result).revision;
+            const implicitSubject = { kind: 'document', artifactId, bodyVersion: implicitRevision.bodyVersion };
             const repeated = await execute('review.new_round', { target: { kind: 'detached' }, runId: review.runs[0]!.runId,
-                continuedReviewId: review.reviewRound.reviewId }, target);
-            if (!repeated.ok) throw new Error(`Document New round refused: ${repeated.errorCode}`);
+                continuedReviewId: reviewRound.reviewId }, target);
+            if (!repeated.ok) throw new Error(`Document New round refused: ${repeated.errorCode} ${JSON.stringify(repeated.failureCause)}`);
             const next = ReviewNativeNewRoundResultV1Schema.parse(repeated.result);
-            expect(next.reviewRound).toEqual({ reviewId: review.reviewRound.reviewId, roundOrdinal: 2 });
+            expect(next.reviewRound).toEqual({ reviewId: reviewRound.reviewId, roundOrdinal: 2 });
             expect(await execute('execution.run.wait', {
                 runId: next.runId, condition: 'terminal', timeoutSeconds: 30,
             }, target)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
-            expect(await startedWithEdition()).toHaveLength(2);
+            expect(await startedWithEdition()).toHaveLength(1);
             const chosenOperand = JSON.stringify({ title: header.title, markdown: chosenText });
             const editionOperand = JSON.stringify({ title: header.title, markdown: editionText });
             const readPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath))
                 .filter(event => event.type === 'sdk_stdin')
                 .map(event => String(event.userText));
             const repeatedPrompts = await readPrompts();
-            expect(repeatedPrompts.some(prompt => prompt.includes(chosenOperand))).toBe(false);
-            expect(repeatedPrompts.some(prompt => prompt.includes('Captured comparison:'))).toBe(false);
-            const chosenRevision = ArtifactActionOutputSchemasV1['artifact.update'].parse(updated.result).revision;
+            expect(repeatedPrompts.some(prompt => prompt.includes(JSON.stringify({ title: header.title, markdown: implicitText })))).toBe(true);
+            const selectedEdition = await execute('artifact.update', { artifactId, header, expectedRevision: implicitRevision,
+                body: JSON.stringify({ v: 1, markdown: chosenText, createdAtMs: 1, updatedAtMs: 3 }) });
+            if (!selectedEdition.ok) throw new Error(`Document update refused: ${selectedEdition.errorCode}`);
+            const chosenRevision = ArtifactActionOutputSchemasV1['artifact.update'].parse(selectedEdition.result).revision;
             const latest = await execute('artifact.update', { artifactId, header, expectedRevision: chosenRevision,
-                body: JSON.stringify({ v: 1, markdown: latestText, createdAtMs: 1, updatedAtMs: 3 }) });
+                body: JSON.stringify({ v: 1, markdown: latestText, createdAtMs: 1, updatedAtMs: 4 }) });
             if (!latest.ok) throw new Error(`Document update refused: ${latest.errorCode}`);
             const uncheckedRevision = ArtifactActionOutputSchemasV1['artifact.update'].parse(latest.result).revision;
             const chosenSubject = { kind: 'document', artifactId, bodyVersion: chosenRevision.bodyVersion };
             const selected = await execute('review.new_round', { target: { kind: 'detached' }, runId: next.runId,
-                continuedReviewId: review.reviewRound.reviewId, subject: chosenSubject }, target);
+                continuedReviewId: reviewRound.reviewId, subject: chosenSubject }, target);
             if (!selected.ok) throw new Error(`Document selected New round refused: ${selected.errorCode}`);
             const selectedRound = ReviewNativeNewRoundResultV1Schema.parse(selected.result);
-            expect(selectedRound.reviewRound).toEqual({ reviewId: review.reviewRound.reviewId, roundOrdinal: 3 });
+            expect(selectedRound.reviewRound).toEqual({ reviewId: reviewRound.reviewId, roundOrdinal: 3 });
             expect(await execute('execution.run.wait', {
                 runId: selectedRound.runId, condition: 'terminal', timeoutSeconds: 30,
             }, target)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
@@ -331,7 +349,7 @@ it('starts and reopens a Review of the selected saved Document edition', async (
             expect(chosenPrompt).toBeDefined();
             expect(chosenPrompt).not.toContain(editionOperand);
             expect(prompts.some(prompt => prompt.includes(latestText))).toBe(false);
-            return { reviewId: review.reviewRound.reviewId, subject, chosenSubject, uncheckedRevision };
+            return { reviewId: reviewRound.reviewId, subject, implicitSubject, chosenSubject, uncheckedRevision };
         });
         await account.withPersonActionClient(async execute => {
             const reopened = await execute('review.get', { reviewId: reviewId.reviewId, includeContentArtifact: true });
@@ -344,7 +362,7 @@ it('starts and reopens a Review of the selected saved Document edition', async (
             const rounds = openReviewArtifactV1(opened).rounds;
             expect(rounds).toMatchObject([
                 { ordinal: 1, state: 'completed', subject: reviewId.subject },
-                { ordinal: 2, state: 'completed', subject: reviewId.subject },
+                { ordinal: 2, state: 'completed', subject: reviewId.implicitSubject },
                 { ordinal: 3, state: 'completed', subject: reviewId.chosenSubject },
             ]);
             expect(rounds.some(round => round.subject?.bodyVersion === reviewId.uncheckedRevision.bodyVersion)).toBe(false);

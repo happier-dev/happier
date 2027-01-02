@@ -1999,13 +1999,16 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ...readRunAdmission(sessionId, reviewContext, opts?.externalActionExecutionAuthorization),
         };
       }
-      async function readRoundAccountExecutor() {
+      async function readRoundAccountExecutor(preferInstalledAccount = false) {
         if (!reviewContext) return undefined;
-        const authorization = reviewContext.callerInputAuthorization ?? reviewContext.externalActionExecutionAuthorization;
+        const { callerInputAuthorization, externalActionExecutionAuthorization, rpcSessionAuthorization: _ownerReceipt,
+          ...ownContext } = reviewContext;
+        const authorization = preferInstalledAccount && canUseInstalledAccount
+          ? undefined
+          : callerInputAuthorization ?? externalActionExecutionAuthorization;
         const reader = authorization ? authorization.requesterAccountExecutor
           : canUseInstalledAccount ? await params.context.resolveOwnAccountActionExecutor?.(opts?.signal) : undefined;
         if (!reader) return undefined;
-        const { rpcSessionAuthorization: _ownerReceipt, ...ownContext } = reviewContext;
         const context = authorization ? { ...reviewContext, externalActionExecutionAuthorization: authorization }
           : { ...ownContext, serverIdentityId: ownContext.serverIdentityId ?? params.context.readHomeServerIdentityId?.() ?? undefined };
         return { context, execute: reader.execute.bind(reader) };
@@ -2013,7 +2016,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const reviewRoundCapture = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewContext && !callingRunRequester ? {
         signal: opts?.signal,
         readDocumentEdition: async (subject: Parameters<typeof readReviewDocumentEditionV1>[0]): ReturnType<typeof readReviewDocumentEditionV1> => {
-          const reader = await readRoundAccountExecutor();
+          // An omitted edition comes from the admitted retained Review. Its signed root
+          // declares no Document read; only an admitted own Account can read its latest edition.
+          const reader = await readRoundAccountExecutor(subject.bodyVersion === undefined);
           return reader ? await readReviewDocumentEditionV1(subject, reader.context, reader.execute)
             : { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
         },
