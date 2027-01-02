@@ -1460,6 +1460,8 @@ export type ActionExecutorContext = Readonly<{
   /** Admission output retained only within this executor invocation/replay. */
   /** Available places reserved by the initiating Session host. */
   agentStartWorkCapacityV1?: AgentStartContextV1['workCapacityV1'];
+  /** The asking Session's loan carried by an App-approved Workflow start. */
+  workflowRunWorkCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
   agentStartWorkDepth?: number;
   /** Native fields filled only to validate a Workflow start before its setup opens. */
   workflowAgentDefault?: Readonly<{ actionId: string; fields: readonly string[] }>;

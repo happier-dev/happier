@@ -1303,6 +1303,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && ownInvocation?.caller.kind === 'host' && ownInvocation.authority === 'present_user'
     && !!ownInvocation.defaultSessionId && workflowAsk?.actionId === actionId.data
     && workflowAsk.requestId === root.requestId && workflowAsk.approvedAsk?.actionId === actionId.data;
+  const workflowRunWorkCapacityShareV1 = appApprovedAgentWorkflow
+    ? workflowAsk.approvedAsk?.workflowRunWorkCapacityShareV1 : undefined;
   const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent'
     : executionAuthorization?.success && executionAuthorization.data.binding.homeMcp ? 'mcp'
       : patAdmission ? readExternalActionPatAdmissionSurfaceV1(patAdmission.patSurface)
@@ -2015,6 +2017,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...(recordActionStartDiagnostic ? { recordActionStartDiagnostic } : {}),
     surface: pluginCaller ? 'plugin' : actionSurface,
     ...(appApprovedAgentInput || appApprovedAgentWorkflow ? { agentAuthoredContent: true as const } : {}),
+    ...(workflowRunWorkCapacityShareV1 === undefined ? {} : { workflowRunWorkCapacityShareV1 }),
     // Restore the mounted transport only for the signed, Machine-addressed Computer action.
     ...(actionSurface === 'voice' && !pluginCaller && invocation?.caller.kind === 'host'
       && invocation.authority === 'account_automation' && target.kind === 'machine'

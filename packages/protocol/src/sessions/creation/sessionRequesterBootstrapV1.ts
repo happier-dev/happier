@@ -1,4 +1,5 @@
 import { WorkflowJobPresetWorkSettingsV1Schema } from '../workStartPreferencesV1.js';
+import { SessionWorkCapacityLimitV1Schema } from '../work/workCapacityV1.js';
 import { assertVerifiedInstallationRecipientScopeV1, type VerifiedInstallationRecipientV1 } from './sessionCreationAuthorizationV1.js';
 export { readManagedFiniteWakeControllerOwnerAccountIdV1 } from './sessionCreationAuthorizationV1.js';
 import { RunBrowserSecretFillRequestV1Schema } from '../../browser/automation/v1.js';
@@ -248,6 +249,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{
       artifactId: z.ZodMiniString;
       actionId: typeof ActionIdSchema;
+      workflowRunWorkCapacityShareV1: z.ZodMiniOptional<typeof SessionWorkCapacityLimitV1Schema>;
     }, z.core.$strict>>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
   }, z.core.$strict>>;
@@ -332,8 +334,11 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     pluginData: z.optional(z.array(RequestPluginDataV1Schema)),
     /** Present only when a Session made the call and its host read every fact. */
     sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
-    /** The one Ask this decide call approves, whose Action these Settings still allow. */
-    approvedAsk: z.optional(z.strictObject({ artifactId: z.string().check(z.minLength(1)), actionId: ActionIdSchema })),
+    /** The Ask the requester approved, with the places the asking Session lent to a Workflow. */
+    approvedAsk: z.optional(z.strictObject({
+      artifactId: z.string().check(z.minLength(1)), actionId: ActionIdSchema,
+      workflowRunWorkCapacityShareV1: z.optional(SessionWorkCapacityLimitV1Schema),
+    })),
   })),
   /** One requester-owned Provider connection, sealed to the addressed installation. */
   selectedProviderConnection: z.optional(SelectedProviderConnectionV1Schema),
@@ -544,9 +549,13 @@ function projectRequesterInvocation(args: RequesterInvocationProjection): Extern
   if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && (args.authentication?.kind ?? 'account') === 'account'
     && provenance.authority === 'present_user' && provenance.caller.kind === 'host'
     && actionRequestId && approvedActionReplay?.artifactId && readApprovalReplayAskingSessionV1(args.context, provenance.defaultSessionId)) {
+    const { workflowRunWorkCapacityShareV1 } = approvedActionReplay;
     return { ...provenance, requesterPolicy: {
       actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: actionRequestId, approvalRequired: false,
-      approvedAsk: { artifactId: approvedActionReplay.artifactId, actionId: WORKFLOW_RUN_START_ACTION_ID_V1 },
+      approvedAsk: {
+        artifactId: approvedActionReplay.artifactId, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+        ...(workflowRunWorkCapacityShareV1 === undefined ? {} : { workflowRunWorkCapacityShareV1 }),
+      },
     } };
   }
   return provenance;

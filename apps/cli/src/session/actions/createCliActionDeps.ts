@@ -2182,7 +2182,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
       if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
         && (params.requesterWorkflowStart || request.context.requesterReviewRequired)) {
         const requester = params.requesterWorkflowStart;
-        return requester ? { children: [], executeAdmittedAction: requester.execute } : null;
+        const workflowRunWorkCapacityShareV1 = request.context.agentStartWorkCapacityV1?.requestedPlaces;
+        if (!requester && workflowRunWorkCapacityShareV1 === undefined) return null;
+        return {
+          children: [],
+          ...(requester ? { executeAdmittedAction: requester.execute } : {}),
+          ...(workflowRunWorkCapacityShareV1 === undefined ? {} : { approvalPreview: { workflowRunWorkCapacityShareV1 } }),
+        };
       }
       const family = selectsOwnReviewWorkflow(request.context, request.actionId, request.input)
         || isProvenStartOfSavedWorkflow(request.context.externalActionExecutionAuthorization, request.actionId, request.input)

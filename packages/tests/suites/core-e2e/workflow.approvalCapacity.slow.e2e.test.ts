@@ -13,6 +13,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowInvocationListResultV1Schema, WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionUpdateResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
@@ -20,9 +21,11 @@ import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswer
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
-import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { upsertEncryptedAccountSettingsV2, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
+import { connectEncryptedClaudeAccount } from '../../src/testkit/encryptedClaudeAccount';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -179,7 +182,7 @@ it.each([
   });
 });
 
-it('runs four approved Session steps with two places and continues as places open', async () => {
+it.each(['own', 'plain'] as const)('runs four approved Session steps with two places and continues as places open (%s)', async accountMode => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
@@ -196,50 +199,60 @@ it('runs four approved Session steps with two places and continues as places ope
   });
   const features = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
   const fixture = await startProjectDaemonFixture({
-    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', serverEnv: features, daemonEnv: features,
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', serverEnv: {
+      ...features, ...(accountMode === 'plain' ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+    }, daemonEnv: features,
+    ...(accountMode === 'plain' ? { daemonAuthentication: 'existing-terminal' } : {}),
   });
   onTestFinished(() => fixture.stop());
-  const owner = await fixture.createAccount('workflow-approval-capacity-owner');
-  expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
-  const machine = await fixture.enrollDaemon(owner, { env: { ...features, HAPPIER_CLAUDE_PATH: claude.executablePath } });
+  const custodian = await fixture.createAccount('workflow-approval-capacity-owner', accountMode === 'plain' ? { encryptionMode: 'plain' } : {});
+  expect((await fixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
+  const machine = await fixture.enrollDaemon(custodian, { env: { ...features, HAPPIER_CLAUDE_PATH: claude.executablePath } });
+  const guest = accountMode !== 'own';
+  const person = guest ? await fixture.createAccount('workflow-approval-capacity-guest',
+    accountMode === 'plain' ? { encryptionMode: 'plain' } : {}) : custodian;
+  const personId = readAccountIdFromToken(person.auth.token);
+  const custodianId = readAccountIdFromToken(custodian.auth.token);
+  if (!personId || !custodianId) throw new Error('Expected the fixture Accounts');
+  if (guest) {
+    expect(personId).not.toEqual(custodianId);
+    const team = await custodian.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
+      initialOwnerAccountId: custodianId, requestKey: randomUUID() });
+    if (!team.ok) throw new Error('Team creation refused: ' + team.errorCode);
+    const teamId = TeamSummaryV1Schema.parse(team.result).id;
+    expect(await custodian.executeAsPerson('teams.members.add', {
+      v: 1, teamId, accountId: personId, role: 'member', historyAccess: 'all_existing',
+    })).toMatchObject({ ok: true });
+    expect(await custodian.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: personId },
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+  }
   const baseUrl = fixture.server.baseUrl;
-  const token = owner.auth.token;
-  const material = resolveCliAccountScopedCryptoMaterial(owner.credentials);
-  if (!material?.contentRoot) throw new Error('Expected Account content material');
-  await upsertEncryptedAccountSettingsV2({ baseUrl, token, material, settings: { coordinationWorkAtOnce: { limit: 2 } } });
-
+  const token = person.auth.token;
+  const settings = { coordinationWorkAtOnce: { limit: 2 } };
+  if (accountMode === 'plain') {
+    await upsertPlainAccountSettingsV2({ baseUrl, token, settings });
+  } else {
+    const material = resolveCliAccountScopedCryptoMaterial(person.credentials);
+    if (!material?.contentRoot) throw new Error('Expected Account content material');
+    await upsertEncryptedAccountSettingsV2({ baseUrl, token, material, settings });
+  }
   const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
-  const service = { pluginId: agentTarget.identity.pluginId, localId: 'anthropic' };
-  const ref = { service, accountId: randomUUID() };
-  const metadata = { displayName: 'Test provider', providerIdentity: { accountId: ref.accountId } };
-  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
-  const { mode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson(
-    baseUrl + ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, { headers })).data);
-  expect(mode).toBe('e2ee');
-  const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
-    payload: { v: 1, values: { token: 'sk-ant-synthetic-' + randomUUID() } }, metadata, now: Date.now() });
-  const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material,
-    writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }), payload, randomBytes });
-  const credential = await fetchJson(baseUrl + '/v4/connect/qualified/credential', { method: 'POST', headers,
-    body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: 'api-key',
-      content, metadata, expectedCredentialRevision: null })) });
-  expect(credential.status).toBe(200);
-  const connectedServices = { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
-    source: 'connected', selection: 'profile', profileId: ref.accountId,
-  } } };
+  const connectedServices = await connectEncryptedClaudeAccount(baseUrl, person, undefined, accountMode === 'plain' ? 'plain' : 'e2ee');
   const marker = 'DAEMON_RUNTIME_CONTINUITY_HOLD_CAPACITY_STEP';
   const labels = ['first', 'second', 'third', 'fourth'];
   const runId = randomUUID();
-  await owner.withPersonActionClient(async execute => {
+  await person.withPersonActionClient(async execute => {
+    const definition = { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+      kind: 'parallel', id: 'check', failurePolicy: 'collect_outcomes',
+      branches: labels.map(label => ({ id: label, blocks: [{ kind: 'step', id: 'answer-' + label,
+        document: { text: marker + '-' + label, references: [], attachments: [] }, input: [],
+        execution: { conversation: { kind: 'fresh' }, connectedServices }, result: { kind: 'text' },
+      }] })),
+    }] };
     const created = await execute('workflow.definition.create', {
-      definitionId: randomUUID(), metadata: { title: 'Parallel Session steps' },
-      definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
-        kind: 'parallel', id: 'check', failurePolicy: 'collect_outcomes',
-        branches: labels.map(label => ({ id: label, blocks: [{ kind: 'step', id: 'answer-' + label,
-          document: { text: marker + '-' + label, references: [], attachments: [] }, input: [],
-          execution: { conversation: { kind: 'fresh' }, connectedServices }, result: { kind: 'text' },
-        }] })),
-      }] },
+      definitionId: randomUUID(), metadata: { title: 'Parallel Session steps' }, definition,
     });
     if (!created.ok) throw new Error('Workflow definition refused: ' + created.errorCode);
     const saved = WorkflowDefinitionCreateResultV1Schema.parse(created.result);
@@ -258,14 +271,15 @@ it('runs four approved Session steps with two places and continues as places ope
       .map(event => labels.find(label => String(event.userTextPreview).includes(marker + '-' + label)))
       .filter((label): label is string => label !== undefined);
     try {
-      const ask = await agent.execute('workflow.run.start', { runId,
-        source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } });
+      const start = (id: string, revision = saved.revision) => agent.execute('workflow.run.start', { runId: id,
+        source: { kind: 'saved', definitionId: saved.definitionId, revision } });
+      const ask = await start(runId);
       if (!ask.ok) throw new Error('Agent Workflow start refused: ' + ask.errorCode);
       const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(ask.result);
-      const readShare = async () => readSessionWorkCapacityV1((await owner.readSessionCrypto(lead.sessionId)).metadata)?.workflowShares;
+      const readShare = async () => readSessionWorkCapacityV1((await person.readSessionCrypto(lead.sessionId)).metadata)?.workflowShares;
       expect(await readShare()).toEqual({ [runId]: 2 });
-      expect(await execute('approval.request.decide', { artifactId, decision: 'approve' }))
-        .toMatchObject({ ok: true, result: { execution: { ok: true } } });
+      const approved = await execute('approval.request.decide', { artifactId, decision: 'approve' });
+      expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { execution: { ok: true } } });
       expect(await readShare()).toEqual({ [runId]: 2 });
       const atTurnCount = (count: number) => waitForApi(async () => {
         const entered = await starts();
@@ -281,16 +295,24 @@ it('runs four approved Session steps with two places and continues as places ope
 
       await atTurnCount(2);
       const initial = await starts();
-      await waitForApi(async () => (await readSteps()).length === 4,
-        { context: 'four stored Workflow steps', timeoutMs: 120_000 });
+      const readStartedSteps = async () => (await readSteps()).filter(row => row.progress.execution?.kind === 'session');
+      await waitForApi(async () => {
+        const rows = await readSteps();
+        if (rows.length !== 4) return false;
+        const sessions = rows.filter(row => row.progress.execution?.kind === 'session');
+        expect(sessions.length).toBeLessThanOrEqual(2);
+        return sessions.length === 2;
+      }, { context: 'two step Sessions with all four branches present', timeoutMs: 120_000, failFast: true });
       const firstRows = await readSteps();
+      expect(firstRows.filter(row => row.index.lifecycle === 'waiting_for_capacity').map(row => row.progress.execution))
+        .toEqual([undefined, undefined]);
+      expect(firstRows.filter(row => row.progress.execution?.kind === 'session')).toHaveLength(2);
       await writeFile(releaseFile + '.' + initial[0], 'released');
       await atTurnCount(3);
+      expect(await readStartedSteps()).toHaveLength(3);
       await writeFile(releaseFile + '.' + initial[1], 'released');
       await atTurnCount(4);
       expect(new Set(await starts())).toEqual(new Set(labels));
-      expect(firstRows.filter(row => row.index.lifecycle === 'waiting_for_capacity').map(row => row.progress.execution))
-        .toEqual([undefined, undefined]);
       await Promise.all(labels.map(label => writeFile(releaseFile + '.' + label, 'released')));
       await waitForApi(async () => {
         const response = await execute('workflow.run.get', { runId });
@@ -299,6 +321,44 @@ it('runs four approved Session steps with two places and continues as places ope
         expect(['failed', 'canceled', 'stopped']).not.toContain(run.state);
         return run.state === 'succeeded';
       }, { context: 'all four steps complete after release', timeoutMs: 120_000, failFast: true });
+      const nextRunId = randomUUID();
+      const next = await start(nextRunId);
+      if (!next.ok) throw new Error('Start after the first Run ended refused: ' + next.errorCode);
+      expect(await readShare()).toEqual({ [nextRunId]: 2 });
+      const nextAsk = ActionApprovalRequestCreatedResultSchema.parse(next.result);
+      expect(await execute('approval.request.decide', { artifactId: nextAsk.artifactId, decision: 'reject' }))
+        .toMatchObject({ ok: true, result: { status: 'rejected' } });
+      const canceledRunId = randomUUID();
+      const canceled = await start(canceledRunId);
+      if (!canceled.ok) throw new Error('Start after rejection refused: ' + canceled.errorCode);
+      expect(await readShare()).toEqual({ [canceledRunId]: 2 });
+      const canceledAsk = ActionApprovalRequestCreatedResultSchema.parse(canceled.result);
+      expect(await execute('approval.request.decide', { artifactId: canceledAsk.artifactId, decision: 'cancel' }))
+        .toMatchObject({ ok: true, result: { status: 'canceled' } });
+
+      const failedRunId = randomUUID();
+      const failed = await start(failedRunId);
+      if (!failed.ok) throw new Error('Start after cancellation refused: ' + failed.errorCode);
+      expect(await readShare()).toEqual({ [failedRunId]: 2 });
+      const failedAsk = ActionApprovalRequestCreatedResultSchema.parse(failed.result);
+      const updated = await execute('workflow.definition.update', { definitionId: saved.definitionId,
+        expectedRevision: saved.revision, definition, metadata: { title: 'Revised parallel Session steps' } });
+      if (!updated.ok) throw new Error('Workflow definition update refused: ' + updated.errorCode);
+      const { revision } = WorkflowDefinitionUpdateResultV1Schema.parse(updated.result);
+      expect(revision).not.toEqual(saved.revision);
+      await execute('approval.request.decide', { artifactId: failedAsk.artifactId, decision: 'approve' });
+      expect(await execute('approval.request.get', { artifactId: failedAsk.artifactId }))
+        .toMatchObject({ ok: true, result: { request: { status: 'failed',
+          execution: { ok: false, errorCode: 'currentness_conflict' } } } });
+      expect(await execute('workflow.run.get', { runId: failedRunId })).toMatchObject({ ok: false, errorCode: 'run_not_found' });
+
+      const finalRunId = randomUUID();
+      const final = await start(finalRunId, revision);
+      if (!final.ok) throw new Error('Start after failed approval refused: ' + final.errorCode);
+      expect(await readShare()).toEqual({ [finalRunId]: 2 });
+      const finalAsk = ActionApprovalRequestCreatedResultSchema.parse(final.result);
+      expect(await execute('approval.request.decide', { artifactId: finalAsk.artifactId, decision: 'reject' }))
+        .toMatchObject({ ok: true, result: { status: 'rejected' } });
     } finally {
       await Promise.all(labels.map(label => writeFile(releaseFile + '.' + label, 'released')));
       await execute('workflow.run.cancel', { runId }).catch(() => undefined);

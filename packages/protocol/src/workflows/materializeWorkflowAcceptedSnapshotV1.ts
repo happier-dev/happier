@@ -164,7 +164,7 @@ type WorkflowStartAdmissionV1 = AgentStartAdmissionV1
 type WorkflowChildrenSavedByV1 = NonNullable<WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy']>;
 
 export type WorkflowMaterializationAdmissionV1 =
-  | Readonly<{ kind: 'user' }>
+  | Readonly<{ kind: 'user'; admittedWorkCapacityShareV1?: WorkflowAcceptedSnapshotV1['workCapacityShareV1'] }>
   | Readonly<{ kind: 'agent'; needsRunWorkCapacityAdmission?: boolean;
     admittedWorkCapacityShareV1?: WorkflowAcceptedSnapshotV1['workCapacityShareV1']; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1> }>
@@ -2592,7 +2592,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
   const frozenChildrenSavedBy = Object.fromEntries(forest.childSavedBy);
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
-  let workCapacityShareV1 = input.admission.kind === 'agent' ? input.admission.admittedWorkCapacityShareV1 : undefined;
+  let workCapacityShareV1 = input.admission.kind === 'trigger' ? undefined : input.admission.admittedWorkCapacityShareV1;
   let machineDriveReach = input.context.authorization.machineDriveReach;
   let machineDriveReachCallerMachineId = input.context.authorization.machineDriveReachCallerMachineId;
   let callerLimits = input.context.authorization.callerLimits;

@@ -3382,7 +3382,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
         admission: workflowStartAdmission(args.context, source, projectTarget, originSessionId, readAgentStartContext,
-          reviewedSnapshot?.workCapacityShareV1 ?? args.context.approvedActionReplay?.workflowRunWorkCapacityShareV1),
+          reviewedSnapshot?.workCapacityShareV1 ?? args.context.approvedActionReplay?.workflowRunWorkCapacityShareV1
+            ?? args.context.workflowRunWorkCapacityShareV1),
         context: {
         actionCaller: args.context.actionCaller ?? { kind: 'host' },
         ...(metadata ? { metadata } : {}), source, inputs: resolvedInputs, machineId: projectTarget.machineId,
@@ -4919,7 +4920,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     readAgentStartContext: () => ReturnType<typeof resolveActionAgentStartContextV1>,
     admittedWorkCapacityShareV1?: WorkflowAcceptedSnapshotV1['workCapacityShareV1'],
   ): WorkflowMaterializationAdmissionV1 => {
-    if (context.surface !== 'agent') return { kind: 'user' };
+    if (context.surface !== 'agent') return {
+      kind: 'user',
+      ...(admittedWorkCapacityShareV1 === undefined ? {} : { admittedWorkCapacityShareV1 }),
+    };
     return {
       kind: 'agent',
       needsRunWorkCapacityAdmission: admittedWorkCapacityShareV1 === undefined && context.agentStartWorkCapacityV1 !== undefined,
