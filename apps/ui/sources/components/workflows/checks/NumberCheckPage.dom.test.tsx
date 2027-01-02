@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 
 import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
 
@@ -17,6 +17,10 @@ vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/r
 
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
+
+// The App keeps its formatters in the zone it started in: this reader is not in UTC.
+vi.stubEnv('TZ', 'America/New_York');
+afterAll(() => { vi.unstubAllEnvs(); });
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -490,13 +494,16 @@ it('names the hour an hourly crossing was counted for, also when it was read the
         trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1 } },
     };
     const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map([['orders', [
-        { runId: 'run', at: end + 9 * hour, value: { kind: 'available', value: 41 }, state: 'crossed', period: { from: end - hour, to: end }, told: { title: 'Orders is below 50', body: '41 at 18:00 UTC.' } },
+        { runId: 'run', at: end + 9 * hour, value: { kind: 'available', value: 41 }, state: 'crossed', period: { from: end - hour, to: end }, told: { title: 'Orders is below 50', body: '41 at 23:00 UTC. Also 44 at 22:00 UTC.',
+            curve: { points: [44, 41].map((value, index) => ({ value, periodStart: end + (index - 2) * hour, periodEnd: end + (index - 1) * hour })), pointIndex: 1 } } },
     ]]]));
     const page = await renderPage(<NumberCheckDetail row={row!}
         looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={end} onOpenCrossing={() => {}}
         record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
         channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} />);
     expect(page.text('number-check.crossing')).toMatch(/As on January 1 at 6:00\sPM/u);
+    // The message says the hour its chart has, not the one it was stored with.
+    expect(page.text('number-check.crossing')).toMatch(/41 at 6:00\sPM\. Also 44 at 5:00\sPM\./u);
     await close?.();
     const [crossed] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [{ ...metric, state: { kind: 'crossed' } }], new Map([['orders', row!.readings]]));
     const now = await renderPage(<NumberCheckDetail row={crossed!}
@@ -504,6 +511,7 @@ it('names the hour an hourly crossing was counted for, also when it was read the
         record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
         channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} />);
     expect(now.text('number-check.past')).toMatch(/41 on Friday(?: at|,)? 6:00\sPM/u);
+    expect(now.text('view-check.message')).toMatch(/41 at 6:00\sPM\. Also 44 at 5:00\sPM\./u);
 });
 
 it('opens the started Run once, and only for somebody still on that crossing', async () => {

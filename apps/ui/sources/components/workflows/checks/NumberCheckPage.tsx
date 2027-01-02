@@ -63,7 +63,7 @@ import { CheckImproveOffer } from './CheckImproveOffer';
 import { CheckMessageCurve } from './CheckLimitChart';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckLooksChart, CheckToldChart } from './CheckToldChart';
-import { formatCheckNumber, formatCheckPeriod, readCheckPeriodMoment, sayWithComputer } from './checkFormat';
+import { formatCheckNumber, formatCheckPeriod, readCheckPeriodMoment, sayNoticeHours, sayWithComputer } from './checkFormat';
 import { CheckTells } from './CheckTells';
 import { CheckTellsOthers } from './CheckTellsOthers';
 import { SharedChecksOfChart } from './SharedCheckRows';
@@ -355,7 +355,7 @@ export function NumberCheckDetail(props: Readonly<{
                 {menu}
             </View> : menu} />
         {opened ? <ItemGroup surface="none" testID="number-check.crossing"><View style={[styles.aligned, styles.beside]}>
-            <CheckMessagePreview title={openedNotice?.title ?? t('viewChecks.homeSealed')} text={openedNotice?.body ?? null}
+            <CheckMessagePreview title={openedNotice?.title ?? t('viewChecks.homeSealed')} text={openedNotice?.body ? sayNoticeHours(openedNotice.body, openedNotice.curve) : null}
                 label={joinHappierFacts(t('viewChecks.asOn', { date: sayReadOn(opened, facts.unit) }), openedLimit ? t('viewChecks.limitMark', { side: openedLimit.side, limit: formatCheckNumber(openedLimit.value) }) : null) ?? ''}
                 curve={openedNotice?.curve && openedNotice.curve.points.length > 1 ? <CheckToldChart testID="number-check.crossing.chart" name={title} curve={openedNotice.curve} phone={phone}
                     onPress={props.onOpenView ?? props.onOpenWorkflow} /> : null} />
@@ -448,7 +448,7 @@ export function NumberCheckDetail(props: Readonly<{
                 {/* Opened at this very crossing, its message stands above. */}
                 {opened && opened === sent ? null : sent && typeof sent.told === 'object' ? <CheckMessagePreview label={t('viewChecks.asOn', { date: sayReadOn(sent, facts.unit) })}
                         curve={sent.told.curve ? <CheckMessageCurve testID="number-check.message.curve" name={title} curve={sent.told.curve} /> : null}
-                        title={sent.told.title} text={sent.told.body ?? null} />
+                        title={sent.told.title} text={sent.told.body ? sayNoticeHours(sent.told.body, sent.told.curve) : null} />
                     : props.sealed || facts.sealed ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null} title={t('viewChecks.homeSealed')} text={null} />
                     : sided ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null}
                         title={kept?.title ?? t('viewChecks.defaultTitle', { name: title, ...sided })}
