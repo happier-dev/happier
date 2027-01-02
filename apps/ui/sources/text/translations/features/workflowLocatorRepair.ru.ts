@@ -18,7 +18,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: 'Кнопка', link: 'Ссылка', field: 'Поле', checkbox: 'Флажок', choice: 'Вариант', list: 'Список', tab: 'Вкладка', heading: 'Заголовок',
         menuItem: 'Пункт меню', picture: 'Изображение', text: 'Текст', testId: 'Отмечено в коде страницы', selector: 'Найдено по коду страницы', other: 'Элемент',
     },
-    unsearched: { title: 'Узнать, что изменилось', body: 'QA посмотрит страницу, на которой тест остановился. ИИ работает только здесь.' },
+    unsearched: { title: 'Узнать, что изменилось', body: 'QA посмотрит страницу, на которой тест остановился. ИИ работает только здесь.',
+        notStarted: 'Поиск не начался сам, потому что компьютер не смог открыть этот зашифрованный запуск.' },
     looking: { title: 'QA ищет, что изменилось', body: 'Запуск завершён. ИИ работает только здесь.' },
     found: {
         title: ({ name }) => `Использовать «${name}»`, titleUnnamed: 'QA нашёл элемент',

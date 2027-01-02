@@ -17,7 +17,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: 'Botó', link: 'Enllaç', field: 'Camp', checkbox: 'Casella', choice: 'Opció', list: 'Llista', tab: 'Pestanya', heading: 'Títol',
         menuItem: 'Element de menú', picture: 'Imatge', text: 'Text', testId: 'Marcat al codi de la pàgina', selector: 'Trobat pel codi de la pàgina', other: 'Control',
     },
-    unsearched: { title: 'Esbrina què ha canviat', body: 'QA mira la pàgina on s’ha aturat. Només aquesta part fa servir IA.' },
+    unsearched: { title: 'Esbrina què ha canviat', body: 'QA mira la pàgina on s’ha aturat. Només aquesta part fa servir IA.',
+        notStarted: 'No ha començat cap cerca per si sola perquè l’ordinador no ha pogut obrir aquesta execució xifrada.' },
     looking: { title: 'QA està buscant què ha canviat', body: 'L’execució ha acabat. Només aquesta part fa servir IA.' },
     found: {
         title: ({ name }) => `Fes servir «${name}» en lloc seu`, titleUnnamed: 'QA ha trobat el control',

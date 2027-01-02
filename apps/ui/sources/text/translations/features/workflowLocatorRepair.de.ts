@@ -17,7 +17,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: 'Schaltfläche', link: 'Link', field: 'Feld', checkbox: 'Kontrollkästchen', choice: 'Auswahl', list: 'Liste', tab: 'Tab', heading: 'Überschrift',
         menuItem: 'Menüeintrag', picture: 'Bild', text: 'Text', testId: 'Im Code der Seite markiert', selector: 'Über den Code der Seite gefunden', other: 'Element',
     },
-    unsearched: { title: 'Herausfinden, was sich geändert hat', body: 'QA sieht sich die Seite an, auf der es stehen blieb. Nur dieser Teil nutzt KI.' },
+    unsearched: { title: 'Herausfinden, was sich geändert hat', body: 'QA sieht sich die Seite an, auf der es stehen blieb. Nur dieser Teil nutzt KI.',
+        notStarted: 'Es hat keine Suche von selbst begonnen, weil der Computer diesen verschlüsselten Lauf nicht öffnen konnte.' },
     looking: { title: 'QA sucht, was sich geändert hat', body: 'Der Lauf ist zu Ende. Nur dieser Teil nutzt KI.' },
     found: {
         title: ({ name }) => `Stattdessen „${name}“ verwenden`, titleUnnamed: 'QA hat das Element gefunden',

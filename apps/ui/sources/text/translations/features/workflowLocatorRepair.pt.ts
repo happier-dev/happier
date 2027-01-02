@@ -17,7 +17,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: 'Botão', link: 'Link', field: 'Campo', checkbox: 'Caixa de seleção', choice: 'Opção', list: 'Lista', tab: 'Aba', heading: 'Título',
         menuItem: 'Item de menu', picture: 'Imagem', text: 'Texto', testId: 'Marcado no código da página', selector: 'Encontrado pelo código da página', other: 'Controle',
     },
-    unsearched: { title: 'Descubra o que mudou', body: 'O QA olha a página onde parou. Só esta parte usa IA.' },
+    unsearched: { title: 'Descubra o que mudou', body: 'O QA olha a página onde parou. Só esta parte usa IA.',
+        notStarted: 'Nenhuma busca começou sozinha porque o computador não conseguiu abrir esta execução criptografada.' },
     looking: { title: 'O QA está procurando o que mudou', body: 'A execução terminou. Só esta parte usa IA.' },
     found: {
         title: ({ name }) => `Usar “${name}” no lugar`, titleUnnamed: 'O QA encontrou o controle',

@@ -17,7 +17,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: 'ボタン', link: 'リンク', field: '入力欄', checkbox: 'チェックボックス', choice: '選択肢', list: 'リスト', tab: 'タブ', heading: '見出し',
         menuItem: 'メニュー項目', picture: '画像', text: 'テキスト', testId: 'ページのコード内の目印', selector: 'ページのコードで特定', other: '要素',
     },
-    unsearched: { title: '何が変わったかを調べる', body: 'QA が停止したページを確認します。AI を使うのはこの部分だけです。' },
+    unsearched: { title: '何が変わったかを調べる', body: 'QA が停止したページを確認します。AI を使うのはこの部分だけです。',
+        notStarted: 'コンピューターがこの暗号化された実行を開けなかったため、検索は自動で始まりませんでした。' },
     looking: { title: 'QA が変更点を探しています', body: '実行は終了しています。AI を使うのはこの部分だけです。' },
     found: {
         title: ({ name }) => `代わりに「${name}」を使う`, titleUnnamed: 'QA が要素を見つけました',

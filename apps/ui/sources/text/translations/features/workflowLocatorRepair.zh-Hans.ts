@@ -17,7 +17,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: '按钮', link: '链接', field: '输入框', checkbox: '复选框', choice: '选项', list: '列表', tab: '标签页', heading: '标题',
         menuItem: '菜单项', picture: '图片', text: '文本', testId: '页面代码中的标记', selector: '通过页面代码定位', other: '控件',
     },
-    unsearched: { title: '查明发生了什么变化', body: 'QA 会查看停下的页面。只有这一部分使用 AI。' },
+    unsearched: { title: '查明发生了什么变化', body: 'QA 会查看停下的页面。只有这一部分使用 AI。',
+        notStarted: '电脑无法打开这次加密的运行，所以没有自动开始查找。' },
     looking: { title: 'QA 正在查找变化', body: '运行已结束。只有这一部分使用 AI。' },
     found: {
         title: ({ name }) => `改用“${name}”`, titleUnnamed: 'QA 找到了该控件',

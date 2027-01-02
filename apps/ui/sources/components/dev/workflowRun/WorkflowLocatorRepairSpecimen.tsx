@@ -52,10 +52,11 @@ const readSpecimenFilm = async (_reference: unknown, signal: AbortSignal) => new
 
 const FOUND: WorkflowLocatorRepairState = { kind: 'found', searchRunId: 'run-search', findings: verified };
 type Scene = Readonly<{ state: WorkflowLocatorRepairState }> & Partial<Pick<WorkflowLocatorRepairController, 'pending' | 'waiting' | 'problem'>>
-    & Readonly<{ mayRepair?: false; offline?: true; searchAgent?: WorkflowLocatorRepairSearchAgent; tests?: typeof MANY | readonly (typeof MANY)[number][];
+    & Readonly<{ mayRepair?: false; offline?: true; searchRefusal?: string; searchAgent?: WorkflowLocatorRepairSearchAgent; tests?: typeof MANY | readonly (typeof MANY)[number][];
         read?: WorkflowFailedStepsRead; film?: WorkflowTestFilm }>;
 const SCENES = {
     unsearched: { state: { kind: 'unsearched' } },
+    'not-started': { state: { kind: 'unsearched' }, searchRefusal: 'encryption_material_unavailable' },
     looking: { state: { kind: 'looking', searchRunId: 'run-search' } },
     stopped: { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'agent_signed_out', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: () => {} } },
     'stopped-other': { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'step_timeout', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: null } },
@@ -152,7 +153,7 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
                 testFilm={testFilm}
                 locatorRepair={control === null ? null : <WorkflowLocatorRepairView
                     subject={{ runId: data.run.id, control, mayRepair: scene.mayRepair !== false, offlineMachine: scene.offline === true ? 'MacBook Pro' : null,
-                        onOpenRun: () => {}, onReadFailedSteps: async () => null }}
+                        searchRefusal: scene.searchRefusal ?? null, onOpenRun: () => {}, onReadFailedSteps: async () => null }}
                     // Investigate reads this Account's Agents, which a signed-out dev page can't.
                     investigationSubject={null}
                     onDebugInEditor={() => {}}

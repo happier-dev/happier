@@ -17,7 +17,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: '按鈕', link: '連結', field: '輸入欄', checkbox: '核取方塊', choice: '選項', list: '清單', tab: '分頁', heading: '標題',
         menuItem: '選單項目', picture: '圖片', text: '文字', testId: '頁面程式碼中的標記', selector: '透過頁面程式碼定位', other: '控制項',
     },
-    unsearched: { title: '查明發生了什麼變化', body: 'QA 會查看停下的頁面。只有這一部分使用 AI。' },
+    unsearched: { title: '查明發生了什麼變化', body: 'QA 會查看停下的頁面。只有這一部分使用 AI。',
+        notStarted: '電腦無法開啟這次加密的執行，所以沒有自動開始尋找。' },
     looking: { title: 'QA 正在尋找變化', body: '執行已結束。只有這一部分使用 AI。' },
     found: {
         title: ({ name }) => `改用「${name}」`, titleUnnamed: 'QA 找到了該控制項',

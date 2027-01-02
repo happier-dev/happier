@@ -28,7 +28,8 @@ export type WorkflowLocatorRepairCopy = Readonly<{
         button: string; link: string; field: string; checkbox: string; choice: string; list: string; tab: string; heading: string;
         menuItem: string; picture: string; text: string; testId: string; selector: string; other: string;
     }>;
-    unsearched: Line;
+    /** `notStarted`: why this Run’s own search never began. */
+    unsearched: Line & Readonly<{ notStarted: string }>;
     looking: Line;
     found: Readonly<{ title: (params: Name) => string; titleUnnamed: string;
         /** `count`: the tests a repair changes; `null` while they can’t all be named. */

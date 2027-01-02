@@ -18,7 +18,8 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         button: 'Przycisk', link: 'Link', field: 'Pole', checkbox: 'Pole wyboru', choice: 'Opcja', list: 'Lista', tab: 'Karta', heading: 'Nagłówek',
         menuItem: 'Pozycja menu', picture: 'Obraz', text: 'Tekst', testId: 'Oznaczone w kodzie strony', selector: 'Znalezione przez kod strony', other: 'Element',
     },
-    unsearched: { title: 'Sprawdź, co się zmieniło', body: 'QA obejrzy stronę, na której test się zatrzymał. Tylko ta część używa AI.' },
+    unsearched: { title: 'Sprawdź, co się zmieniło', body: 'QA obejrzy stronę, na której test się zatrzymał. Tylko ta część używa AI.',
+        notStarted: 'Szukanie nie zaczęło się samo, bo komputer nie mógł otworzyć tego zaszyfrowanego uruchomienia.' },
     looking: { title: 'QA szuka, co się zmieniło', body: 'Uruchomienie się skończyło. Tylko ta część używa AI.' },
     found: {
         title: ({ name }) => `Użyj zamiast tego „${name}”`, titleUnnamed: 'QA znalazło element',

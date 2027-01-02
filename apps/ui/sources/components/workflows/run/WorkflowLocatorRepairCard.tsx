@@ -45,6 +45,8 @@ export type WorkflowLocatorRepairSubject = Readonly<{
     mayRepair: boolean;
     /** The Run's computer when it is known to be out of reach. */
     offlineMachine: string | null;
+    /** Why the Run’s computer started no search by itself, as the Run recorded it. */
+    searchRefusal: string | null;
     onOpenRun: (runId: string) => void;
     onReadFailedSteps: () => Promise<WorkflowMissingControl | null>;
 }>;
@@ -264,7 +266,10 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
     if (problem !== null) return presentRefusal(repair, problem, subject);
     switch (state.kind) {
         case 'checking': return { mark: 'working', title: t('common.loading'), body: null };
-        case 'unsearched': return { mark: 'magnifying-glass', title: t('workflowLocatorRepair.unsearched.title'), body: t('workflowLocatorRepair.unsearched.body'),
+        case 'unsearched': return { mark: 'magnifying-glass', title: t('workflowLocatorRepair.unsearched.title'),
+            // A reason this app doesn't know stays unsaid.
+            body: [subject.searchRefusal === 'encryption_material_unavailable' ? t('workflowLocatorRepair.unsearched.notStarted') : null,
+                t('workflowLocatorRepair.unsearched.body')].filter((line) => line !== null).join('\n'),
             action: search(t('workflowLocatorRepair.action.find'), true) };
         case 'looking': return { mark: 'working', title: t('workflowLocatorRepair.looking.title'), body: t('workflowLocatorRepair.looking.body'),
             onOpenSearch: () => subject.onOpenRun(state.searchRunId) };

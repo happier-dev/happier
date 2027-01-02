@@ -12,7 +12,7 @@ import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflow
 import { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairDefinitionV1, workflowLocatorRepairAcceptedRunIdV1, workflowLocatorRepairSearchRunIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import * as React from 'react';
@@ -204,6 +204,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
     const reads: string[] = [];
     let asks = false;
     let lacksAgent = false;
+    let searchRefusal: string | null = null;
     const store = async (id: string, definition: WorkflowDefinitionV1, source: unknown, inputs: Record<string, unknown>, state: WorkflowRunSummaryV1['state'], rows: ReturnType<typeof storedRow>[]) => {
         const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' }, context: {
             source, inputs, machineId: 'machine-1', executionTarget: { kind: 'detached_run' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
@@ -245,6 +246,11 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
         set asksFirst(value: boolean) { asks = value; },
         /** The Agent the search would use isn't on the computer. */
         set hasNoAgent(value: boolean) { lacksAgent = value; },
+        /** Why the red Run's computer started no search, as it stores it when the Run ends. */
+        set startedNoSearchBecause(code: string) { searchRefusal = code; },
+        checkpoint: (id: string) => id !== RED || searchRefusal === null ? null : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: owner, runId: id }, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
+                locatorRepairSearch: { code: searchRefusal }, rootRecordId: ROOT, nextSequence: '9', frontier: { nextBlockOrdinal: 0, paused: false } } })),
         openRedRun: () => store(RED, suite, options.savedInline ? { kind: 'inline', sourceArtifactId: SUITE } : savedSource(), {}, 'failed', [
             storedRow(RED, owner, ROOT, 'failed', 0, { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] } }),
             ...ALL_STOPS.slice(0, options.stops ?? tests.length).flatMap((id, index) => {
@@ -299,7 +305,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
             const get = (id: string) => runs.get(id);
             switch (operation.operation) {
                 case 'get': { const stored = get(operation.runId); reads.push(operation.runId);
-                    return stored ? { run: stored.run, acceptedEnvelope: stored.acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus: census(operation.runId, owner) }
+                    return stored ? { run: stored.run, acceptedEnvelope: stored.acceptedEnvelope, checkpointEnvelope: this.checkpoint(operation.runId), resultEnvelope: null, keyCensus: census(operation.runId, owner) }
                         : Response.json({ error: 'run_not_found' }, { status: 404 }); }
                 case 'list': {
                     const ids = operation.request?.runId ? [operation.request.runId] : operation.request?.runIds ?? operation.request?.filter?.runIds ?? [];
@@ -752,6 +758,35 @@ it('leads to the suite’s own choice when no Agent can search, and offers no se
     await says(screen, 'noAgent.title');
     expect(said(screen, 'why')).toContain('noAgent.body workflowSuites.settings.repairAgent');
     expect(screen.findByTestId(`${CARD}-search`)).toBeNull();
+});
+
+it('says that no search ran by itself when the computer couldn’t open the encrypted Run, until one does', async () => {
+    const next = createHome({ stops: 1 });
+    next.startedNoSearchBecause = 'encryption_material_unavailable';
+    await connect(next);
+    const screen = await openStep();
+    await says(screen, 'unsearched.title');
+    expect(said(screen, 'why')).toContain('unsearched.notStarted');
+
+    // The button that was there anyway is the way on.
+    await screen.pressByTestIdAsync(`${CARD}-search`);
+    await says(screen, 'looking.title');
+    expect(home.starts.map((start) => start.runId)).toEqual([searchId]);
+    expect(said(screen, 'why')).not.toContain('notStarted');
+    home.answerSearch(searchId, ['verified']);
+    await wake(searchId);
+    await says(screen, 'found.title Save view');
+    expect(said(screen, 'why')).not.toContain('notStarted');
+});
+
+it.each([null, 'some_later_reason'])('offers the search without a reason when the computer gave none this app knows (%s)', async (code) => {
+    const next = createHome({ stops: 1 });
+    if (code !== null) next.startedNoSearchBecause = code;
+    await connect(next);
+    const screen = await openStep();
+    await says(screen, 'unsearched.title');
+    expect(said(screen, 'why')).toBe('workflowLocatorRepair.unsearched.body');
+    expect(screen.findByTestId(`${CARD}-search`)).not.toBeNull();
 });
 
 it('shows the stop to somebody who may look but not repair', async () => {

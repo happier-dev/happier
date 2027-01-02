@@ -2811,19 +2811,21 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }, [accountLifetime, readHistoryPage, readMissingControl, runId]);
     const mayRepair = canEdit && !historyOnly && summary?.ownerAccountId === activeAccountScope?.accountId;
     const repairMachineAway = runMachineReachable === false ? runMachineName ?? t('common.machine') : null;
+    const searchRefusal = visibleAcceptedContext !== null && 'locatorRepairSearch' in visibleAcceptedContext
+        ? visibleAcceptedContext.locatorRepairSearch?.code ?? null : null;
     const openRepairRun = React.useCallback((id: string) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never),
         [activeAccountScope?.serverId, router]);
     const onDebugInEditor = canOpenDebugEditor && debugProgress !== null && selectedInvocationId !== null ? debugInEditor : undefined;
     const locatorRepair = React.useMemo(() => missingControl === null || runId === null || activeAccountScope === null ? null : (
         <WorkflowLocatorRepairCard
             key={`${contentIdentity}:${selectedInvocationId}`}
-            subject={{ runId, control: missingControl, mayRepair, offlineMachine: repairMachineAway, onOpenRun: openRepairRun,
+            subject={{ runId, control: missingControl, mayRepair, offlineMachine: repairMachineAway, searchRefusal, onOpenRun: openRepairRun,
                 onReadFailedSteps: readFailedSteps }}
             investigationSubject={{ kind: 'workflowRun', serverId: activeAccountScope.serverId, runId }}
             onDebugInEditor={onDebugInEditor}
             testIDPrefix="workflow-run"
         />
-    ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, readFailedSteps, repairMachineAway, runId, selectedInvocationId]);
+    ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, readFailedSteps, repairMachineAway, runId, searchRefusal, selectedInvocationId]);
     const filmReading = useWorkflowTestFilm({ runId, definition: visibleDefinition, invocations: allInvocations, structure: invocationStructure,
         progressById: visibleProgressByInvocationId, selectedInvocationId, actions: workflowRunDetailActions, lifetime: accountLifetime,
         enabled: activelyViewed && summary !== null, revision: `${summary?.revision ?? 0}:${invocationInvalidationToken}` });
