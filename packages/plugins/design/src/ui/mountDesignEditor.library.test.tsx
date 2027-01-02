@@ -1069,13 +1069,18 @@ describe('Studio component library', () => {
     },
   );
 
-  it('publishes a placed copy back to its component and links the copy to the new revision', async () => {
+  it.each(['first read', 'Retry'] as const)('publishes a placed copy and links it on %s', async reopening => {
     const work = createPricingWork();
     const nodeId = layerIdByName(work, frameId, 'Hero');
     let blockRevision = 3;
     const block = () => ({ id: 'cta', title: 'Hero CTA', revision: blockRevision, category: 'Marketing' });
     const calls: Array<readonly [string, unknown]> = [];
-    const { host, statuses } = await mount(placed(work, nodeId, 3), async (id, value) => {
+    const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+    const reopen = vi.fn(async () => ({
+      artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: placed(work, nodeId, 4, 2),
+    }));
+    if (reopening === 'Retry') reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+    const { host } = await mount(placed(work, nodeId, 3), async (id, value) => {
       calls.push([id, value]);
       if (id === 'discussion.list') return emptyDiscussions;
       if (id === 'artifact.list') return { items: [
@@ -1091,9 +1096,7 @@ describe('Studio component library', () => {
       if (id === DESIGN_BLOCK_ACTION_IDS.refresh) return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 },
         frames: [{ frameId, frameRevision: 2, inverse: [] }], localChangesKept: 0, droppedSlots: [] };
       throw new Error(id);
-    }, { reopen: async () => ({
-      artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: placed(work, nodeId, 4, 2),
-    }) }, {
+    }, { reopen, onStatus }, {
       executeAction: ({ action, input }) => {
         if (action !== 'artifact.access.grants.list') throw new Error(String(action));
         // A hosted read can list the roster, but an audience review requires higher authority.
@@ -1115,7 +1118,15 @@ describe('Studio component library', () => {
       .find(row => row.textContent?.includes('Acme'))!.click());
     expect(sheet.textContent).toContain('AccessOnly you');
     await act(async () => button(sheet, 'Publish update')!.click());
-    await vi.waitFor(() => expect(statuses.at(-1)).toBe('Updated Hero CTA in Acme. Designs that use it can take the update.'));
+    if (reopening === 'Retry') {
+      const retry = onStatus.mock.lastCall?.[1];
+      expect(retry?.label).toBe('Retry');
+      await act(async () => retry!.run());
+      expect(reopen).toHaveBeenCalledTimes(2);
+    }
+    expect(onStatus.mock.lastCall?.[0]).toBe('Updated Hero CTA in Acme. Designs that use it can take the update.');
+    expect(calls.filter(([id]) => id === DESIGN_BLOCK_ACTION_IDS.put)).toHaveLength(1);
+    expect(calls.filter(([id]) => id === DESIGN_BLOCK_ACTION_IDS.refresh)).toHaveLength(1);
     expect(calls.find(([id]) => id === DESIGN_BLOCK_ACTION_IDS.put)?.[1]).toMatchObject({
       ref: home('acme'), blockId: 'cta', title: 'Hero CTA', category: 'Marketing', fromWork: { ref: home('work'), frameId, nodeId },
     });

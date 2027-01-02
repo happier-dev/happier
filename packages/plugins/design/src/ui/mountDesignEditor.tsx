@@ -2856,7 +2856,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  async function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[], quiet = false) {
+  async function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[], onUpdated?: () => Promise<void>) {
     if (!placements.length) return;
     return enqueueReopeningMutation(async refuse => {
       const before = artifactBasis().revision.bodyVersion;
@@ -2871,12 +2871,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { result, before };
     }, ({ result, before }) => {
       const frames = readLayerHistorySteps(result);
-      if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
-      if (!first) return;
-      const entry = isRecord(result) && result.themeModesChanged === true ? recordWholeStep(result, before)
-        : recordSavedLayerHistory(frames.length === 1 ? first : { ...first, group: frames }, result);
-      if (!quiet && isRecord(result)) showLibraryChange(result, say('plugins.design.ui.updatedLibraryBlocks', 'Updated library blocks.'), entry);
+      if (first && frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) {
+        const entry = isRecord(result) && result.themeModesChanged === true ? recordWholeStep(result, before)
+          : recordSavedLayerHistory(frames.length === 1 ? first : { ...first, group: frames }, result);
+        if (!onUpdated && isRecord(result)) showLibraryChange(result, say('plugins.design.ui.updatedLibraryBlocks', 'Updated library blocks.'), entry);
+      }
+      return onUpdated?.();
     });
   }
 
@@ -3009,6 +3010,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (warning) input.onStatus(warning, { label: say('plugins.design.ui.retry', 'Retry'), run: fileSavedLibrary });
       else input.onStatus(savedMessage);
     }
+    async function completePublication() {
+      input.onStatus(savedMessage);
+      await fileSavedLibrary();
+    }
     if (blockId && artifactId) {
       // The copy that was just published is the new revision: link it to that one, so it does not ask to be updated.
       // A copy somebody changed since, or one placed from another library, keeps its update waiting.
@@ -3016,10 +3021,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const own = latest.frames[request.frameId]?.frameRevision !== source.work.frames[request.frameId]?.frameRevision ? []
         : projectDesignLibraryPlacements(latest, libraries).behind.filter(row => row.systemId === artifactId
           && row.frameId === request.frameId && row.nodeId === request.nodeId && row.blockId === blockId);
-      if (own.length) await updateLibraryPlacements(own, true);
+      if (own.length) {
+        await updateLibraryPlacements(own, completePublication);
+        return;
+      }
     }
-    input.onStatus(savedMessage);
-    await fileSavedLibrary();
+    await completePublication();
   }
 
   const libraryInsert = {
