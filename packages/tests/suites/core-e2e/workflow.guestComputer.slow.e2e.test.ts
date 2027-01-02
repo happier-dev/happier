@@ -641,8 +641,10 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
         return show(config);
       });
       try {
-        const screen = await renderSettingsView(createElement(AuthProvider, { initialCredentials: credentials },
-          createElement(ModalProvider, null, createElement(AccountEncryptionSettingsSection))));
+        const screen = await renderSettingsView(createElement(AuthProvider, {
+          initialCredentials: credentials,
+          children: createElement(ModalProvider, { children: createElement(AccountEncryptionSettingsSection) }),
+        }));
         try {
           const switchReady = () => screen.findAllByTestId('settings-account-encryption-mode-switch')
             .find(node => typeof node.props.onValueChange === 'function' && node.props.disabled === false);
@@ -722,7 +724,7 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
   const copiesMatch = async () => {
     const local = await readLocalBinding();
     const home = readHomeBinding();
-    return local?.v === 1 && home !== undefined
+    return Boolean(local && 'v' in local && local.v === 1) && home !== undefined
       && createCanonicalJsonSigningInput(local) === createCanonicalJsonSigningInput(JSON.parse(home));
   };
   const recoveryApp = await connectUiActionClient({ ...fixture.personActionConnection, credentials: convertedAccount.converted });

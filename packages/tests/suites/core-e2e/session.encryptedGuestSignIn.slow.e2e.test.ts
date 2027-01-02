@@ -2261,7 +2261,7 @@ it.each(['e2ee', 'plain'] as const)('settles both of a Restricted guest’s revi
     await printReviewWorkflowDiagnostics(shared).catch(error => console.warn('Review diagnostics unavailable', String(error)));
     const requests = fixture.requestProxy?.entries().filter(({ path, statusCode }) =>
       /review[.%/]|workflow[.%/]|encryption\/currentness/u.test(path)
-      || (statusCode !== undefined && statusCode >= 400 && path.startsWith('/v1/artifacts'))) ?? [];
+      || (statusCode != null && statusCode >= 400 && path.startsWith('/v1/artifacts'))) ?? [];
     const home = await Promise.all([fixture.server.proc.stdoutPath, fixture.server.proc.stderrPath]
       .map(path => readFile(path, 'utf8').catch(() => '')));
     console.info('Review journey Home authorization refusals', home
