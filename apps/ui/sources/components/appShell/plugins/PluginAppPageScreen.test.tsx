@@ -1605,14 +1605,21 @@ describe('plugin app page host route (EU-5b)', () => {
     });
 
     it('tells a mounted phone toolbar page that its navigation leaves the name to the page\'s large title', async () => {
+        const { act } = await import('react-test-renderer');
         const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
         const phone = (children: React.ReactNode) => <NavigationTitleChromeProvider showsTitle>{children}</NavigationTitleChromeProvider>;
         const readPageChrome = () => ((reactNativeSurfaceProps.at(-1) as {
-            privateHostBindings?: { presentationHost?: { pageChrome?: { showsTitle: boolean; largeTitle?: boolean } } };
+            privateHostBindings?: { presentationHost?: { pageChrome?: { showsTitle: boolean; largeTitle?: boolean; publishTitle?: (title: string | undefined) => void } } };
         }).privateHostBindings?.presentationHost?.pageChrome);
         await renderPage({ projection: daemonProjection({ headerStyle: 'toolbar' }), wrap: phone });
         await vi.waitFor(() => expect(reactNativeSurfaceProps.length).toBeGreaterThan(0));
         expect(readPageChrome()).toMatchObject({ showsTitle: true, largeTitle: true });
+        expect(stackOptions.at(-1)?.headerTitle).toBe('');
+        // A page inside it that names itself (its settings) has no large title: the bar says that name while it is open.
+        const publishTitle = (title: string | undefined) => act(async () => { readPageChrome()?.publishTitle?.(title); });
+        await publishTitle('Task settings');
+        expect(stackOptions.at(-1)?.headerTitle).toBe('Task settings');
+        await publishTitle(undefined);
         expect(stackOptions.at(-1)?.headerTitle).toBe('');
 
         // A phone page with a page header keeps its title in the bar, as before.

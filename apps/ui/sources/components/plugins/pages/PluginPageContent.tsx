@@ -624,17 +624,19 @@ export function PluginPageContent(props: Readonly<{
             ...(launcherReservePx > 0 ? { headerEndInsetPx: launcherReservePx } : {}),
         };
     }, [canvasChip, canvasPage, hasCanvasBack, launcherReservePx]);
+    // What the page's own header says it shows (an opened table) names the bar; the view's name stands in until it does.
+    const [barTitle, publishBarTitle] = React.useState<string | undefined>(undefined);
     // The page's controls (a Machine picker, its actions) carry their own chrome: no iOS shared item glass under them.
     const headerOptions = React.useMemo<DestinationScreenOptions>(() => ({
         // The tab's name until the page states its own (`useHappierPageName`), and again once it withdraws it.
         title: entityLabel?.trim() || (chromeTitle ?? ''),
-        headerTitle,
+        headerTitle: barTitle ?? headerTitle,
         ...(mainScreen ? { headerBackVisible: false } : {}),
         // An addressed detail opened over another destination returns through the host's history.
         ...(headerBack ? hosted && !(phoneEntry && stackBack)
             ? { headerFallbackLeft: headerBack } : ownChromeHeaderLeft(headerBack) : {}),
         ...ownChromeHeaderRight(() => routeActions),
-    }), [chromeTitle, entityLabel, headerBack, headerTitle, hosted, mainScreen, phoneEntry, routeActions, stackBack]);
+    }), [barTitle, chromeTitle, entityLabel, headerBack, headerTitle, hosted, mainScreen, phoneEntry, routeActions, stackBack]);
     // A phone's top-level collection page (an app page whose header is its Collection toolbar) leads with its name as
     // its large title under the navigation row, as the Inbox tab does (lab `merged-list` 390, `phone-P4`); the bar then
     // carries Back and the page's controls only. Wide layouts keep the name in the toolbar row.
@@ -646,8 +648,8 @@ export function PluginPageContent(props: Readonly<{
     // A live canvas page is its own whole head: no bar above it, and no bar items it would draw a second time.
     const pageHeaderOptions = React.useMemo(() => canvasPage && pageIsLive ? { title: headerOptions.title, headerShown: false }
         : !largeTitle ? headerOptions
-        : mainScreenHead ? { ...headerOptions, headerTitle: '', headerShown: false } : { ...headerOptions, headerTitle: '' },
-    [canvasPage, headerOptions, largeTitle, mainScreenHead, pageIsLive]);
+        : mainScreenHead ? { ...headerOptions, headerTitle: '', headerShown: false } : { ...headerOptions, headerTitle: barTitle ?? '' },
+    [barTitle, canvasPage, headerOptions, largeTitle, mainScreenHead, pageIsLive]);
     // A settled App Shell catalog can still lack the exact declaration for this route.
     const renderPage = (body: React.ReactNode) => <PluginPagePresentation pluginId={props.pluginId} localId={props.localId} picker={pagePicker}
         accountScope={accountLifetime?.scope ?? null} visible={isVisible}
@@ -737,7 +739,8 @@ export function PluginPageContent(props: Readonly<{
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges canvas={canvasPage}>
                     {renderAccountReleaseChoice()}
-                    <PluginPageBackStepProvider owner={locationOwner} registerDetailBack={Platform.OS === 'android' ? registerDetailBack : undefined} readBackLocation={props.readBackLocation} publishPlace={phoneEntry ? publishEntryPlace : undefined}>
+                    <PluginPageBackStepProvider owner={locationOwner} registerDetailBack={Platform.OS === 'android' ? registerDetailBack : undefined} readBackLocation={props.readBackLocation} publishPlace={phoneEntry ? publishEntryPlace : undefined}
+                        publishTitle={props.appChrome ? publishBarTitle : undefined}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
                         largeTitle={largeTitle} entryDismissHref={props.entryDismissHref}

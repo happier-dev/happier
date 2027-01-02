@@ -4167,9 +4167,12 @@ describe('PluginSurfacePlacementHost', () => {
         const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
         const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
         const { PluginPageContent } = await import('../pages/PluginPageContent');
+        const { PageHeader } = await import('@happier-dev/plugin-ui');
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+        const { DestinationTitlePublication } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { resolvePluginPages } = await import('../pages/pluginPages');
         const { replaceWorkbenchPageLocation } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/hostClient');
-        const { encodeWorkbenchSubPath } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/subPath');
+        const { decodeWorkbenchSubPath, encodeWorkbenchSubPath } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/subPath');
         await surfaceConnection?.dispose();
         surfaceConnection = null;
         surfaceEnvironment.platform = 'android';
@@ -4204,9 +4207,11 @@ describe('PluginSurfacePlacementHost', () => {
             return <View testID={loaded ? 'second-table-loaded' : 'second-table-loading'} />;
         }
         reactNativeSurfaceRuntime.enabled = true;
-        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(function DatabasePlaces() {
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(function DatabasePlaces(context: RenderContext) {
             const host = usePluginHostApi();
-            return <View testID="database-rail">{Object.entries(places).map(([id, place]) => (
+            const opened = decodeWorkbenchSubPath(context.subPath);
+            if (!opened.root) return <PageHeader title={opened.place.relation?.name ?? 'Console'} />;
+            return <View testID="database-rail"><PageHeader title="local-sqlite" />{Object.entries(places).map(([id, place]) => (
                 <Button key={id} testID={id} title={id}
                     onPress={() => { void replaceWorkbenchPageLocation(host, place, target); }} />
             ))}</View>;
@@ -4253,20 +4258,20 @@ describe('PluginSurfacePlacementHost', () => {
                 const focused = index === stack.length - 1;
                 return <NavigationContext.Provider key={path} value={createNavigationPropMock({ isFocused: () => focused })}>
                     <View testID={focused ? 'active-phone-route' : 'covered-phone-route'}>
-                        {path === connections ? <View testID="database-connections" /> : <PluginPageContent
+                        {path === connections ? <View testID="database-connections" /> : <NavigationTitleChromeProvider showsTitle><DestinationTitlePublication instance={null}><PluginPageContent
                             appChrome entryDismissHref={connections} pluginId="acme.browser" localId="notes" page={page}
                             routePathFor={routePathFor} subPath={path.slice(prefix.length)}
                             renderContent={body => {
-                                // The rail makes real host calls. The detail bodies stand in for the database reads.
+                                // The rail makes real host calls. Under their real header, the detail bodies stand in for the database reads.
                                 if (path === routePathFor(root)) return body;
-                                if (path === routePathFor(firstPath)) return <View testID="first-table-detail" />;
-                                if (path === routePathFor(secondPath)) return <SecondTable />;
-                                if (path === routePathFor(consolePath)) return <View testID="console-detail" />;
+                                if (path === routePathFor(firstPath)) return <>{body}<View testID="first-table-detail" /></>;
+                                if (path === routePathFor(secondPath)) return <>{body}<SecondTable /></>;
+                                if (path === routePathFor(consolePath)) return <>{body}<View testID="console-detail" /></>;
                                 throw new Error(`Unexpected database route ${path}`);
                             }}
                             projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
                                 machineId: 'machine_1', serverId: 'server-a', platform: 'android', accountLifetime: pluginSurfaceAccountLifetime.value }}
-                        />}
+                        /></DestinationTitlePublication></NavigationTitleChromeProvider>}
                     </View>
                 </NavigationContext.Provider>;
             })}</>;
@@ -4283,6 +4288,11 @@ describe('PluginSurfacePlacementHost', () => {
             expect([...new Set(ids)], `Active route: ${routes.at(-1)}. Visible IDs: ${[...new Set(ids)]}. Reasons: ${reasons}`).toContain(testID);
         });
         const expectRailRoute = () => expect(routes).toEqual([connections, routePathFor(root)]);
+        // The phone's own stack draws the bar from the screen options; the page leaves its heading to that bar.
+        const expectName = async (name: string) => {
+            await vi.waitFor(() => expect(active().findAll(node => node.props.options?.headerTitle !== undefined).at(-1)?.props.options.headerTitle).toBe(name));
+            expect(active().findAll(node => node.props.accessibilityRole === 'header' && node.props.children === name)).toHaveLength(0);
+        };
         const pressBack = async () => {
             if (control === 'Android') {
                 await act(async () => { [...listeners].reverse().some(listener => listener({ type: 'hardwareBackPress', timeStamp: 0 })); });
@@ -4301,16 +4311,21 @@ describe('PluginSurfacePlacementHost', () => {
         };
         try {
             await expectActive('database-rail');
+            await expectName('local-sqlite');
             await act(async () => { screen.pressByTestId('first-table'); });
             await expectActive('first-table-detail');
+            await expectName('notes');
             await pressBack();
             expectRailRoute();
             await expectActive('database-rail');
+            await expectName('local-sqlite');
             await act(async () => { screen.pressByTestId(second); });
             await expectActive(second === 'second-table' ? 'second-table-loading' : 'console-detail');
+            await expectName(second === 'second-table' ? 'plants' : 'Console');
             await pressBack();
             expectRailRoute();
             await expectActive('database-rail');
+            await expectName('local-sqlite');
             await act(async () => { pending.resolve(); });
             await expectActive('database-rail');
             await pressBack();

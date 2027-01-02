@@ -64,11 +64,13 @@ export function usePluginPageBar(): Readonly<{
     const setTitle = publisher?.setTitle;
     const namesPage = publisher?.namesPage === true;
     // A page opened over another one leads the bar with its own Back, which returns there: it says the place too.
-    const { publishPlace: publishPagePlace } = usePluginPageBackStep();
+    const { publishPlace: publishPagePlace, publishTitle: publishPageTitle } = usePluginPageBackStep();
     return React.useMemo(() => {
+        // A phone's own stack draws the bar and takes neither title nor Back from here: its page names the bar, and that
+        // page's Back still says the place.
+        const nameBar = setTitle ?? (showsTitle ? publishPageTitle : undefined);
         if (!showsTitle || setBack === undefined) return {
-            ...(setTitle === undefined ? {} : { publishTitle: setTitle }),
-            // A phone's own stack draws the bar and takes no Back from the page; its page's Back still says the place.
+            ...(nameBar === undefined ? {} : { publishTitle: nameBar }),
             ...(setBack === undefined && publishPagePlace !== undefined ? { publishPlace: publishPagePlace } : {}),
         };
         let title: string | undefined;
@@ -94,7 +96,7 @@ export function usePluginPageBar(): Readonly<{
                 drawTitle();
             },
         };
-    }, [namesPage, publishPagePlace, setBack, setTitle, showsTitle]);
+    }, [namesPage, publishPagePlace, publishPageTitle, setBack, setTitle, showsTitle]);
 }
 
 /** The way between the page's own pages (ⓘ), then the item's `⋯`, which stays last. */

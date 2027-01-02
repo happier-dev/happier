@@ -10,6 +10,7 @@ const PluginPageBackStepContext = React.createContext<Readonly<{
     registerDetailBack?: RegisterDetailBack | undefined;
     readBackLocation?: () => string | undefined;
     publishPlace?: (place: readonly HappierDetailPlaceItem[] | null) => void;
+    publishTitle?: (title: string | undefined) => void;
 }>>({ armed: false });
 
 /**
@@ -24,11 +25,13 @@ export function PluginPageBackStepProvider(props: Readonly<{
     readBackLocation?: () => string | undefined;
     /** Tells the page's own Back what the open item stands inside, for when that Back leads the bar. */
     publishPlace?: (place: readonly HappierDetailPlaceItem[] | null) => void;
+    /** Names the page in the bar a phone's own stack draws from its screen options, which takes no title from the page itself. */
+    publishTitle?: (title: string | undefined) => void;
     children: React.ReactNode;
 }>): React.ReactElement {
     const armed = React.useSyncExternalStore(props.owner.subscribe, props.owner.hasBackStep, props.owner.hasBackStep);
-    const { readBackLocation, publishPlace, registerDetailBack } = props;
-    const value = React.useMemo(() => ({ armed, readBackLocation, publishPlace, registerDetailBack }), [armed, publishPlace, readBackLocation, registerDetailBack]);
+    const { readBackLocation, publishPlace, publishTitle, registerDetailBack } = props;
+    const value = React.useMemo(() => ({ armed, readBackLocation, publishPlace, publishTitle, registerDetailBack }), [armed, publishPlace, publishTitle, readBackLocation, registerDetailBack]);
     return <PluginPageBackStepContext.Provider value={value}>{props.children}</PluginPageBackStepContext.Provider>;
 }
 
