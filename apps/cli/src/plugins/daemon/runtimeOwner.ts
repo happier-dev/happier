@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
+import { readDeclaringMachineMcpEventSources } from '@/mcp/events/readDeclaringMachineMcpEventSources';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { PluginDiagnosticError } from '@/plugins/runtime/moduleFailure';
 import { realpath } from 'node:fs/promises';

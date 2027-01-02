@@ -12,10 +12,7 @@ import {
 import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema, type PluginWebhookActionResult } from '@happier-dev/plugin-sdk/webhooks';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { buildSep3415EventSourceInstanceIdV1, McpEventEnvelopeV1Schema, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
-    SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1, type McpEventDefinitionV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { readMcpServersFromCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import { readMachineMcpServerEventsObservationV1, readMcpServerConnectionV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+    SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
@@ -34,29 +31,12 @@ import { buildMcpEventDedupeKey, buildMcpEventSourceIdentity, readMcpEventOccurr
 const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
 const webhookHandlerLocalId = SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1;
 
-type DeclaringMachineMcpEventSource = Readonly<{
-    id: string;
-    title: string;
-    descriptors: readonly McpEventDefinitionV1[];
-    /** What a running watcher was connected with: a change here, or a new test, connects it again. */
-    watched?: Readonly<{ connection: ReturnType<typeof readMcpServerConnectionV1>; foundAt: number }>;
-}>;
+import type { readDeclaringMachineMcpEventSources } from './readDeclaringMachineMcpEventSources';
+
+export { readDeclaringMachineMcpEventSources } from './readDeclaringMachineMcpEventSources';
 
 export type McpEventHistoryGapSource = Pick<Extract<PluginActionResultById['automation.event.sources.list'], { kind: 'page' }>['definitions'][number],
     'automationId' | 'triggerId' | 'triggerRevision' | 'sourceSelectorId' | 'eventRef' | 'sourceConfig' | 'observationTransport'>;
-
-export function readDeclaringMachineMcpEventSources(snapshot: ActiveAccountSettingsSnapshot | null, machineId: string): readonly DeclaringMachineMcpEventSource[] {
-    if (!snapshot?.mcpServerCatalog) return [];
-    const read = readMcpServersFromCatalogSnapshotV1({ snapshot: snapshot.mcpServerCatalog, strictMode: false });
-    if (read.status !== 'ready') return [];
-    return read.settings.servers.flatMap(server => {
-        const observation = readMachineMcpServerEventsObservationV1(server, read.settings.bindings, machineId);
-        return observation && observation.descriptors.length > 0
-            ? [{ id: server.id, title: server.title ?? server.name, descriptors: observation.descriptors,
-                watched: { connection: readMcpServerConnectionV1(server), foundAt: observation.configUpdatedAt } }]
-            : [];
-    });
-}
 
 export type DeclaredMachineMcpEvents = Readonly<{
     contributes: ResolvedContributionInputs;
