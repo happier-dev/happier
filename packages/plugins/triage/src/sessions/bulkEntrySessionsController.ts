@@ -3,9 +3,10 @@ import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlem
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlController, PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
-import { isReviewTriageEntryRefV1, TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, isReviewTriageEntryRefV1, TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { isHostCancellation } from '../hostCancellation.js';
+import { isPersonalTaskReferenceV1 } from '../internalTasks/identity.js';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import type { TriageStartEntrySessionInputV1, TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
 import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
@@ -886,26 +887,35 @@ export function createTriageBulkEntrySessionsController(
                     action.workspaceMode, preferences, controller.signal);
                 if (retired.current) return;
                 if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
-                const taskProjectId = (entry: TriageBulkSelectedEntryV1) =>
-                    action.workspaceMode === 'pull_request' ? undefined : entry.startWorkspaceRefId;
-                const placementFor = (entries: readonly TriageBulkSelectedEntryV1[]): TriageBulkSeedPlacementV1 =>
-                    resolveTriageBulkSeedPlacementV1({
-                        workspaceMode: action.workspaceMode,
-                        ...(preferences === undefined ? {} : { preferences }),
-                        entries: entries.map(entry => ({
+                const registryComplete = registry.status === 'read' && registry.complete;
+                const placementFor = (entries: readonly TriageBulkSelectedEntryV1[]) => {
+                    const projectEntries = entries.map(entry => {
+                        const projectId = action.workspaceMode === 'pull_request' ? undefined : entry.startWorkspaceRefId;
+                        const defaultProject = readTriageTaskStartProjectV1(registry, projectId);
+                        return {
                             repository: entry.repository,
                             checkingMachine: checkingMachines.get(entry.key),
-                            defaultProject: readTriageTaskStartProjectV1(registry, taskProjectId(entry)),
-                        })),
-                        projects: registry.status === 'read' ? registry.projects : [],
-                        // An apparent exact match in part of the registry remains
-                        // ambiguous; every unit consumes the same completeness fact.
-                        registryComplete: registry.status === 'read' && registry.complete,
-                        ...(request.selectedMachine === undefined ? {} : { selectedMachine: request.selectedMachine }),
+                            defaultProject,
+                            needsProjectChoice: projectId !== undefined
+                                ? !registryComplete || defaultProject === undefined
+                                : isInternalTaskReferenceV1(entry.entryRef) && !isPersonalTaskReferenceV1(entry.entryRef),
+                        };
                     });
+                    return {
+                        placement: resolveTriageBulkSeedPlacementV1({
+                            workspaceMode: action.workspaceMode,
+                            ...(preferences === undefined ? {} : { preferences }),
+                            entries: projectEntries,
+                            projects: registry.status === 'read' ? registry.projects : [],
+                            registryComplete,
+                            ...(request.selectedMachine === undefined ? {} : { selectedMachine: request.selectedMachine }),
+                        }),
+                        needsProjectChoice: preferences?.placement === 'ask' || projectEntries.some(entry => entry.needsProjectChoice),
+                    };
+                };
 
                 if (plan.status === 'seedNewSession') {
-                    const placement = placementFor(plan.entries);
+                    const { placement } = placementFor(plan.entries);
                     const seedCheckout = await readTriageActionCheckoutV1(host, action.workspaceMode, preferences,
                         placement.kind === 'exact' ? placement.placement : null, cancellation, readSavedCheckout);
                     if (retired.current) return;
@@ -971,24 +981,24 @@ export function createTriageBulkEntrySessionsController(
                 const fixCheckout = repositoryFix && checkoutIntent !== 'ask' ? 'pressed' : undefined;
                 const settledByPlace = new Map<string, Extract<TriageNewSessionDraftResultV1, { status: 'settled' }>>();
                 const questions = units.map(({ unit, explicitSettlement }) => {
-                    const placement = placementFor(unit.entries);
-                    const askForProject = unit.entries.some(entry => taskProjectId(entry) !== undefined);
+                    const { placement, needsProjectChoice } = placementFor(unit.entries);
                     // A Review whose own code can't be placed has no place to share, so each is asked about.
                     const place = explicitSettlement !== undefined || (placement.kind === 'none'
                         && unit.entries.some((entry) => isReviewTriageEntryRefV1(entry.entryRef))) ? undefined
-                        : JSON.stringify([placement, askForProject, unit.entries.map((entry) => entry.repository ?? null)]);
-                    return { unit, explicitSettlement, placement, place, askForProject };
+                        : JSON.stringify([placement, unit.entries.map((entry) => entry.repository ?? null)]);
+                    return { unit, explicitSettlement, placement, place, needsProjectChoice };
                 });
                 let previousChoice: unknown;
                 let directAgent: ReturnType<typeof readTriageAgentExecutionTargetV1> | undefined;
                 const preferredAgentKey = references.profile?.preferredAgentTargetKey;
-                for (const { unit, explicitSettlement, placement, place, askForProject } of questions) {
+                for (const question of questions) {
+                    const { unit, explicitSettlement, placement, place } = question;
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
                     const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
                         ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
                         : { kind: 'saved' as const };
                     setPhase(CHOOSING);
-                    const others = place === undefined ? 0 : questions.filter((question) => question.place === place).length - 1;
+                    const samePlace = place === undefined ? [question] : questions.filter(candidate => candidate.place === place);
                     const label = request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.presentation.label : undefined;
                     const answered = place === undefined ? undefined : settledByPlace.get(place);
                     const exactPlacement = placement.kind === 'exact' ? placement.placement : null;
@@ -997,13 +1007,16 @@ export function createTriageBulkEntrySessionsController(
                         : checkoutIntent;
                     if (retired.current) return;
                     if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
-                    const directory = !askForProject && action.workspaceMode === 'repository'
+                    // Settle a shared question before an automatic answer can claim that place.
+                    const needsChoice = samePlace.some(candidate => candidate.needsProjectChoice);
+                    const directory = !needsChoice && action.workspaceMode === 'repository'
                         ? readTriageActionLaunchDirectoryV1(exactPlacement, unitCheckout, fixCheckout !== undefined) : undefined;
                     const agent = answered === undefined && explicitSettlement === undefined && directory !== undefined
                         && (repositoryFix || preferredAgentKey !== undefined)
                         ? await (directAgent ??= readTriageAgentExecutionTargetV1(host, preferredAgentKey, cancellation)) : undefined;
                     const settlement = explicitSettlement ?? (agent?.status === 'resolved' && exactPlacement !== null && directory !== undefined
                         ? { executionTarget: exactPlacement.executionTarget, agentTarget: agent.agentTarget, directory } : undefined);
+                    const others = samePlace.length - 1;
                     const draft: TriageNewSessionDraftResultV1 = answered ?? (settlement === undefined ? await requestTriageNewSessionDraft(
                         host,
                         {

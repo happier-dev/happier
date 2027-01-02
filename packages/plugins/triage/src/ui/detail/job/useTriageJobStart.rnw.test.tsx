@@ -15,7 +15,7 @@ import { createTestkitAccountKv } from '../../../settings/testkit/accountKv.test
 import { useTriageActions } from '../../actions/useTriageActions.js';
 import { TriageJobLead, TriageJobStartScope, useTriageJobStartHere } from './JobStart.js';
 import { buildTriageJob } from './jobModel.js';
-import { TriageJobTop, TRIAGE_JOB_TOP_TEST_ID_V1 } from './JobTop.js';
+import { TriageJobTop } from './JobTop.js';
 import { useTriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
 
@@ -134,29 +134,37 @@ it('starts on the other computer the person chose while the page’s own is offl
 });
 
 it.each([
-  { name: 'the editable Task Project over a fixed Preset', mixed: false, reachable: true },
-  { name: 'separate places for Tasks with different Projects or none', mixed: true, reachable: true },
-  { name: 'the ordinary Start when a saved Project is unreachable', mixed: false, reachable: false },
-  { name: 'one manual Start for a ready Backlog Task', mixed: false, reachable: true, backlog: true },
-])('offers $name from the job Start', async ({ mixed, reachable, backlog }) => {
+  { name: 'starts three ready Backlog Tasks in the saved Project on one press', scenario: 'direct', count: 3, questions: 0 },
+  { name: 'starts in the saved Project rather than the fixed Preset folder', scenario: 'direct', count: 1, questions: 0 },
+  { name: 'starts Tasks in their own Projects even in a mixed selection', scenario: 'mixed', count: 3, questions: 0 },
+  { name: 'asks once when the saved Project is unreachable', scenario: 'unreachable', count: 3, questions: 1 },
+  { name: 'asks once when the Project registry cannot establish exact placement', scenario: 'partial', count: 3, questions: 1 },
+  { name: 'asks once when the saved Agent is unavailable', scenario: 'missingAgent', count: 3, questions: 1 },
+  { name: 'asks once when the Preset asks for a checkout', scenario: 'askCheckout', count: 3, questions: 1 },
+  { name: 'asks once when the Preset asks for placement', scenario: 'askPlacement', count: 3, questions: 1 },
+  { name: 'asks a colleague who has no Project for the shared job', scenario: 'shared', count: 3, questions: 1 },
+])('$name', async ({ scenario, count, questions }) => {
   const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } };
   const targetKey = buildAgentTargetKeyV2(agentTarget);
+  const fallbackAgent: AgentExecutionTargetV1 = { ...agentTarget, identity: { ...agentTarget.identity, localId: 'fallback' } };
   const presetTarget = { serverId: 'server-a', machineId: 'machine-a' };
   const taskTarget = { serverId: 'server-a', machineId: 'machine-b' };
   const otherTarget = { serverId: 'server-a', machineId: 'machine-c' };
   const root = { id: 'job', title: 'Build', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } as const;
   const piece = { ...root, id: 'piece', parentId: root.id, readiness: { ready: true }, version: 3 } as const;
-  const list: TaskList = { status: 'ok', scope: { accountId: 'owner', serverId: 'server-a' },
-    todos: [{ ...root, group: true }, { ...piece, state: backlog ? 'backlog' : 'unstarted', startWorkspaceRefId: 'project-b' },
-      ...(backlog ? [
-        { ...piece, id: 'blocked-backlog', state: 'backlog' as const,
-          readiness: { ready: false as const, reason: 'blocker_not_terminal' as const } },
-        { ...root, id: 'working', parentId: root.id, state: 'started' as const },
-        ...Array.from({ length: 6 }, (_, index) => ({ ...root, id: `done-${index}`, parentId: root.id, state: 'completed' as const, done: true })),
-      ] : []),
-      ...(mixed ? [{ ...piece, id: 'other', startWorkspaceRefId: 'project-c' }, { ...piece, id: 'no-project' }] : [])],
-    undoneOrder: [], completedOrder: [] };
-  const model = buildTriageJob(list, internalTaskRef(root.id, 'owner', 'owner'))!;
+  const viewer = scenario === 'shared' ? 'colleague' : 'owner';
+  const grant = scenario === 'shared' ? { ownerAccountId: 'owner', access: 'edit' as const } : {};
+  const each = Array.from({ length: count }, (_, index) => {
+    const project = scenario === 'shared' ? undefined : scenario === 'mixed' ? ['project-b', 'project-c'][index] : 'project-b';
+    return { ...piece, ...grant, id: `task-${index}`, state: 'backlog' as const,
+      ...(project === undefined ? {} : { startWorkspaceRefId: project }) };
+  });
+  const list: TaskList = { status: 'ok', scope: { accountId: viewer, serverId: 'server-a' },
+    todos: [{ ...root, ...grant, group: true }, ...each,
+      { ...piece, ...grant, id: 'blocked-backlog', state: 'backlog',
+        readiness: { ready: false, reason: 'blocker_not_terminal' } },
+    ], undoneOrder: [], completedOrder: [] };
+  const model = buildTriageJob(list, internalTaskRef(root.id, 'owner', viewer))!;
   const catalog = createTestkitAccountKv().catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1);
   expect(await administerTriageAction({
     v: 1, kind: 'update', actionId: 'fix', expectedRevision: 'absent', label: 'Work with a preset', enabled: true,
@@ -176,7 +184,7 @@ it.each([
     return <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart
       configuredActions={{ ...configuredActions, actions: configuredActions.actions.filter(action => action.actionId === 'fix') }}>
       <TriageJobLead model={model} isPhase={false} />
-      {backlog ? <Top /> : null}
+      <Top />
     </TriageJobStartScope>;
   }
   let fixture!: PluginUiTestkit;
@@ -198,12 +206,16 @@ it.each([
           case 'tasks.internal.list': return list;
           case 'projects.list': return { items: [
             { projectKey: { id: 'project-a' }, ...presetTarget, rootPath: '/project-a', reachable: true },
-            { projectKey: { id: 'project-b' }, ...taskTarget, rootPath: '/project-b', reachable },
+            { projectKey: { id: 'project-b' }, ...taskTarget, rootPath: '/project-b', reachable: scenario !== 'unreachable' },
             { projectKey: { id: 'project-c' }, ...otherTarget, rootPath: '/project-c', reachable: true },
-          ], truncated: false };
+          ], truncated: scenario === 'partial' };
           case 'sessions.spawn.profiles.list': return { items: [{ id: 'fixed', name: 'Fixed', preferredAgentTargetKey: targetKey,
-            placement: { fixed: presetTarget, directory: '/project-a' }, checkout: 'reuse_workspace' }] };
-          case 'agents.backends.list': return { items: [{ targetKey, agentTarget, enabled: true }] };
+            placement: scenario === 'askPlacement' ? 'ask' : { fixed: presetTarget, directory: '/project-a' },
+            ...(scenario === 'askCheckout' ? { checkout: 'ask' } : {}) }] };
+          case 'agents.backends.list': return { items: [
+            { targetKey, agentTarget, enabled: scenario !== 'missingAgent' },
+            { targetKey: buildAgentTargetKeyV2(fallbackAgent), agentTarget: fallbackAgent, enabled: true },
+          ] };
           case 'sessions/start-entry-v1':
             starts.push(TriageStartEntrySessionInputV1Schema.parse(input));
             return { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
@@ -214,41 +226,40 @@ it.each([
         if (!('draft' in request)) return { kind: 'cancelled' };
         expect(starts).toHaveLength(0);
         drafts.push(request.draft);
-        const directory = request.draft.directory;
-        const executionTarget = directory === '/project-b' ? taskTarget : directory === '/project-c' ? otherTarget : presetTarget;
-        return { kind: 'serverStartDraft', draft: { executionTarget, agentTarget,
-          directory: { kind: 'path', path: directory === '/project-b' ? '/edited' : String(directory) } } };
+        const directory = request.draft.directory === '/project-b' ? '/project-b' : '/project-a';
+        const executionTarget = directory === '/project-b' ? taskTarget : presetTarget;
+        return { kind: 'serverStartDraft', draft: {
+          executionTarget, agentTarget: scenario === 'missingAgent' ? fallbackAgent : agentTarget,
+          directory: { kind: 'path', path: scenario === 'missingAgent' ? '/edited' : directory },
+        } };
       },
     },
   }); });
   try {
-    const name = mixed ? 'Start 3 Tasks' : 'Start 1 Task';
-    if (backlog) {
-      expect(await fixture.getByRole('button', { name })).toBeDefined();
-      const summary = document.querySelector(`[data-testid="${TRIAGE_JOB_TOP_TEST_ID_V1}"]`)?.textContent;
-      expect(summary).not.toContain('Nothing can start right now');
-      expect(summary).toContain('Backlog');
+    const button = await fixture.getByRole('button', { name: count === 1 ? 'Start 1 Task' : `Start ${count} Tasks` });
+    await act(async () => { await fixture.press(button); });
+    expect(drafts).toHaveLength(questions);
+    if (questions > 0) {
+      expect(drafts[0]).toMatchObject({
+        directory: scenario === 'shared' || scenario === 'unreachable' ? '/project-a' : '/project-b',
+        ...(count === 1 ? {} : { subjectLabel: 'Build +2' }),
+        ...(scenario === 'askCheckout' ? { checkoutIntent: 'ask' } : {}),
+      });
     }
-    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
-    const firstTarget = reachable ? taskTarget : presetTarget;
-    const draftFor = (executionTarget: typeof taskTarget, directory: string) => expect.objectContaining({ executionTarget, directory });
-    expect(drafts, JSON.stringify(starts)).toHaveLength(mixed ? 2 : 1);
-    expect(drafts).toEqual(expect.arrayContaining([
-      draftFor(firstTarget, reachable ? '/project-b' : '/project-a'),
-      ...(mixed ? [draftFor(otherTarget, '/project-c')] : []),
-    ]));
-    expect(starts, JSON.stringify(calls)).toHaveLength(mixed ? 3 : 1);
-    const startFor = (entryId: string, executionTarget: typeof taskTarget, directory: string) => expect.objectContaining({
-      entryRef: expect.objectContaining({ entryId }),
-      destination: expect.objectContaining({
-        spawn: expect.objectContaining({ executionTarget }),
-        materialization: expect.objectContaining({ directory }),
-      }),
-    });
-    expect(starts).toEqual(expect.arrayContaining([
-      startFor('piece', firstTarget, reachable ? '/edited' : '/project-a'),
-      ...(mixed ? [startFor('other', otherTarget, '/project-c'), startFor('no-project', presetTarget, '/project-a')] : []),
-    ]));
+    expect(starts, JSON.stringify(calls)).toHaveLength(count);
+    expect(starts).toEqual(expect.arrayContaining(each.map(({ id, startWorkspaceRefId }) => {
+      const project = scenario === 'unreachable' ? 'project-a' : startWorkspaceRefId ?? 'project-a';
+      const executionTarget = project === 'project-b' ? taskTarget : project === 'project-c' ? otherTarget : presetTarget;
+      return expect.objectContaining({
+        entryRef: expect.objectContaining({ entryId: id }),
+        take: expect.objectContaining({ expectedVersion: piece.version }),
+        destination: expect.objectContaining({
+          spawn: expect.objectContaining({ executionTarget, agentTarget: scenario === 'missingAgent' ? fallbackAgent : agentTarget,
+            ...(scenario === 'askCheckout' ? {} : { fixCheckout: 'pressed' }) }),
+          materialization: expect.objectContaining({ directory: scenario === 'missingAgent' ? '/edited' : `/${project}` }),
+        }),
+      });
+    })));
   } finally {
     await act(async () => { await fixture.dispose(); });
   }

@@ -1729,8 +1729,9 @@ it('keeps phase reuse and the new Job in oldest finish order', async () => {
   const created = new Map(list.todos.map(row => [row.id, row]));
   expect(list.undoneOrder.flatMap(id => {
     const row = created.get(id);
-    return row !== undefined && row.parentId === applied.jobTaskId ? [{ title: row.title, state: row.state }] : [];
-  })).toEqual(expected.map(title => ({ title, state: 'unstarted' })));
+    return row !== undefined && row.parentId === applied.jobTaskId
+      ? [{ title: row.title, state: row.state, startWorkspaceRefId: row.startWorkspaceRefId }] : [];
+  })).toEqual(expected.map(title => ({ title, state: 'unstarted', startWorkspaceRefId: 'target-project' })));
 });
 
 
