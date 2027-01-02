@@ -183,6 +183,7 @@ export function createHostedDictationCapture(deps: Readonly<{
                         throw failure('provider_response_invalid');
                     }
                     const platform = Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web';
+                    const language: unknown = args.settings?.voice?.dictation?.language;
                     driver = createOpenAiRealtimeWebSocketDriver({
                         endpoint: endpoint.href, platform, model: null, conversationId: null,
                         auth: platform === 'web'
@@ -190,7 +191,13 @@ export function createHostedDictationCapture(deps: Readonly<{
                             : { kind: 'bearer_token', placement: 'authorization_header', value: admission.token },
                         diagnosticPrefix: 'hosted_dictation',
                         subprotocols: ['realtime'],
-                        sessionUpdate: { type: 'session.update', session: { type: 'transcription' } },
+                        sessionUpdate: {
+                            type: 'session.update',
+                            session: {
+                                type: 'transcription',
+                                ...(typeof language === 'string' ? { audio: { input: { transcription: { language } } } } : {}),
+                            },
+                        },
                         onConversationId: id => { providerConversationId = id; },
                     });
                     await driver.open({
@@ -216,7 +223,7 @@ export function createHostedDictationCapture(deps: Readonly<{
                                     const code = record(event.error).code;
                                     if (commitRequested && code === 'input_audio_buffer_commit_empty') settle({ text: null });
                                     else if (commitRequested && code === 'voice_stt_failed') markInterrupted('transcription_failed');
-                                    else fail(failure(isHostedVoiceStopCause(code) ? code : 'transcription_failed'));
+                                    else fail(failure(code === 'stt_language_unavailable' || isHostedVoiceStopCause(code) ? code : 'transcription_failed'));
                                     break;
                                 }
                             }

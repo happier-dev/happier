@@ -147,6 +147,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   } | undefined;
   let playingResponseId: string | undefined;
   let stt: ReturnType<Stt> | undefined;
+  let dictationLanguage: string | null | undefined;
   let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
   let heldQuestion: Message | undefined;
   const pendingTools = new Map<Message, {
@@ -763,14 +764,25 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       if (!event) throw new Error();
       if (dictation) {
         switch (event.type) {
-          case 'session.update':
+          case 'session.update': {
+            const audioInput = record(record(record(event.session).audio).input);
+            const language = record(audioInput.transcription).language;
+            if (language !== undefined) {
+              if (stt || input) return sendInputError('voice_invalid_event');
+              dictationLanguage = language === null ? undefined
+                : (typeof language === 'string' ? providers.stt.resolveLanguage?.(language) : undefined) ?? null;
+              if (dictationLanguage === null) return sendInputError('stt_language_unavailable');
+            }
             send('session.updated', { session });
             return;
+          }
           case 'response.cancel':
             event.type = 'input_audio_buffer.clear';
             break;
           case 'input_audio_buffer.append':
           case 'input_audio_buffer.commit':
+            if (dictationLanguage === null) return;
+            break;
           case 'input_audio_buffer.clear':
             break;
           default:
@@ -834,7 +846,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             stt = undefined;
           }
           input ??= { id: randomUUID(), speaking: false, committed: false, requested: false, partial: '' };
-          stt ??= providers.stt(onStt, { detectTurns: sttDetectsTurns = detectTurns, finishOnCommit: dictation });
+          stt ??= providers.stt(onStt, {
+            detectTurns: sttDetectsTurns = detectTurns,
+            finishOnCommit: dictation,
+            ...(typeof dictationLanguage === 'string' ? { language: dictationLanguage } : {}),
+          });
           stt.append(pcm);
           break;
         }

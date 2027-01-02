@@ -109,7 +109,7 @@ If you only need one rule of thumb:
 
 Use the microphone in a session composer to transcribe one utterance into your draft. Choose a speech engine under **Settings → Voice → Dictation**. Dictation works while conversations are off.
 
-In 0.3 development, **Same as voice conversations** uses the hosted recognizer with **Happier Voice**, or the **Hear** engine from **Your own stack**. With **External realtime** or conversations off, it uses the local **Hear** engine. You can also choose **Happier Voice** or another speech engine directly. Happier Voice Dictation sends audio for transcription only. It uses automatic language detection.
+In 0.3 development, **Same as voice conversations** uses the hosted recognizer with **Happier Voice**, or the **Hear** engine from **Your own stack**. With **External realtime** or conversations off, it uses the local **Hear** engine. You can also choose **Happier Voice** or another speech engine directly. Happier Voice Dictation sends audio for transcription only. It detects the language by itself unless you choose one under **Language**; the next recording then uses that language. If the speech service can't transcribe it, Happier says so before it sends any audio.
 
 In 0.3 development, recognizers that stream partial results show a live preview in the composer while you speak. Finishing inserts the final transcript once; Cancel clears the preview. Providers that transcribe a finished recording, including daemon-backed Local neural dictation on web, return text after you stop.
 
@@ -330,7 +330,7 @@ open.
 
 ### Conversation transcript
 
-**Show the transcript while talking** shows what you and the agent say while Voice is active.
+**Show the transcript while talking** shows what you and the agent say while Voice is active. If you interrupt a Happier Voice reply, the sentences you already heard stay in the transcript.
 Once you type to Voice, or when Spoken replies is **Off**, the card shows that conversation's
 text even with this setting off.
 

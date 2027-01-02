@@ -3,7 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { acceptHostedVoiceProcessing, hasAcceptedHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -303,6 +303,91 @@ describe('createBundledHostedConversationService', () => {
       ['/v1/voice/token', { purpose: 'dictation' }],
       ['/v1/voice/session/complete', { leaseId: 'lease-1', providerConversationId: 'dictation-session' }],
     ]);
+  });
+
+  it.each([
+    { provider: 'deepgram', language: 'fr-FR', expected: 'fr' },
+    { provider: 'deepgram', language: 'fr-CA', expected: 'fr-CA' },
+    { provider: 'deepgram', language: 'zh-TW', expected: 'zh-TW' },
+    { provider: 'deepgram', language: null, expected: 'multi' },
+    { provider: 'deepgram', language: 'eo', expected: null },
+    { provider: 'assemblyai', language: 'fr-FR', expected: null },
+  ])('delivers Hosted Dictation language $language to $provider ($expected)', async ({ provider, language, expected }) => {
+    const { createVoiceRealtimeBridge, createDeepgramStt, createAssemblyAiStt } =
+      await import('../../../../../packages/voice-realtime-bridge/src/index');
+    const { voiceDictationController } = await import('../dictation/voiceDictationRuntime');
+    const recognizer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    onTestFinished(async () => {
+      for (const socket of recognizer.clients) socket.terminate();
+      await new Promise<void>(resolve => recognizer.close(() => resolve()));
+    });
+    await once(recognizer, 'listening');
+    const address = recognizer.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const languages: Array<string | null> = [];
+    recognizer.on('connection', (socket, request) => {
+      languages.push(new URL(request.url ?? '/', 'http://localhost').searchParams.get('language'));
+      socket.on('message', (frame, isBinary) => {
+        if (isBinary) return;
+        const { type } = JSON.parse(frame.toString());
+        if (type === 'CloseStream') {
+          socket.send(JSON.stringify({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: 'Recognized words' }] } }));
+          socket.send(JSON.stringify({ type: 'Metadata' }));
+        }
+        if (type === 'ForceEndpoint') socket.send(JSON.stringify({ type: 'Turn', end_of_turn: true, transcript: 'Recognized words' }));
+      });
+    });
+
+    mintPurpose = 'dictation';
+    expiresAtMs = Date.now() + 60_000;
+    const createStt = provider === 'deepgram' ? createDeepgramStt : createAssemblyAiStt;
+    const model = provider === 'deepgram' ? 'model=nova-3&language=multi' : 'speech_model=universal-streaming-multilingual';
+    const bridge = createVoiceRealtimeBridge({
+      verifyLease: token => token === 'provider-token'
+        ? { leaseId: 'lease-1', purpose: 'dictation', exp: expiresAtMs / 1000 } : null,
+      claimLease: async () => ({ ok: true, reservedSeconds: 60 }),
+      heartbeatLease: async () => {},
+      closeLease: async () => {},
+      stt: createStt({ apiKey: 'fixture', url: `ws://127.0.0.1:${address.port}/listen?${model}` }),
+      async *llm() { throw new Error('Dictation must only recognize speech'); },
+      async *tts() { throw new Error('Dictation must only recognize speech'); },
+    });
+    onTestFinished(() => bridge.close());
+    bridge.server.listen(0, '127.0.0.1');
+    await once(bridge.server, 'listening');
+    const bridgeAddress = bridge.server.address();
+    if (!bridgeAddress || typeof bridgeAddress === 'string') throw new Error('Expected a TCP listener');
+    endpointUrl = `ws://127.0.0.1:${bridgeAddress.port}/v1/realtime`;
+
+    const audio = new TestVoiceAudioContext();
+    const browser = installVoiceWebRtcBrowserBoundary();
+    vi.stubGlobal('WebSocket', RealWebSocket);
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    vi.stubGlobal('window', { AudioContext: class { constructor() { return audio; } } });
+    try {
+      accountVoice = { ...accountVoice, dictation: { ...accountVoice.dictation, sttBinding: 'hosted', language } };
+      await sync.refreshAccountSettingsFromServer(++accountSettingsVersion, storage.getState().settingsScope);
+      const target = { controlId: 'composer', transcriptionSessionId: null };
+      const start = await voiceDictationController.toggle(target);
+      if (voiceDictationController.getSnapshot().status === 'listening') {
+        audio.emitInput(new Float32Array(480).fill(0.25));
+        const result = await voiceDictationController.toggle(target);
+        if (expected !== null) expect(result).toEqual({ kind: 'completed', text: 'Recognized words' });
+      }
+      if (expected === null) {
+        expect(voiceDictationController.getSnapshot()).toMatchObject({
+          status: 'idle', failure: { reason: 'stt_language_unavailable' },
+        });
+        expect(languages).toEqual([]);
+      } else {
+        expect(start).toEqual({ kind: 'started' });
+        expect(languages).toEqual([expected]);
+      }
+    } finally {
+      await voiceDictationController.cancel();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('rejects admission after the owning Voice generation is revoked', async () => {

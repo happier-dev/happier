@@ -24,8 +24,12 @@ export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxO
 export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
 export type TtsSession = { synthesize: Tts; close?(): void };
 export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error'; diagnostic?: VoiceDiagnostic };
-export type Stt = (emit: (event: SttEvent) => void, options?: { detectTurns: boolean; finishOnCommit?: boolean }) =>
-  { append: (pcm: Buffer) => void; commit: () => void; close: () => void; bufferedBytes?: () => number };
+export type Stt = {
+  (emit: (event: SttEvent) => void, options?: { detectTurns: boolean; finishOnCommit?: boolean; language?: string }):
+    { append: (pcm: Buffer) => void; commit: () => void; close: () => void; bufferedBytes?: () => number };
+  /** Resolves a fixed locale to a provider language before audio starts. Absence means only automatic is available. */
+  resolveLanguage?: (language: string) => string | null;
+};
 
 export const record = (value: unknown) =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -555,16 +559,48 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
   };
 }
 
+// Nova-3 General monolingual codes: https://developers.deepgram.com/docs/models-languages-overview#nova-3
+const deepgramNova3Languages = new Map([
+  'ab', 'ady', 'af', 'af-ZA', 'ak', 'sq', 'am',
+  'ar', 'ar-AE', 'ar-SA', 'ar-QA', 'ar-KW', 'ar-SY', 'ar-LB', 'ar-PS', 'ar-JO',
+  'ar-EG', 'ar-SD', 'ar-TD', 'ar-MA', 'ar-DZ', 'ar-TN', 'ar-IQ', 'ar-IR',
+  'hy', 'as', 'as-IN', 'az', 'eu', 'be', 'bn', 'brx', 'bs', 'bg', 'ca', 'ckb',
+  'zh-HK', 'zh', 'zh-CN', 'zh-Hans', 'zh-TW', 'zh-Hant', 'hr', 'cs', 'cs-CZ',
+  'da', 'da-DK', 'dv', 'nl', 'mhr', 'en', 'en-US', 'en-AU', 'en-GB', 'en-IN', 'en-NZ',
+  'et', 'fi', 'nl-BE', 'fr', 'fr-CA', 'gl', 'ka', 'ka-GE', 'de', 'de-DE', 'de-AT', 'de-CH',
+  'el', 'gu', 'gu-IN', 'ha', 'he', 'hi', 'hu', 'is', 'is-IS', 'id', 'it', 'ja',
+  'kbd', 'kab', 'kln', 'kn', 'ks', 'kk', 'kk-KZ', 'rw', 'kok', 'ko', 'ko-KR',
+  'ky', 'lv', 'lt', 'lg', 'luo', 'mk', 'ms', 'ml', 'mr', 'mn', 'ne', 'kmr', 'no',
+  'or', 'ps', 'ps-AF', 'fa', 'pl', 'pt', 'pt-BR', 'pt-PT', 'pa', 'pa-IN',
+  'ro', 'ru', 'sat', 'sr', 'sd', 'si', 'sk', 'sl', 'nr', 'es', 'es-419', 'sw',
+  'sv', 'sv-SE', 'tl', 'dav', 'ta', 'te', 'th', 'th-TH', 'tn', 'tr', 'tr-TR',
+  'uk', 'ur', 'ug', 'uz', 'uz-UZ', 've', 'vi', 'cy', 'fy', 'yo', 'zu',
+].map(code => [new Intl.Locale(code).baseName, code] as const));
+
+function resolveDeepgramNova3Language(language: string): string | null {
+  try {
+    const locale = new Intl.Locale(language);
+    const exact = deepgramNova3Languages.get(locale.baseName);
+    if (exact) return exact;
+    if (locale.script) return deepgramNova3Languages.get(`${locale.language}-${locale.script}`) ?? null;
+    // Chinese's base code means Simplified Mandarin; an unknown region may mean something else.
+    return locale.language === 'zh' ? null : deepgramNova3Languages.get(locale.language) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function createDeepgramStt(options: SttOptions & { keyterms?: readonly string[] }): Stt {
   const url = new URL(options.url ??
     'wss://api.deepgram.com/v1/listen?model=nova-3&language=multi&encoding=linear16&sample_rate=24000&interim_results=true&vad_events=true&smart_format=true&endpointing=300');
   url.searchParams.set('mip_opt_out', 'true');
   for (const term of options.keyterms ?? []) url.searchParams.append('keyterm', term);
-  return (emit, config) => {
+  const stt: Stt = (emit, config) => {
     let final = '';
     const detectTurns = config?.detectTurns !== false;
     const finishOnCommit = config?.finishOnCommit === true;
     const endpoint = new URL(url);
+    if (config?.language !== undefined) endpoint.searchParams.set('language', config.language);
     if (finishOnCommit) endpoint.searchParams.set('endpointing', 'false');
     else if (detectTurns && !endpoint.searchParams.has('utterance_end_ms')) endpoint.searchParams.set('utterance_end_ms', '1000');
     return streamingStt(endpoint.href, 'Token ' + options.apiKey, finishOnCommit ? 'CloseStream' : 'Finalize', 'CloseStream', event => {
@@ -588,9 +624,13 @@ export function createDeepgramStt(options: SttOptions & { keyterms?: readonly st
       return text ? [{ type: 'partial', text: combined }] : [];
     }, '{"type":"KeepAlive"}', finishOnCommit)(emit);
   };
+  const model = url.searchParams.get('model');
+  if (model === 'nova-3' || model === 'nova-3-general') stt.resolveLanguage = resolveDeepgramNova3Language;
+  return stt;
 }
 
 export function createAssemblyAiStt(options: SttOptions): Stt {
+  // The configured Universal Streaming model has no fixed-language steering.
   return streamingStt(options.url ??
     'wss://streaming.assemblyai.com/v3/ws?sample_rate=24000&speech_model=universal-streaming-multilingual&encoding=pcm_s16le',
   options.apiKey, 'ForceEndpoint', 'Terminate', event => {
