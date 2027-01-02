@@ -705,6 +705,15 @@ test('refresh keeps a seat’s ports, flags, and private slice when it restarts'
     'apps/stack/scripts/repo_local.mjs': stackCommand,
     'apps/stack/bin/hstack.mjs': stackCommand,
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': '',
+    'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs': `
+      import { execFileSync } from 'node:child_process';
+      import { existsSync, writeFileSync } from 'node:fs';
+      if (existsSync(process.env.TEST_BROKEN_PLUGIN)) {
+        console.error('Bundled Plugin UI preparation failed for happier.design');
+        process.exit(1);
+      }
+      writeFileSync(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, execFileSync('git', ['rev-parse', 'HEAD']));
+    `,
     'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
     'apps/cli/src/index.js': "console.log('first')\n",
     'apps/cli/src/other.js': "console.log('other')\n",
@@ -716,6 +725,7 @@ test('refresh keeps a seat’s ports, flags, and private slice when it restarts'
     TEST_STOPS: join(fixture.root, 'stops'),
     TEST_DOWN: join(fixture.root, 'down'),
     TEST_FAILED: join(fixture.root, 'failed'),
+    TEST_BROKEN_PLUGIN: join(fixture.root, 'broken-plugin'),
     TEST_LISTENER_PID: String(process.pid),
   });
   fixture.mock({
@@ -754,6 +764,9 @@ test('refresh keeps a seat’s ports, flags, and private slice when it restarts'
   execFileSync('git', ['-C', source, 'push', '--quiet', join(fixture.state, 'source.git'), 'HEAD:refs/heads/next']);
   writeFileSync(fixture.env.TEST_STACK_CALLS, '');
   const stackDir = join(fixture.root, 'stack-state', 'app-seat-demo');
+  const pluginPages = join(stackDir, 'expo-dev', 'app', 'plugin-ui', 'inventory.js');
+  mkdirSync(join(pluginPages, '..'), { recursive: true });
+  writeFileSync(pluginPages, first);
   // The running Stack answers each request: the file goes when the reload is over.
   const loaded = join(fixture.root, 'loaded');
   const stack = spawn('bash', ['-c', `while :; do if [ -e "$1/reload-now" ]; then
@@ -772,6 +785,16 @@ test('refresh keeps a seat’s ports, flags, and private slice when it restarts'
   assert.equal(readFileSync(loaded, 'utf8').trim(), next, 'the running Stack loads the new revision');
   assert.equal(existsSync(fixture.env.TEST_STOPS), false, 'nothing is stopped');
   assert.equal(readFileSync(fixture.env.TEST_STACK_CALLS, 'utf8'), '', 'nothing beside the Home is restarted');
+
+  assert.equal(readFileSync(pluginPages, 'utf8').trim(), next, 'the plugin pages come from the new revision');
+
+  // Observed 2027-01-02: a seat said READY and served a Design page from six hours before.
+  writeFileSync(fixture.env.TEST_BROKEN_PLUGIN, '');
+  const stale = refresh('lane-a', first);
+  assert.notEqual(stale.status, 0);
+  assert.match(stale.stderr, /preparation failed for happier\.design/u);
+  assert.equal(stale.stdout, '');
+  rmSync(fixture.env.TEST_BROKEN_PLUGIN);
 
   writeFileSync(`${loaded}.refuse`, '');
   const refused = refresh('lane-a', first);
@@ -812,6 +835,7 @@ test('refresh keeps a seat’s ports, flags, and private slice when it restarts'
   fixture.env.HAPPIER_QA_SEAT_PROC_ROOT = proc;
   const revived = refresh('lane-a');
   assert.equal(revived.status, 0, revived.stderr);
+  assert.equal(readFileSync(pluginPages, 'utf8').trim(), next, 'a seat that starts again gets them too');
   assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService, 'the service starts again with its flags');
   assert.equal(readFileSync(join(seat, 'ports'), 'utf8'), startedPorts);
   assert.equal(execFileSync('git', ['-C', join(seat, 'checkout'), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), next);

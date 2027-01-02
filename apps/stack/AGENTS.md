@@ -151,7 +151,8 @@ and unit.
 A seat runs one commit directly from its own checkout, which nobody edits. After a landing, run
 `app-seat.sh refresh --owner=<lane> --target=<target> [--revision=<full-commit>] <label>`.
 It defaults to `refs/p03/generated-current`; an explicit commit must be published. The checkout moves
-in place and the Home restarts if it loads a changed file. The App follows its files. Running
+in place and the Home restarts if it loads a changed file. The App follows its files. Plugin pages are built
+from that commit before refresh ends; one that doesn't build fails it with its name and cause. Running
 test computers go on; restart yours with `hstack stack daemon app-seat-<label> restart --identity=<identity>`
 when it should run the new code. A second refresh waits for the first and takes the newest commit. Data, addresses, sign-ins and Sessions stay. If the new Home
 doesn't start, refresh says why. A seat whose service is down starts again with its

@@ -599,6 +599,19 @@ restart_seat() {
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
 }
 
+# Metro rebuilds plugin pages only for changes it sees while it runs, and it serves the old page of a plugin
+# that no longer builds. So a refresh has them built from its commit; the compiler reuses what didn't change.
+refresh_plugin_pages() {
+  local inventory
+  for inventory in "$HAPPIER_STACK_STORAGE_DIR/$stack"/expo-dev/*/plugin-ui/inventory.js; do
+    [[ -e "$inventory" ]] || continue
+    (cd "$checkout" && HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=$inventory HAPPIER_WORKSPACE_BUILD_MODE=strict \
+      node apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs >&2) ||
+      fail "Seat $label still serves old plugin pages: they don't build from $revision. The plugin and the cause are named above."
+    step 'plugin pages current'
+  done
+}
+
 refresh_seat() {
   local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5
   local state="$1/app-seats" seat="$1/app-seats/$4" stack="app-seat-$4"
@@ -656,6 +669,7 @@ refresh_seat() {
   else
     restart_seat
   fi
+  refresh_plugin_pages
   step 'seat ready'
   printf '%s\nSOURCE %s\n' "${public_url:-$peer_origin}" "$revision"
 }
