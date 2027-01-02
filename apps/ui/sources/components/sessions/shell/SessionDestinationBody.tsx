@@ -223,13 +223,10 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
     const questionHandoverRoute = React.useMemo(() => readSessionQuestionHandoverRoute({
         id: sessionId, serverId: questionServerId, requestId, turnId, requestCreatedAt, handoverLocalId,
     }), [sessionId, questionServerId, requestId, turnId, requestCreatedAt, handoverLocalId]);
-    // Companion has no feature of its own, so a Companion route hint claims the
-    // Cockpit experience as soon as the route resolves to an exact Session
-    // address; the Board content it presents stays behind `sessions.board`.
     const useCockpitExperience = shouldUseSessionCockpitExperience({
         cockpitEnabled,
         explicitSurface: explicitMobileSurfaceHint,
-        companionAddressQualified: routeSessionAddress !== null,
+        sessionAddressQualified: routeSessionAddress !== null,
     });
     const directSessionScope = React.useMemo(
         () => ({ sessions: sessionId ? [sessionId] : [] }),

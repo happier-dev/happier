@@ -10,6 +10,8 @@ export type AppPaneScopeLayoutState = Readonly<{
     mainDrawerOpen: boolean;
     effectiveDetailsOpen: boolean;
     detailsAvailable: boolean;
+    /** The enclosing host's tab workspace, when it owns Details content. */
+    detailsWorkspaceScopeId?: string;
     containerWidthPx: number;
     containerHeightPx: number;
     mainRegionWidthPx: number;

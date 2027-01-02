@@ -60,6 +60,7 @@ export type PaneColumnsHostProps = Readonly<{
      */
     rightPlacement?: RightPanePlacement;
     detailsOpen?: boolean;
+    detailsWorkspaceScopeId?: string;
     /** A destination's selected content survives losing the optional side-panel presentation. */
     destinationOwnsDetails?: boolean;
     detailsArePage?: boolean;
@@ -604,6 +605,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         // An item alone in another list's pane has no list of its own to hide or bring back there.
         arrangement, mainHidden: mainHidden && !detailAlone, mainCanHide: mainCanHide && !detailAlone, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
         detailsAvailable,
+        detailsWorkspaceScopeId: props.detailsWorkspaceScopeId,
         containerWidthPx,
         containerHeightPx,
         mainRegionWidthPx,
@@ -615,7 +617,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         layout: resolvedLayout,
         bottomPresentation: effectiveBottomPresentation,
     }), [
-        arrangement, mainHidden, mainCanHide, detailAlone, mainDrawerOpen, detailsOpen, detailsAvailable,
+        arrangement, mainHidden, mainCanHide, detailAlone, mainDrawerOpen, detailsOpen, detailsAvailable, props.detailsWorkspaceScopeId,
         containerHeightPx,
         containerWidthPx,
         mainRegionHeightPx,

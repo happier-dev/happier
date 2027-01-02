@@ -1,4 +1,3 @@
-import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -13,10 +12,11 @@ import { useSessionMachineTarget } from '@/components/sessions/model/useSessionM
 import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
-import { shouldRedirectDetailsRouteToPanes } from '@/components/ui/panels/shouldRedirectDetailsRouteToPanes';
 import { Text } from '@/components/ui/text/Text';
+import { buildSessionDestinationRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
 import { Typography } from '@/constants/Typography';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
@@ -224,16 +224,16 @@ function BrowserScreenshotThumbnail(props: Readonly<{
 }
 
 /**
- * Opens the call's view in the Session's Details browser tab, through the canonical browser-view tab
- * builder. Only where Details panes exist; a phone has no Details column to open it in.
+ * Watches the addressed view in the enclosing Session's Details workspace,
+ * or opens that Session's Browser from an embedded transcript.
  */
 function BrowserActionWatchButton(props: Readonly<{
     watch: NonNullable<TranscriptBrowserActionReference['watch']>;
     sessionId: string;
     serverId: string | null;
     testID: string;
-}>): React.ReactElement | null {
-    const windowWidth = useWindowWidth();
+}>): React.ReactElement {
+    const { push } = useRouter();
     const deviceType = useDeviceType();
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled') !== false;
     const serverId = usePreferredServerIdForSession({ sessionId: props.sessionId, serverId: props.serverId });
@@ -242,15 +242,12 @@ function BrowserActionWatchButton(props: Readonly<{
     const paneScopeLayout = useOptionalAppPaneScopeLayout();
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, serverId ?? undefined));
     const openDetailsTab = useOptionalDetailsTabOpener(scopeId);
-    const detailsAvailable = shouldRedirectDetailsRouteToPanes({
-        detailsAvailable: paneScopeLayout?.detailsAvailable,
-        containerWidthPx: paneScopeLayout?.containerWidthPx ?? windowWidth,
-        deviceType,
-        multiPaneEnabled,
-    });
+    const fullPageBrowser = deviceType === 'phone' || !multiPaneEnabled;
+    const watchInDetails = !fullPageBrowser && paneScopeLayout?.detailsAvailable
+        && paneScopeLayout.detailsWorkspaceScopeId === scopeId ? openDetailsTab : null;
     const { watch } = props;
     const lifetime = React.useMemo(() => ({ current: true, controller: null as AbortController | null }),
-        [detailsAvailable, machineId, serverId, watch.browserSessionId, watch.viewId]);
+        [watchInDetails, machineId, props.sessionId, serverId, watch.browserSessionId, watch.viewId]);
     React.useEffect(() => {
         lifetime.current = true;
         setOpening(false);
@@ -260,7 +257,15 @@ function BrowserActionWatchButton(props: Readonly<{
         };
     }, [lifetime]);
     const open = React.useCallback(async () => {
-        if (!lifetime.current || !detailsAvailable) return;
+        if (!lifetime.current) return;
+        if (!watchInDetails) {
+            push(buildSessionDestinationRouteHref({
+                sessionId: props.sessionId, serverId, cockpitEnabled: fullPageBrowser,
+                surface: 'browser', rightTabId: 'browser',
+                query: { browserSessionId: watch.browserSessionId, browserViewId: watch.viewId },
+            }) as Href);
+            return;
+        }
         lifetime.controller?.abort();
         const controller = new AbortController();
         lifetime.controller = controller;
@@ -281,7 +286,7 @@ function BrowserActionWatchButton(props: Readonly<{
                 target = view ? resolveBrowserDaemonStreamTarget(view) : null;
                 if (!target && result.ok) {
                     // The page has ended. The Session's Browser says so and offers to open it again.
-                    openDetailsTab?.(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' });
+                    watchInDetails(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' });
                     return;
                 }
             }
@@ -289,14 +294,13 @@ function BrowserActionWatchButton(props: Readonly<{
                 Modal.alert(t('common.error'), t('browserLaunchpad.status.unavailableGeneric'));
                 return;
             }
-            openDetailsTab?.(resolveBrowserViewTargetReplacementTab({
+            watchInDetails(resolveBrowserViewTargetReplacementTab({
                 target, browserSessionId: watch.browserSessionId, viewId: watch.viewId,
             }), { intent: 'default' });
         } finally {
             if (lifetime.current && lifetime.controller === controller) setOpening(false);
         }
-    }, [detailsAvailable, lifetime, machineId, openDetailsTab, props.sessionId, serverId, watch]);
-    if (!detailsAvailable) return null;
+    }, [fullPageBrowser, lifetime, machineId, props.sessionId, push, serverId, watch, watchInDetails]);
     return (
         <RoundButton
             size="small"

@@ -1,7 +1,10 @@
 import * as React from 'react';
+import { Text } from 'react-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen as renderTestScreen, pressTestInstanceAsync } from '@/dev/testkit';
+import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
+import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -10,12 +13,16 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/utils/platform/responsive')>()), useDeviceType: () => 'tablet' }));
+    ...(await importOriginal<typeof import('@/utils/platform/responsive')>()), useDeviceType: () => boundary.deviceType }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ useWindowDimensions: () => ({ width: 1400, height: 900 }) });
 });
-const boundary = vi.hoisted(() => ({ views: [] as unknown[], requests: [] as unknown[] }));
+const boundary = vi.hoisted(() => ({ views: [] as unknown[], requests: [] as unknown[], push: vi.fn(), deviceType: 'tablet' as 'tablet' | 'phone' }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ router: { push: boundary.push } }).module;
+});
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (input: unknown) => {
         boundary.requests.push(input);
@@ -55,6 +62,23 @@ function renderScreen(element: React.ReactElement) {
     return renderTestScreen(<AppPaneProvider>{element}</AppPaneProvider>);
 }
 
+function SessionPane(props: Readonly<{ sessionId: string; children: React.ReactNode }>) {
+    return <AppPaneScopeHost
+        scopeId={createSessionPaneScopeId(props.sessionId, 'server_1')}
+        main={props.children}
+        detailsPaneBuiltinAdapter={{
+            destinationIds: ['session-details'],
+            defaultDestinationId: 'session-details',
+            render: ({ scopeId }) => <VisibleDetails scopeId={scopeId} />,
+        }}
+    />;
+}
+
+function VisibleDetails({ scopeId }: Readonly<{ scopeId: string }>) {
+    const { scopeState } = useAppPaneScope(scopeId);
+    return <Text testID="visible-session-details">{scopeState?.details.tabs[0]?.key}</Text>;
+}
+
 function tool(overrides: Partial<ToolCall>): ToolCall {
     return {
         name: 'mcp__happier__action_execute',
@@ -70,7 +94,36 @@ function tool(overrides: Partial<ToolCall>): ToolCall {
 }
 
 describe('BrowserActionResultReference', () => {
-    beforeEach(() => { boundary.views = []; boundary.requests = []; });
+    beforeEach(() => {
+        boundary.views = [];
+        boundary.requests = [];
+        boundary.push.mockReset();
+        boundary.deviceType = 'tablet';
+    });
+
+    it.each(['tablet', 'phone'] as const)('opens the exact tester Browser from the Run inspector (%s)', async (deviceType) => {
+        boundary.deviceType = deviceType;
+        boundary.views = [{ ...view, sourceId: 'exact-source', platform: 'web', adapterKind: 'chromiumSidecar',
+            target: { kind: 'externalUrl', targetId: 'agent-target', url: 'https://example.com' }, events: [],
+            captureSource: { v: 1, sourceId: 'exact-source', sourceKind: 'browser', supportedCodecs: ['image.mjpeg'],
+                inputMode: 'shared', sidebands: [], health: { status: 'available' } } }];
+        const screen = await renderScreen(<DetailsPaneHost
+            main={null}
+            onCloseDetails={() => {}}
+            details={{ content: <BrowserActionResultReference sessionId="session_1" serverId="server_1" tool={tool({
+                input: { actionId: 'browser.automation.tap', input: { ...view, actionKind: 'tap', payload: {} } },
+            })} /> }}
+        />);
+        await pressTestInstanceAsync(screen.findByTestId('transcript-browser-action-browser.automation.tap-watch')!);
+        expect(boundary.push).toHaveBeenCalledOnce();
+        expect(boundary.requests).toEqual([]);
+        const href = new URL(boundary.push.mock.calls[0][0], 'https://example.test');
+        expect(href.pathname).toBe('/session/session_1');
+        expect(Object.fromEntries(href.searchParams)).toEqual({
+            serverId: 'server_1', ...(deviceType === 'phone' ? { mobileSurface: 'browser' } : { right: 'browser' }),
+            browserSessionId: view.browserSessionId, browserViewId: view.viewId,
+        });
+    });
 
     it('watches the exact admitted daemon capture source without reopening the action URL', async () => {
         boundary.views = [{ ...view, sourceId: 'exact-source', platform: 'web', adapterKind: 'chromiumSidecar',
@@ -83,16 +136,18 @@ describe('BrowserActionResultReference', () => {
             paneState = useAppPaneScope(createSessionPaneScopeId('session_1', 'server_1')).scopeState;
             return null;
         }
-        const screen = await renderScreen(<>
+        const screen = await renderScreen(<SessionPane sessionId="session_1">
             <BrowserActionResultReference sessionId="session_1" serverId="server_1" tool={tool({
                 input: { actionId: 'browser.view.open', input: { ...view,
                     target: { kind: 'externalUrl', targetId: 'agent-target', url: 'https://example.com' } } },
             })} />
             <Probe />
-        </>);
+        </SessionPane>);
         await pressTestInstanceAsync(screen.findByTestId('transcript-browser-action-browser.view.open-watch')!);
         expect(boundary.requests).toContainEqual(expect.objectContaining({ serverId: 'server_1', machineId: 'machine-1',
             payload: { machineId: 'machine-1', browserSessionId: 'browser_session_1' } }));
+        expect(boundary.push).not.toHaveBeenCalled();
+        expect(screen.findByTestId('visible-session-details')).not.toBeNull();
         expect(readPaneState()?.details.tabs[0]?.resource).toMatchObject({ ...view,
             target: { kind: 'streamedBrowser', streamId: 'exact-source', targetId: 'exact-source' } });
     });
@@ -106,20 +161,22 @@ describe('BrowserActionResultReference', () => {
             paneState = useAppPaneScope(createSessionPaneScopeId('session_1', 'server_1')).scopeState;
             return null;
         }
-        const screen = await renderScreen(<>
+        const screen = await renderScreen(<SessionPane sessionId="session_1">
             <BrowserActionResultReference sessionId="session_1" serverId="server_1" tool={tool({
                 input: { actionId: 'browser.automation.tap', input: { ...view, actionKind: 'tap', payload: {} } },
             })} />
             <Probe />
-        </>);
+        </SessionPane>);
         await pressTestInstanceAsync(screen.findByTestId('transcript-browser-action-browser.automation.tap-watch')!);
         expect(readPaneState()?.details.tabs[0]?.resource).toMatchObject({ kind: 'browser-view', mode: 'launchpad' });
     });
 
     it('lets somebody the Session is shared with watch the same page', async () => {
         const shared = { browserSessionId: 'shared_1', viewId: 'browser_view_1' };
-        const screen = await renderScreen(<BrowserActionResultReference sessionId="shared_1" serverId="server_1"
-            tool={tool({ input: { actionId: 'browser.automation.tap', input: { ...shared, actionKind: 'tap', payload: {} } } })} />);
+        const screen = await renderScreen(<SessionPane sessionId="shared_1">
+            <BrowserActionResultReference sessionId="shared_1" serverId="server_1"
+                tool={tool({ input: { actionId: 'browser.automation.tap', input: { ...shared, actionKind: 'tap', payload: {} } } })} />
+        </SessionPane>);
         await pressTestInstanceAsync(screen.findByTestId('transcript-browser-action-browser.automation.tap-watch')!);
         expect(boundary.requests).toContainEqual(expect.objectContaining({ serverId: 'server_1', sessionId: 'shared_1' }));
     });

@@ -62,27 +62,22 @@ export function normalizeSessionMobileSurface(value: string | null | undefined):
 }
 
 /**
- * Companion's full presentation is the existing Cockpit destination. An
- * explicit Companion route therefore selects that host even when the viewer's
- * normal Session experience is classic (for example a narrow desktop window
- * where the reserved rail cannot fit). Other route hints retain the person's
- * normal experience choice.
+ * Explicit Browser and Companion full-page links use the Cockpit host even
+ * when the Session normally opens in classic mode. These links can originate
+ * where there is no compatible pane to show the addressed content.
  */
 export function shouldUseSessionCockpitExperience(input: Readonly<{
     cockpitEnabled: boolean;
     explicitSurface: string | null | undefined;
     /**
-     * Whether the route resolved to an exact qualified Session address.
-     * Companion's first-party Session Summary is composed from Session facts
-     * alone, so an unresolvable link cannot claim the Cockpit experience;
-     * omitted means unresolved. Board content inside Companion still follows
-     * the exact Home's `sessions.board` decision at the Board owner.
+     * A full-page link needs a qualified Session address. Companion's Board
+     * still follows the exact Home's `sessions.board` decision at the Board owner.
      */
-    companionAddressQualified?: boolean;
+    sessionAddressQualified?: boolean;
 }>): boolean {
+    const surface = normalizeSessionMobileSurface(input.explicitSurface);
     return input.cockpitEnabled
-        || (input.companionAddressQualified === true
-            && normalizeSessionMobileSurface(input.explicitSurface) === 'companion');
+        || (input.sessionAddressQualified === true && (surface === 'companion' || surface === 'browser'));
 }
 
 export function isSessionPluginMobileSurface(value: string): value is SessionPluginMobileSurface {

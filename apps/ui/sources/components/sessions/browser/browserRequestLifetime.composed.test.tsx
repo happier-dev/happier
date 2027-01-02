@@ -17,6 +17,8 @@ const { useSessionBrowserContextRuntime, SessionBrowserContextRuntimeProvider } 
 const { submitComposerSnapshot } = await import('@/components/sessions/composer/composerSubmissionCoordinator');
 const { BrowserActionResultReference } = await import('@/components/sessions/transcript/references/BrowserActionResultReference');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { AppPaneScopeHost } = await import('@/components/appShell/panes/AppPaneScopeHost');
+const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { ToolView } = await import('@/components/tools/shell/views/ToolView');
 const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
 const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
@@ -194,11 +196,14 @@ describe('Browser request lifetime through the mounted owner and real RPC', () =
     it('retires an unanswered transcript Watch discovery when the row unmounts', async () => {
         const reply = createDeferred<void>();
         await setup(reply.promise);
-        const screen = await renderScreen(<AppPaneProvider><BrowserActionResultReference sessionId="s1" serverId={fixture.home.id}
+        const screen = await renderScreen(<AppPaneProvider><AppPaneScopeHost
+            scopeId={createSessionPaneScopeId('s1', fixture.home.id)}
+            detailsPaneBuiltinAdapter={{ destinationIds: ['session-details'], defaultDestinationId: 'session-details', render: () => null }}
+            main={<BrowserActionResultReference sessionId="s1" serverId={fixture.home.id}
             tool={{ name: 'mcp__happier__action_execute', state: 'completed', input: { actionId: 'browser.view.open',
                 input: { browserSessionId: 'browser_1', viewId: 'view_1',
                     target: { kind: 'externalUrl', targetId: 'target_1', url: 'https://example.test/' } } },
-                result: null, createdAt: 1, startedAt: 1, completedAt: 2, description: null }} /></AppPaneProvider>);
+                result: null, createdAt: 1, startedAt: 1, completedAt: 2, description: null }} />} /></AppPaneProvider>);
         vi.useFakeTimers();
         let settled = false;
         const button = screen.tree.root.findAll(node => node.props.testID === 'transcript-browser-action-browser.view.open-watch'

@@ -795,6 +795,8 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             rightOpen={presentedRightOpen}
             rightPlacement={rightOpen ? rightPlacement : 'side'}
             detailsOpen={effectiveDetailsOpen}
+            detailsWorkspaceScopeId={!destinationOwnsDetails && detailsPaneEnabled && detailsPaneBuiltinAdapter
+                ? props.scopeId : undefined}
             destinationOwnsDetails={destinationOwnsDetails
                 ? destinationDetails?.companion !== true && destinationDetails?.overPage !== true
                 : projectDetailsArePage}

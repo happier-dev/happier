@@ -106,7 +106,7 @@ describe('sessionCockpitState', () => {
         expect(shouldUseSessionCockpitExperience({
             cockpitEnabled: false,
             explicitSurface: 'companion',
-            companionAddressQualified: true,
+            sessionAddressQualified: true,
         })).toBe(true);
         // An unresolved route has no Session to summarise.
         expect(shouldUseSessionCockpitExperience({
@@ -116,23 +116,35 @@ describe('sessionCockpitState', () => {
         expect(shouldUseSessionCockpitExperience({
             cockpitEnabled: false,
             explicitSurface: 'companion',
-            companionAddressQualified: false,
+            sessionAddressQualified: false,
         })).toBe(false);
-        // Only Companion opens the cockpit from a constrained classic layout.
+        // Other route hints retain the classic presentation.
         expect(shouldUseSessionCockpitExperience({
             cockpitEnabled: false,
             explicitSurface: 'chat',
-            companionAddressQualified: true,
+            sessionAddressQualified: true,
         })).toBe(false);
         expect(shouldUseSessionCockpitExperience({
             cockpitEnabled: false,
             explicitSurface: 'unknown',
-            companionAddressQualified: true,
+            sessionAddressQualified: true,
         })).toBe(false);
         expect(shouldUseSessionCockpitExperience({
             cockpitEnabled: true,
             explicitSurface: 'companion',
         })).toBe(true);
+    });
+
+    it('opens an addressed Browser surface from a classic Session route', () => {
+        expect(shouldUseSessionCockpitExperience({
+            cockpitEnabled: false,
+            explicitSurface: 'browser',
+            sessionAddressQualified: true,
+        })).toBe(true);
+        expect(shouldUseSessionCockpitExperience({
+            cockpitEnabled: false,
+            explicitSurface: 'browser',
+        })).toBe(false);
     });
 
     it('falls back to chat when persisted mobile surface state is stale or unknown', () => {
