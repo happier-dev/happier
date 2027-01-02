@@ -84,7 +84,7 @@ describe('Account Directory supporting protocol contracts', () => {
     }).success).toBe(false);
   });
 
-  it('keeps the /me response closed without caller-supplied identity', () => {
+  it('validates the /me identity while tolerating additive response fields', () => {
     const value = {
       v: 1 as const,
       accountId: 'account-1',
@@ -94,7 +94,8 @@ describe('Account Directory supporting protocol contracts', () => {
       linkedAuthenticationMethods: [{ providerId: 'github', login: 'ada' }],
     };
     expect(AccountDirectoryMeResponseV1Schema.safeParse(value).success).toBe(true);
-    expect(AccountDirectoryMeResponseV1Schema.safeParse({ ...value, unexpected: true }).success).toBe(false);
+    expect(AccountDirectoryMeResponseV1Schema.parse({ ...value, unexpected: true })).toEqual(value);
+    expect(AccountDirectoryMeResponseV1Schema.safeParse({ ...value, accountId: undefined }).success).toBe(false);
   });
 
   it('keeps issuer-link input strict with explicit relinking', () => {
