@@ -254,7 +254,12 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
 
   // A Take that is over leaves no row chosen: its result stays readable alone, and is no news for a later selection.
   const takeOver = props.takeAgain !== undefined && isTriageTakeOverV1(props.phase);
-  if (!snapshot.isSelectionMode) return takeOver ? <TriageBulkPhaseStatus phase={props.phase} onClose={props.onDismiss} /> : null;
+  if (!snapshot.isSelectionMode) {
+    const settledTake = props.phase.kind === 'settled' && props.phase.results.some(result => result.status === 'settled'
+      && (describeTriageStoppedTakeV1(result.outcome.start) !== null
+        || result.outcome.entries.some(entry => entry.takeRefusal !== undefined)));
+    return takeOver || settledTake ? <TriageBulkPhaseStatus phase={props.phase} onClose={props.onDismiss} /> : null;
+  }
   const busy = isTriageBulkSessionsPhaseRunningV1(props.phase);
   const retry = canRetryTriageBulkSessionsForSelectionV1(props, snapshot.selectedKeys) ? props.onRetry
     : props.takeAgain !== undefined && snapshot.selectedKeys.size === 1 && snapshot.selectedKeys.has(props.takeAgain.key)
@@ -311,7 +316,9 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
         labelKey="plugins.triage.surface.bulk.noApplicableActions"
         label="None of your configured actions can run on the entries you selected." /> : null}
       <Row gap="small" align="center" wrap>
-        {props.phase.kind !== 'idle' && !takeOver ? <TriageBulkPhaseStatus phase={props.phase} />
+        {props.phase.kind === 'settled' && !takeOver ? (
+          <Stack style={RESULT_TEXT_STYLE_V1}><TriageBulkPhaseStatus phase={props.phase} /></Stack>
+        ) : props.phase.kind !== 'idle' && !takeOver ? <TriageBulkPhaseStatus phase={props.phase} />
           // What the action can't do is said once the person chose it, or when it leaves no way to start at all.
           : unavailableDestinationReason !== null && (props.selectedActionId === action?.actionId || configuredDestinations.every(({ reason }) => reason !== null))
             ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} /> : null}
@@ -434,6 +441,11 @@ function TriageBulkPhaseStatus(props: Readonly<{
         )];
       });
       const start = result.outcome.start;
+      const title = result.unit.entries.length === 1 ? result.unit.entries[0]?.presentation.label : undefined;
+      if (phase.results.length > 1 && title !== undefined && start.type === 'linked'
+        && start.disposition === 'existing' && start.delivery === 'notRequested' && start.finalOpen === 'suppressed') {
+        notices.push(<TriageStartedSessionNotice key={result.unit.creationKey} sessionId={start.sessionId} title={title} />);
+      }
       if (result.unit.entries.length > 1 && start.type === 'openPending' && start.retryDelivery === true && start.delivery === 'rejected') {
         const refusal = describeTriageEntrySessionPhaseV1({ kind: 'settled', result: start });
         if (refusal !== null) notices.unshift(
@@ -590,7 +602,9 @@ function TriageBulkSettlementLine({ phase, summary, counts }: Readonly<{
 }>) {
   const text = usePluginTranslation();
   const { opened, unknown, notStarted, left } = summary;
-  const only = phase.results.length === 1 && opened === 0 && left === 0 ? phase.results[0] : undefined;
+  const candidate = phase.results.length === 1 && opened === 0 && left === 0 ? phase.results[0] : undefined;
+  const only = candidate?.status === 'settled' && candidate.outcome.entries.some(entry => entry.takeRefusal !== undefined)
+    ? undefined : candidate;
   const refused = only === undefined ? phase.results.find(result => {
     if (result.status !== 'settled') return false;
     const { start } = result.outcome;

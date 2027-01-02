@@ -13,6 +13,9 @@ import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Sc
 import { TESTKIT_LINK_DISPLAY, TESTKIT_SPAWN_REQUEST } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
 import { bindTodoClaimV1, createTodoItemV1, transitionTodoItemV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { projectTriageBulkEntryOutcomesV1 } from './bulkSessionOutcome.js';
+import { runTriageBulkEntrySessionStartsV1 } from './bulkEntrySessionExecution.js';
+import type { TriageBulkSelectedEntryV1 } from './bulkSelectionEntries.js';
+import { findInternalTaskStartActionV1 } from '../../internalTasks/taskStart.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { internalTaskRef } from '../../internalTasks/source.js';
 import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
@@ -111,6 +114,7 @@ async function startRefusedTask(refusal: typeof taskTakeRefusalCases[number][0])
     const unit = { creationKey: 'task', entries: [{ key: 'task', entryRef: graph.ref('old'),
       presentation: { label: 'Existing task' } }] };
     makeTaskStartRefuse(graph, 'old', refusal);
+    if (refusal !== 'changed') graph.rows.get('todo.old')!.version++;
     const input = TriageStartEntrySessionInputV1Schema.parse({
       v: 1, entryRef: graph.ref('old'), display: TESTKIT_LINK_DISPLAY, workspaceMode: 'reference_only',
       destination: { kind: 'new', creationKey: 'task', spawn: TESTKIT_SPAWN_REQUEST,
@@ -134,6 +138,56 @@ it('explains that the Task changed and lets the person close the result after se
   expect(await fixture!.queryByRole('button', { name: 'Try again' })).toBeUndefined();
   await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'Close' })); });
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('names the Task already started by the requester in a multi-selection', async () => {
+  const rows = [['old', 'Existing task'], ['other', 'Waiting task']] as const;
+  const graph = await graphFixture({
+    rows: new Map([...rows, ['destination', 'Blocker'] as const].map(([id, title]) =>
+      [`todo.${id}`, { value: createTodoItemV1({ id, title }, 1), version: 1 }])),
+  });
+  try {
+    const held = await graph.execute('tasks.internal.transition', {
+      taskId: 'old', expectedVersion: 1, state: 'started',
+      claim: { kind: 'take', takeKey: 'first-press', attemptBinding: { sessionId: 'earlier-session' } },
+    });
+    expect(held).toMatchObject({ status: 'applied', claimOwnedByCall: true });
+    makeTaskStartRefuse(graph, 'other', 'waiting');
+    const entries = rows.map(([key, title]): TriageBulkSelectedEntryV1 => {
+      const entryRef = graph.ref(key);
+      return { key, entryRef, presentation: { label: title }, taskVersion: 1,
+        display: TESTKIT_LINK_DISPLAY, lastKnownLocator: TESTKIT_LINK_DISPLAY.locator,
+        sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' } };
+    });
+    const dispatch = vi.fn(async () => { throw new Error('Unexpected Start dispatch'); });
+    const action = findInternalTaskStartActionV1(TRIAGE_DEFAULT_ACTIONS_V1);
+    expect(action).toBeDefined();
+    const results = await runTriageBulkEntrySessionStartsV1({
+      host: { executeAction: (id, input) => id === 'tasks.internal.list' ? graph.invoke(id, input) : dispatch() },
+      action: action!, units: entries.map(entry => ({ creationKey: entry.key, entries: [entry] })),
+      destination: 'oneSessionPerEntry', promptText: 'Start these Tasks', signal: new AbortController().signal,
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    await mountSettled(results);
+    expect(document.body.textContent).toContain('Started · Existing task');
+    expect(document.body.textContent).toContain('1 started, 1 not started');
+    expect(document.body.textContent).not.toContain('Someone else took this task first');
+  } finally { await graph.kit.dispose(); }
+});
+
+it('explains who took a single stale Task without asking for a second press', async () => {
+  const stopped = await startRefusedTask('claimed');
+  await mountSettled([stopped]);
+  expect(document.body.textContent).toContain('Someone else took this task first. Nothing was sent.');
+  expect(document.body.textContent).not.toContain('This task changed meanwhile');
+});
+
+it('keeps Done visible when a normal selection ends after the Task finishes', async () => {
+  const stopped = await startRefusedTask('finished');
+  await mountBar({ kind: 'settled', results: [stopped], selectionKeys: ['task'], unavailableKeys: [], refusals: [] },
+    ['task'], { selected: false });
+  expect(document.body.textContent).toContain('Done');
+  await fixture!.getByRole('button', { name: 'Close' });
 });
 
 it.each(taskTakeRefusalCases)('counts the Task store’s %s refusal apart from a lost reply', async (refusal, sentence) => {

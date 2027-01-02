@@ -176,6 +176,7 @@ export function projectTriageBulkEntryOutcomesV1(input: Readonly<{
     start: TriageStartEntrySessionResultV1;
     secondaryLinks: readonly TriageBulkLinkOutcomeV1[];
     compose: TriageBulkComposeOutcomeV1;
+    takeRefusals?: ReadonlyMap<string, NonNullable<TriageBulkEntryOutcomeV1['takeRefusal']>>;
 }>): readonly TriageBulkEntryOutcomeV1[] {
     const send = directSendOutcome(input.start);
     const refusals = new Map(('outsideTakeRefusals' in input.start ? input.start.outsideTakeRefusals ?? [] : [])
@@ -186,7 +187,7 @@ export function projectTriageBulkEntryOutcomesV1(input: Readonly<{
     const stoppedBeforeLink = hasUnconfirmedTake(input.start);
     return input.entries.map((entry, index) => {
         const key = triageEntryRowKey(entry.entryRef);
-        const takeRefusal = refusals.get(key) ?? (index === 0 && primaryTake?.status === 'task_claimed' ? primaryTake : undefined);
+        const takeRefusal = input.takeRefusals?.get(key) ?? refusals.get(key) ?? (index === 0 && primaryTake?.status === 'task_claimed' ? primaryTake : undefined);
         if (takeRefusal !== undefined) {
             const uncertain = takeRefusal.status === 'uncertain';
             return {

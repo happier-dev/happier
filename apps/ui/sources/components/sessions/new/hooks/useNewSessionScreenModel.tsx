@@ -6290,7 +6290,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         accountLifetime: roleAccountLifetime, keepRunningAsBot: selectedCrewId !== null && keepRunningAsBot === true });
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
-        const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),
+        const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []).filter(badge =>
+            !((actionStartFailureLine?.refusalSource === 'task' || actionStartFailureLine?.refusalSource === 'taskBase')
+                && launchConnectionStatus?.text === startFailureLine?.text
+                && badge.key === 'draft-sync-status' && badge.emphasis === 'prominent')),
             ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : [])];
         if (showHomeCloudPlainBadge) badges.push({
             key: 'home-cloud-plaintext', tone: 'warning',
@@ -6299,7 +6302,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         });
         if (crewStatusBadge) badges.push(crewStatusBadge);
         return badges;
-    }, [crewStatusBadge, input?.statusBadges, launchStatus.badges, promptLinkBanner.statusBadge, showHomeCloudPlainBadge]);
+    }, [actionStartFailureLine?.refusalSource, crewStatusBadge, input?.statusBadges, launchConnectionStatus?.text,
+        launchStatus.badges, promptLinkBanner.statusBadge, showHomeCloudPlainBadge, startFailureLine?.text]);
 
     // Instructions before the first input (plans 60 §2, 61 I61-1) are one setup-rail chip (owner 2026-10-30):
     // a Bot draft invites them; any draft that already carries a document or retained authoring shows it,

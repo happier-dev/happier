@@ -1676,8 +1676,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       : scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
     const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
     const taskRows = new Map<string, { key: string; version: number; value: unknown }>([
-      ['todo.task-1', { key: 'todo.task-1', version: scenario === 'docked-task-early-change' ? 5 : 4, value: {
-        id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
+      ['todo.task-1', { key: 'todo.task-1', version: earlyTakeRefusal ? 5 : 4, value: {
+        id: 'task-1', title: scenario === 'docked-task-early-change' ? 'Renamed Task' : 'The Task',
+        done: false, state: 'started', createdAt: 1, updatedAt: 1,
         ...(!alreadyClaimed && (!earlyTakeRefusal || scenario === 'docked-task-early-change' || scenario === 'docked-task-early-claimed') ? { attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' } } : {}),
         ...(alreadyClaimed ? { state: 'unstarted' } : {}),
         ...(scenario === 'docked-task-early-waiting' ? { state: 'unstarted', blockedBy: ['predecessor'] } : {}),
@@ -2273,9 +2274,19 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(admittedMessages).toEqual([]);
           expect(router.replace).not.toHaveBeenCalled();
           expect(hook.getCurrent().startFailureLine?.text).toBe(earlyTakeWords[scenario]);
-          expect(composer?.getCurrent().attachmentRowItems).toMatchObject([{ label: 'The Task' }]);
+          expect(composer?.getCurrent().attachmentRowItems).toMatchObject([
+            { label: scenario === 'docked-task-early-change' ? 'Renamed Task' : 'The Task' },
+          ]);
           expect(promptStore.getPrompt()).toBe(editedRequest);
-          expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          const retained = readNewSessionDraftFromRepository({ scope, draftId });
+          expect(retained?.postCreateAction).toMatchObject({ intent: { input: { take: { expectedVersion: 5 } } } });
+          if (scenario === 'docked-task-early-change') {
+            expect(retained?.composerAttachments).toMatchObject([{ presentation: { label: 'Renamed Task' } }]);
+            await act(async () => { await hook.getCurrent().startFailureLine?.action?.onPress(); });
+            expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+            expect(admittedMessages).toHaveLength(1);
+            expect(JSON.stringify(admittedMessages[0])).toContain(editedRequest);
+          }
           return;
         }
         if (missingTaskBase) {

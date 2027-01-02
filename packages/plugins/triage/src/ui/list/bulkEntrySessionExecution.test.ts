@@ -404,6 +404,60 @@ describe('bulk Session execution lifecycle', () => {
         } finally { await graph.kit.dispose(); }
     });
 
+    it('attributes every refusal in a together Start to the Task that could not start', async () => {
+        const graph = await graphFixture();
+        try {
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), blockedBy: ['destination'] };
+            graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), state: 'ready_for_review' };
+            const harness = executionHarness({ spawnSessionIds: [] });
+            const entries = ['destination', 'old'].map(id => ({
+                ...selectedEntry(id), entryRef: graph.ref(id), taskVersion: graph.rows.get(`todo.${id}`)!.version,
+            }));
+            const result = await runTriageBulkEntrySessionStartsV1({
+                host: { ...harness.host, executeAction: (id, input, options) => id === 'tasks.internal.list'
+                    ? graph.invoke(id, input)
+                    : harness.host.executeAction(id, input, options) },
+                units: [unit('together', entries)], action: { ...action('send'), takesTask: true, appliesTo: ['other'] },
+                destination: 'oneSessionForAllEntries',
+                promptText: 'Start these Tasks', settlement: SETTLEMENT, signal: new AbortController().signal,
+            });
+            expect(harness.startInputs).toEqual([]);
+            expect(result[0]).toMatchObject({ status: 'settled', outcome: {
+                start: { type: 'creationFailed' },
+                entries: [
+                    { entryRef: entries[0]!.entryRef, takeRefusal: { status: 'refused', reason: 'task_review_pending' } },
+                    { entryRef: entries[1]!.entryRef, takeRefusal: { status: 'refused', reason: 'blocker_not_terminal' } },
+                ],
+            } });
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('recognises a second press on a Task already started by the requester', async () => {
+        const graph = await graphFixture();
+        try {
+            const entry = { ...selectedEntry('old'), entryRef: graph.ref('old'), taskVersion: 1 };
+            const held = await graph.execute('tasks.internal.transition', {
+                taskId: entry.entryRef.entryId, expectedVersion: 1, state: 'started',
+                claim: { kind: 'take', takeKey: 'first-press', attemptBinding: { sessionId: 'earlier-session' } },
+            });
+            expect(held).toMatchObject({ status: 'applied', claimOwnedByCall: true });
+            const harness = executionHarness({ spawnSessionIds: [] });
+            const result = await runTriageBulkEntrySessionStartsV1({
+                host: { ...harness.host, executeAction: (id, input, options) => id === 'tasks.internal.list'
+                    ? graph.invoke(id, input)
+                    : harness.host.executeAction(id, input, options) },
+                units: [unit('second-press', [entry])], action: { ...action('send'), takesTask: true, appliesTo: ['other'] },
+                destination: 'oneSessionPerEntry', promptText: 'Start this Task',
+                settlement: SETTLEMENT, signal: new AbortController().signal,
+            });
+            expect(harness.startInputs).toEqual([]);
+            expect(result[0]).toMatchObject({ status: 'settled', outcome: {
+                start: { type: 'linked', sessionId: 'earlier-session', disposition: 'existing', delivery: 'notRequested' },
+                entries: [{ session: 'existing', directSend: 'notRequested' }],
+            } });
+        } finally { await graph.kit.dispose(); }
+    });
+
     it('refuses an attachment-only direct start before creating a Session', async () => {
         const harness = executionHarness({ spawnSessionIds: ['must-not-start'] });
 

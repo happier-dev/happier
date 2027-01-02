@@ -1,4 +1,4 @@
-import { admitSelectedTaskStartsV1 } from '@happier-dev/plugin-sdk/protocol';
+import { admitSelectedTaskStartsV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1 } from '@happier-dev/plugin-sdk/protocol';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
@@ -213,33 +213,49 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
         throw new PluginError({ code: 'reason' in admission ? admission.reason : 'unavailable' });
     }
     const keyOf = (ownerAccountId: string, taskId: string) => JSON.stringify([ownerAccountId, taskId]);
-    const unitsRefused = new Map<string, NonNullable<ReturnType<typeof readInternalTaskStartBlockV1>>>();
-    if (admission) {
-        const blocked = new Map(admission.todos.flatMap(todo => {
-            const reason = readInternalTaskStartBlockV1(todo.readiness);
-            return reason === undefined ? [] : [[keyOf(todo.ownerAccountId ?? admission.scope.accountId, todo.id), reason] as const];
-        }));
-        for (const unit of unitsToAdmit) {
-            for (const entry of unit.entries) {
-                if (!isInternalTaskReferenceV1(entry.entryRef)) continue;
-                const owner = internalTaskOwnerAccountIdV1(entry.entryRef, admission.scope.accountId);
-                const reason = owner === null ? undefined : blocked.get(keyOf(owner, entry.entryRef.entryId));
-                if (reason === undefined) continue;
-                unitsRefused.set(unit.creationKey, reason);
-                break;
-            }
-        }
-    }
+    const currentTasks = new Map(admission ? admission.todos.map(todo =>
+        [keyOf(todo.ownerAccountId ?? admission.scope.accountId, todo.id), todo] as const) : []);
+    const together = input.destination === 'oneSessionForAllEntries';
+
     return await runTriageBulkEntrySessions<TriageBulkStartedSessionOutcomeV1, TriageBulkSelectedEntryV1>({
         units: input.units,
         signal: input.signal,
         isStopped: input.isStopped,
         start: async (unit) => {
-            const failureCode = unitsRefused.get(unit.creationKey);
-            if (failureCode !== undefined) {
-                const start = { v: 1, type: 'creationFailed', failureCode } as const;
+            const takeRefusals = new Map<string, NonNullable<TriageBulkEntryOutcomeV1['takeRefusal']>>();
+            if (admission) {
+                for (const entry of unit.entries) {
+                    if (!isInternalTaskReferenceV1(entry.entryRef)) continue;
+                    const owner = internalTaskOwnerAccountIdV1(entry.entryRef, admission.scope.accountId);
+                    const task = owner === null ? undefined : currentTasks.get(keyOf(owner, entry.entryRef.entryId));
+                    if (task === undefined) continue;
+                    const take = planTriageEntryTaskTakeV1(input.action, entry);
+                    const exactTake = take && 'expectedVersion' in take ? take : undefined;
+                    const heldSession = task.startedByRequester ? readTodoClaimedSessionIdV1(task) : undefined;
+                    if (input.destination === 'oneSessionPerEntry' && heldSession !== undefined
+                        && exactTake !== undefined && exactTake.replaceAttempt === undefined) {
+                        const start = { v: 1, type: 'linked', sessionId: heldSession, disposition: 'existing',
+                            delivery: 'notRequested', finalOpen: 'suppressed' } as const;
+                        return { start, entries: projectTriageBulkEntryOutcomesV1({
+                            entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+                        }) };
+                    }
+                    const workBlock = readTodoOutsideTakeWorkBlockV1(task.readiness);
+                    const mayReplace = workBlock !== undefined && exactTake?.replaceAttempt !== undefined;
+                    const reason = readInternalTaskStartBlockV1(task.readiness) ?? (together && exactTake
+                        ? task.readiness?.ready === false && !mayReplace ? task.readiness.reason
+                            : task.version !== undefined && task.version !== exactTake.expectedVersion ? 'task_version_conflict' : undefined
+                        : undefined);
+                    if (reason !== undefined) {
+                        takeRefusals.set(triageEntryRowKey(entry.entryRef), { status: 'refused', reason });
+                    }
+                }
+            }
+            const refusal = takeRefusals.values().next().value;
+            if (refusal?.status === 'refused') {
+                const start = { v: 1, type: 'creationFailed', failureCode: refusal.reason } as const;
                 return { start, entries: projectTriageBulkEntryOutcomesV1({
-                    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+                    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested', takeRefusals,
                 }) };
             }
             const first = unit.entries[0];

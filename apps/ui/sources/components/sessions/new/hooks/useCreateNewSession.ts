@@ -113,7 +113,8 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { prepareComposerTaskStartV1 } from '../prepareComposerTaskStart';
-import { internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { InternalTaskReadInputSchema, internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
 import { isRpcMachineAdmissionUnavailable, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -430,7 +431,7 @@ type ProfileLaunchFailure = Readonly<{
     }>;
 }>;
 
-type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' | 'model' | 'taskBase' }>;
+type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' | 'model' | 'task' | 'taskBase' }>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
@@ -1686,6 +1687,30 @@ export function useCreateNewSession(params: Readonly<{
             });
             if (!prepared) return undefined;
             if (!prepared.ok) {
+                const { refusal } = prepared;
+                const currentTask = 'currentTask' in refusal ? refusal.currentTask : undefined;
+                if (currentTask && submittedDraftScope && submittedDraftId && !signal.aborted
+                    && areServerAccountScopesEqual(submittedDraftScope, executionScope)) {
+                    const take = InternalTaskReadInputSchema.shape.start.safeParse(intentInput.take);
+                    const entry = TriageEntryRefV1Schema.safeParse(intentInput.entryRef);
+                    const task = entry.success ? internalTaskAddressFromRefV1(entry.data, executionScope.accountId) : null;
+                    if (task && take.success && take.data?.expectedVersion !== undefined) {
+                        const { intent } = submittedPostCreateAction;
+                        const label = Array.from(currentTask.title).slice(0, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1).join('').trimEnd();
+                        replaceNewSessionDraftPostCreateAction({
+                            scope: submittedDraftScope, draftId: submittedDraftId, previous: submittedPostCreateAction,
+                            next: { ...submittedPostCreateAction, intent: { ...intent,
+                                input: { ...intent.input, take: { ...take.data, expectedVersion: currentTask.version } } } },
+                            refreshAttachment: attachment => {
+                                const ref = readTriageEntryComposerAttachmentRefV1(attachment, executionScope.accountId);
+                                const address = ref && internalTaskAddressFromRefV1(ref, executionScope.accountId);
+                                return !label || !sameStrictJsonValue(task, address) || !attachment.presentation
+                                    || attachment.presentation.label === label
+                                    ? attachment : { ...attachment, presentation: { ...attachment.presentation, label } };
+                            },
+                        });
+                    }
+                }
                 const code = 'reason' in prepared.refusal ? prepared.refusal.reason : 'task_read_unavailable';
                 const words = prepared.refusal.status === 'refused' ? readTaskTakeRefusalCopyV1(code) : undefined;
                 const error = createActionExecuteFailureError({
@@ -5076,7 +5101,8 @@ export function useCreateNewSession(params: Readonly<{
         const recovery = failure.recovery ? { ...failure.recovery, testID: 'new-session-start-failure-open-session' } : undefined;
         const action = poolRecovery?.action ?? recovery ?? retry;
         const nameTaken = causeCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE;
-        return { refusalSource: poolRecovery ? 'pool' : nameTaken ? 'worktreeName' : needsModel ? 'model' : 'start',
+        return { refusalSource: poolRecovery ? 'pool' : nameTaken ? 'worktreeName' : needsModel ? 'model'
+            : code !== null && readTaskTakeRefusalCopyV1(code) !== undefined ? 'task' : 'start',
             text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
             action: action ?? details,
             secondaryAction: poolRecovery?.secondaryAction ?? (action ? details : undefined) };

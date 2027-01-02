@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { Stack, defineUiSurface } from '@happier-dev/plugin-ui';
 import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionStartSetup, HostSessionStartSetupBlock } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -237,7 +237,7 @@ const Phase = () => <TriageJobStartScope model={model} sourceInstanceId="1111111
   configuredActions={{ actions, resolveForExecution: vi.fn() }}><PhasePage /></TriageJobStartScope>;
 const startButton = () => document.querySelector('[data-testid="triage-job-start"]')!;
 
-it.each(taskTakeRefusalCases)('shows the Task store’s %s refusal on the job', async (refusal, sentence) => {
+it.each(taskTakeRefusalCases)('shows the stale Task’s current %s refusal on a 390px Job page', async (refusal, sentence) => {
   const fix = actions.find(action => action.actionId === 'fix')!;
   const graph = await graphFixture();
   try {
@@ -246,11 +246,13 @@ it.each(taskTakeRefusalCases)('shows the Task store’s %s refusal on the job', 
     graph.rows.set('todo.phase', { value: phase, version: 3 });
     graph.rows.set('todo.one', { value: task, version: 3 });
     makeTaskStartRefuse(graph, 'one', refusal);
+    if (refusal !== 'changed') graph.rows.get('todo.one')!.version++;
     const job = withPhases(model.phases.map(phase => ({ ...phase, pieces: phase.pieces.slice(0, 1) })));
-    await mount(() => <TriageJobStartScope model={job} sourceInstanceId="11111111-1111-4111-8111-111111111111"
-      canStart isPhase configuredActions={{ actions: [fix], resolveForExecution: async () => ({ status: 'resolved', action: fix }) }}>
-      <PhasePage whole={job} />
-    </TriageJobStartScope>, {
+    await mount(() => <Stack style={{ width: 390, maxWidth: '100%' }}>
+      <TriageJobStartScope model={job} sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart isPhase configuredActions={{ actions: [fix], resolveForExecution: async () => ({ status: 'resolved', action: fix }) }}>
+        <PhasePage whole={job} />
+      </TriageJobStartScope>
+    </Stack>, {
       async executeAction({ action, input }) {
         const id = testkitTriageActionId(action);
         if (id === 'projects.list') return { items: [], truncated: false };

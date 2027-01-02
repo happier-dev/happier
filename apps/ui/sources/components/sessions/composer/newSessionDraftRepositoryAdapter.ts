@@ -2,7 +2,7 @@ import { SessionRecordRefV1Schema } from '@happier-dev/protocol/sessions/listing
 import { ReviewTaskHandoverBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import { readAuthoredSessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sameStrictJsonValue, StrictJsonValueSchema, withStrictJsonInput } from '@happier-dev/protocol/json/strictJsonValue';
-import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { ComposerAttachmentDraftV1Schema, type ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { BrowserBridgeTabReferenceV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -333,12 +333,30 @@ export function replaceNewSessionDraftPostCreateAction(input: Readonly<{
     draftId: string;
     previous: NonNullable<NewSessionDraft['postCreateAction']>;
     next: NonNullable<NewSessionDraft['postCreateAction']>;
+    refreshAttachment?: (attachment: ComposerAttachmentDraftV1) => ComposerAttachmentDraftV1;
 }>): void {
     const address = { kind: 'newSession', draftId: input.draftId } as const;
     const localState = getSessionDraftSnapshot(input.scope, address)?.localSupplement.newSessionLocalState;
     if (localState && sameStrictJsonValue(localState.postCreateAction, input.previous)) {
+        const postCreateAction = postCreateActionWriteSchema.parse(input.next);
+        const refresh = input.refreshAttachment;
+        if (refresh) {
+            const attachments = getSessionComposerDraftSnapshot(input.scope, address)?.composer.attachments.value;
+            if (Array.isArray(attachments)) {
+                const next = attachments.map(value => {
+                    const parsed = ComposerAttachmentDraftV1Schema.safeParse(value);
+                    if (!parsed.success) return value;
+                    const attachment = refresh(parsed.data);
+                    return attachment === parsed.data ? value : strictJson(attachment);
+                });
+                if (next.some((value, index) => value !== attachments[index])) {
+                    writeNewSessionDraft({ scope: input.scope, draftId: input.draftId,
+                        patch: { attachments: next }, materializationIntent: 'userEdit' });
+                }
+            }
+        }
         writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: {
-            newSessionLocalState: { ...localState, postCreateAction: postCreateActionWriteSchema.parse(input.next) },
+            newSessionLocalState: { ...localState, postCreateAction },
         } });
     }
 }

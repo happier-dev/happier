@@ -37,6 +37,7 @@ export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(To
   lifecycle: z.optional(asProtocolZod(TaskLifecycleFactsV1Schema)),
   version: z.optional(TaskResourceV1Schema.shape.version),
   canChooseSavedLead: z.optional(z.literal(true)),
+  startedByRequester: z.optional(z.literal(true)),
   start: z.optional(exactAnswerPart(InternalTaskStartAdmissionV1Schema)),
   savedLeadSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   savedPlanJobTaskId: z.optional(z.string()),
@@ -295,7 +296,9 @@ export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discr
     sharePreviewGroup: z.optional(z.enum(['job', 'phase'])), start: z.optional(InternalTaskStartAdmissionV1Schema) }),
   z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
     reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),
-  unavailable, failed, startRefused,
+  unavailable, failed, z.extend(startRefused, {
+    currentTask: z.optional(z.strictObject({ version: TaskResourceV1Schema.shape.version, title: TodoItemV1Schema.shape.title })),
+  }),
 ]), InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema, asProtocolZod(TodoOutsideTakeSelectionV1ProtocolSchema)]));
 export const InternalTaskAccessOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('access'), ownerAccountId: z.string(), taskId: z.string(), access: z.nullable(ResourceCallerAccessV1Schema),

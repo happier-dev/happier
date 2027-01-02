@@ -35,6 +35,31 @@ import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js'
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it.each([
+    ['held', 'task_claimed'],
+    ['waiting', 'blocker_not_terminal'],
+    ['in review', 'task_review_pending'],
+    ['finished', 'task_terminal'],
+    ['renamed', 'task_version_conflict'],
+  ])('refuses a stale Start with the current reason when the Task is %s', async (scenario, reason) => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const task = createTodoItemV1({ id: 'piece', title: 'The piece' }, 1);
+    const value = scenario === 'held' ? { ...task, state: 'started', attemptBinding: { sessionId: 'other' }, claimedAt: 1 }
+      : scenario === 'waiting' ? { ...task, blockedBy: ['predecessor'] }
+      : scenario === 'in review' ? { ...task, state: 'ready_for_review' }
+      : scenario === 'finished' ? { ...task, state: 'completed', done: true }
+      : { ...task, title: 'Renamed' };
+    rows.set('todo.piece', { key: 'todo.piece', version: 2, value });
+    rows.set('todo.predecessor', { key: 'todo.predecessor', version: 1,
+      value: createTodoItemV1({ id: 'predecessor', title: 'Predecessor' }, 1) });
+    const read = (expectedVersion: number) => executeInternalTaskAction({ actionId: 'tasks.internal.read',
+      input: { taskId: task.id, start: { expectedVersion } }, scope, port, requireCurrent() {}, createId: () => 'unused' });
+    expect(await read(1)).toMatchObject({ status: 'refused', reason });
+    if (scenario === 'renamed') expect(await read(2)).toMatchObject({ status: 'applied', todo: { title: 'Renamed' } });
+    expect(rows.get('todo.piece')?.version).toBe(2);
+  });
+
   it('says why an automated Start or Take refuses, and still lets a person start Backlog work', async () => {
     const { port, rows } = planGraphFixture();
     for (const fields of [

@@ -431,11 +431,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       row: TaskGraphRow, version: number, replaceAttempt?: TodoClaimAttemptBindingV1,
       unknownSpendingLimits?: TaskResourceAddressV1[]) => {
       const refused = (reason: string) => ({ status: 'refused' as const, reason });
-      if (replaceAttempt && !sameTodoAttempt(replaceAttempt, row.todo.attemptBinding ?? row.todo.settledClaim?.attempt)) {
-        return refused('task_claim_lost');
-      }
-      if (!decision.readiness.ready && !(replaceAttempt && (decision.readiness.reason === 'task_claimed'
+      const replacementMatches = replaceAttempt !== undefined
+        && sameTodoAttempt(replaceAttempt, row.todo.attemptBinding ?? row.todo.settledClaim?.attempt);
+      if (!decision.readiness.ready && !(replacementMatches && (decision.readiness.reason === 'task_claimed'
         || decision.readiness.reason === 'task_review_pending'))) return refused(decision.readiness.reason);
+      if (replaceAttempt && !replacementMatches) return refused('task_claim_lost');
       if (!permitsPickup(row.todo)) return refused('task_in_backlog');
       if (decision.missingBase) {
         return internalTaskBaseUnavailableV1(decision.missingBase.predecessor, decision.missingBase.title);
@@ -542,6 +542,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             }
           }
         }
+        const activeTakesByRequester = admitStarts === undefined ? undefined : new Set(inventory.rows.flatMap(row =>
+          row.todo.takeReceipt?.requester === args.scope.accountId && readTodoClaimedSessionIdV1(row.todo) !== undefined
+            ? [JSON.stringify([row.ownerAccountId, row.todo.id])] : []));
         const projected = visibleRows.flatMap(row => {
           const changed = row.ownerAccountId === args.scope.accountId ? changedJobs.get(row.todo.id) : undefined;
           const todo = changed ? { ...row.todo, ...projectOwned(changed.todo, changed.version) } : row.todo;
@@ -556,7 +559,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             ? taskStart(decision, effectiveRow, todo.version, undefined, unknownSpendingLimits)
             : undefined;
           const savedPlanJobTaskId = row.ownerAccountId === args.scope.accountId ? planJobs.get(todo.id) : undefined;
+          const startedByRequester = !readiness.ready && readiness.reason === 'task_claimed'
+            && activeTakesByRequester?.has(JSON.stringify([row.ownerAccountId, todo.id]));
           return [{ canPickUp, todo: withColors({ ...presented, readiness, ...(savedPlanJobTaskId === undefined ? {} : { savedPlanJobTaskId }),
+            ...(startedByRequester ? { startedByRequester: true as const } : {}),
             ...(admission?.status === 'admitted' ? { start: admission.admission } : {}) }) }];
         });
         const manualStartOnlyTasks = !includeAutomationReadiness ? [] : projected.flatMap(({ todo, canPickUp }) =>
@@ -1018,14 +1024,14 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     };
     const admitExactStart = async (todo: TodoItemV1, version: number, useResources: boolean,
       request: NonNullable<NonNullable<typeof read>['start']>, destination?: 'existing') => {
-      if (request.expectedVersion !== undefined && request.expectedVersion !== version) {
-        return { status: 'refused' as const, reason: 'task_version_conflict' };
-      }
       const row = { todo, ownerAccountId };
       const graph = await graphFor(todo, useResources);
       const decideStart = () => taskStart(graph.start(row, request.base, destination), row, version, request.replaceAttempt);
       const admitted = decideStart();
       if (admitted.status !== 'admitted') return admitted;
+      if (request.expectedVersion !== undefined && request.expectedVersion !== version) {
+        return { status: 'refused' as const, reason: 'task_version_conflict' };
+      }
       let unknownSpendingLimits: TaskResourceAddressV1[] | undefined;
       let changed = false;
       if (args.spending) {
@@ -1045,6 +1051,13 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (decision.status !== 'admitted') return decision;
       return { status: 'admitted' as const, parentVisible: graph.canReadParent(row),
         admission: unknownSpendingLimits ? { ...decision.admission, unknownSpendingLimits } : decision.admission };
+    };
+    const admitExactReadStart = async (todo: TodoItemV1, version: number, useResources: boolean,
+      request: NonNullable<NonNullable<typeof read>['start']>) => {
+      const result = await admitExactStart(todo, version, useResources, request);
+      return result.status === 'refused' && request.expectedVersion !== undefined && request.expectedVersion !== version
+        ? { ...result, currentTask: { version, title: todo.title } }
+        : result;
     };
     const projectMutationRefusal = (failure: Readonly<{
       reason: string;
@@ -1245,7 +1258,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           const current = result.task;
           if (read.start) {
             if (!hasResourceAccessLevelV1(current.resource.access, 'edit')) return { status: 'refused', reason: 'task_access_forbidden' };
-            const admitted = await admitExactStart(current.todo, current.resource.version, true, read.start);
+            const admitted = await admitExactReadStart(current.todo, current.resource.version, true, read.start);
             if (admitted.status !== 'admitted') return admitted;
             return { status: 'applied', scope: args.scope, todo: {
               ...includeVisibleParent(projectResource(current), admitted.parentVisible), readiness: { ready: true },
@@ -1336,7 +1349,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         ? project(stored, row.version, null, ownerAccountId)
         : projectOwned(stored, row.version);
       if (read.start) {
-        const admitted = await admitExactStart(stored, row.version, false, read.start);
+        const admitted = await admitExactReadStart(stored, row.version, false, read.start);
         if (admitted.status !== 'admitted') return admitted;
         return { status: 'applied', scope: args.scope, todo: {
           ...includeVisibleParent(todo, admitted.parentVisible), readiness: { ready: true },
