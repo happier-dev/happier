@@ -1,6 +1,11 @@
 import type { Client, ProtocolError } from '@/mcp/sdk/client';
 import { getOutboundMcpListen } from '@/mcp/bridges/outboundMcpListen';
 import type { OutboundMcpHttpTransport } from '@/mcp/bridges/outboundMcpHttpTransport';
+import {
+  isAutomationEventSourceHistoryGapCodeV1,
+  MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP,
+  type AutomationEventSourceHistoryGapCodeV1,
+} from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
@@ -209,6 +214,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
   let notificationHandlersRegistered = false;
   const listen = getOutboundMcpListen(client.transport);
   let catalogWatch: AbortController | undefined;
+  let catalogWatchDeclined = false;
   // A current HTTP peer can want an event's arguments in request headers; only its event list says which.
   const routesArguments = listen !== undefined
     && (client.transport as Partial<OutboundMcpHttpTransport>).eventHasArgumentHeaders !== undefined;
@@ -252,19 +258,28 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
 
   /** Current peers announce changes on a listen stream. Existing demand reopens a settled watch. */
   function watchEventList(): void {
-    if (catalogWatch || listChangedListeners.size === 0) return;
+    if (catalogWatch || catalogWatchDeclined || listChangedListeners.size === 0) return;
     const events = client.getServerCapabilities()?.extensions?.[MCP_EVENTS_EXTENSION_ID] as { listChanged?: unknown } | undefined;
     if (!listen || events?.listChanged !== true) return;
     const controller = new AbortController();
     catalogWatch = controller;
+    let accepted = false;
     void listen({ notifications: { eventsListChanged: true } }, {
       signal: controller.signal,
       async onNotification(notification) {
         if (controller.signal.aborted) return;
         if (notification.method === McpSubscriptionAcknowledgedNotificationSchema.shape.method.value) {
+          if (accepted) return;
+          const acknowledgement = McpSubscriptionAcknowledgedNotificationSchema.safeParse(notification);
+          if (!acknowledgement.success || acknowledgement.data.params.notifications?.eventsListChanged !== true) {
+            catalogWatchDeclined = true;
+            controller.abort();
+            return;
+          }
+          accepted = true;
           // The peer's catalog can have changed before this watch started.
           notifyListChanged();
-        } else if (McpEventsListChangedNotificationSchema.safeParse(notification).success) {
+        } else if (accepted && McpEventsListChangedNotificationSchema.safeParse(notification).success) {
           notifyListChanged();
         }
       },
@@ -605,6 +620,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         if (listChangedListeners.size > 0) return;
         catalogWatch?.abort();
         catalogWatch = undefined;
+        catalogWatchDeclined = false;
       };
     },
   });
@@ -883,6 +899,7 @@ export function createSep3415EventObserverManager(
     const { signal } = abortController;
 
     let lastCursor: string | null = null;
+    const madeProgress = (cursorBefore: string | null, newlyHandled: boolean) => newlyHandled || lastCursor !== cursorBefore;
     let positionLoaded = false;
     // Part of each attempt: a failed read backs off and is tried again, never taken for an empty position.
     async function loadPosition(): Promise<void> {
@@ -892,11 +909,12 @@ export function createSep3415EventObserverManager(
       signal.throwIfAborted();
     }
     const openEventStream = spec.mode === 'stream' ? transport.openEventStream?.bind(transport) : undefined;
-    let historyGap: { observedAt: number; delivered: boolean } | null = null;
+    type HistoryGap = { code: AutomationEventSourceHistoryGapCodeV1; observedAt: number; delivered: boolean };
+    let historyGap: HistoryGap | null = null;
     const hasUndeliveredHistoryGap = () => historyGap?.delivered === false;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
-    let gapDuringAcknowledgement: number | null = null;
+    let gapDuringAcknowledgement: HistoryGap | null = null;
     function reportStatus(
       status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>,
       awaitDelivery = false,
@@ -910,7 +928,7 @@ export function createSep3415EventObserverManager(
       const gap = historyGap;
       if (gap === null || gap.delivered) {
         // Home retains the delivered warning while admissions report newer observations.
-        if (gap && status.code === 'historyGap') return undefined;
+        if (gap && isAutomationEventSourceHistoryGapCodeV1(status.code)) return undefined;
         const reported = options.onStatus?.({ ...source, ...status });
         return status.admissionStatus || awaitDelivery ? Promise.resolve(reported) : undefined;
       }
@@ -918,7 +936,7 @@ export function createSep3415EventObserverManager(
         return pendingGapStatus.catch(() => undefined).then(() => reportStatus(status));
       }
       const gapStatus = {
-        ...source, ...status, state: 'attention', code: 'historyGap', observedAt: gap.observedAt, cursor: lastCursor,
+        ...source, ...status, state: 'attention', code: gap.code, observedAt: gap.observedAt, cursor: lastCursor,
       } as const;
       pendingGapStatus ??= Promise.resolve().then(() => options.onStatus?.(gapStatus, signal))
         .then(() => {
@@ -940,17 +958,17 @@ export function createSep3415EventObserverManager(
       }
       return reportStatus({ state: 'attention', code: refusal, cursor: lastCursor });
     }
-    function reportHistoryGap() {
+    function reportHistoryGap(code: AutomationEventSourceHistoryGapCodeV1 = 'historyGap') {
       // The provider may resume delivering retained events while the person
       // still needs to acknowledge the missing history.
       if (acknowledgement) {
-        gapDuringAcknowledgement ??= now();
+        gapDuringAcknowledgement ??= { code, observedAt: now(), delivered: false };
         return acknowledgement.catch(() => undefined).then(() => (
-          reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor })
+          reportStatus({ state: 'attention', code, cursor: lastCursor })
         ));
       }
-      historyGap ??= { observedAt: now(), delivered: false };
-      return reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
+      historyGap ??= { code, observedAt: now(), delivered: false };
+      return reportStatus({ state: 'attention', code: historyGap.code, cursor: lastCursor });
     }
     retainServerCatalogWatcher(spec, transport);
     const initialBackoffMs = spec.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
@@ -959,6 +977,14 @@ export function createSep3415EventObserverManager(
     function readSelectedEvent(rawEvent: McpEventEnvelopeV1): McpEventEnvelopeV1 | null {
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
       return event.name === spec.eventName ? event : null;
+    }
+
+    function rememberOccurrence(occurrenceId: string): void {
+      recentOccurrences.add(`${spec.subscriptionId}:${occurrenceId}`);
+      if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
+        const oldest = recentOccurrences.values().next().value;
+        if (oldest !== undefined) recentOccurrences.delete(oldest);
+      }
     }
 
     async function processInboundEvent(
@@ -1040,11 +1066,7 @@ export function createSep3415EventObserverManager(
         if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
           return admissionDisposition;
         }
-        recentOccurrences.add(subscriptionOccurrence);
-        if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
-          const oldest = recentOccurrences.values().next().value;
-          if (oldest !== undefined) recentOccurrences.delete(oldest);
-        }
+        rememberOccurrence(occurrenceId);
       }
 
       // Persist cursor strictly as replay checkpoint; null cursor (emit-only)
@@ -1144,7 +1166,7 @@ export function createSep3415EventObserverManager(
             }, timeoutMs);
           };
 
-          let streamCursorHalt: (UnsettledEventDisposition & { retryEventId?: string }) | undefined;
+          let streamCursorHalt: (UnsettledEventDisposition & { retryEventIds?: Set<string> }) | undefined;
           let pendingStreamWork: Promise<void> | null = null;
           const enqueueStreamWork = (work: () => Promise<void>): Promise<void> => {
             const run = pendingStreamWork === null
@@ -1226,7 +1248,9 @@ export function createSep3415EventObserverManager(
                   return enqueueStreamWork(async () => {
                     const gapReport = observing();
                     if (gapReport) await gapReport;
-                    const retriesHalt = streamCursorHalt?.retryEventId === event.eventId && !hasUndeliveredHistoryGap();
+                    const retryEventIds = streamCursorHalt?.retryEventIds;
+                    const retriesHalt = retryEventIds?.size === 1 && retryEventIds.has(event.eventId)
+                      && !hasUndeliveredHistoryGap();
                     const cursorHalt = retriesHalt ? undefined : streamCursorHalt;
                     const recovering = pendingStreamWarning !== undefined && !cursorHalt;
                     const cursorBefore = lastCursor;
@@ -1236,7 +1260,8 @@ export function createSep3415EventObserverManager(
                     });
                     if (disposition.kind === 'checkpointSafe') {
                       if (retriesHalt) streamCursorHalt = undefined;
-                      if (recovering && (disposition.newlyHandled || lastCursor !== cursorBefore)) {
+                      else if (retryEventIds && retryEventIds.size > 1) retryEventIds.delete(event.eventId);
+                      if (recovering && madeProgress(cursorBefore, disposition.newlyHandled)) {
                         await clearStreamWarning(disposition.settledStatus);
                       }
                       resetBackoff();
@@ -1244,11 +1269,12 @@ export function createSep3415EventObserverManager(
                     }
                     if (!streamCursorHalt) {
                       streamCursorHalt = disposition.reason === 'temporarily_unavailable'
-                        ? { ...disposition, retryEventId: event.eventId }
+                        ? { ...disposition, retryEventIds: new Set([event.eventId]) }
                         : disposition;
-                    } else if (streamCursorHalt.retryEventId !== event.eventId) {
-                      // One matching replay cannot release a halt with another unsettled event.
-                      streamCursorHalt.retryEventId = undefined;
+                    } else if (disposition.reason === 'temporarily_unavailable') {
+                      streamCursorHalt.retryEventIds?.add(event.eventId);
+                    } else {
+                      streamCursorHalt.retryEventIds = undefined;
                     }
                     pendingStreamWarning = streamCursorHalt;
                     if (disposition.reason === 'temporarily_unavailable' && lastCursor !== null) {
@@ -1360,12 +1386,19 @@ export function createSep3415EventObserverManager(
         type PollPage = {
           result: McpEventsPollResult;
           nextEventIndex: number;
-          finalRefusal?: UnsettledEventDisposition;
+          safeCursor: string | null;
+          finalRefusal?: { disposition: UnsettledEventDisposition; eventIds: Set<string> };
         };
         let unfinishedPage: PollPage | undefined;
-        function reportPollHistoryGap() {
+        let pendingPollWarning = false;
+        async function savePollPosition(page: PollPage) {
+          if (page.safeCursor === null || page.safeCursor === lastCursor) return;
+          await options.checkpointStore.saveCursor(spec.subscriptionId, page.safeCursor);
+          lastCursor = page.safeCursor;
+        }
+        function reportPollHistoryGap(code?: AutomationEventSourceHistoryGapCodeV1) {
           signal.throwIfAborted();
-          const reported = reportHistoryGap();
+          const reported = reportHistoryGap(code);
           return reported && raceWithAbort(reported, signal);
         }
         try {
@@ -1373,6 +1406,12 @@ export function createSep3415EventObserverManager(
             let result: McpEventsPollResult | undefined;
             try {
               await loadPosition();
+              if (unfinishedPage && unfinishedPage.safeCursor !== null) {
+                // A failed first write leaves a safe prefix. Save it before asking the peer to replay.
+                result = unfinishedPage.result;
+                await savePollPosition(unfinishedPage);
+                unfinishedPage = undefined;
+              }
               const requestedCursor: string | null = lastCursor;
               result = unfinishedPage?.result ?? await transport.pollEvents(
                 {
@@ -1386,16 +1425,16 @@ export function createSep3415EventObserverManager(
               if (signal.aborted) break;
 
               const resumed = unfinishedPage !== undefined;
-              const page: PollPage = unfinishedPage ?? { result, nextEventIndex: 0 };
+              const page: PollPage = unfinishedPage ?? { result, nextEventIndex: 0, safeCursor: lastCursor };
               if (requestedCursor === null && result.events.length > 0) unfinishedPage = page;
 
-              let batchCursor: string | null = lastCursor;
               let batchCheckpointSafe = !page.finalRefusal;
               let batchHandledEvent = false;
               try {
-                if ((!resumed && result.truncated) || hasUndeliveredHistoryGap()) {
+                const retryingCompletedGap = page.finalRefusal !== undefined && page.nextEventIndex === result.events.length;
+                if ((!resumed && result.truncated) || (hasUndeliveredHistoryGap() && !retryingCompletedGap)) {
                   // A refused warning must reach Home before a recovered page can move the saved position.
-                  await reportPollHistoryGap()?.catch(reportPollHistoryGap);
+                  await reportPollHistoryGap()?.catch(() => reportPollHistoryGap());
                 }
 
                 for (; page.nextEventIndex < result.events.length; page.nextEventIndex += 1) {
@@ -1405,21 +1444,23 @@ export function createSep3415EventObserverManager(
                   const disposition: Awaited<ReturnType<typeof processInboundEvent>> = await raceWithAbort(
                     processInboundEvent(event, {
                       deferCursorSave: true,
-                      cursorHalt: page.finalRefusal,
+                      cursorHalt: page.finalRefusal?.disposition,
                     }),
                     signal,
                   );
                   if (disposition.kind !== 'checkpointSafe') {
                     batchCheckpointSafe = false;
-                    if (disposition.reason === 'temporarily_unavailable' || disposition.reason === 'aborted') break;
-                    if (batchCursor !== null) break;
+                    if (disposition.reason === 'aborted') break;
+                    pendingPollWarning = true;
+                    if (disposition.reason === 'temporarily_unavailable' || page.safeCursor !== null) break;
                     // With no safe position to request, a final refusal cannot be replayed. Keep its warning.
-                    page.finalRefusal ??= disposition;
+                    page.finalRefusal ??= { disposition, eventIds: new Set() };
+                    page.finalRefusal.eventIds.add(event.eventId);
                     continue;
                   }
                   batchHandledEvent ||= disposition.newlyHandled;
                   if (batchCheckpointSafe && disposition.cursor !== undefined && disposition.cursor !== null) {
-                    batchCursor = disposition.cursor;
+                    page.safeCursor = disposition.cursor;
                   }
                 }
 
@@ -1428,20 +1469,30 @@ export function createSep3415EventObserverManager(
                   && !signal.aborted
                   && result.cursor !== undefined
                   && result.cursor !== null
-                  && result.cursor !== batchCursor
                 ) {
-                  batchCursor = result.cursor;
+                  page.safeCursor = result.cursor;
                 }
               } finally {
-                if (batchCursor !== null && batchCursor !== lastCursor) {
-                  await options.checkpointStore.saveCursor(spec.subscriptionId, batchCursor);
-                  lastCursor = batchCursor;
-                }
+                await savePollPosition(page);
                 // A saved prefix lets the next request replay the rest, even if some envelopes lack cursors.
-                if (lastCursor !== null || page.nextEventIndex === result.events.length) unfinishedPage = undefined;
+                if (lastCursor !== null || (!page.finalRefusal && page.nextEventIndex === result.events.length)) {
+                  unfinishedPage = undefined;
+                }
               }
 
-              if (batchCheckpointSafe && !signal.aborted && !result.truncated && historyGap === null) {
+              if (page.finalRefusal && page.nextEventIndex === result.events.length) {
+                const code = page.finalRefusal.disposition.reason === 'mcp_event_payload_too_large'
+                  ? MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP : 'historyGap';
+                await reportPollHistoryGap(code)?.catch(() => reportPollHistoryGap(code));
+                for (const eventId of page.finalRefusal.eventIds) {
+                  rememberOccurrence(buildMcpEventDedupeKey(sourceIdentity, eventId));
+                }
+                unfinishedPage = undefined;
+              }
+
+              if (batchCheckpointSafe && !signal.aborted && !result.truncated && historyGap === null
+                && (!pendingPollWarning || madeProgress(requestedCursor, batchHandledEvent))) {
+                pendingPollWarning = false;
                 const statusReport = reportStatus({ state: 'observing', cursor: lastCursor });
                 if (statusReport) await raceWithAbort(statusReport, signal);
               }
@@ -1512,7 +1563,7 @@ export function createSep3415EventObserverManager(
           acknowledgement = undefined;
           // The answer settles only the gap it was asked about.
           if (gapDuringAcknowledgement !== null) {
-            historyGap ??= { observedAt: gapDuringAcknowledgement, delivered: false };
+            historyGap ??= gapDuringAcknowledgement;
             gapDuringAcknowledgement = null;
             void reportHistoryGap()?.catch(() => undefined);
           }

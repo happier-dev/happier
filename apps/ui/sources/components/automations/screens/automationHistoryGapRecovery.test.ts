@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { t } from '@/text';
 import { AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/changes';
 import { ActionInvokeInputSchema, type ActionInvokeInput } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
@@ -1003,6 +1004,29 @@ describe('AutomationHistoryGapRecoveryAction', () => {
             expect(actionRequests).toHaveLength(1);
         } finally {
             unpublish();
+        }
+    });
+
+    it('shows the reason and enables recovery for an oversized poll gap in Workflow History', async () => {
+        const definition = automation({ triggers: [eventTrigger({
+            sourceStatus: eventSourceStatus({ code: 'mcp_event_payload_too_large_history_gap' }),
+        })] });
+        home.answer(SERVER_ID, '/v3/automations', {
+            body: AutomationDefinitionListResponseSchema.parse({ automations: [definition], nextCursor: null }),
+        });
+        await sync.refreshAutomations();
+        const screen = await renderTriggerHistory();
+        try {
+            await waitForHomeGovernance(() => {
+                const banner = screen.findByTestId('automation-history-gap-recovery');
+                expect(banner).not.toBeNull();
+                const reason = t('settingsPlugins.eventAutomationComposer.sourceStatusCode.mcp_event_payload_too_large');
+                expect(screen.getTextContent(banner ?? undefined)).toContain(reason);
+                expect(screen.findAll(row => row.props.testID === 'automation-history-gap-recovery-run'
+                    && typeof row.props.onPress === 'function').length).toBeGreaterThan(0);
+            });
+        } finally {
+            await screen.unmount();
         }
     });
 

@@ -16,6 +16,10 @@ import type {
     AutomationTriggerListItem,
     AutomationWebhookTerminationReasonV1,
 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import {
+    isAutomationEventSourceHistoryGapCodeV1,
+    MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP,
+} from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import type { AutomationScheduleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { hasTranslation, t, tLoose, type TranslationKey } from '@/text';
 import { formatActionTriggerClause, formatTriggerSummary, type TriggerSummaryContext } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -114,6 +118,9 @@ export function formatAutomationSourceRemoval(
 const SOURCE_STATUS_CODE_PREFIX = 'settingsPlugins.eventAutomationComposer.sourceStatusCode.';
 
 export function formatAutomationSourceStatusCode(code: string): string | null {
+    if (code === MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP || code === 'mcp_event_payload_too_large') {
+        return t('settingsPlugins.eventAutomationComposer.sourceStatusCode.mcp_event_payload_too_large');
+    }
     const key = `${SOURCE_STATUS_CODE_PREFIX}${code}`;
     return hasTranslation(key) ? tLoose(key) : null;
 }
@@ -135,7 +142,7 @@ export function formatAutomationWebhookTerminationReason(reason: AutomationWebho
 export function formatAutomationSourceStatusWarning(
     status: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceStatus'] | undefined,
 ): string | null {
-    if (!status || (status.state !== 'backingOff' && status.state !== 'attention') || status.code === 'historyGap') return null;
+    if (!status || (status.state !== 'backingOff' && status.state !== 'attention') || isAutomationEventSourceHistoryGapCodeV1(status.code)) return null;
     const removal = formatAutomationSourceRemoval(status);
     if (removal) return removal.label;
     const codeLabel = status.code === null

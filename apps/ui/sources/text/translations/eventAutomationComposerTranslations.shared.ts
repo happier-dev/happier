@@ -59,6 +59,7 @@ export const english = {
             credentialRevoked: 'Credential revoked',
             rateLimited: 'Rate limited',
             historyGap: 'History gap',
+            mcp_event_payload_too_large: 'An event exceeded the size limit.',
             capacityBlocked: 'Capacity blocked',
             definitionStale: 'Definition changed',
             sourceContractIncompatible: 'Source needs updating',

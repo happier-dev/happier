@@ -229,6 +229,64 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     },
   );
 
+  it.each([false, true])('saves the first envelope position after a failed write (unsettled suffix: %s)', async (unsettledSuffix) => {
+    const checkpointStore = createInMemoryCheckpointStore();
+    const attempts: Array<string | null | undefined> = [];
+    const saves: Array<string | null> = [];
+    const admitted: string[] = [];
+    const first = { name: 'alert.fired', eventId: 'first', cursor: 'cur-first',
+      timestamp: '2026-12-13T15:00:00.000Z', data: {} };
+    const unsettled = { ...first, eventId: 'unsettled', cursor: 'cur-unsettled' };
+    const transport: Sep3415ClientTransport = {
+      async listEvents() { return { events: [{ name: first.name, delivery: ['poll'] }] }; },
+      async pollEvents({ cursor }) {
+        attempts.push(cursor);
+        if (attempts.length !== 1) return { events: [], nextPollMs: 1 };
+        return unsettledSuffix
+          ? { events: [first, unsettled], cursor: 'cur-page', nextPollMs: 1 }
+          : { events: [first], nextPollMs: 1 };
+      },
+    };
+    const options = {
+      resolveTransport: () => transport,
+      checkpointStore: {
+        loadCursor: checkpointStore.loadCursor,
+        async saveCursor(id: string, cursor: string | null) {
+          saves.push(cursor);
+          if (saves.length === 1) throw new Error('checkpoint_write_failed');
+          await checkpointStore.saveCursor(id, cursor);
+        },
+      },
+      async admitOccurrence({ eventId }: Sep3415AdmittedOccurrenceInput) {
+        if (eventId === unsettled.eventId) return { kind: 'unsettled', reason: 'temporarily_unavailable' } as const;
+        admitted.push(eventId);
+        return { kind: 'checkpointSafe' } as const;
+      },
+    };
+    const spec = { subscriptionId: 'first-checkpoint', serverId: 'alerts', eventName: first.name, mode: 'poll',
+      initialBackoffMs: 1, pollIntervalMs: 1 } as const;
+    const manager = createSep3415EventObserverManager(options);
+    try {
+      await manager.reconcileSubscriptions([spec]);
+      await vi.waitFor(() => expect(attempts.length).toBeGreaterThanOrEqual(2));
+      expect.soft(attempts.slice(0, 2)).toEqual([null, first.cursor]);
+      expect.soft(await checkpointStore.loadCursor(spec.subscriptionId)).toBe(first.cursor);
+      expect.soft(saves).toEqual([first.cursor, first.cursor]);
+      expect(admitted).toEqual([first.eventId]);
+    } finally {
+      await manager.dispose();
+    }
+    const beforeRestart = attempts.length;
+    const reopened = createSep3415EventObserverManager(options);
+    try {
+      await reopened.reconcileSubscriptions([spec]);
+      await vi.waitFor(() => expect(attempts[beforeRestart]).toBe(first.cursor));
+      expect(admitted).toEqual([first.eventId]);
+    } finally {
+      await reopened.dispose();
+    }
+  });
+
   it('projects remote MCP events/list descriptors into canonical AutomationEligibleEventsCatalogV1', async () => {
     const pair = await createStubSep3415McpPair({
       listEvents: () => [
@@ -647,7 +705,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     });
     try {
       await manager.reconcileSubscriptions([spec]);
-      await notify(attempts[0]!);
+      await attempts[0]!.onNotification({
+        jsonrpc: '2.0', method: 'notifications/subscriptions/acknowledged', params: { notifications: { eventsListChanged: true } },
+      });
       await vi.waitFor(() => expect(catalogs).toEqual([1]));
       if (outcome === 'ends') firstListen.resolve({});
       else firstListen.reject(new Error('peer closed watch'));
@@ -710,7 +770,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         serverId: 'tasks', subscriptionId: 'task-poll', eventName: initial.name, mode: 'poll', pollIntervalMs: 15,
       }]);
       await vi.waitFor(() => expect(pollCursors).toContain('first-poll'));
-      await attempts[0]!.onNotification({ method: 'notifications/events/list_changed', params: {} });
+      await attempts[0]!.onNotification({
+        jsonrpc: '2.0', method: 'notifications/subscriptions/acknowledged', params: { notifications: { eventsListChanged: true } },
+      });
       await vi.waitFor(() => expect(catalogs).toEqual([1]));
 
       firstListen.reject(new Error('peer closed only the list watch'));
@@ -1511,16 +1573,22 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it.each(['final refusal', 'oversized'] as const)('continues a cursorless page after a %s in the middle', async failure => {
+  it.each(['final refusal', 'oversized'] as const)('reports a cursorless %s once across Catch up and still reports a different loss', async failure => {
     const name = 'alert.fired';
     const events = [1, 2, 3].map(index => ({
       name, eventId: `e${index}`, timestamp: '2026-12-09T12:00:00.000Z', cursor: null,
       data: index === 2 && failure === 'oversized' ? { body: 'x'.repeat(2048) } : {},
     }));
     let pages = 0;
+    let repeatedEventId = 'e2';
+    const refusedAdmissions: string[] = [];
     const pair = await createStubSep3415McpPair({
       listEvents: () => [{ name, delivery: ['poll'] }],
-      pollEvents: () => ({ events: pages++ === 0 ? events : [], cursor: null, nextPollMs: 100 }),
+      pollEvents: () => ({
+        events: pages++ === 0 ? events : [{ ...events[1]!, eventId: repeatedEventId }],
+        cursor: null,
+        nextPollMs: 25,
+      }),
     });
     const settled: string[] = [];
     const statuses: Sep3415ObserverStatusEvent[] = [];
@@ -1531,7 +1599,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       checkpointStore,
       maxPayloadBytes: 512,
       async admitOccurrence({ eventId }) {
-        if (eventId === 'e2') return { kind: 'unsettled', reason: 'unsettled_admission' } as const;
+        if (eventId === 'e2' || eventId === 'different-loss') {
+          refusedAdmissions.push(eventId);
+          return { kind: 'unsettled', reason: 'unsettled_admission' };
+        }
         settled.push(eventId);
         return { kind: 'checkpointSafe' };
       },
@@ -1539,9 +1610,24 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     });
     try {
       await manager.reconcileSubscriptions([{ subscriptionId: 'poll', serverId: 'pager-mcp', eventName: name, mode: 'poll' }]);
-      await vi.waitFor(() => expect(settled).toEqual(['e1', 'e3']));
+      await vi.waitFor(() => expect(pages).toBeGreaterThanOrEqual(3));
+      expect(settled).toEqual(['e1', 'e3']);
       expect(checkpointStore.saveCalls).toEqual([]);
-      if (failure === 'oversized') expect(statuses.at(-1)?.code).toBe('mcp_event_payload_too_large');
+      const expectedCode = failure === 'oversized' ? 'mcp_event_payload_too_large_history_gap' : 'historyGap';
+      expect(statuses.filter(status => status.code === expectedCode)).toHaveLength(1);
+      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: expectedCode });
+
+      await expect(manager.acknowledgeHistoryGap('poll', new AbortController().signal, async () => {}))
+        .resolves.toEqual({ kind: 'baselined' });
+      const pollsAfterAcknowledgement = pages;
+      await vi.waitFor(() => expect(pages).toBeGreaterThanOrEqual(pollsAfterAcknowledgement + 3));
+      expect(statuses.filter(status => status.code === expectedCode)).toHaveLength(1);
+      expect(refusedAdmissions).toEqual(failure === 'oversized' ? [] : ['e2']);
+
+      repeatedEventId = 'different-loss';
+      await vi.waitFor(() => expect(statuses.filter(status => status.code === expectedCode)).toHaveLength(2));
+      expect(settled).toEqual(['e1', 'e3']);
+      expect(checkpointStore.saveCalls).toEqual([]);
     } finally {
       await manager.dispose();
       await pair.close();
@@ -2549,8 +2635,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it.each(['stream', 'poll', 'fresh stream', 'fresh stream with another refusal'] as const)('keeps the capacity refusal until the %s retry settles', async (path) => {
-    const freshStream = path === 'fresh stream' || path === 'fresh stream with another refusal';
+  it.each(['stream', 'poll', 'fresh stream', 'fresh stream with another refusal', 'fresh stream with final refusal'] as const)('keeps the capacity refusal until the %s retry settles', async (path) => {
+    const freshStream = path.startsWith('fresh stream');
     const mode = path === 'poll' ? 'poll' : 'stream';
     const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
     const descriptor = { name: sourceConfig.eventName, delivery: [mode === 'stream' ? 'push' : 'poll'] } satisfies McpEventDefinitionV1;
@@ -2592,7 +2678,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       onStreamRequest: ({ cursor }, requestId) => { attempts.push({ cursor, requestId }); },
       pollEvents({ cursor }) {
         pollCursors.push(cursor);
-        if (pollCursors.length === 1) return { events: [], cursor, hasMore: false };
+        if (pollCursors.length === 1 || pollCursors.length === 4) return { events: [], cursor, hasMore: false };
+        if (pollCursors.length === 2 || pollCursors.length === 5) {
+          return { events: [priorEvent], cursor, hasMore: false };
+        }
         return { events: [event], cursor: event.cursor, hasMore: false };
       },
     });
@@ -2612,15 +2701,16 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       admitOccurrence: async ({ eventId, observationReceivedAt }) => {
         if (mode === 'poll') {
           pollAdmissions += 1;
-          if (pollAdmissions === 2) await secondRefusal.promise;
-          if (pollAdmissions === 3) await settledAdmission.promise;
+          if (pollAdmissions === 3) await secondRefusal.promise;
+          if (pollAdmissions === 4) await settledAdmission.promise;
         }
         if (eventId === priorEvent.eventId) priorAdmissions += 1;
         if (!freshStream && mode === 'stream' && !capacityBlocked && eventId === event.eventId) {
           retryStarted.resolve();
           await settledAdmission.promise;
         }
-        if ((capacityBlocked && eventId === event.eventId) || eventId === 'still-unsettled') {
+        if (eventId === 'finally-refused') return { kind: 'unsettled', reason: 'unsettled_admission' };
+        if (capacityBlocked && (eventId === event.eventId || eventId === 'still-unsettled')) {
           const refusal = { kind: 'blocked', reason: 'capacity', checkpointSafe: false } as const;
           return {
             kind: 'unsettled', reason: 'temporarily_unavailable',
@@ -2648,20 +2738,26 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(statuses.at(-1)).toMatchObject({ state: 'observing', cursor: 'cur-before' });
 
-        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        await vi.advanceTimersByTimeAsync(pollIntervalMs * 2);
         expect(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
         const firstRefusalIndex = statuses.length - 1;
 
         await vi.advanceTimersByTimeAsync(pollIntervalMs);
-        expect(pollAdmissions).toBe(2);
+        expect.soft(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect.soft(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+        expect(priorAdmissions).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect(pollAdmissions).toBe(3);
         expect.soft(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
         secondRefusal.resolve();
         await vi.advanceTimersByTimeAsync(0);
         expect(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
 
         await vi.advanceTimersByTimeAsync(pollIntervalMs);
-        expect(pollAdmissions).toBe(3);
-        expect(pollCursors).toEqual(['cur-before', 'cur-before', 'cur-before', 'cur-before']);
+        expect(pollAdmissions).toBe(4);
+        expect(pollCursors).toEqual(Array(7).fill('cur-before'));
         expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before']);
         expect.soft(statuses.slice(firstRefusalIndex).map(({ code }) => code)).toEqual(['capacityBlocked', 'capacityBlocked']);
 
@@ -2670,7 +2766,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before', event.cursor]);
         expect(statuses.at(-1)).toMatchObject({ state: 'observing' });
-        expect(statuses.flatMap(({ admissionStatus }) => admissionStatus ? [admissionStatus.admittedDelta] : [])).toEqual([0, 0, 1]);
+        expect(statuses.flatMap(({ admissionStatus }) => admissionStatus ? [admissionStatus.admittedDelta] : [])).toEqual([1, 0, 0, 1]);
         return;
       }
 
@@ -2690,6 +2786,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         expect(checkpointStore.saveCalls).toEqual([]);
 
         const anotherRefusal = path === 'fresh stream with another refusal';
+        const finalRefusal = path === 'fresh stream with final refusal';
+        if (finalRefusal) {
+          await pair.emitEventNotification({ ...event, eventId: 'finally-refused' }, { relatedRequestId: requestId });
+        }
         if (anotherRefusal) {
           await pair.emitEventNotification({ ...event, eventId: 'still-unsettled' }, { relatedRequestId: requestId });
           await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({
@@ -2702,15 +2802,27 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         await pair.emitEventNotification(event, { relatedRequestId: requestId });
         await vi.waitFor(() => expect(statuses.length).toBeGreaterThan(beforeRetry));
         expect.soft(statuses.at(-1)).toMatchObject({
-          state: anotherRefusal ? 'backingOff' : 'observing', admissionStatus: { admittedDelta: 1 },
+          state: anotherRefusal || finalRefusal ? 'backingOff' : 'observing', admissionStatus: { admittedDelta: 1 },
         });
-        expect.soft(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(anotherRefusal ? [] : [event.cursor]);
+        expect.soft(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(anotherRefusal || finalRefusal ? [] : [event.cursor]);
+        if (anotherRefusal) {
+          await pair.server.notification({
+            method: 'notifications/events/heartbeat', params: { cursor: 'cur-after-first-retry', _meta },
+          });
+          const beforeLastRetry = statuses.length;
+          await pair.emitEventNotification({
+            ...event, eventId: 'still-unsettled', cursor: null,
+          }, { relatedRequestId: requestId });
+          await vi.waitFor(() => expect(statuses.length).toBeGreaterThan(beforeLastRetry));
+          expect.soft(checkpointStore.saveCalls).toEqual([]);
+          expect.soft(statuses.at(-1)).toMatchObject({ state: 'observing', admissionStatus: { admittedDelta: 1 } });
+        }
         await pair.server.notification({
           method: 'notifications/events/heartbeat', params: { cursor: 'cur-watermark', _meta },
         });
         await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta } });
         await vi.waitFor(() => expect(attempts).toHaveLength(2));
-        expect(attempts[1]!.cursor).toBe(anotherRefusal ? null : 'cur-watermark');
+        expect(attempts[1]!.cursor).toBe(finalRefusal ? null : 'cur-watermark');
         return;
       }
       await pair.emitEventNotification(priorEvent, { relatedRequestId: attempts[0]!.requestId });

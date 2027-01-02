@@ -7244,6 +7244,7 @@ const es = {
             machine_deleted: 'El ordenador que usa ya no existe. Elige otro.',
             access_denied: 'La fuente ha denegado el acceso. Revisa su inicio de sesión.',
             mcp_event_source_unavailable: 'Este ordenador no puede recibir el evento de su servidor MCP. Revisa el servidor y pruébalo de nuevo.',
+            mcp_event_payload_too_large: 'Un evento superó el límite de tamaño.',
             plugin_action_form_connected_account_options_unavailable: 'La cuenta que usa ya no está conectada. Vuelve a conectarla o elige otra.',
         },
         onlyWhileOn: 'Los eventos solo llegan mientras este ordenador está encendido.',

@@ -23,6 +23,16 @@ export const AutomationEventSourceStatusStateV1Schema = lazyZodSchema(() => z.en
 ]));
 export type AutomationEventSourceStatusStateV1 = z.infer<typeof AutomationEventSourceStatusStateV1Schema>;
 
+export const MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP = 'mcp_event_payload_too_large_history_gap';
+export const AUTOMATION_EVENT_SOURCE_HISTORY_GAP_CODES_V1 = ['historyGap', MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP] as const;
+export type AutomationEventSourceHistoryGapCodeV1 = typeof AUTOMATION_EVENT_SOURCE_HISTORY_GAP_CODES_V1[number];
+
+export function isAutomationEventSourceHistoryGapCodeV1(
+  code: string | null | undefined,
+): code is AutomationEventSourceHistoryGapCodeV1 {
+  return AUTOMATION_EVENT_SOURCE_HISTORY_GAP_CODES_V1.some(gapCode => gapCode === code);
+}
+
 const legacySourceStatusCodes = [
   'none',
   'credentialMissing',
@@ -62,7 +72,8 @@ export type AutomationEventSourceStatusExplanationV1 = z.infer<typeof Automation
 export function explainAutomationEventSourceStatusV1(
   code: AutomationEventSourceStatusCodeV1 | null,
 ): AutomationEventSourceStatusExplanationV1 | undefined {
-  if (code === null || (code !== 'admissionUnavailable' && legacySourceStatusCodes.some(legacy => legacy === code))) return undefined;
+  if (code === null || isAutomationEventSourceHistoryGapCodeV1(code)
+    || (code !== 'admissionUnavailable' && legacySourceStatusCodes.some(legacy => legacy === code))) return undefined;
   return {
     reason: code,
     requiredFact: 'availableSourceObservationOrAdmission',

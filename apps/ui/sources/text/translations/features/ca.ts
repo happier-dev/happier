@@ -7349,6 +7349,7 @@ const ca = {
             machine_deleted: 'L’ordinador que fa servir ja no existeix. Tria’n un altre.',
             access_denied: 'La font ha denegat l’accés. Revisa’n l’inici de sessió.',
             mcp_event_source_unavailable: 'Aquest ordinador no pot rebre l’esdeveniment del seu servidor MCP. Revisa el servidor i torna’l a provar.',
+            mcp_event_payload_too_large: 'Un esdeveniment ha superat el límit de mida.',
             plugin_action_form_connected_account_options_unavailable: 'El compte que fa servir ja no està connectat. Torna’l a connectar o tria’n un altre.',
         },
         onlyWhileOn: 'Els esdeveniments només arriben mentre aquest ordinador està encès.',

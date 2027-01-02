@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { AutomationEventSourceStatusReportV1Schema, automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { isAutomationEventSourceHistoryGapCodeV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal, type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 
 import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
@@ -309,8 +310,10 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
         : null;
     // A restarted observer reports current health without knowing what history was missed.
     // The existing Catch up baseline is what settles a gap for this trigger revision.
-    const retainHistoryGap = currentRevisionStatus?.code === "historyGap"
-        && !(params.input.state === "baselined" && params.input.code === "none");
+    const currentCode = currentRevisionStatus?.code;
+    const retainedHistoryGapCode = isAutomationEventSourceHistoryGapCodeV1(currentCode)
+        && !(params.input.state === "baselined" && params.input.code === "none")
+        ? currentCode : null;
     const semanticValues = {
         eventPluginId: params.input.eventRef.pluginId,
         eventLocalId: params.input.eventRef.localId,
@@ -320,8 +323,8 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
         reporterMachineInstallationId: params.caller.machineInstallationId,
         reporterMaterializationId: params.caller.materializationId,
         reporterSourceCustody: params.caller.sourceCustody,
-        state: retainHistoryGap ? "attention" : params.input.state,
-        code: retainHistoryGap ? "historyGap" : params.input.code === "none" ? null : params.input.code,
+        state: retainedHistoryGapCode !== null ? "attention" : params.input.state,
+        code: retainedHistoryGapCode ?? (params.input.code === "none" ? null : params.input.code),
         lastObservedAt: params.input.lastObservedAt === undefined
             ? currentRevisionStatus?.lastObservedAt ?? null
             : toNullableDate(params.input.lastObservedAt),

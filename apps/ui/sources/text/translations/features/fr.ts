@@ -7384,6 +7384,7 @@ const eventAutomationComposerTranslations = { fr: {
             machine_deleted: 'L’ordinateur utilisé n’existe plus. Choisissez-en un autre.',
             access_denied: 'La source a refusé l’accès. Vérifie ses identifiants.',
             mcp_event_source_unavailable: 'Cet ordinateur ne peut pas recevoir l’événement de son serveur MCP. Vérifiez le serveur et testez-le à nouveau.',
+            mcp_event_payload_too_large: 'Un événement a dépassé la taille maximale.',
             plugin_action_form_connected_account_options_unavailable: 'Le compte utilisé n’est plus connecté. Reconnectez-le ou choisissez-en un autre.',
         },
         onlyWhileOn: 'Les événements n’arrivent que lorsque cet ordinateur est allumé.',

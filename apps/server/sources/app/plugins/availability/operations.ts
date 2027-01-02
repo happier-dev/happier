@@ -7,6 +7,7 @@ import { updateIntentRow } from './intentWriteRows';
 import { trimNativeHeap } from '@/utils/runtime/nativeHeapTrim';
 import type { Prisma } from "@prisma/client";
 import type { z } from "zod/mini";
+import { AUTOMATION_EVENT_SOURCE_HISTORY_GAP_CODES_V1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { type ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
@@ -1807,7 +1808,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     where: {
                         reporterMachineId: params.publisherMachineId,
                         reporterMaterializationId: { in: replacedMaterializationIds },
-                        OR: [{ code: null }, { code: { not: "historyGap" } }],
+                        OR: [{ code: null }, { code: { notIn: [...AUTOMATION_EVENT_SOURCE_HISTORY_GAP_CODES_V1] } }],
                     },
                     data: { state: "uninitialized", code: null, nextRetryAt: null, revision: { increment: 1 } },
                 });

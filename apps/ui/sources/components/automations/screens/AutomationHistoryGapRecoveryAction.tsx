@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
+import { MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { HappierBanner } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
@@ -19,6 +19,7 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { MOUNTED_PLUGIN_UI_SECTIONS, PLUGIN_EVENT_AUTOMATION_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { formatAutomationSourceStatusCode } from '../list/automationListFormatting';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -199,6 +200,13 @@ function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryA
         projectionPhase: projection.phase, canRecover, recovering, recoveryFailed: recoveryFailureKind !== null,
     });
     const failed = presentation === 'failed';
+    const reason = status.code === MCP_EVENT_PAYLOAD_TOO_LARGE_HISTORY_GAP
+        ? formatAutomationSourceStatusCode(status.code) : null;
+    const detail = t(failed ? recoveryFailureKind === 'stale'
+        ? 'approvals.conflictFailure'
+        : 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureBody'
+        : presentation === 'unavailable' ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryUnavailable'
+            : 'settingsPlugins.eventAutomationComposer.historyGapRecoverySubtitle');
     return (
         <><HappierBanner
             testID={failed ? 'automation-history-gap-recovery-failure' : 'automation-history-gap-recovery'}
@@ -206,11 +214,7 @@ function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryA
             theme={presentationTheme}
             title={t(failed ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureTitle'
                 : 'settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle')}
-            description={t(failed ? recoveryFailureKind === 'stale'
-                ? 'approvals.conflictFailure'
-                : 'settingsPlugins.eventAutomationComposer.historyGapRecoveryFailureBody'
-                : presentation === 'unavailable' ? 'settingsPlugins.eventAutomationComposer.historyGapRecoveryUnavailable'
-                    : 'settingsPlugins.eventAutomationComposer.historyGapRecoverySubtitle')}
+            description={reason ? [reason, detail].join(' ') : detail}
             action={presentation === 'unavailable' ? undefined : (
                 <RoundButton
                     size="small"

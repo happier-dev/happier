@@ -7357,6 +7357,7 @@ const it = {
             machine_deleted: 'Il computer che usa non esiste più. Scegline un altro.',
             access_denied: 'La fonte ha rifiutato l’accesso. Controlla il suo accesso all’account.',
             mcp_event_source_unavailable: 'Questo computer non può ricevere l’evento dal suo server MCP. Controlla il server e provalo di nuovo.',
+            mcp_event_payload_too_large: 'Un evento ha superato il limite di dimensione.',
             plugin_action_form_connected_account_options_unavailable: 'L’account che usa non è più collegato. Ricollegalo o scegline un altro.',
         },
         onlyWhileOn: 'Gli eventi arrivano solo mentre questo computer è acceso.',

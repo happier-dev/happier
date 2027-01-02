@@ -70,6 +70,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 async function withMcpEndpoint(
   mode: 'modern' | 'tool-catalog' | 'event-catalog' | 'legacy' | 'newer' | 'unauthorized' | 'discovery-failed',
   run: (url: string, wire: string[], events: EventEmitter) => Promise<void>,
+  eventWatchAcceptance: 'accept' | 'decline' | 'omit' = 'accept',
 ) {
   const wire: string[] = [];
   const events = new EventEmitter();
@@ -146,7 +147,10 @@ async function withMcpEndpoint(
             ...params, _meta: { 'io.modelcontextprotocol/subscriptionId': body.id },
           } })}\r\n\r\n`);
         };
-        const acknowledge = () => send('notifications/subscriptions/acknowledged', { notifications: body.params.notifications });
+        const notifications = body.params.notifications?.eventsListChanged === true && eventWatchAcceptance !== 'accept'
+          ? eventWatchAcceptance === 'decline' ? { eventsListChanged: false } : {}
+          : body.params.notifications;
+        const acknowledge = () => send('notifications/subscriptions/acknowledged', { notifications });
         const uri = body.params.notifications?.resourceSubscriptions?.[0];
         if (!uri || !events.emit('hold-watch-acknowledgement')) acknowledge();
         if (uri) events.once('update', () => send('notifications/resources/updated', { uri }));
@@ -548,6 +552,38 @@ function connectPlugin(transport: Parameters<typeof declaredPluginConnection>[0]
 }
 
 describe('outbound MCP wire era negotiation', () => {
+  it.each(['decline', 'omit'] as const)('closes the event catalog watch when the peer answers %s and keeps polling', async acceptance => {
+    await withMcpEndpoint('event-catalog', async (url, wire, peer) => {
+      const client = await connect(url);
+      const transport = createMcpClientSep3415Transport(client);
+      const catalogs: number[] = [];
+      const manager = createSep3415EventObserverManager({
+        resolveTransport: () => transport,
+        checkpointStore: { async loadCursor() { return null; }, async saveCursor() {} },
+        async admitOccurrence() {},
+        onCatalogRefreshed: (_serverId, entries) => { catalogs.push(entries.length); },
+      });
+      try {
+        const closed = once(peer, 'stream-closed');
+        await manager.reconcileSubscriptions([{
+          serverId: 'releases', subscriptionId: 'release-trigger', eventName: 'release.ready', mode: 'poll', pollIntervalMs: 25,
+        }]);
+        await expect.poll(() => wire.filter(method => method === 'events/poll').length).toBeGreaterThanOrEqual(3);
+        expect(catalogs).toEqual([]);
+        expect(peer.listenerCount('catalog-changed')).toBe(0);
+        await closed;
+        peer.emit('set-catalog-description', 'Updated description');
+        const priorPolls = wire.filter(method => method === 'events/poll').length;
+        await expect.poll(() => wire.filter(method => method === 'events/poll').length).toBeGreaterThan(priorPolls);
+        expect(wire.filter(method => method === 'subscriptions/listen')).toHaveLength(1);
+        expect(catalogs).toEqual([]);
+      } finally {
+        await manager.dispose();
+        await client.close();
+      }
+    }, acceptance);
+  });
+
   it('opts into upstream Events catalog changes once for active triggers and retires the watch with the last trigger', async () => {
     await withMcpEndpoint('event-catalog', async (url, wire, peer) => {
       const client = await connect(url);

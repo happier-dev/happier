@@ -1,6 +1,6 @@
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import type { AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
+import { isAutomationEventSourceHistoryGapCodeV1, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import {
     PluginEventAutomationHistoryGapResetActionResultV1Schema,
     type PluginEventAutomationHistoryGapResetActionResultV1,
@@ -102,7 +102,7 @@ export function readAutomationHistoryGapRecoveryStatus(
     if (
         !status
         || status.state !== 'attention'
-        || status.code !== 'historyGap'
+        || !isAutomationEventSourceHistoryGapCodeV1(status.code)
         || status.automationId !== automation.id
         || status.triggerId !== trigger.id
         || status.triggerRevision !== trigger.revision
