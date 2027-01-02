@@ -3023,13 +3023,17 @@ if (-not $ReleaseAssetsDir) {
     $release = Invoke-InstallerRestMethodWithRetry -Uri "https://api.github.com/repos/$Repo/releases/tags/$tag" -Headers $GitHubHeaders
   }
   catch {
-    if ($Channel -eq "stable") {
-      throw "No stable releases found for Happier CLI."
+    $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+    if ($status -eq 404) {
+      throw "No $(Get-InstallerDisplayChannelLabel -Value $Channel) releases found for Happier CLI."
     }
-    if ($Channel -eq "publicdev") {
-      throw "No dev releases found for Happier CLI."
+    if ($status -eq 403 -or $status -eq 429) {
+      throw "GitHub limits requests from this network for now (HTTP $status), so nothing was installed. Try again later."
     }
-    throw "No $Channel releases found for Happier CLI."
+    if ($status -ge 400) {
+      throw "GitHub answered with an error (HTTP $status), so nothing was installed. Try again later."
+    }
+    throw "GitHub could not be reached, so nothing was installed. Check the internet connection and try again later."
   }
 }
 else {
