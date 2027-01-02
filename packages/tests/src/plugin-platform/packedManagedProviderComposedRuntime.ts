@@ -2531,6 +2531,7 @@ export async function writeCandidateHandoffAgentSource(input: Readonly<{
         actions: [{
           id: 'external-sessions-acceptance',
           title: 'Packed External Sessions acceptance',
+          cli: { path: ['packed-candidate', 'external-sessions'] },
           scopes: ['global'],
           surfaces: ['cli'],
           execution: { target: 'daemon' },
@@ -2540,12 +2541,6 @@ export async function writeCandidateHandoffAgentSource(input: Readonly<{
             body: 'Runs the packed External Sessions acceptance flow.',
             confirmLabel: 'Run acceptance',
           },
-        }],
-        commands: [{
-          id: 'external-sessions-acceptance-command',
-          title: 'Packed External Sessions acceptance',
-          path: ['packed-candidate', 'external-sessions'],
-          action: 'external-sessions-acceptance',
         }],
         agents: [{
           id: CANDIDATE_HANDOFF_AGENT_ID,
@@ -2835,6 +2830,7 @@ export async function writeCandidateHandoffAgentSource(input: Readonly<{
     '  actions: {',
     "    'external-sessions-acceptance': {",
     "      title: 'Packed External Sessions acceptance',",
+    "      cli: { path: ['packed-candidate', 'external-sessions'] },",
     "      scopes: ['global'],",
     "      surfaces: ['cli'],",
     "      execution: { target: 'daemon' },",
@@ -2844,9 +2840,6 @@ export async function writeCandidateHandoffAgentSource(input: Readonly<{
     '        return await runPackedExternalSessionsAcceptance(context);',
     '      },',
     '    },',
-    '  },',
-    '  commands: {',
-    "    'external-sessions-acceptance-command': { title: 'Packed External Sessions acceptance', path: ['packed-candidate', 'external-sessions'], action: 'external-sessions-acceptance' },",
     '  },',
     '  agents: {',
     `    ${JSON.stringify(CANDIDATE_HANDOFF_AGENT_ID)}: {`,
