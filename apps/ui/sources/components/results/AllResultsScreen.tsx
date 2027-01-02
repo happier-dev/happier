@@ -436,7 +436,7 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonl
         ...(standings ? [{ key: 'standing', title: t('sessionWork.allResults.whereItStands'), minWidth: 160, maxWidth: outcomes.size > 0 ? 280 : 220, priority: 7, leading: true,
             render: (row: ListedRow) => <Standing row={row} words={standingWords(row, outcomes.get(row.key))} /> }] : []),
         // A field, not the narrow age slot: its heading needs the room.
-        { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 72, maxWidth: 120, priority: 9, align: 'end',
+        { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 72, maxWidth: 120, priority: 9, align: 'end', age: true,
             render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
         accessibilityLabel: row => [present(row).title, refusalOf(row) ?? sourceOf(row) ?? present(row).fact, versionWords(row), latestWords(row), ...standingWords(row, outcomes.get(row.key))].filter(Boolean).join(', '),
         testID: rowTestID,

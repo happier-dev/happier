@@ -2372,6 +2372,10 @@ sortable field, set `sortHelp` to a localized explanation of the sort.
 On the web, the existing sort button offers the explanation on hover and
 keyboard focus and exposes it as an accessible description.
 
+In matching 0.3 development builds, set `age: true` on a table's last field when it
+is the row's age: while the row's `⋯` is shown it gives its place to it, as the
+built-in Age column does. Any other last field keeps its value in view.
+
 For a row that cannot report its figures, `CollectionField.spanRest` lets one
 field explain why across its own and the following field columns, suppressing
 those later cells for that row. Other rows keep their figures. It applies only

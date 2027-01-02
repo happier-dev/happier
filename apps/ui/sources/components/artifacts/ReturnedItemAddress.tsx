@@ -13,7 +13,7 @@ export function ReturnedItemAddress({ item, serverId, page }: Readonly<{ item: R
     const { sourceName, onOpen } = useReturnedItemOpener(serverId, [item])(item);
     const said = presentReturnedResult(item, undefined, sourceName);
     return <>
-        {page ? <NavigationChromeTitle title={said.title} /> : null}
+        {page ? <NavigationChromeTitle title={said.title} pageTitle={said.title} /> : null}
         <SurfaceStateCard testID="artifact:returnedItem" kind="empty" iconName={said.icon} title={said.title} reason={refusal ?? said.fact}
             action={said.open === null ? undefined : { label: said.open, testID: 'artifact:returnedItem:open', onPress: async () => {
                 setRefusal(null);

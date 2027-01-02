@@ -2,7 +2,7 @@ import * as React from 'react';
 import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
 import { DragSource } from './EntityDragDrop.js';
 import { act } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const scrollCapture = vi.hoisted(() => ({
   platform: 'web' as 'web' | 'ios',
@@ -2799,6 +2799,68 @@ describe('Collection table', () => {
       expect(contentEnd('b')).toBe(contentEnd('a'));
     } finally {
       view.unmount();
+    }
+  });
+
+  it("shows a table row's age or its actions in the same place, and keeps any other last value", () => {
+    const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
+    (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
+      matches: query === '(pointer: fine)' || query === '(hover: hover)',
+    });
+    onTestFinished(() => { (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia; });
+    const field = (key: string, age?: true) => ({
+      key, title: key, minWidth: 72, priority: 1, align: 'end' as const, ...(age ? { age } : {}),
+      render: (entry: Entry) => <Text testID={`${key}:${entry.id}`}>{entry.age}</Text>,
+    });
+    const draw = (fields: NonNullable<CollectionAnatomy<Entry>['fields']>) => {
+      const view = mount({
+        presentation: 'table', detail: 'none', anatomy: { ...anatomy, peek: undefined, age: undefined, fields },
+        useRowActions: (entry) => entry.id === 'a'
+          ? { secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => undefined } : {},
+      });
+      view.measure(1440);
+      const shown = (element: HTMLElement) => {
+        for (let node: HTMLElement | null = element; node !== null && node !== view.container; node = node.parentElement)
+          if (getComputedStyle(node).opacity === '0') return false;
+        return true;
+      };
+      return { view, shown, trigger: view.query('row:a:cell')!.querySelector<HTMLElement>('[aria-label="More actions"]')! };
+    };
+    const point = (row: HTMLElement, type: 'mouseover' | 'mouseout') => act(() => { row.dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+    const aged = draw([field('size'), field('changed', true)]);
+    try {
+      const row = aged.view.query('row:a')!;
+      const changed = aged.view.query('changed:a')!;
+      const drawn = () => ({ size: aged.shown(aged.view.query('size:a')!), changed: aged.shown(changed), actions: aged.shown(aged.trigger) });
+      const resting = { size: true, changed: true, actions: false };
+      const engaged = { size: true, changed: false, actions: true };
+      expect(drawn()).toEqual(resting);
+      point(row, 'mouseover');
+      expect(drawn()).toEqual(engaged);
+      // It is only out of sight: the column keeps its value and its width.
+      expect(aged.view.query('changed:a')).toBe(changed);
+      point(row, 'mouseout');
+      expect(drawn()).toEqual(resting);
+      act(() => row.focus());
+      expect(drawn()).toEqual(engaged);
+      act(() => row.blur());
+      act(() => aged.trigger.focus());
+      expect(drawn()).toEqual(engaged);
+      act(() => aged.trigger.blur());
+      expect(drawn()).toEqual(resting);
+      // A row without actions has nothing to give way to.
+      point(aged.view.query('row:b')!, 'mouseover');
+      expect(aged.shown(aged.view.query('changed:b')!)).toBe(true);
+    } finally {
+      aged.view.unmount();
+    }
+    const sized = draw([field('changed', true), field('size')]);
+    try {
+      point(sized.view.query('row:a')!, 'mouseover');
+      expect({ size: sized.shown(sized.view.query('size:a')!), changed: sized.shown(sized.view.query('changed:a')!), actions: sized.shown(sized.trigger) })
+        .toEqual({ size: true, changed: true, actions: true });
+    } finally {
+      sized.view.unmount();
     }
   });
 

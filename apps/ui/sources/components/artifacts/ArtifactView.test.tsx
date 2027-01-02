@@ -1429,10 +1429,16 @@ describe('Artifact composed view reads', () => {
         const artifact: DecryptedArtifact = { ...row, title: header.title, header, rawHeader: header, body: null };
         if (held) getStorage().getState().addArtifact(artifact);
         else getStorage().getState().deleteArtifact(row.id);
-        const screen = await renderScreen(<ArtifactDetailContent id={row.id} artifact={held ? artifact : null} />);
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+        const tabNames: (string | null | undefined)[] = [];
+        const publisher = { setTitle: () => {}, setPageTitle: (title: string | null | undefined) => { tabNames.push(title); } };
+        const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}>
+            <ArtifactDetailContent id={row.id} artifact={held ? artifact : null} />
+        </NavigationTitleChromeProvider>);
         const open = vi.fn(() => ({}));
         try {
             await vi.waitFor(() => expect(screen.findByTestId('artifact:returnedItem')).not.toBeNull());
+            expect(tabNames.at(-1)).toBe('Plant the cedar');
             expect(screen.getTextContent()).toContain('Plant the cedar');
             expect(screen.getTextContent()).toContain('tasks.example.test');
             expect(screen.findByTestId('artifact:bodyFailed')).toBeNull();

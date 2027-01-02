@@ -215,6 +215,12 @@ export type CollectionField<Item> = Readonly<{
    * a row-aligned `titleMeta` (`titleMetaAlign: 'row'`) gives its place to them; declare the same fact as a field.
    */
   listColumn?: boolean;
+  /**
+   * The values are the row's age ("2h"), in a column that needs more than the narrow `age` slot (a longer heading).
+   * As the table's last column it gives its place to the row's `⋯` while that is shown, as the slot does; a size,
+   * a count or a state stays.
+   */
+  age?: boolean;
 }>;
 
 type CollectionBylineLayout = Readonly<{
@@ -998,6 +1004,8 @@ type ResolvedColumn<Item> = HappierCollectionTableColumn & Readonly<{
   spanRest?: (item: Item) => boolean;
   /** A field's `control`: the cell takes its own presses beside the row's press target. */
   control?: true;
+  /** A field's `age`: as the last column it gives way to the row's `⋯`, like the age slot. */
+  age?: true;
 }>;
 
 /** A nested row's leading slot: its indent and disclosure. */
@@ -1340,6 +1348,7 @@ function fitColumns<Item>(
     ...(field.sortHelp === undefined ? {} : { sortHelp: field.sortHelp }),
     ...(field.spanRest === undefined ? {} : { spanRest: field.spanRest }),
     ...(field.control === true ? { control: true as const } : {}),
+    ...(field.age === true ? { age: true as const } : {}),
   });
   const fields = anatomy.fields ?? [];
   for (const field of fields) if (field.leading === true && !hidden.has(`field:${field.key}`)) declared.push(fieldColumn(field));
@@ -1894,7 +1903,7 @@ function TableCells<Item>(props: Readonly<{
                 style={[selectedCellRingStyle, { left: column.gutter === true ? TABLE.gap / 2 : -TABLE.gap / 2,
                   borderColor: theme.colors.focus, backgroundColor: theme.colors.surface }]} />
             ) : null}
-            {TRAILING_SLOT_KEYS.has(column.key) && column === columns.at(-1)
+            {(column.age === true || TRAILING_SLOT_KEYS.has(column.key)) && column === columns.at(-1)
               ? <ListItemTrailingValue>{value}</ListItemTrailingValue> : value}
           </View>
         );
