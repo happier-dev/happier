@@ -6605,6 +6605,32 @@ describe('captured Account Action response decoding', () => {
                     const requester = readRequesterAccountActionContext(retained.authorization);
                     if (!requester) throw new Error('Expected the retained requester’s ports');
                     expect(requester.authorization.binding.accountId).toBe(accountId);
+                    const { createNativeRunHappierMcpBridge } = await import('../../../../cli/src/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge');
+                    const { createUnavailablePluginServices } = await import('../../../../cli/src/plugins/runtime/invocation/services/unavailable');
+                    const { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } = await import('../../../../cli/src/plugins/runtime/invocation/services/exec');
+                    const { connectSessionMcpClient } = await import('../../../../cli/src/mcp/runtime/sessionMcpLocalClient');
+                    const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => !signal.aborted,
+                        agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true,
+                            requester: { serverId, accountId, machineId, installationId } },
+                            read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+                        async resolveExecutable() { throw new Error('No Agent process is used'); },
+                        async resolvePath() { throw new Error('No path is used'); },
+                    });
+                    const placement = await admitAgentNativeMcpPlacementForHost(exec, signal);
+                    if (!placement) throw new Error('Expected the Run’s tool endpoint');
+                    const mcp = await createNativeRunHappierMcpBridge({
+                        services: { ...createUnavailablePluginServices(), exec }, placement, signal,
+                        directory: process.cwd(), machineId, runId: authorization.binding.requestId,
+                        readPermission: () => ({ mode: 'read-only', witness: null }),
+                        settingsOperation: retained.read.readOperationContext?.(),
+                    });
+                    try {
+                        const { client, close } = await connectSessionMcpClient(mcp.readContext());
+                        try {
+                            const { tools } = await client.listTools();
+                            expect(tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'action_execute' })]));
+                        } finally { await close(); }
+                    } finally { await mcp.dispose(); }
                     const carriedRoles = readRequesterReviewRoles(retained.authorization);
                     return carriedRoles ? readRequesterRoleOverridesV1(carriedRoles)
                         : requester.accountSettingsContext ? await prepareActiveAccountRoleOverrides({ operationContext: requester.savedSecretOperationContext, signal })
@@ -6706,7 +6732,8 @@ describe('captured Account Action response decoding', () => {
                     fullRequesterStart: true,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-                installationRecipient: { ...installationRecipient, ...ownerProof },
+                installationRecipient: { ...installationRecipient,
+                    ...(variant === 'shared pool in a changed reviewer' ? ownerProof : {}) },
             } };
         } });
         const first = { ...root, actionId: REVIEW_START_ACTION_ID_V1, requestId: 'guest-first-review-press' };

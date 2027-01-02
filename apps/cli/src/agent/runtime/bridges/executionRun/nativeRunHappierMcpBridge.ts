@@ -46,12 +46,20 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     const requiredDirectActionIds: readonly ActionId[] | undefined = input.executeSkillRead ? [SKILL_READ_ACTION_ID_V1] : undefined;
     // A Run lists its tools as a Session does: the Account's settings, with the Run's approval profile over them.
     const settingsOperation = input.settingsOperation;
+    const readSettingsSnapshot = () => {
+        try {
+            return settingsOperation?.readSnapshot() ?? null;
+        } catch (error) {
+            if (!settingsOperation?.settingsWithheld) throw error;
+            return null;
+        }
+    };
     const accountSettings = settingsOperation
-        ? createSnapshotActionSettingsProvider(() => settingsOperation.readSnapshot()!, settingsOperation) : null;
+        ? createSnapshotActionSettingsProvider(readSettingsSnapshot, settingsOperation) : null;
     const runSettings = accountSettings
         && createSessionActionSettingsView(accountSettings, () => input.readApprovalProfileSelection?.(), 'agent');
-    const getActionsSettings = () => settingsOperation?.readSnapshot() ? runSettings?.getActionsSettings() ?? null : null;
-    if (settingsOperation?.readSnapshot() && input.readApprovalProfileSelection?.().approvalProfileId) {
+    const getActionsSettings = () => readSettingsSnapshot() ? runSettings?.getActionsSettings() ?? null : null;
+    if (readSettingsSnapshot() && input.readApprovalProfileSelection?.().approvalProfileId) {
         // Without the person's own profiles the list shows the Account's rows; the executor still reads the profile itself.
         await accountSettings?.prepareApprovalProfiles?.(input.signal).catch(() => {
             input.signal.throwIfAborted();

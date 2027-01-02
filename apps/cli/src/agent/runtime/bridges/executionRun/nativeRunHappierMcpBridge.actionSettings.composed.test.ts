@@ -7,6 +7,7 @@ import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/prot
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1,
     type ApprovalProfileArtifactV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -21,6 +22,7 @@ import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/co
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createNativeRunHappierMcpBridge } from './nativeRunHappierMcpBridge';
@@ -30,10 +32,12 @@ const serverId = 'run-settings-home';
 
 /** One background Run's Happier tools, against a Home that holds the person's Action settings. */
 async function withRun(actionsSettings: unknown, use: (run: {
+    directory: string;
     tools(): Promise<string[]>;
     call(toolName: string, args: unknown): ReturnType<typeof callSessionMcpTool>;
     callRaw(toolName: string, args: Record<string, unknown>): Promise<unknown>;
-}) => Promise<void>, profile?: ApprovalProfileArtifactV1, readOnly?: Readonly<{ actionExecutor: ReturnType<typeof createActionExecutor> }>) {
+}) => Promise<void>, profile?: ApprovalProfileArtifactV1, options?: Readonly<{ actionExecutor?: ReturnType<typeof createActionExecutor>; settingsWithheld?: boolean }>) {
+    const { actionExecutor, settingsWithheld = false } = options ?? {};
     const settings = ActionsSettingsV1Schema.parse({ v: 1, ...actionsSettings as object });
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'run-action-settings-'));
     const app = fastify();
@@ -51,7 +55,16 @@ async function withRun(actionsSettings: unknown, use: (run: {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
         const options = { credentials, readCredentials: async () => credentials, serverId, serverApiUrl: serverHttpBaseUrl,
-            machineId: 'machine-1', pluginActionExecutionOwner: 'current_process' } as const;
+            machineId: 'machine-1', pluginActionExecutionOwner: 'current_process',
+            ...(settingsWithheld ? { machineActionDirectTargetTransport: {
+                machineId: 'machine-1',
+                async invoke(method: string) {
+                    if (method === RPC_METHODS.DAEMON_FILESYSTEM_WRITE_FILE || method === RPC_METHODS.WRITE_FILE) {
+                        return { success: true, hash: 'a'.repeat(64) };
+                    }
+                    return { ok: false, errorCode: 'method_not_found', error: 'method_not_found' };
+                },
+            } } : {}) } as const;
         const executor = createRegistryActions(options).host;
         const readApprovalProfileSelection = profile
             ? () => ({ approvalProfileId: profileId, approvalProfileTeamOrGroupDerived: false }) : undefined;
@@ -72,22 +85,31 @@ async function withRun(actionsSettings: unknown, use: (run: {
                 sourceCustody: createManagedPluginSourceCustody('codex-generation'), surface: 'agent', processOwner: { kind: 'run', runId: 'run' }, occurrenceId: 'run',
                 approvalContext: { serverId, serverIdentityId: serverId, expectedAccountId: accountId }, signal, isOccurrenceCurrent,
                 ...(readApprovalProfileSelection ? { readApprovalProfileSelection } : {}) },
-            actionExecutor: readOnly?.actionExecutor ?? executor,
+            actionExecutor: actionExecutor ?? executor,
             async invokeContributedAction() { throw new Error('No contributed Action is used'); },
         });
         await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => ensureCliActionPolicySettings(credentials));
+        const settingsCredentials = settingsWithheld ? {
+            ...credentials,
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'run-settings-guest' })).toString('base64url')}.signature`,
+        } : credentials;
+        const snapshot = settingsWithheld
+            ? createWithheldRequesterAccountSettings(settingsCredentials, 0)
+            : getActiveAccountSettingsSnapshot();
         mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), exec, actions },
             machineId: 'machine-1', placement, directory: happyHomeDir, signal, runId: 'run',
-            readPermission: () => ({ mode: readOnly ? 'read-only' : 'default', witness: null }),
-            settingsOperation: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
-                snapshot: getActiveAccountSettingsSnapshot(), isCurrent: async () => true }),
+            readPermission: () => ({ mode: actionExecutor ? 'read-only' : 'default', witness: null }),
+            settingsOperation: createInvocationSavedSecretOperationContextV1({ credentials: settingsCredentials, serverHttpBaseUrl,
+                snapshot, settingsWithheld, isCurrent: async () => true }),
             ...(readApprovalProfileSelection ? { readApprovalProfileSelection } : {}) });
         const sessionContext = mcp.readContext();
+        if (!sessionContext) throw new Error('Expected the Run’s tool context');
         const withClient = async <Result,>(operation: (client: Awaited<ReturnType<typeof connectSessionMcpClient>>['client']) => Promise<Result>) => {
             const { client, close } = await connectSessionMcpClient(sessionContext);
             try { return await operation(client); } finally { await close(); }
         };
         await use({
+            directory: happyHomeDir,
             tools: () => withClient(async client => (await client.listTools()).tools.map(tool => tool.name)),
             callRaw: (name, args) => withClient(client => client.callTool({ name, arguments: args })),
             call: (toolName, args) => callSessionMcpTool({ source: 'happier', toolName, args, sessionContext }),
@@ -129,6 +151,15 @@ it('follows Off, Ask first and Allowed when a Run calls an Action', async () => 
     await withRun(allowed, async run => {
         await expect(run.call('action_execute', create)).resolves.toMatchObject({ ok: true, result: { artifactId: expect.any(String), revision: { headerVersion: 1 } } });
     });
+}, 60_000);
+
+it('keeps file writes Off when the Run has a withheld settings snapshot', async () => {
+    const actionId = 'daemon.filesystem.writeFile';
+    await withRun({ approvalWaivedSurfaces: { [actionId]: ['agent'] } }, async run => {
+        await expect(run.call('action_execute', { actionId, input: {
+            rootPath: run.directory, path: join(run.directory, 'note.txt'), content: 'dGV4dA==', expectedHash: null,
+        } })).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    }, undefined, { settingsWithheld: true });
 }, 60_000);
 
 it("runs an Action the Account has Off when the Run's own approval profile turns it On", async () => {
