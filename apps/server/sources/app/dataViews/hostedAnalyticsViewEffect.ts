@@ -23,6 +23,8 @@ type HostedAnalyticsViewEffectInput = HostedDataViewDeadlines & Readonly<{
 }>;
 
 type Reads = ReturnType<typeof createHostedAnalyticsPartitionReads>;
+
+let clickHouse: { url: string; store: ReturnType<typeof createClickHouseAnalyticsStore> } | undefined;
 type ReadResult<Operation extends HostedAnalyticsViewSource['operation'], Projection> =
     Readonly<{ operation: Operation; projection: Projection; rowCount: number }>;
 type PartitionResult<Operation extends keyof Reads> = Awaited<ReturnType<Reads[Operation]>>;
@@ -114,8 +116,10 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) return deadlineRefusal;
     const deadline = AbortSignal.timeout(remainingMs);
     const querySignal = AbortSignal.any([signal, deadline]);
-    const store = createClickHouseAnalyticsStore({ url });
-    const reads = createHostedAnalyticsPartitionReads(store, querySignal);
+    if (clickHouse?.url !== url) {
+        clickHouse = { url, store: createClickHouseAnalyticsStore({ url }) };
+    }
+    const reads = createHostedAnalyticsPartitionReads(clickHouse.store, querySignal);
     let onAbort: (() => void) | undefined;
     const aborted = new Promise<HostedDataViewEffectRefusal>(resolve => {
         onAbort = () => resolve(deadline.aborted && querySignal.reason === deadline.reason

@@ -226,7 +226,7 @@ it.each([
     if (!address || typeof address === 'string') throw new Error('Expected the PostgreSQL fixture listener');
     postgresBoundary.port = address.port;
     postgresBoundary.calls = 0;
-    const analyticsUrl = 'http://clickhouse.test:8123';
+    const analyticsUrl = `http://clickhouse-${randomUUID()}.test:8123`;
     const artifactStorageBytes = 60_000;
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-data-view-delivery-',
         env: {

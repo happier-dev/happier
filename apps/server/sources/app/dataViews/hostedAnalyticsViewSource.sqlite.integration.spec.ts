@@ -1,7 +1,9 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { BrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -34,6 +36,7 @@ import { hostedAnalyticsPartition } from '@/app/deployments/hostedAnalyticsParti
 
 const serverId = `srv_${'a'.repeat(32)}`;
 const env = {
+    NODE_ENV: 'test' as const,
     HAPPIER_SERVER_IDENTITY_ID: serverId,
     HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123',
     HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30, supporter: null, plans: [{
@@ -74,9 +77,115 @@ describe('hosted analytics Data View source', () => {
             tempDirPrefix: 'hosted-analytics-view-', initEncrypt: true, initAuth: true,
             env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
         });
+    });
+    const freshClickHouseEnv = () => ({
+        ...env, HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: `http://clickhouse-${randomUUID()}.test:8123`,
+    });
+    beforeEach(() => {
+        Object.assign(env, freshClickHouseEnv());
         harness.resetEnv(env);
     });
-    afterAll(async () => { vi.unstubAllGlobals(); await harness?.close(); });
+    afterEach(() => vi.unstubAllGlobals());
+    afterAll(async () => { await harness?.close(); });
+
+    async function withClickHouse(
+        run: (url: string, calls: { sql: string; partition: string | null }[]) => Promise<void>,
+        setup: (response: import('node:http').ServerResponse) => boolean = () => false,
+        events = 7,
+    ) {
+        const calls: { sql: string; partition: string | null }[] = [];
+        const peer = createServer(async (request, response) => {
+            const url = new URL(request.url!, 'http://localhost');
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            const sql = Buffer.concat(chunks).toString().trim();
+            calls.push({ sql, partition: url.searchParams.get('param_partition') });
+            if (sql.startsWith('CREATE TABLE')) response.end();
+            else if (sql.startsWith('ALTER TABLE')) {
+                if (!setup(response)) response.end();
+            } else if (sql.includes('grouping(bucket)')) {
+                response.end(JSON.stringify({ isTotal: 1, bucket: 0, events, actors: 0 }));
+            } else response.writeHead(400).end();
+        });
+        await once(peer.listen(0, '127.0.0.1'), 'listening');
+        try {
+            const address = peer.address();
+            if (!address || typeof address === 'string') throw new Error('Expected the ClickHouse HTTP listener');
+            await run(`http://127.0.0.1:${address.port}`, calls);
+        } finally {
+            peer.closeAllConnections();
+            await new Promise<void>((resolve, reject) => peer.close(error => error ? reject(error) : resolve()));
+        }
+    }
+
+    function readTrend(url: string, environmentId: string, partition: string, signal = new AbortController().signal) {
+        const now = Date.now();
+        return runHostedAnalyticsViewEffect({
+            view: { id: randomUUID(), revision: 1, rowLimit: 1000, outputBytesLimit: 65_536 },
+            source: { operation: 'trend', input: { serverId, environmentId, since: 0, until: now, bucketMs: 60_000 } },
+            env: { NODE_ENV: 'test', HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: url }, partition, signal,
+            leaseExpiresAt: new Date(now + 20_000), queryExpiresAt: new Date(now + 20_000),
+        });
+    }
+
+    it('sets up one ClickHouse store for 20 scheduled reads and uses the changed target', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+        const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+        const first = (await createSource(owner.id)).environment;
+        const second = (await createSource(owner.id)).environment;
+        const partitionFor = (environment: typeof first) => hostedAnalyticsPartition(environment.projectSourceId, environment.id);
+        await withClickHouse(async (url, calls) => {
+            const service = createHostedAnalyticsService({ ...env, HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: url });
+            const denied = await service.queryHostedAnalytics(outsider.id, { authenticationAuthority: 'present_user' }, 'trend',
+                { serverId, environmentId: first.id, since: 0, until: 60_000, bucketMs: 60_000 });
+            expect(denied).toMatchObject({ status: 404, body: { ok: false, code: 'deployment_unavailable' } });
+            expect(calls).toEqual([]);
+
+            const scope = Array.from({ length: 20 }, (_, i) => i % 2 === 0 ? first : second);
+            for (const environment of scope) {
+                expect(await readTrend(url, environment.id, partitionFor(environment))).toMatchObject({
+                    status: 200, body: { ok: true, projection: { totalEvents: 7 } },
+                });
+            }
+            expect(calls.filter(({ partition }) => partition !== null).map(({ partition }) => partition)).toEqual(scope.map(partitionFor));
+            expect.soft(calls.filter(({ partition }) => partition === null).map(({ sql }) => sql.split(' ').slice(0, 2).join(' ')))
+                .toEqual(['CREATE TABLE', 'ALTER TABLE']);
+            expect.soft(calls).toHaveLength(22);
+
+            await withClickHouse(async (changedUrl, changedCalls) => {
+                expect(await readTrend(changedUrl, first.id, partitionFor(first))).toMatchObject({
+                    status: 200, body: { ok: true, projection: { totalEvents: 11 } },
+                });
+                expect(changedCalls.map(({ partition }) => partition)).toEqual([null, null, partitionFor(first)]);
+            }, undefined, 11);
+        });
+    });
+
+    it.each(['failed', 'cancelled'] as const)('retries %s ClickHouse setup for the next scheduled reader', async outcome => {
+        const setupStarted = Promise.withResolvers<void>();
+        const controller = new AbortController();
+        let firstSetup = true;
+        await withClickHouse(async (url, calls) => {
+            const first = readTrend(url, 'environment-a', 'partition-a', controller.signal);
+            await setupStarted.promise;
+            const next = readTrend(url, 'environment-b', 'partition-b');
+            if (outcome === 'cancelled') controller.abort();
+            expect(await first).toMatchObject({ body: {
+                ok: false, code: outcome === 'cancelled' ? 'data_view_cancelled' : 'analytics_store_unavailable',
+            } });
+            expect(await next).toMatchObject({ status: 200, body: { ok: true, projection: { totalEvents: 7 } } });
+            expect(calls.map(({ partition }) => partition)).toEqual([null, null, null, null, 'partition-b']);
+
+            expect(await readTrend(url, 'environment-a', 'partition-a')).toMatchObject({ status: 200 });
+            expect(calls.map(({ partition }) => partition)).toEqual([null, null, null, null, 'partition-b', 'partition-a']);
+        }, response => {
+            if (!firstSetup) return false;
+            firstSetup = false;
+            setupStarted.resolve();
+            if (outcome === 'failed') response.writeHead(503).end();
+            return true;
+        });
+    });
 
     it.each([
         { operation: 'trend', seasonality: 'none' },
@@ -490,7 +599,7 @@ describe('hosted analytics Data View source', () => {
             }
             throw new Error('Unexpected ClickHouse query');
         });
-        const retentionResult = await read({ source: { operation: 'retention',
+        const retentionResult = await read({ env: freshClickHouseEnv(), source: { operation: 'retention',
             input: { serverId, environmentId: environment.id, since: input.since, until: input.until,
                 dayOffsets: Array.from({ length: 1001 }, (_, index) => index) } } });
         expect(retentionResult).toMatchObject({ status: 200, body: { ok: true, rowCount: 1 } });
@@ -506,7 +615,7 @@ describe('hosted analytics Data View source', () => {
             });
         });
         const cancel = new AbortController();
-        const pending = read({ signal: cancel.signal });
+        const pending = read({ env: freshClickHouseEnv(), signal: cancel.signal });
         await querying;
         cancel.abort();
         const outcome = await Promise.race([pending, new Promise(resolve => setTimeout(() => resolve('hung'), 250))]);
@@ -523,7 +632,7 @@ describe('hosted analytics Data View source', () => {
             });
         });
         const cancelInitialization = new AbortController();
-        const pendingInitialization = read({ signal: cancelInitialization.signal });
+        const pendingInitialization = read({ env: freshClickHouseEnv(), signal: cancelInitialization.signal });
         await initializing;
         cancelInitialization.abort();
         expect(await pendingInitialization).toMatchObject({ status: 409, body: { ok: false, code: 'data_view_cancelled' } });
@@ -536,7 +645,7 @@ describe('hosted analytics Data View source', () => {
                 init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
             });
         });
-        const timedOut = await read({ queryExpiresAt: new Date(Date.now() + 30) });
+        const timedOut = await read({ env: freshClickHouseEnv(), queryExpiresAt: new Date(Date.now() + 30) });
         expect(timedOut).toMatchObject({ status: 504, body: { ok: false, code: 'data_view_query_timeout' } });
         expect(timedOutSignal?.aborted).toBe(true);
     });
