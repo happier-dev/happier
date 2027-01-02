@@ -44,7 +44,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{
     let name = input.name ?? 'file.png';
     let nextGate: ReturnType<typeof createDeferred<void>> | null = null;
     let completeGate: ReturnType<typeof createDeferred<void>> | null = null;
-    let failOpen = false;
+    let expireOpen = false;
     let failChunk = false;
     let counter = 0;
     let tunnelCounter = 0;
@@ -95,9 +95,9 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{
         if (path.endsWith('/open')) {
             const gate = nextGate; nextGate = null;
             if (gate) await gate.promise;
-            if (failOpen) {
-                failOpen = false;
-                return Response.json({ error: 'Fixture transfer unavailable' }, { status: 503 });
+            if (expireOpen) {
+                expireOpen = false;
+                return Response.json({ error: 'Prepared transfer expired' }, { status: 410 });
             }
             const { createTransferManifestHasher } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher');
             const hasher = createTransferManifestHasher(); hasher.update(exported.bytes);
@@ -138,7 +138,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{
         get activeNativeTunnelIds() { return [...sdk.tunnels.keys()]; },
         setPayload(nextBytes: Uint8Array, nextName = name) { bytes = nextBytes; name = nextName; },
         deferNextOpen() { const gate = createDeferred<void>(); nextGate = gate; return gate; },
-        failNextOpen() { failOpen = true; },
+        expireNextOpen() { expireOpen = true; },
         failNextChunk() { failChunk = true; },
         /** Holds the next transfer after its bytes arrived, before the daemon confirms it. */
         deferNextComplete() { const gate = createDeferred<void>(); completeGate = gate; return gate; },

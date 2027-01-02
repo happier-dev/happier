@@ -328,7 +328,7 @@ describe('PDF rendered recovery', () => {
 
     it('retries a failed native preview transfer and waits for the replacement WebView load', async () => {
         const fixture = await setupWorkspace();
-        transfer.failNextOpen();
+        transfer.expireNextOpen();
         const preview = vi.fn<(state: FilePreviewSourceState) => void>();
         const screen = await renderScreen(<NativePdfViewer {...base} onPreviewChange={preview} source={{ enabled: true,
             source: { kind: 'workspace', scope: fixture.scope, filePath: 'native-retry.pdf' }, cacheKey: 'native-retry', mimeType: 'application/pdf', sizeBytes: bytes.length }} />);
