@@ -1,6 +1,8 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { forgetSessionWorkflowWorkCapacityV1, readSessionWorkCapacityV1, type SessionWorkCapacityAdmissionV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 
 type Reservation = { references: number };
@@ -18,10 +20,102 @@ function exhaustedCapacity(workflowShares: SessionWorkCapacityAdmissionV1['workf
   return { freePlaces: 0, ...(held.length > 0 ? { workflowShares: Object.fromEntries(held) } : {}) };
 }
 
+/** The lead's own helpers this message names: by ID, by the start of one, as a list, or all of them. */
+function readNamedHelpers(places: Readonly<Record<string, boolean>>, target: SessionTargetV1, leadSessionId: string): readonly string[] {
+  const ids = Object.keys(places);
+  if (target === 'workers') return ids;
+  if (typeof target === 'string') {
+    if (Object.hasOwn(places, target)) return [target];
+    const started = ids.filter(id => id.startsWith(target));
+    return started.length === 1 ? started : [];
+  }
+  if (target.selector === 'workers') return target.of === undefined || target.of === leadSessionId ? ids : [];
+  if (target.selector !== 'sessions') return [];
+  const named = new Set(target.addresses.map(({ sessionId }) => sessionId));
+  return ids.filter(id => named.has(id));
+}
+
 class SessionWorkCapacity {
   private readonly loanAttempts = new Map<string, WorkflowLoanAttempt>();
   private nextAdmission = Promise.resolve();
   private readonly starting = new Map<string | symbol, Reservation>();
+  private readonly sending = new Map<string, Reservation>();
+
+  private serializeAdmission<T>(read: () => Promise<T>): Promise<T> {
+    const admission = this.nextAdmission.then(read);
+    this.nextAdmission = admission.then(() => undefined, () => undefined);
+    return admission;
+  }
+
+  private async readCurrentLimit(client: HappyMcpSessionClient, readFinished: ReadFinishedWorkflowLoans, runId?: string) {
+    const current = readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
+    if (current?.limit != null && current.workflowShares && Object.keys(current.workflowShares).length > 0) {
+      const finished = await readFinished(Object.keys(current.workflowShares).filter(id => id !== runId));
+      if (finished.size > 0) await client.updateMetadata(metadata => forgetSessionWorkflowWorkCapacityV1(metadata, finished));
+      return readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
+    }
+    return current;
+  }
+
+  private async readManagedPlaces(client: HappyMcpSessionClient, signal: AbortSignal | undefined) {
+    // Capture reservations before the Home read. An Action can settle while that snapshot is in flight.
+    const occupied = new Set(this.sending.keys());
+    const snapshot = client.readManagedSessionWorkCapacity
+      ? await client.readManagedSessionWorkCapacity(signal)
+      : { working: await client.readWorkingManagedSessionCount?.(signal), places: undefined };
+    if (!snapshot) return null;
+    if (!snapshot.places) return { count: snapshot.working, places: undefined, occupied };
+    for (const [id, takesPlace] of Object.entries(snapshot.places)) {
+      if (takesPlace) occupied.add(id);
+    }
+    return { count: occupied.size, places: snapshot.places, occupied };
+  }
+
+  private unclaimedPlaces(limit: number, shares: SessionWorkCapacityAdmissionV1['workflowShares']): number {
+    return limit - Object.values(shares ?? {}).reduce((sum, share) => sum + share, 0) - this.starting.size;
+  }
+
+  async send(
+    client: HappyMcpSessionClient,
+    target: SessionTargetV1,
+    signal: AbortSignal | undefined,
+    send: () => Promise<ActionExecuteResult>,
+    readFinished: ReadFinishedWorkflowLoans,
+  ): Promise<ActionExecuteResult> {
+    const admission = await this.serializeAdmission(async () => {
+      const current = await this.readCurrentLimit(client, readFinished);
+      if (current?.limit == null) return { ok: true as const, helpers: [] };
+      const unclaimed = this.unclaimedPlaces(current.limit, current.workflowShares);
+      const projection = await this.readManagedPlaces(client, signal);
+      if (signal?.aborted || !projection) return actionTargetUnavailable('work_capacity_unavailable');
+      const { count, places, occupied } = projection;
+      const helpers = places ? readNamedHelpers(places, target, client.sessionId) : [];
+      const woken = helpers.filter(id => !occupied.has(id)).length;
+      if (woken > 0) {
+        const activeRuns = client.readActiveExecutionRunCount?.();
+        if (count == null || activeRuns === undefined) return actionTargetUnavailable('work_capacity_unavailable');
+        if (unclaimed - count - activeRuns < woken) {
+          return { ok: false as const, effectAttempted: false, errorCode: 'work_capacity_exhausted',
+            error: readWorkflowOperationProblemCopyV1('work_capacity_exhausted').text };
+        }
+      }
+      for (const id of helpers) {
+        const reservation = this.sending.get(id) ?? { references: 0 };
+        this.sending.set(id, reservation);
+        reservation.references++;
+      }
+      return { ok: true as const, helpers };
+    }).catch(() => actionTargetUnavailable('work_capacity_unavailable'));
+    if (!admission.ok) return admission;
+    try {
+      return await send();
+    } finally {
+      for (const id of admission.helpers) {
+        const reservation = this.sending.get(id);
+        if (reservation && --reservation.references === 0) this.sending.delete(id);
+      }
+    }
+  }
 
   async execute(
     client: HappyMcpSessionClient,
@@ -31,13 +125,8 @@ class SessionWorkCapacity {
     readFinished: ReadFinishedWorkflowLoans,
     runId?: string,
   ): Promise<ActionExecuteResult> {
-    const admission = this.nextAdmission.then(async (): Promise<Admission | null> => {
-      let current = readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
-      if (current?.limit != null && current.workflowShares && Object.keys(current.workflowShares).length > 0) {
-        const finished = await readFinished(Object.keys(current.workflowShares).filter(id => id !== runId));
-        if (finished.size > 0) await client.updateMetadata(metadata => forgetSessionWorkflowWorkCapacityV1(metadata, finished));
-        current = readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
-      }
+    const admission = this.serializeAdmission(async (): Promise<Admission | null> => {
+      const current = await this.readCurrentLimit(client, readFinished, runId);
       if (current?.limit == null) return { capacity: undefined, reservation: undefined };
       const heldShare = runId === undefined ? undefined : current.workflowShares?.[runId];
       if (runId && heldShare !== undefined) {
@@ -50,13 +139,12 @@ class SessionWorkCapacity {
         repeated.references++;
         return { capacity: { freePlaces: 1 }, reservation: repeated };
       }
-      const lent = Object.values(current.workflowShares ?? {}).reduce((sum, share) => sum + share, 0);
-      const unclaimed = current.limit - lent - this.starting.size;
+      const unclaimed = this.unclaimedPlaces(current.limit, current.workflowShares);
       if (unclaimed <= 0) return { capacity: exhaustedCapacity(current.workflowShares), reservation: undefined };
-      const workingSessions = await client.readWorkingManagedSessionCount?.(signal);
+      const occupiedSessions = (await this.readManagedPlaces(client, signal))?.count;
       const activeRuns = client.readActiveExecutionRunCount?.();
-      if (workingSessions == null || activeRuns === undefined || signal?.aborted) return null;
-      const freePlaces = Math.max(0, unclaimed - workingSessions - activeRuns);
+      if (occupiedSessions == null || activeRuns === undefined || signal?.aborted) return null;
+      const freePlaces = Math.max(0, unclaimed - occupiedSessions - activeRuns);
       if (freePlaces === 0) return { capacity: exhaustedCapacity(current.workflowShares), reservation: undefined };
       if (runId) {
         let capacity: SessionWorkCapacityAdmissionV1 | undefined = exhaustedCapacity(current.workflowShares);
@@ -77,8 +165,7 @@ class SessionWorkCapacity {
             capacity = { freePlaces: existing, requestedPlaces: existing };
             return metadata;
           }
-          const lentPlaces = Object.values(latest.workflowShares ?? {}).reduce((sum, places) => sum + places, 0);
-          const share = latest.limit - lentPlaces - this.starting.size - workingSessions - activeRuns;
+          const share = this.unclaimedPlaces(latest.limit, latest.workflowShares) - occupiedSessions - activeRuns;
           if (share <= 0) {
             capacity = exhaustedCapacity(latest.workflowShares);
             return metadata;
@@ -97,7 +184,6 @@ class SessionWorkCapacity {
       this.starting.set(key, reservation);
       return { capacity: { freePlaces }, reservation };
     });
-    this.nextAdmission = admission.then(() => undefined, () => undefined);
     const admitted = await admission.catch(() => null);
     if (!admitted) return actionTargetUnavailable('work_capacity_unavailable');
     let reservation = admitted.reservation;
@@ -139,6 +225,15 @@ class SessionWorkCapacity {
 // Every MCP exchange for the Session host uses the same local RPC owner.
 const capacityByHost = new WeakMap<HappyMcpSessionClient['rpcHandlerManager'], SessionWorkCapacity>();
 
+function capacityFor(client: HappyMcpSessionClient): SessionWorkCapacity {
+  let capacity = capacityByHost.get(client.rpcHandlerManager);
+  if (!capacity) {
+    capacity = new SessionWorkCapacity();
+    capacityByHost.set(client.rpcHandlerManager, capacity);
+  }
+  return capacity;
+}
+
 export function withSessionWorkCapacity(
   client: HappyMcpSessionClient,
   creationKey: string | undefined,
@@ -148,10 +243,16 @@ export function withSessionWorkCapacity(
   workflowRunId?: string,
 ): Promise<ActionExecuteResult> {
   if (readSessionWorkCapacityV1(client.getMetadataSnapshot?.())?.limit == null) return start();
-  let capacity = capacityByHost.get(client.rpcHandlerManager);
-  if (!capacity) {
-    capacity = new SessionWorkCapacity();
-    capacityByHost.set(client.rpcHandlerManager, capacity);
-  }
-  return capacity.execute(client, creationKey ?? Symbol(), signal, start, readFinished, workflowRunId);
+  return capacityFor(client).execute(client, creationKey ?? Symbol(), signal, start, readFinished, workflowRunId);
+}
+
+export function withManagedMessageWorkCapacity(
+  client: HappyMcpSessionClient,
+  target: SessionTargetV1,
+  signal: AbortSignal | undefined,
+  send: () => Promise<ActionExecuteResult>,
+  readFinished: ReadFinishedWorkflowLoans,
+): Promise<ActionExecuteResult> {
+  if (!client.readManagedSessionWorkCapacity || readSessionWorkCapacityV1(client.getMetadataSnapshot?.())?.limit == null) return send();
+  return capacityFor(client).send(client, target, signal, send, readFinished);
 }

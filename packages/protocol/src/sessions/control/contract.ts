@@ -406,6 +406,7 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     workDepth: z.optional(SessionWorkDepthV1Schema),
     manager: z.optional(SessionManagerV1Schema),
     managedSessions: z.optional(SessionManagedSessionsV1Schema),
+    managedSessionCapacity: z.optional(z.record(z.string(), z.boolean())),
     /** Viewer-private derived rule membership. Omitted when its authority is unavailable. */
     receivedRuleCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingReviewRuns: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -670,6 +671,7 @@ export type V2SessionByIdResponse = z.infer<typeof V2SessionByIdResponseSchema>;
  * owner's accepted Team credential binding and pending activation authorization.
  */
 export const SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION = 'runtime-snapshot';
+export const SESSION_DETAIL_MANAGED_CAPACITY_HEADER = 'x-happier-managed-session-capacity';
 export const SESSION_DETAIL_FINISHED_TURN_PROJECTION = 'finished-turn';
 export const SESSION_DETAIL_STATUS_PROJECTION = 'status';
 

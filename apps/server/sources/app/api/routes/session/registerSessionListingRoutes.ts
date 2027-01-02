@@ -12,7 +12,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, postgresAccountDisplayProfileJsonSql } from "@/app/account/profile/accountDisplayProfile";
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
-import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SESSION_DETAIL_STATUS_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionStatusByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_MANAGED_CAPACITY_HEADER, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SESSION_DETAIL_STATUS_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionStatusByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AdmittedSessionBrowserPolicyV1Schema, SESSION_BROWSER_POLICY_PROJECTION } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 import { readAdmittedSessionBrowserPolicyInTx } from '@/app/session/access/sessionBrowserPolicy';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -248,6 +248,7 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
      * the viewer's personal facts and the owner's launch/activation facts are neither loaded nor sent.
      */
     runtimeSnapshot?: boolean;
+    includeManagedSessionCapacity?: boolean;
     finishedTurn?: boolean;
     finishedPerson?: true;
     peerWake?: true;
@@ -1348,7 +1349,8 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     return result;
                 }
                 const projected = runtimeManagedSubtree ? mapped : await projectSessionManagerForRowsInTx(tx, { ...admissionInput, sessions: mapped,
-                    ruleReceiverCounts: projectAccountFollowRuleReceiverCounts(ruleRows), nowMs: Date.now() });
+                    ruleReceiverCounts: projectAccountFollowRuleReceiverCounts(ruleRows), nowMs: Date.now(),
+                    includeManagedSessionCapacity: input.includeManagedSessionCapacity });
                 const ownerIds = projected.filter(session => {
                     const admission = admissions.get(session.id);
                     return admission?.status === 'allowed' && admission.access.level === 'owner';
@@ -1837,6 +1839,7 @@ export function registerSessionListingRoutes(app: Fastify) {
             storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
         };
         const isStatusProjection = request.query?.projection === SESSION_DETAIL_STATUS_PROJECTION;
+        const includeManagedSessionCapacity = request.headers[SESSION_DETAIL_MANAGED_CAPACITY_HEADER] === '1';
         const includeHelpersOut = request.query?.includeHelpersOut === '1'
             && !request.apiTokenPrincipal && !request.sessionRuntimePrincipal && !request.externalActionKeylessSessionStatusAdmitted
             && request.headers[SESSION_DETAIL_EMBED_RECIPIENT_HEADER] !== '1';
@@ -1880,7 +1883,8 @@ export function registerSessionListingRoutes(app: Fastify) {
                 }
 
                 // Only this admitted Session uses its owner's stored runtime projection.
-                const detail = await readSessionDetail({ ...input, userId: admission.accountId, runtimeSnapshot: true }, tx);
+                const detail = await readSessionDetail({ ...input, userId: admission.accountId, runtimeSnapshot: true,
+                    includeManagedSessionCapacity: includeManagedSessionCapacity && admission.signedRuntime }, tx);
                 if (detail.status !== 200) return detail;
                 // A computer that was away missed the live notice; the Session's signed start reads the same request here.
                 const waiting = admission.signedRuntime ? await readPendingActivationTargetInTx(tx, input.sessionId) : undefined;
@@ -1962,7 +1966,8 @@ export function registerSessionListingRoutes(app: Fastify) {
             ...(request.query?.finishedPerson === '1' ? { finishedPerson: true as const } : {}),
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION
                 ? { runtimeSnapshot: true as const, finishedTurn: true as const }
-                : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true as const } : {}) };
+                : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION
+                    ? { runtimeSnapshot: true as const, includeManagedSessionCapacity } : {}) };
         const result = includeHelpersOut ? await captureReadSnapshot(async tx => {
             const detail = await readSessionDetail(detailInput, tx);
             if (detail.status !== 200 || !detail.body.session.latestTurnId) return detail;

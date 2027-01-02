@@ -111,6 +111,7 @@ export type HappyMcpSessionClient = {
     getMetadataSnapshot?(): Metadata | null;
     readActiveExecutionRunCount?(): number | undefined;
     readWorkingManagedSessionCount?(signal?: AbortSignal): Promise<number | null>;
+    readManagedSessionWorkCapacity?: import('@/api/session/sessionClient').ApiSessionClient['readManagedSessionWorkCapacity'];
     getPermissionMode?(): PermissionMode | null | undefined;
     /** Host-owned absolute starter depth, never a tool request field. */
     getWorkDepth?(): number;

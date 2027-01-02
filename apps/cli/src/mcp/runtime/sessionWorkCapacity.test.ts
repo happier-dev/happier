@@ -9,7 +9,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
-import { withSessionWorkCapacity } from './sessionWorkCapacity';
+import { withManagedMessageWorkCapacity, withSessionWorkCapacity } from './sessionWorkCapacity';
 
 it('loans every free place before handoff and returns them after the exact Run ends', async () => {
   const sessionId = 'lead';
@@ -69,4 +69,37 @@ it('loans every free place before handoff and returns them after the exact Run e
   ended = true;
   expect(await startDirectRun()).toMatchObject({ ok: true, result: { runId: 'direct-run' } });
   expect(readSessionWorkCapacityV1(metadata)).toEqual({ v: 1, limit: 6 });
+});
+
+it('admits a message only when every resting helper it names has a place', async () => {
+  const sessionId = 'lead';
+  let metadata = writeSessionWorkCapacityLimitV1ToMetadata(createTestMetadata(), 2);
+  const host: HappyMcpSessionClient = {
+    sessionId,
+    getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+    rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+    getMetadataSnapshot: () => metadata,
+    updateMetadata: async update => { metadata = update(metadata); },
+    readManagedSessionWorkCapacity: async () => ({ working: 1, places: { 'working-one': true, 'resting-one': false, 'resting-two': false } }),
+    readActiveExecutionRunCount: () => 0,
+  };
+  const send = (target: Parameters<typeof withManagedMessageWorkCapacity>[1], until: Promise<void> = Promise.resolve()) =>
+    withManagedMessageWorkCapacity(host, target, undefined, async () => { await until; return { ok: true, result: null }; }, async () => new Set());
+  const refused = { ok: false, errorCode: 'work_capacity_exhausted', effectAttempted: false };
+  const address = (id: string) => ({ serverId: 'home', sessionId: id });
+
+  for (const target of ['resting-one', 'resting-o', 'working-one', 'resting-', 'somebody-else', 'manager'] as const) {
+    expect.soft(await send(target), target).toMatchObject({ ok: true });
+  }
+  expect.soft(await send({ selector: 'sessions', addresses: [address('working-one'), address('resting-one')] })).toMatchObject({ ok: true });
+  for (const target of ['workers', { selector: 'workers' }, { selector: 'sessions', addresses: [address('resting-one'), address('resting-two')] }] as const) {
+    expect.soft(await send(target as Parameters<typeof send>[0]), JSON.stringify(target)).toMatchObject(refused);
+  }
+  const answered = Promise.withResolvers<void>();
+  const first = send('resting-o', answered.promise);
+  expect.soft(await send('resting-two')).toMatchObject(refused);
+  expect.soft(await send('resting-one')).toMatchObject({ ok: true });
+  answered.resolve();
+  expect.soft(await first).toMatchObject({ ok: true });
+  expect(await send('resting-two')).toMatchObject({ ok: true });
 });

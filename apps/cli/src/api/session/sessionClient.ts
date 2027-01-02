@@ -5937,16 +5937,28 @@ export class ApiSessionClient extends EventEmitter {
         }));
     }
 
-    async readWorkingManagedSessionCount(signal?: AbortSignal): Promise<number | null> {
-        const session = await this.runSessionRequest(() => fetchSessionByIdCompat({
+    private async readManagedSessionRuntime(signal?: AbortSignal, includeManagedSessionCapacity?: true): Promise<RawSessionRecord | null> {
+        return this.runSessionRequest(() => fetchSessionByIdCompat({
             token: this.token,
             sessionId: this.sessionId,
             sessionDetailProof: this.transport.sessionDetailProof,
             projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
+            includeManagedSessionCapacity,
             reason: 'session-action',
             signal,
         }));
-        return session?.managedSessions?.working ?? null;
+    }
+
+    async readWorkingManagedSessionCount(signal?: AbortSignal): Promise<number | null> {
+        return (await this.readManagedSessionRuntime(signal))?.managedSessions?.working ?? null;
+    }
+
+    async readManagedSessionWorkCapacity(signal?: AbortSignal): Promise<{
+        working: number | null;
+        places?: Readonly<Record<string, boolean>>;
+    } | null> {
+        const session = await this.readManagedSessionRuntime(signal, true);
+        return session ? { working: session.managedSessions?.working ?? null, places: session.managedSessionCapacity } : null;
     }
 
     async restoreAttachedExecutionRunWaits(): Promise<void> {

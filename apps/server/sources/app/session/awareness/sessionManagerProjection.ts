@@ -215,6 +215,7 @@ function projectReportWorkStatus(row: ReportSessionRow, input: Readonly<{
         // remains a client verdict; no encryption/readability assertion is made by this count.
         status,
         finished,
+        hasLiveQueuedInput: liveFacts && row.active && row.pendingCount > row.pendingBlockedCount,
         needsYou: inboxAttention.section !== null && inboxAttention.type !== null && resolveInboxItemAttentionV1(inboxAttention.type).interrupt,
         // The existing presence publisher/timeout owns Session.active; only its own turn can stall it.
         stalled,
@@ -331,9 +332,14 @@ type SessionManagerProjectionRow = {
     id: string; ownerAccountId?: string; accountId?: string;
     manager?: V2SessionRecord['manager']; managedSessions?: V2SessionRecord['managedSessions'];
     receivedRuleCount?: number;
+    managedSessionCapacity?: V2SessionRecord['managedSessionCapacity'];
 };
 
-function projectCapturedReports<T extends SessionManagerProjectionRow>(sessions: readonly T[], contributions: readonly SessionManagerContribution[]): (T & SessionManagerProjectionRow)[] {
+function projectCapturedReports<T extends SessionManagerProjectionRow>(
+    sessions: readonly T[],
+    contributions: readonly SessionManagerContribution[],
+    capacityByManager?: ReadonlyMap<string, ReadonlyMap<string, boolean>>,
+): (T & SessionManagerProjectionRow)[] {
     const leads = new Map<string, string>();
     const reports = new Map<string, Required<SessionManagedSessionsV1>>();
     for (const contribution of contributions) {
@@ -357,6 +363,7 @@ function projectCapturedReports<T extends SessionManagerProjectionRow>(sessions:
         const lead = leads.get(session.id);
         if (lead) projected.manager = { sessionId: lead };
         projected.managedSessions = reports.get(session.id) ?? { total: 0, working: 0, needsYou: 0, stalled: 0, archived: 0, finished: 0, attentionPrimary: null };
+        if (capacityByManager) projected.managedSessionCapacity = Object.fromEntries(capacityByManager.get(session.id) ?? []);
         return projected;
     });
 }
@@ -373,6 +380,7 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
     ruleReceiverCounts?: ReadonlyMap<string, number> | null;
     /** A narrower set of Sessions this answer may name or count. */
     withinWhere?: Prisma.SessionWhereInput;
+    includeManagedSessionCapacity?: boolean;
 }>) {
     if (input.sessions.length === 0) return [];
     const sessionIds = input.sessions.map((session) => session.id);
@@ -421,14 +429,22 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
     const children = new Map((await attachSessionPendingFromOthersInTx(tx,
         admittedEdges.map(edge => readable.get(edge.sourceSessionId)!), [input.accountId])).map(child => [child.id, child]));
     const contributions: SessionManagerContribution[] = [];
+    const capacityByManager = input.includeManagedSessionCapacity ? new Map<string, Map<string, boolean>>() : undefined;
     for (const edge of admittedEdges) {
         const child = children.get(edge.sourceSessionId)!;
-        const { status, stalled, finished, needsYou } = projectReportWorkStatus(child, {
+        const { status, stalled, finished, needsYou, hasLiveQueuedInput } = projectReportWorkStatus(child, {
             accountId: input.accountId, nowMs: input.nowMs, latestFailureSeq: latestFailureSequences.get(child.id) ?? null,
             qualifiedTeamIds: input.collectiveAccessSnapshot?.qualifiedTeamIds,
         });
-        contributions.push({ sessionId: edge.sourceSessionId, managerSessionId: edge.destinationSessionId, working: status.bucket === 'working' && !stalled,
-            needsYou, stalled, finished, attentionPrimary: status.state, archived: child.archivedAt != null });
+        const working = status.bucket === 'working' && !stalled;
+        const archived = child.archivedAt != null;
+        contributions.push({ sessionId: edge.sourceSessionId, managerSessionId: edge.destinationSessionId, working,
+            needsYou, stalled, finished, attentionPrimary: status.state, archived });
+        if (capacityByManager) {
+            const places = capacityByManager.get(edge.destinationSessionId) ?? new Map<string, boolean>();
+            places.set(child.id, !archived && (working || hasLiveQueuedInput));
+            capacityByManager.set(edge.destinationSessionId, places);
+        }
     }
     return projectCapturedReports(input.sessions.map(session => {
         const projected = { ...session, pendingReviewRuns: pendingReviewRuns.get(session.id) ?? 0 };
@@ -436,5 +452,5 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
         const own = (session.ownerAccountId ?? session.accountId) === input.accountId;
         if (own && ruleCounts) projected.receivedRuleCount = ruleCounts.get(session.id) ?? 0;
         return projected;
-    }), contributions);
+    }), contributions, capacityByManager);
 }

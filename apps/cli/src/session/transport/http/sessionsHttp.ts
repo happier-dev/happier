@@ -25,7 +25,7 @@ import type { SessionMessageAttentionImpact, SessionStoredMessageContent, V2Sess
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { readSessionArchiveAccessRefusalCode, SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionTranscriptSurfaceItemReferenceInputV1Schema, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
-import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SessionExternalIdentityClaimConflictV1Schema, SessionExternalIdentityClaimRequestV1Schema, SessionExternalIdentityClaimResponseV1Schema, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionMessageResponseSchema, type SessionExternalIdentityClaimConflictV1, type SessionExternalIdentityClaimResponseV1 } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_MANAGED_CAPACITY_HEADER, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SessionExternalIdentityClaimConflictV1Schema, SessionExternalIdentityClaimRequestV1Schema, SessionExternalIdentityClaimResponseV1Schema, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionMessageResponseSchema, type SessionExternalIdentityClaimConflictV1, type SessionExternalIdentityClaimResponseV1 } from '@happier-dev/protocol/sessions/control/contract';
 import {
   AdmittedSessionBrowserPolicyV1Schema,
   SESSION_BROWSER_POLICY_PROJECTION,
@@ -379,6 +379,7 @@ function buildSessionByIdInFlightKey(params: Readonly<{
   /** The Session detail path with its query (access projection version and record projection): each selects a different body. */
   requestPath: string;
   requestPurpose: string;
+  includeManagedSessionCapacity?: true;
   timeoutMs: number;
 }>): string {
   return [
@@ -386,6 +387,7 @@ function buildSessionByIdInFlightKey(params: Readonly<{
     params.token,
     params.requestPath,
     params.requestPurpose,
+    params.includeManagedSessionCapacity ? 'managed-session-capacity' : '',
     String(params.timeoutMs),
   ].join('\u0000');
 }
@@ -405,10 +407,13 @@ async function getSessionByIdResponse(params: Readonly<{
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
   peerWakeVersion?: 1;
   finishedPerson?: true;
+  includeManagedSessionCapacity?: true;
 }>): Promise<SessionByIdHttpResponse> {
   const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
   const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection, params.peerWakeVersion, params.finishedPerson);
   const sessionDetailUrl = `${serverUrl}${requestPath}`;
+  // Scoped runners reuse a proof for the exact detail URL signed at attach.
+  const projectionHeaders = params.includeManagedSessionCapacity ? { [SESSION_DETAIL_MANAGED_CAPACITY_HEADER]: '1' } : {};
   const resolvedAuthorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
     ?? (params.resolveAuthorizationHeaders ? null : params.authorizationHeaders);
   if (params.resolveAuthorizationHeaders && !resolvedAuthorizationHeaders) {
@@ -426,6 +431,7 @@ async function getSessionByIdResponse(params: Readonly<{
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         ...(resolvedAuthorizationHeaders ?? { Authorization: `Bearer ${params.token}` }),
+        ...projectionHeaders,
         'Content-Type': 'application/json',
         'X-Happier-Request-Purpose': requestPurpose,
         ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
@@ -442,12 +448,14 @@ async function getSessionByIdResponse(params: Readonly<{
     token: params.token,
     requestPath,
     requestPurpose: resolveSessionSnapshotRequestPurpose(resolveSessionSnapshotRequestCoalescingReason(params.reason)),
+    includeManagedSessionCapacity: params.includeManagedSessionCapacity,
     timeoutMs,
   });
   return await sessionByIdInFlightRequests.runDedupe<SessionByIdHttpResponse>(key, ({ signal }) => axios.get(sessionDetailUrl, {
     headers: {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       Authorization: `Bearer ${params.token}`,
+      ...projectionHeaders,
       'Content-Type': 'application/json',
       'X-Happier-Request-Purpose': requestPurpose,
       ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
@@ -487,6 +495,7 @@ type SessionByIdRequest = Readonly<{
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
   peerWakeVersion?: 1;
   finishedPerson?: true;
+  includeManagedSessionCapacity?: true;
   /** Another person's Session running here: its start signed this exact read, which returns the runner's snapshot. */
   sessionDetailProof?: Readonly<Record<string, string>>;
 }>;
@@ -557,15 +566,16 @@ async function readSessionByIdPayload(params: SessionByIdRequest, onHttpRefusal?
 }
 
 export async function fetchSessionById(params: SessionByIdRequest): Promise<RawSessionRecord | null> {
-  const { sessionDetailProof, token, sessionId, reason, signal, deadlineAtMs, supervisor, runAttempt, waitForRateLimit } = params;
+  const { sessionDetailProof, token, sessionId, reason, signal, deadlineAtMs, supervisor, runAttempt, waitForRateLimit, includeManagedSessionCapacity } = params;
   if (!sessionDetailProof) return (await readSessionByIdPayload(params))?.session ?? null;
-  const result = await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, deadlineAtMs, supervisor, runAttempt, waitForRateLimit, resolveAuthorizationHeaders: () => sessionDetailProof });
+  const result = await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, deadlineAtMs, supervisor, runAttempt, waitForRateLimit,
+    includeManagedSessionCapacity, resolveAuthorizationHeaders: () => sessionDetailProof });
   return result?.session ?? null;
 }
 
 /** Read the exact Session and installation envelope under the installed Restricted bearer. */
 export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByIdRequest,
-  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal' | 'deadlineAtMs' | 'supervisor' | 'runAttempt' | 'waitForRateLimit'> & Readonly<{
+  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal' | 'deadlineAtMs' | 'supervisor' | 'runAttempt' | 'waitForRateLimit' | 'includeManagedSessionCapacity'> & Readonly<{
   onHttpRefusal?: (status: number) => void;
 }>): Promise<Readonly<{
   session: RawSessionRecord;

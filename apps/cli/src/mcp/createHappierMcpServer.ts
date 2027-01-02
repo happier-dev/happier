@@ -8,7 +8,7 @@ import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
 import type { CallToolResult } from "@/mcp/sdk/server";
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -43,9 +43,10 @@ import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { withSessionWorkCapacity } from '@/mcp/runtime/sessionWorkCapacity';
+import { withManagedMessageWorkCapacity, withSessionWorkCapacity } from '@/mcp/runtime/sessionWorkCapacity';
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { SessionTargetV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
 import { dispatchBuiltInHappierTool, unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
@@ -1144,6 +1145,30 @@ function createHappierMcpToolRuntime(
         ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns,
           readRetainedCrewRunStarts: client.getSessionRoleContext?.()?.readRetainedCrewRunStarts } : {}),
       };
+      const readFinishedWorkflowLoans = async (runIds: string[]) => {
+        const finished = new Set<string>();
+        await Promise.all(runIds.map(async runId => {
+          const result = await accountExecutor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId },
+            { ...actionContext, actionRequestId: undefined }).catch(() => null);
+          const opened = result?.ok ? WorkflowRunGetResultV1Schema.safeParse(result.result) : null;
+          if (opened?.success && opened.data.run.origin.originSessionId === client.sessionId
+            && isTerminalAutomationRunStateV3(opened.data.run.state)) finished.add(runId);
+        }));
+        return finished;
+      };
+      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && toolSurface === 'agent'
+        && !actionInvocation && !client.getAgentStartRunCaller && witness) {
+        const request = getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1).surfaceBindings?.agent?.inputSchema.safeParse(input);
+        const message = request?.success ? readRecord(request.data) : {};
+        const target = SessionTargetV1Schema.safeParse(message.sessionId);
+        if ('message' in message && target.success && target.data !== boundCallerSessionId
+          && readRecord(message.recipient).kind !== 'execution_run') {
+          const admission = resolveInitiatingActionCaller(witness);
+          if (!admission.ok) return admission.result;
+          return withManagedMessageWorkCapacity(client, target.data, signal,
+            () => accountExecutor.execute(actionId, input, actionContext), readFinishedWorkflowLoans);
+        }
+      }
       const kind = readAgentStartActionV1(actionId)?.kind;
       const workflow = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
       const workflowRunId = workflow?.success ? workflow.data.runId : undefined;
@@ -1183,17 +1208,7 @@ function createHappierMcpToolRuntime(
             actionContext.onExecutionRunStarted?.(runId);
           } } : {}),
         } : actionContext),
-        async runIds => {
-          const finished = new Set<string>();
-          await Promise.all(runIds.map(async runId => {
-            const result = await accountExecutor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId },
-              { ...actionContext, actionRequestId: undefined }).catch(() => null);
-            const opened = result?.ok ? WorkflowRunGetResultV1Schema.safeParse(result.result) : null;
-            if (opened?.success && opened.data.run.origin.originSessionId === client.sessionId
-              && isTerminalAutomationRunStateV3(opened.data.run.state)) finished.add(runId);
-          }));
-          return finished;
-        }, workflowRunId);
+        readFinishedWorkflowLoans, workflowRunId);
     },
   };
   const executor = toolSurface === 'agent' ? createHappierActionIngressExecutor({

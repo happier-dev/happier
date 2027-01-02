@@ -35,7 +35,7 @@ import {
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { deriveSessionInputActionRequestAttributionV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -58,7 +58,7 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
-import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { createSessionPublisherPresence, expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
 import { projectSessionInputRepliesFromTurnInTx } from '@/app/session/messages/sessionMessageReply';
 import { isOwnWorkAskedByColleagueInTx } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -66,6 +66,9 @@ import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/
 import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { setSessionFollowSource, observePendingSessionFollowForDestinationInTx } from '@/app/session/follow/sessionFollowEdgeService';
+import { readManagedSessionWorkInTx } from '@/app/session/awareness/sessionManagerProjection';
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
+import { writeSessionWorkCapacityLimitV1ToMetadata } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
 import { readPendingCollectionRights, samePendingCollectionRights } from '@/app/session/pending/pendingSessionMessageCollection';
@@ -115,6 +118,8 @@ import { prepareExternalActionRequesterAccountAuthorizationResult } from '../../
 import { projectSessionActionIssuerRefusal } from '../../../../../../cli/src/api/externalActionIssuerRefusal';
 import { createActionToolExecutorBridge } from '../../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '../../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createHappierMcpToolExecutor } from '../../../../../../cli/src/mcp/createHappierMcpServer';
+import { projectRequesterAgentStartPolicyV1 } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { createSessionAccountActionExecutor } from '../../../../../../cli/src/mcp/runtime/createSessionAccountActionExecutor';
 import { createSessionDaemonAuthorityFixture } from '../../../../../../cli/src/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -167,6 +172,7 @@ describe('Agent Session message to a Session on another Machine', () => {
     sameMachine: boolean;
     allowAgentSend: boolean;
     borrowedSource?: boolean;
+    workLimit?: number;
   }) {
     const accountKeys = mode === 'e2ee' ? nacl.box.keyPair() : null;
     const account = await db.account.create({
@@ -225,6 +231,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       owner: string,
       machine: Awaited<ReturnType<typeof createMachine>>,
       encryptionKey: Uint8Array | null = null,
+      workLimit?: number,
     ) => {
       const ownerKeys = encryptedAccountContent(owner);
       const encryptionMode = encryptionKey ? 'e2ee' : 'plain';
@@ -234,7 +241,8 @@ describe('Agent Session message to a Session on another Machine', () => {
           machineKey: ownerKeys.secretKey } } : credentials,
         accountEncryptionMode: encryptionMode,
         ...(encryptionKey ? { storedContentMode: 'e2ee', encryptionKey, encryptionVariant: 'dataKey' } : { storedContentMode: 'plain' }),
-        metadata: createTestMetadata({ machineId: machine.id }),
+        metadata: workLimit === undefined ? createTestMetadata({ machineId: machine.id })
+          : writeSessionWorkCapacityLimitV1ToMetadata(createTestMetadata({ machineId: machine.id }), workLimit),
         agentState: null,
       });
       const session = await db.session.create({
@@ -288,7 +296,7 @@ describe('Agent Session message to a Session on another Machine', () => {
     const m2 = options?.sameMachine ? m1 : await createMachine(account.id, 'm2');
     const foreignMachine = await createMachine(otherAccount.id, 'foreign');
     const sourceSessionKey = accountKeys ? nacl.randomBytes(32) : null;
-    const s1 = await createSession(options?.borrowedSource ? otherAccount.id : account.id, m1, sourceSessionKey);
+    const s1 = await createSession(options?.borrowedSource ? otherAccount.id : account.id, m1, sourceSessionKey, options?.workLimit);
     if (options?.borrowedSource) {
       await db.machineGrant.create({ data: { principalKind: 'account', machineId: m1.id,
         accountId: otherAccount.id, accessLevel: 'view', createdByAccountId: account.id } });
@@ -348,12 +356,15 @@ describe('Agent Session message to a Session on another Machine', () => {
     }[] = [];
     const refusals = new WeakMap<object, string>();
     let onForeignMessage: (() => Promise<void>) | undefined;
+    let onPendingAdmission: ((sessionId: string) => void) | undefined;
     app.addHook('onSend', async (request, reply, payload) => {
       if (reply.statusCode >= 400 && typeof payload === 'string') refusals.set(request, payload.slice(0, 300));
       if (request.method === 'POST' && request.url === `/v2/sessions/${foreign.id}/pending` && reply.statusCode < 300) await onForeignMessage?.();
       return payload;
     });
     app.addHook('onResponse', async (request, reply) => {
+      const sessionId = request.url.match(/^\/v2\/sessions\/([^/?]+)\/pending$/u)?.[1];
+      if (sessionId && request.method === 'POST' && reply.statusCode < 300) onPendingAdmission?.(sessionId);
       requests.push({
         method: request.method,
         path: request.url,
@@ -530,12 +541,11 @@ describe('Agent Session message to a Session on another Machine', () => {
               throw new Error(`m1 runs no local Machine RPC in this journey: ${method}`);
             },
           },
-          machineAdmissionTransport: (request, options) => {
+          machineAdmissionTransport: async (request, options) => {
             lastAdmission = [request, options];
-            return machineClient.enqueueSessionPendingByMachine(
-              request,
-              options,
-            );
+            const result = await machineClient.enqueueSessionPendingByMachine(request, options);
+            if (result.status === 'accepted') onPendingAdmission?.(request.sessionId);
+            return result;
           },
         }),
     });
@@ -612,6 +622,15 @@ describe('Agent Session message to a Session on another Machine', () => {
       app,
       serverHttpBaseUrl,
       enqueueCollectionMachineInput,
+      sourceDaemon: (beforeAction?: (operation: Operation) => Promise<void>) => createSessionDaemonAuthorityFixture({
+        sessionId: s1.id,
+        execute: async (operation, signal) => {
+          await beforeAction?.(operation);
+          return await execute(operation, { sessionId: s1.id, isCurrent: async () => true, signal });
+        },
+        agentStartPolicy: projectRequesterAgentStartPolicyV1(AccountSettingsSchema.parse({})),
+      }),
+      sourceHost: { credentials: senderCredentials, serverId, serverUrl: serverHttpBaseUrl },
       bindSourceReplyPublisher: (client: ApiSessionClient) => { sourceReplyPublisher = client; },
       firstActClientCrypto: (source: boolean) => ({
         encryption: senderCredentials.encryption,
@@ -634,6 +653,7 @@ describe('Agent Session message to a Session on another Machine', () => {
         personAccountId?: string;
         reply?: SessionPendingEnqueueByMachineRequestV1['reply'];
         reverse?: true;
+        target?: typeof s2;
         localId?: string;
       }) {
         const callerToken = await auth.createToken(source?.accountId ?? options?.personAccountId ?? account.id, undefined, {
@@ -641,7 +661,7 @@ describe('Agent Session message to a Session on another Machine', () => {
           ...(source ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' }),
         });
         const localId = options?.localId ?? crypto.randomUUID();
-        const [targetSession, targetMachine] = options?.reverse ? [s1, m1] : [s2, m2];
+        const [targetSession, targetMachine] = options?.reverse ? [s1, m1] : [options?.target ?? s2, m2];
         const admission = options?.admission ?? (source ? buildTrustedHostSessionInputAdmissionV1('agent') : undefined);
         const original = admission ? buildProtectedSessionInputTextRecordV1({ text, admission })
           : { role: 'user', content: { type: 'text', text } };
@@ -664,6 +684,17 @@ describe('Agent Session message to a Session on another Machine', () => {
           expect(original.inputAdmissionReceipt).toMatchObject({ mayWait: true, collectionAccountId: source.accountId });
         }
         return localId;
+      },
+      waitForPendingAdmissions: (sessionIds: readonly string[]) => {
+        const remaining = new Set(sessionIds);
+        const admitted = Promise.withResolvers<void>();
+        onPendingAdmission = sessionId => {
+          remaining.delete(sessionId);
+          if (remaining.size !== 0) return;
+          onPendingAdmission = undefined;
+          admitted.resolve();
+        };
+        return admitted.promise;
       },
       // The signing Machine replays its last admitted root at another receiver.
       replayAdmissionAt: (sessionId: string, targetMachineId: string) => {
@@ -917,9 +948,11 @@ describe('Agent Session message to a Session on another Machine', () => {
     };
   }
 
-  async function registerCollectionPublisher(f: Awaited<ReturnType<typeof journey>>, source = false) {
+  async function registerCollectionPublisher(
+    f: Awaited<ReturnType<typeof journey>>, source = false, sessionId = source ? f.s1.id : f.s2.id,
+  ) {
     const presence = createSessionPublisherPresence();
-    const binding = { accountId: f.account.id, machineId: source ? f.m1.id : f.m2.id, sessionId: source ? f.s1.id : f.s2.id };
+    const binding = { accountId: f.account.id, machineId: source ? f.m1.id : f.m2.id, sessionId };
     const socket = createAuthenticatedFakeSocket({
       nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
     });
@@ -2318,6 +2351,244 @@ describe('Agent Session message to a Session on another Machine', () => {
       expect(tail).not.toHaveProperty('collectionReleased');
     } finally {
       await f.close();
+    }
+  });
+
+  it('projects occupied managed places from the existing runtime detail query set', async () => {
+    const f = await journey('plain', { sameMachine: false, allowAgentSend: true });
+    try {
+      expect(await setSessionManager({
+        accountId: f.account.id, sessionId: f.s2.id, managerSessionId: f.s1.id,
+        expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication(),
+      })).toMatchObject({ ok: true });
+      const helper = await registerCollectionPublisher(f);
+      expect(await f.call('session.message.send', { sessionId: helper.sessionId, message: 'Check the index' }))
+        .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const request = {
+        method: 'GET' as const,
+        url: `/v2/sessions/${f.s1.id}?projection=runtime-snapshot`,
+        headers: {
+          authorization: `Bearer ${f.sourceHost.credentials.token}`,
+          ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        },
+      };
+      const ordinary = await captureSqlTelemetry(() => f.app.inject(request));
+      const capacity = await captureSqlTelemetry(() => f.app.inject({
+        ...request, headers: { ...request.headers, 'x-happier-managed-session-capacity': '1' },
+      }));
+      expect(ordinary.result.statusCode).toBe(200);
+      expect(capacity.result.statusCode).toBe(200);
+      expect(ordinary.result.json().session).not.toHaveProperty('managedSessionCapacity');
+      expect(capacity.result.json().session).toMatchObject({
+        managedSessions: { working: 0 },
+        managedSessionCapacity: { [helper.sessionId]: true },
+      });
+      expect(ordinary.summary?.sqlCount).toBeGreaterThan(0);
+      expect(capacity.summary).toMatchObject({
+        sqlCount: ordinary.summary!.sqlCount,
+        ormCount: ordinary.summary!.ormCount,
+        txCount: ordinary.summary!.txCount,
+      });
+    } finally { await f.close(); }
+  });
+
+  it.each(['competing sends', 'working helper', 'person sends', 'lost publisher', 'start races send', 'parallel reply waits'])('admits a managed follow-up only with a free place (%s)', async (scenario) => {
+    const limit = scenario === 'parallel reply waits' ? 2 : 1;
+    const f = await journey('plain', { sameMachine: false, allowAgentSend: true, workLimit: limit });
+    const close: Array<() => void | Promise<void>> = [];
+    try {
+      const sibling = await f.createSession(f.m2);
+      const third = scenario === 'competing sends' ? await f.createSession(f.m2) : undefined;
+      for (const helper of [f.s2, sibling, ...(third ? [third] : [])]) {
+        expect(await setSessionManager({
+          accountId: f.account.id, sessionId: helper.id, managerSessionId: f.s1.id,
+          expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication(),
+        })).toMatchObject({ ok: true });
+      }
+      const lead = await registerCollectionPublisher(f, true);
+      const resting = await registerCollectionPublisher(f);
+      const working = await registerCollectionPublisher(f, false, sibling.id);
+
+      async function startTurn(publisher: typeof lead, localId: string) {
+        expect(await publisher.claimThroughSocket(readyForPending)).toMatchObject({
+          ok: true, didMaterialize: true, message: { localId },
+        });
+        return await runTurn(publisher, { localId });
+      }
+
+      async function runTurn(publisher: typeof lead, input: Pick<UserMessage, 'localId'>) {
+        const turn = firstActTurn(publisher, input);
+        close.push(turn.close);
+        await turn.start();
+        expect(await resolveAcceptedPendingDelivery({
+          ...publisher, localId: turn.inputId, acceptedTurn: { kind: 'newTurn', turnId: turn.turnId },
+        })).toMatchObject({ ok: true, didResolve: true });
+        return turn;
+      }
+
+      const previous = await startTurn(resting, await f.enqueueCollectionHttpInput(null, 'Check the first page'));
+      await previous.finish();
+      const occupied = await startTurn(working, await f.enqueueCollectionHttpInput(null, 'Check the second page', { target: sibling }));
+      if (third) {
+        const last = await registerCollectionPublisher(f, false, third.id);
+        const initial = await startTurn(last, await f.enqueueCollectionHttpInput(null, 'Check the third page', { target: third }));
+        await initial.finish();
+      }
+      const alreadyResting = Boolean(third) || scenario === 'lost publisher'
+        || scenario === 'start races send' || scenario === 'parallel reply waits';
+      if (alreadyResting) await occupied.finish();
+      const sending = await startTurn(lead, await f.enqueueCollectionHttpInput(null, 'Check the schedule', { reverse: true }));
+      const readWork = () => inTx(tx => readManagedSessionWorkInTx(tx, f.s1.id, Date.now()));
+      expect(await readWork()).toEqual(new Map([[resting.sessionId, false], [working.sessionId, !alreadyResting],
+        ...(third ? [[third.id, false] as const] : [])]));
+
+      const { seq } = await db.sessionMessage.findUniqueOrThrow({
+        where: { sessionId_localId: { sessionId: lead.sessionId, localId: sending.inputId } }, select: { seq: true },
+      });
+      const leadClient = await connectFirstActAgent(f, lead);
+      close.push(leadClient.close);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const daemon = await f.sourceDaemon(scenario === 'start races send' ? async operation => {
+        if (operation.actionId !== 'session.message.send') return;
+        entered.resolve();
+        await release.promise;
+      } : undefined);
+      close.push(daemon.close);
+      const accountSettings = AccountSettingsSchema.parse({
+        actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.message.send': ['agent'] } },
+      });
+      const metadata = writeSessionWorkCapacityLimitV1ToMetadata(createTestMetadata({ machineId: f.m1.id,
+        permissionMode: 'default', startedBy: 'daemon', sessionDirectoryV1: { v: 1, kind: 'managed' } }), limit);
+      const runtime = createHappierMcpToolExecutor({
+        sessionId: lead.sessionId, getServerBinding: () => f.sourceHost,
+        rpcHandlerManager: leadClient.client.rpcHandlerManager,
+        updateMetadata: leadClient.client.updateMetadata.bind(leadClient.client),
+        getMetadataSnapshot: () => metadata,
+        getCurrentSessionLocation: () => ({ machineId: f.m1.id, path: metadata.path, host: metadata.host }),
+        getPermissionMode: () => 'default',
+        getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+        getServerFeaturesSnapshot: () => leadClient.client.getServerFeaturesSnapshot(),
+        readManagedSessionWorkCapacity: (signal: AbortSignal | undefined) => leadClient.client.readManagedSessionWorkCapacity(signal),
+        readActiveExecutionRunCount: () => 0,
+        getActiveTurnAdmissionWitness: () => ({
+          turnId: sending.turnId, inputId: sending.inputId, userMessageSeq: seq, userMessageSeqs: [seq],
+          workDepth: 0, callerPermissionMode: 'default',
+          agentStartCaller: { kind: 'session', sessionId: lead.sessionId, starterDepth: 0, turnDepth: 0 },
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        }),
+      }, { credentials: f.sourceHost.credentials, sessionInputVia: 'mcp', accountSettings, isCredentialCurrent: () => true });
+      const call = (actionId: string, input: Record<string, unknown>, signal?: AbortSignal) => runWithServerHttpBaseUrl(f.serverHttpBaseUrl,
+        () => runtime.executeTool({ toolName: 'action_execute', args: { actionId, input }, signal }));
+      const refusal = { ok: false, errorCode: 'work_capacity_exhausted' } as const;
+      const messageRefusal = { ...refusal, error: readWorkflowOperationProblemCopyV1(refusal.errorCode).text };
+      const expectStartRefused = async () => {
+        const outcome = await call('execution.run.start', {
+          sessionId: lead.sessionId, intent: 'task',
+          backendTarget: { kind: 'backend', backendId: 'codex' }, instructions: 'Check the index.',
+          modelId: 'gpt-5.2', connectedServices: { v: 2, bindingsByServiceId: {} },
+          permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          waitForCompletion: true,
+        });
+        expect(outcome, JSON.stringify(outcome)).toMatchObject(refusal);
+      };
+      const message = 'Please check the cover as well';
+      const send = (sessionId = resting.sessionId, text = message) => call('session.message.send', { sessionId, message: text });
+      if (third) {
+        const targets = [resting.sessionId, working.sessionId, third.id];
+        const attempts = await Promise.all(targets.map(id => send(id)));
+        const accepted = attempts.filter((result: { ok: boolean }) => result.ok);
+        expect.soft(accepted).toHaveLength(1);
+        for (const attempt of attempts.filter((result: { ok: boolean }) => !result.ok)) expect.soft(attempt).toMatchObject(messageRefusal);
+        const pending = await Promise.all(targets.map(id => f.pending(id)));
+        expect.soft(pending.map(rows => rows.length)).toEqual(attempts.map((result: { ok: boolean }) => result.ok ? 1 : 0));
+        if (accepted.length !== 1) return;
+        expect(await leadClient.client.readWorkingManagedSessionCount()).toBe(0);
+        await expectStartRefused();
+        return;
+      }
+      if (scenario === 'person sends') {
+        expect(await f.sendOwnerMessage(message)).toMatchObject({ ok: true });
+        expect(await f.pending(resting.sessionId)).toHaveLength(1);
+        return;
+      }
+      if (scenario === 'lost publisher') {
+        expect(await send(working.sessionId)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await send()).toMatchObject(messageRefusal);
+        const { lastActiveAt } = await db.session.findUniqueOrThrow({
+          where: { id: working.sessionId }, select: { lastActiveAt: true },
+        });
+        await expireSessionPublisherCandidates({ candidates: [{ sessionId: working.sessionId, observedFence: lastActiveAt }] });
+        expect(await db.session.findUnique({ where: { id: working.sessionId }, select: { active: true } }))
+          .toEqual({ active: false });
+        expect(await f.pending(working.sessionId)).toHaveLength(1);
+        expect(await send()).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        return;
+      }
+      if (scenario === 'start races send') {
+        let launched = false;
+        leadClient.client.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async () => {
+          launched = true;
+          return { ok: false, errorCode: 'unsupported', error: 'The competing start reached the provider' };
+        });
+        const attempt = send();
+        try {
+          expect(await Promise.race([entered.promise.then(() => 'entered'), attempt])).toBe('entered');
+          expect(await f.pending(resting.sessionId)).toEqual([]);
+          try {
+            await expectStartRefused();
+          } finally {
+            expect.soft(launched).toBe(false);
+          }
+        } finally {
+          release.resolve();
+          expect(await attempt).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        }
+        expect(await f.pending(resting.sessionId)).toHaveLength(1);
+        return;
+      }
+      if (scenario === 'parallel reply waits') {
+        const abort = new AbortController();
+        const targetIds = [resting.sessionId, working.sessionId];
+        const bothQueued = f.waitForPendingAdmissions(targetIds);
+        const attempts = targetIds.map(sessionId =>
+          call('session.message.send', { sessionId, message, reply: 'wait' }, abort.signal));
+        try {
+          expect(await Promise.race([bothQueued.then(() => 'queued while both wait'), ...attempts])).toBe('queued while both wait');
+          const pending = await Promise.all(targetIds.map(sessionId => f.pending(sessionId)));
+          expect(pending.map(rows => rows.length)).toEqual([1, 1]);
+        } finally {
+          abort.abort();
+          await Promise.allSettled(attempts);
+        }
+        return;
+      }
+      const rejected = await send();
+      expect.soft(rejected).toMatchObject(messageRefusal);
+      expect.soft(await f.pending(resting.sessionId)).toEqual([]);
+      expect.soft(await resting.claimThroughSocket(readyForPending)).toMatchObject({ ok: true, didMaterialize: false });
+      if (rejected.ok || rejected.errorCode !== refusal.errorCode) return;
+
+      expect(await send(working.sessionId)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const [next] = await f.pending(working.sessionId);
+      if (!next?.localId) throw new Error('The accepted follow-up did not reach Pending.');
+      await occupied.finish();
+      const followUp = await startTurn(working, next.localId);
+      await followUp.finish();
+      expect(await readWork()).toEqual(new Map([[resting.sessionId, false], [working.sessionId, false]]));
+      expect(await send()).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const receiver = await connectFirstActAgent(f, resting);
+      close.push(receiver.close);
+      expect((await receiver.claim()).claim).toMatchObject({ ok: true, didMaterialize: true });
+      expect(receiver.messages).toEqual([expect.objectContaining({ content: { type: 'text', text: message } })]);
+      await runTurn(resting, receiver.messages[0]!);
+      expect(await readWork()).toEqual(new Map([[resting.sessionId, true], [working.sessionId, false]]));
+      await expectStartRefused();
+      expect(await resting.claimThroughSocket(readyForPending)).toMatchObject({ ok: true, didMaterialize: false });
+    } finally {
+      try {
+        for (const dispose of close.reverse()) await dispose();
+      } finally { await f.close(); }
     }
   });
 
