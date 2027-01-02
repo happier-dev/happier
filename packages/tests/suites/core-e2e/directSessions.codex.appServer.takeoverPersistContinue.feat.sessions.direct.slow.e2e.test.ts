@@ -418,11 +418,11 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       JSON.stringify(decryptDataKeyBase64(content.c, selectedSecret)));
     expect(imported).toEqual(expect.arrayContaining([expect.stringContaining(importedMarker)]));
 
-    const staleResume = await machineRpc.call(
+    const settledResume = await machineRpc.call(
       route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME),
-      { sessionId, operationId, revision: startRevision },
+      { sessionId, operationId, revision: completedRevision },
     );
-    expect(unwrapDataKeyRpcResult(staleResume, 'stale Codex takeover resume')).toEqual({
+    expect(unwrapDataKeyRpcResult(settledResume, 'settled Codex takeover resume')).toEqual({
       ok: false,
       // A completed takeover keeps no state to resume.
       error: expect.objectContaining({ code: 'invalid_state' }),
