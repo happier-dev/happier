@@ -5,6 +5,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
 import { usageCountEventIdentitySelect } from '@/app/usage/counted/usageCountedSubject';
 import type { Prisma } from '@prisma/client';
+import { tombstoneFollowRulesForDeletedSessionsInTx } from '@/app/session/follow/accountFollowRuleService';
 import { notifySessionHumanPresenceAccessChanged } from '../humanPresence/sessionHumanPresenceService';
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
@@ -142,6 +143,10 @@ export async function deleteSessionTree(
         by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
         where: { sessionId: params.sessionId, teamCredentialResourceId: { not: null } },
     });
+    // Account erasure retires receivers for the entire batch under its Account fence.
+    if (params.reason !== 'account_erasure') {
+        await tombstoneFollowRulesForDeletedSessionsInTx(tx, params.actorAccountId, [params.sessionId]);
+    }
     const deletedSession = await tx.session.deleteMany({
         where: sessionWhere,
     });

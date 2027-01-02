@@ -13,6 +13,8 @@ const SESSION_DELETED_CHANGE_HINT = SessionDeletedChangeHintV1Schema.parse({
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, resolveSessionGrantedAccountIdsInTx } from '@/app/session/access/sessionRecipients';
 import { deleteAutomationTx } from '@/app/automations/automationCrudService';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
+import { UserKvMutationConflictError } from '@/app/kv/kvMutate';
+import { tombstoneFollowRulesForDeletedSessionsInTx } from '@/app/session/follow/accountFollowRuleService';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
 import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
@@ -110,7 +112,7 @@ export async function deleteOwnedSession(
             transactionClass: 'session-delete',
         });
     } catch (error) {
-        if (error instanceof SessionDeleteConditionLostError) {
+        if (error instanceof SessionDeleteConditionLostError || error instanceof UserKvMutationConflictError) {
             return { ok: false, error: 'conflict' };
         }
         throw error;
@@ -165,6 +167,8 @@ export async function deleteRetiredAccountSessionsInTx(
     }
     await deleteHiddenSessionDraftsInTx(tx, independentSessionIds, params.accountId);
     await deleteRetiredAccountSessionTreesInTx(tx, params.accountId, independentSessionIds);
+    // Erasure holds the retired Account's write fence across both deletion paths.
+    await tombstoneFollowRulesForDeletedSessionsInTx(tx, params.accountId, params.sessionIds);
 }
 
 /**

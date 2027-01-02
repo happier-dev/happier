@@ -11,6 +11,7 @@ import { SessionFollowRuleStoredRowV1Schema, SetSessionFollowRuleRequestV1Schema
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import type { FollowReceiverRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { listReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowInTx,
+    mutateReservedAccountScopedKvRowsInTx,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure } from '@/app/kv/reservedAccountScopedKvRow';
 import { decodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
@@ -29,6 +30,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markSessionFollowsChangedInTx } from './changes';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
+import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { UserKvMutationConflictError } from '@/app/kv/kvMutate';
 
 export async function markAccountFollowRulesChangedInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<AccountChangePublication> {
@@ -63,7 +65,7 @@ export async function readAccountFollowRuleInTx(tx: Tx, input: Readonly<{ accoun
     return readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
         physicalKey, domain: accountFollowRuleRowDomain });
 }
-export async function listAccountFollowRuleRowsInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
+export async function listAccountFollowRuleRowsInTx(tx: Tx, input: Readonly<{ accountId: string; diagnostics?: true }>) {
     return listReservedAccountScopedKvRowsInTx(tx, { ...input, physicalPrefix: SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1, domain: accountFollowRuleRowDomain });
 }
 async function admitAccount(tx: Tx, input: ProjectionScope): Promise<SessionFollowRuleFailureV1 | null> {
@@ -242,13 +244,31 @@ export function projectAccountFollowRuleReceiverCounts(listed: AccountFollowRule
     // The caller only projects entries onto currently admitted, own-Account Session rows.
     return counts;
 }
-async function admitReceiver(tx: Tx, input: Scope, receiver: FollowReceiverRefV1, writing: boolean): Promise<SessionFollowRuleFailureV1 | null> {
+/** Use the same Account-then-Session write order as physical Session deletion. */
+async function lockOwnedRuleReceiverInTx(tx: Tx, accountId: string, sessionId: string): Promise<{ archivedAt: Date | null } | null> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    if (dialect === 'sqlite') {
+        // The enclosing write transaction already holds SQLite's writer lock.
+        return tx.session.findUnique({ where: { id: sessionId, accountId }, select: { archivedAt: true } });
+    }
+    const accounts = await acquireAccountSessionOwnerMetadataFencesInTx(tx, [accountId], 'content');
+    if (accounts.length === 0) return null;
+    const rows = await tx.$queryRawUnsafe<Array<{ archivedAt: Date | null }>>(
+        dialect === 'postgres'
+            ? 'SELECT "archivedAt" FROM "Session" WHERE "id" = $1 AND "accountId" = $2 FOR NO KEY UPDATE'
+            : 'SELECT `archivedAt` FROM `Session` WHERE `id` = ? AND `accountId` = ? FOR UPDATE',
+        sessionId, accountId,
+    );
+    return rows[0] ?? null;
+}
+
+async function admitReceiver(tx: Tx, input: Scope, receiver: FollowReceiverRefV1): Promise<SessionFollowRuleFailureV1 | null> {
     if (receiver.kind === 'account') return null;
-    const session = await tx.session.findUnique({ where: { id: receiver.sessionId }, select: { accountId: true, archivedAt: true } });
-    if (session?.accountId !== input.accountId) return 'session_not_found';
+    const session = await lockOwnedRuleReceiverInTx(tx, input.accountId, receiver.sessionId);
+    if (!session) return 'session_not_found';
     const access = await resolveEffectiveSessionAccess(tx, { ...input, sessionId: receiver.sessionId });
     if (access?.capabilities.readTranscript !== true) return 'session_not_found';
-    return writing && session.archivedAt !== null ? 'session_archived' : null;
+    return session.archivedAt !== null ? 'session_archived' : null;
 }
 function projectRule(ruleId: string, row: SessionFollowRuleStoredRowV1): SessionFollowRuleV1 {
     return { ruleId, version: row.version, receiver: row.receiver, content: row.content,
@@ -522,7 +542,7 @@ export async function setAccountFollowRule(input: Scope & Readonly<{ ruleId: str
     if (!parsed.success) return { ok: false, error: 'invalid_parameters' };
     const mutation = parsed.data;
     return inTx(async (tx): Promise<RuleResult<{ rule: SessionFollowRuleV1 }>> => {
-        const denied = await admitAccount(tx, input) ?? await admitReceiver(tx, input, mutation.receiver, true);
+        const denied = await admitAccount(tx, input) ?? await admitReceiver(tx, input, mutation.receiver);
         if (denied) return { ok: false, error: denied };
         const current = await readAccountFollowRuleInTx(tx, input);
         if (current.status !== 'present' && current.status !== 'absent' && current.status !== 'deleted') return failure(current);
@@ -557,21 +577,59 @@ export async function setAccountFollowRule(input: Scope & Readonly<{ ruleId: str
         throw error;
     });
 }
+function tombstoneAccountFollowRuleRowsInTx(
+    tx: Tx,
+    accountId: string,
+    rows: readonly Readonly<{ physicalKey: string; revision: number }>[],
+) {
+    let publication: Promise<AccountChangePublication> | undefined;
+    return mutateReservedAccountScopedKvRowsInTx(tx, {
+        accountId,
+        mutations: rows.map(row => ({ physicalKey: row.physicalKey, expectedRevision: row.revision, envelope: null,
+            domain: accountFollowRuleRowDomain })),
+        markChanged: ({ tx: changeTx }) => publication ??= markAccountFollowRulesChangedInTx(changeTx, { accountId }),
+    });
+}
+
+/** Retire a batch of receivers under the deletion caller's existing write fences. */
+export async function tombstoneFollowRulesForDeletedSessionsInTx(
+    tx: Tx,
+    accountId: string,
+    sessionIds: readonly string[],
+): Promise<void> {
+    const receivers = new Set(sessionIds);
+    const listed = await listAccountFollowRuleRowsInTx(tx, { accountId, diagnostics: true });
+    // Mode-inconsistent content remains unreadable. Erasure will still remove the Account's KV.
+    if (listed.status !== 'listed') return;
+    const rows = listed.rows.filter(({ physicalKey, envelope }) => envelope?.receiver.kind === 'session'
+        && receivers.has(envelope.receiver.sessionId) && parseSessionFollowRulePhysicalKeyV1(physicalKey) !== null);
+    if (rows.length === 0) return;
+    const result = await tombstoneAccountFollowRuleRowsInTx(tx, accountId, rows);
+    if (result.status === 'conflict') throw new UserKvMutationConflictError(accountId, result.physicalKey);
+    if (result.status !== 'updated') throw new Error(`Follow rule receiver deletion failed: ${result.status}`);
+}
+
 /** Versioned deletion is Account-private and leaves a content-free tombstone. */
 export async function removeAccountFollowRule(input: Scope & Readonly<{ ruleId: string; receiver: FollowReceiverRefV1; expectedVersion: number }>): Promise<RuleResult<{ changed: boolean; version: number }>> {
     return inTx(async (tx): Promise<RuleResult<{ changed: boolean; version: number }>> => {
         const denied = await admitAccount(tx, input);
         if (denied) return { ok: false, error: denied };
+        // Share the write boundary with lifecycle deletion. A missing receiver
+        // still permits manual removal of a rule retained by an older build.
+        if (input.receiver.kind === 'session') await lockOwnedRuleReceiverInTx(tx, input.accountId, input.receiver.sessionId);
         const row = await readAccountFollowRuleInTx(tx, input);
         if (row.status === 'absent' || row.status === 'deleted') return { ok: false, error: 'version_conflict' };
         if (row.status !== 'present') return failure(row);
         if (row.envelope.version !== input.expectedVersion) return { ok: false, error: 'version_conflict' };
         if (!equalFollowRuleReceiverV1(row.envelope.receiver, input.receiver)) return { ok: false, error: 'invalid_parameters' };
-        const result = await mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
-            physicalKey: buildSessionFollowRulePhysicalKeyV1(input.ruleId), expectedRevision: row.revision, envelope: null, domain: accountFollowRuleRowDomain,
-            markChanged: ({ tx: changeTx }) => markAccountFollowRulesChangedInTx(changeTx, input) });
+        const result = await tombstoneAccountFollowRuleRowsInTx(tx, input.accountId, [
+            { physicalKey: buildSessionFollowRulePhysicalKeyV1(input.ruleId), revision: row.revision },
+        ]);
         if (result.status === 'conflict') return { ok: false, error: 'version_conflict' };
-        return result.status === 'updated' ? { ok: true, value: { changed: true, version: result.revision } } : failure(result);
+        if (result.status !== 'updated') return failure(result);
+        const [updated] = result.rows;
+        if (!updated) throw new Error('Follow rule tombstone did not return a revision');
+        return { ok: true, value: { changed: true, version: updated.revision } };
     }).catch((error: unknown) => {
         if (error instanceof UserKvMutationConflictError) return { ok: false as const, error: 'version_conflict' as const };
         throw error;
