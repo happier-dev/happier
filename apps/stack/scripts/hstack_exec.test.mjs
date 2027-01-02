@@ -572,9 +572,9 @@ test('a run that names its test files does not wait for a large one', { skip }, 
     const own = run('--target=w', '--large', '--', 'pnpm', '--dir', 'packages/protocol', 'run', script);
     assert.match(own.stdout, /\/runs\/small-1(?:\.own)?\//, own.stderr);
   }
-  // A journey starts a Server, a daemon and an Agent.
-  const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
-  assert.match(journey.stdout, /\/runs\/large-1(?:\.own)?\n/, journey.stderr);
+  // Journeys run one after the other, also beside other tests in a script.
+  const journeys = run('--target=w', '--base=HEAD', '--', 'sh', '-c', 'pwd; : vitest run suites/a.slow.e2e.test.ts suites/b.slow.e2e.test.ts; : src/c.test.ts');
+  assert.match(journeys.stdout, /\/runs\/small-1(?:\.own)?\n/, journeys.stderr);
   const files = run('--target=w', '--large', '--', 'node', './apps/cli/scripts/typesOfFiles.mjs', 'src/a.slow.e2e.test.ts');
   assert.match(files.stdout, /\/runs\/small-1(?:\.own)?\n/, files.stderr);
   // So does a script that only sorts what this check says; one that also builds does not.
@@ -808,7 +808,7 @@ test('of several workers that fit, the one with the most free memory is taken', 
   // The names must not decide.
   assert.equal(order(['a', 'b']), 'a');
   assert.equal(order(['d', 'c']), 'd');
-  // A journey waits in the same line as any other large run. The few that need Docker say so, as below.
+  // A journey waits in the same line as any other run. The few that need Docker say so, as below.
   assert.equal(order(['e', 'f'], ['suites/a.slow.e2e.test.ts']), 'e');
   // What is compiled for one type of computer is no use when the other type made it.
   assert.equal(order(['g', 'h'], [], ['--arch=x64']), 'h');
@@ -1014,9 +1014,12 @@ test('a test file gets a large place once a small run of it was stopped for memo
   const journey = ['suites/a.slow.e2e.test.ts'], other = ['suites/b.slow.e2e.test.ts'];
   assert.equal(place(journey), 'small');
   assert.equal(place(journey), 'small', 'a red test is no reason');
-  assert.equal(place([...journey, ...other]), 'large', 'two journeys at once');
+  assert.equal(place([...journey, ...other]), 'small', 'one after the other');
   assert.equal(place(journey, 'full'), 'small');
   assert.equal(place(journey), 'large');
+  assert.equal(place([...other, ...journey]), 'large');
+  const script = file => run('--worker', '--', 'sh', '-c', `pwd; cd suites 2>/dev/null; : vitest run "${file}"`).stdout.match(/runs\/(\w+)-/)?.[1];
+  assert.deepEqual([script('a.slow.e2e.test.ts'), script('b.slow.e2e.test.ts')], ['large', 'small'], 'inside a script');
   assert.equal(place(other), 'small');
   assert.equal(place(['tools/a.slow.e2e.test.ts']), 'small', 'another file of that name');
   // Which one of several files needed the memory is not known.

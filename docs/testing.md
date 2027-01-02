@@ -22,7 +22,7 @@ apps/stack/bin/hstack-exec --cwd=apps/cli -- pnpm exec vitest run src/utils/fs/w
     exit $((a | b | $?))'
   ```
 
-- Name as many files as belong to the change; the run stays a small one. Only slow journeys (`*.slow.e2e.test.ts`) go one file per run: several together need a large place. The launcher chooses the computer; `--local` keeps a run here. With and without your repair are two states: see the red one before you edit. Keep the handle of a queued run instead of submitting it again.
+- Name as many files as belong to the change; the run stays a small one. Slow journeys (`*.slow.e2e.test.ts`) can go in it too; leave `--large` out, those places have the longest wait. The launcher chooses the computer; `--local` keeps a run here. With and without your repair are two states: see the red one before you edit. Keep the handle of a queued run instead of submitting it again.
 - CLI integration tests need `--config vitest.integration.config.ts`. They run from source; what a few of them read built is listed in `apps/cli/src/test-setup.integration.ts`.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `NOT RUN: <file>` or `NOT RUN: no test has a name that matches -t <text>`: the run is red, because Vitest left out something you named. The line says with which `--config` the file runs, where that is known.

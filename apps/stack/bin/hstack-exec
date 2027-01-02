@@ -839,18 +839,21 @@ run_there() {
       # One to three files get a small place, whatever was asked, until one of them was stopped there at 8 GB. --large counts
       # when a script around them may build something first. Of 24 slow journeys on 1 January 2027, 16 stayed below 8 GB.
       direct='^(env ([A-Z0-9_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*(--test|[^ ]*run-vitest-with-heartbeat\.mjs|[^ ]*run-extended-db-docker\.mjs --db [a-z]+ --mode e2e)) '
+      # A few cases of a file need less than all of them: on 1 January 2027 those of workflow.guestComputer took 5 GB, the
+      # whole file 10.
+      part=''; case "$*" in *' -t '*|*' --testNamePattern'*|*' --test-name-pattern'*) part=.cases ;; esac
       known=''; if [[ "$*" =~ $direct ]] && [ -n "$brief" ]; then
         large='' within=''; [[ "$*" =~ pnpm\ ([^ ]+\ )*(--dir|-C)[\ =]([^ ]+) ]] && within=${BASH_REMATCH[3]}
-        # Their paths from the top of the repository, whatever folder they are named from. A few cases of a file need
-        # less than all of them: on 1 January 2027 those of workflow.guestComputer took 5 GB, the whole file 10.
-        part=''; case "$*" in *' -t '*|*' --testNamePattern'*|*' --test-name-pattern'*) part=.cases ;; esac
+        # Their paths from the top of the repository, whatever folder they are named from.
         known=$(grep -oE '[^ ]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | while IFS= read -r one; do
           case "$one" in "$root"/*) one=${one#"$root"} ;; *) one=/$folder/$within/$one ;; esac; printf '%s%s\n' "$(realpath -ms "$one")" "$part"
         done | sort -u); named=$(grep -c . <<<"$known")
       fi
-      # A journey starts a Server, a daemon and an Agent: several together need more.
-      case "$*" in *.slow.e2e.test.*) [ -n "$known" ] && [ "$named" -eq 1 ] || { size=large brief=''; } ;; esac
-      for one in $known; do [ ! -f "$stopped$one" ] || large=yes; done
+      # Journeys run one after the other, also inside a script: of 660 runs of a single one on 2 January 2027 nine reached 8 GB.
+      marks=$(cd "$stopped" 2>/dev/null && find . -type f)
+      for one in ${known:-$(grep -oE '[A-Za-z0-9_./@-]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | sed "s/\$/$part/")}; do
+        case "$marks"$'\n' in *"/${one#/}"$'\n'*) large=yes ;; esac
+      done
       # Somebody waits for the answer of a single file.
       if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then alone=yes; fi ;;
     # The check after each landing reads the types of all small packages in one run.

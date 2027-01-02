@@ -11,7 +11,7 @@
     "test:core": "node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.config.ts",
     "test:core:fast": "node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.fast.config.ts",
     "test:core:fin-journeys": "node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts suites/core-e2e/workflow.fin.journey.slow.e2e.test.ts suites/core-e2e/workflow.fin.goal.journey.slow.e2e.test.ts suites/core-e2e/workflow.reviewModel.journey.slow.e2e.test.ts suites/core-e2e/workflow.recoveryCauses.journey.slow.e2e.test.ts suites/core-e2e/workflow.triggerApproval.journey.slow.e2e.test.ts",
-    "test:core:slow": "node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts $(find suites/core-e2e -name '*.slow.e2e.test.ts' -print | sort)",
+    "test:core:slow": "node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts",
     "prepare:compat:released-server-v0.2.1": "tsx scripts/prepare-released-server-v0.2.1.ts",
     "test:contracts:runtime-activity": "node scripts/run-runtime-activity-projection-parity.mjs",
     "build:plugin-platform:candidate": "node scripts/plugin-platform/build-packed-author-candidate.mjs",

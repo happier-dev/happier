@@ -81,7 +81,7 @@ const reporterPath = resolve(scriptsDir, 'vitestHeartbeatReporter.mjs');
 // F-7. `vitest run <path>` silently ignores a positional path it cannot match and still exits 0, so
 // an explicit path list can under-collect with no signal at all: the lane reports success while the
 // tests never ran. Every `packages/tests` CI lane reaches vitest through this wrapper, and several
-// pass explicit path lists (`test:core:slow` and `test:core:handoff` expand a `find`, the compat and
+// pass explicit path lists (`test:core:handoff` expands a `find`, the compat and
 // packed-voice lanes name single files), so the check belongs here rather than in each script.
 const unresolvedPathArgs = findUnresolvedVitestPathArgs(normalizedPassThrough, {
   packageRoot: testsPackageRoot,
