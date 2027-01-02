@@ -1719,7 +1719,8 @@ describe('prepareHeldWorkflowSessionStart', () => {
       // The registry owner keeps the record as it retires the runner marker.
       await removeSessionMarker(trackingKey);
       expect(await readKeptScopedSession(sessionId)).toMatchObject({ respawn: { directory: '/repo' } });
-      expect(await resolve()).toBeNull();
+      // A later step can prove custody of the Session from the Run key alone.
+      expect(await resolve()).toMatchObject({ machineId, metadata: { path: '/repo' } });
       expect(await resolve(creationKey)).toMatchObject({ machineId, metadata: { path: '/repo' } });
       const publication = await runWithServerHttpBaseUrl('http://home.test', () => createWorkflowStepReportPublication({
         credentials: f.held, machineId: 'report-computer', serverId: homeId, serverHttpBaseUrl: 'http://home.test',
@@ -1732,11 +1733,13 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const otherRunId = '22222222-2222-4222-8222-222222222222';
       const otherRun = bindHeldWorkflowRun({ ...f.guest }, { runId: otherRunId,
         birth: { ...f.held.heldWorkflowRun!.birth, runDataKey: encodeBase64(randomBytes(32)) } });
+      expect(await resolve(undefined, otherRun)).toBeNull();
       expect(await resolve(`workflow:${otherRunId}:step`, otherRun)).toBeNull();
 
       await runsFor('carol');
       await removeSessionMarker(trackingKey);
       expect(await readKeptScopedSession(sessionId)).toMatchObject({ scopedSessionRequester: { attribution: { accountId: 'carol' } } });
+      expect(await resolve()).toBeNull();
       expect(await resolve(creationKey)).toBeNull();
     });
   });

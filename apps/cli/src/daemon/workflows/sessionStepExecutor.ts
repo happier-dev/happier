@@ -95,7 +95,7 @@ import {
   workflowRuntimeFailureKind,
   WORKFLOW_INPUT_NOT_SENT,
 } from './stepExecution';
-import { projectWorkflowRetryStartSelection, readAdmittedStepApprovalProfileId, resolveRetainedConversation, resolveWorkflowConversationSelection, workflowConversationUnavailable, WorkflowSessionCompositionError, type WorkflowConversationBinding } from './workflowConversation';
+import { readAdmittedStepApprovalProfileId, resolveRetainedConversation, resolveWorkflowConversationSelection, workflowConversationUnavailable, WorkflowSessionCompositionError, type WorkflowConversationBinding } from './workflowConversation';
 export { workflowConversationUnavailable, WorkflowSessionCompositionError } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveSessionRuntimeSnapshot, type SessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
@@ -2004,29 +2004,11 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         return prepared.existing;
       }
       params.signal?.throwIfAborted();
-      let startSelection = authoredSelection;
-      const prior = params.recoveryPreviousExecution;
-      const inheritsRuntime = authoredSelection.agentTarget === undefined || authoredSelection.modelSelection === undefined
-        || authoredSelection.connectedServices === undefined;
-      if (inheritsRuntime && params.invocation.recovery?.conversation === 'fresh_agent'
-        && (prior?.kind === 'session' || prior?.kind === 'session_ready')) {
-        const machineId = params.recoveryPreviousWorkspace?.machineId;
-        if (!machineId) throw workflowConversationUnavailable('machine_mismatch', { kind: 'string' }, { kind: 'unset' });
-        const previous = await readExisting({ sessionId: prior.sessionId, machineId,
-          ...(params.signal ? { signal: params.signal } : {}) });
-        if (!previous?.runtimeSelection) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [prior.sessionId] });
-        const retrySelection = projectWorkflowRetryStartSelection(authoredSelection, {
-          ...previous.runtimeSelection, agentTarget: previous.agentTarget,
-        }, 'current');
-        startSelection = { ...authoredSelection, ...retrySelection,
-          ...(retrySelection.modelSelection === previous.runtimeSelection.modelSelection
-            ? { teamCredentialBindings: previous.runtimeSnapshot?.teamCredentialBindings ?? undefined } : {}) };
-      }
-      if (!startSelection.agentTarget) throw new WorkflowSessionCompositionError('target_unavailable');
+      if (!authoredSelection.agentTarget) throw new WorkflowSessionCompositionError('target_unavailable');
       const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
       const selection = toolFree
-        ? { ...startSelection, allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const }
-        : startSelection;
+        ? { ...authoredSelection, allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const }
+        : authoredSelection;
       const frozenRole = deps.resolveFrozenRole?.(params);
       const initialTitle = params.stepOrdinal === undefined ? null : formatWorkflowStepSessionTitle({
         step: params.step, stepOrdinal: params.stepOrdinal,

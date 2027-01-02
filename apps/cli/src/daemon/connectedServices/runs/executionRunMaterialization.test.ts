@@ -7,8 +7,9 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { ApiClient } from '@/api/api';
+import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { admitConnectedServiceAuthForSpawn, ConnectedServiceSpawnResumeUnreachableError, resolveConnectedServiceAuthForSpawn, serializeAdmittedConnectedServiceSelections } from '../resolveConnectedServiceAuthForSpawn';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { deriveConnectedServiceRunMaterializeToken, isValidConnectedServiceRunMaterializeToken } from './capabilityToken';
@@ -17,9 +18,12 @@ import {
     readConnectedAccountRequestAuthCapabilityFile,
 } from '@happier-dev/agents/request-auth';
 import {
+    CLAUDE_CONNECTED_ACCOUNT_SERVICE,
     CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
+    OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
+    QualifiedConnectedAccountGroupRef,
     QualifiedConnectedAccountPurposeBindingsV1,
 } from '@happier-dev/protocol';
 import { ConnectedServiceMaterializationBlockedError } from '../materialize/materializeConnectedServicesForSpawn';
@@ -870,6 +874,106 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             expect(registry.getRunTargetByRunKey(runId)).toBeNull();
         } finally {
             home.mockRestore();
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(localRunHome, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        { primaryPoolEmpty: false, outcome: 'launches on OpenAI with an empty Anthropic pool' },
+        { primaryPoolEmpty: true, outcome: 'names the empty OpenAI pool when refusing launch' },
+    ])('detached Workflow Run $outcome', async ({ primaryPoolEmpty }) => {
+        const openAi = OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE;
+        const anthropic = CLAUDE_CONNECTED_ACCOUNT_SERVICE;
+        const openAiServiceId = buildQualifiedPluginContributionKey(openAi);
+        const anthropicServiceId = buildQualifiedPluginContributionKey(anthropic);
+        const bindings = { v: 2, bindingsByServiceId: {
+            [openAiServiceId]: { source: 'connected', selection: 'group', groupId: 'openai-pool' },
+            [anthropicServiceId]: { source: 'connected', selection: 'group', groupId: 'anthropic-pool' },
+        } } as const;
+        const runId = randomUUID();
+        const contributions = getResolvedContributionRegistry();
+        const credentials = { token: 'fixture-home-token', encryption: null };
+        const api = await ApiClient.create(credentials);
+        const payer = 'c0a08a2b-029e-49d5-9846-7947ec9db6c0';
+        const readGroup = vi.fn(async ({ service, groupId }: QualifiedConnectedAccountGroupRef) => {
+            const members = groupId === 'openai-pool' && !primaryPoolEmpty
+                ? [{ v: 1, connectedAccountId: payer, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }]
+                : [];
+            return QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref: { service, groupId }, incarnation: groupId, displayName: groupId === 'openai-pool' ? 'OpenAI Work' : 'Anthropic Work',
+                policy: { autoSwitch: false }, activeConnectedAccountId: members.length ? payer : null,
+                generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1, members,
+            });
+        });
+        const unexpected = async (): Promise<never> => { throw new Error('The native login is written by the test adapter'); };
+        const purposes = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }),
+                subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
+            projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+        });
+        const { bridge, registerRunTargets } = createBridge({
+            purposeBindingOwner: { activatePurposeBindings: async input => ({ lease: await purposes.activatePurposeBindings(input) }) },
+            requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
+            captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
+                machineId: 'machine', trackedSessionsByKey: new Map(),
+                getApiMachineForSessions: () => null, isCurrent: () => true,
+            }),
+            acquireAgentPurposeContributions: async () => ({
+                contributions, isCurrent: () => true, release: async () => undefined,
+            }),
+            resolveAuthForSpawn: async input => {
+                const admitted = await admitConnectedServiceAuthForSpawn({
+                    ...input, api, credentials, nowMs: () => 1_000,
+                    qualifiedConnectedAccountApi: {
+                        readGroup,
+                        listAccounts: async ({ service }) => QualifiedConnectedAccountListResponseV4Schema.parse({
+                            service, accounts: [{
+                                ref: { service, accountId: payer }, status: 'connected', authenticationModeId: 'oauth',
+                                revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                                configurationReady: true, configurationRevision: null, scopes: [],
+                            }],
+                        }),
+                    },
+                });
+                const selection = admitted?.groupSelections.get(openAiServiceId);
+                if (!admitted || !selection) throw new Error('Expected the OpenAI pool to be admitted');
+                return { env: { FIXTURE_LOGIN: selection.activeProfileId,
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeAdmittedConnectedServiceSelections(admitted) ?? '[]' },
+                    cleanupOnFailure: null, cleanupOnExit: vi.fn(), connectedServicesBindings: bindings,
+                    qualifiedPurposeBindingSnapshot: admitted.qualifiedPurposeBindingSnapshot };
+            },
+        });
+        const localRunHome = await mkdtemp(join(tmpdir(), 'happier-workflow-secondary-pool-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: localRunHome });
+        try {
+            await retainExecutionRunState({
+                runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'agent',
+                backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, backendId: 'opencode',
+                instructions: 'Inspect', permissionMode: 'read_only', retentionPolicy: 'resumable',
+                runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+                originWorkflowRunId: 'workflow-run',
+            });
+            const result = await bridge.materialize({
+                ...MATERIALIZE_INPUT, runId, runnerPid: process.pid, agentId: 'opencode',
+                activationId: randomUUID(), connectedServices: bindings, modelId: 'openai/gpt-5.4',
+            });
+            expect(readGroup.mock.calls.map(([group]) => group.groupId).sort(), JSON.stringify(result))
+                .toEqual(['anthropic-pool', 'openai-pool']);
+            if (primaryPoolEmpty) {
+                expect(result).toMatchObject({
+                    ok: false, errorCode: 'no_eligible_member', errorMessage: describePoolWithoutAccountV1('OpenAI Work'),
+                });
+                expect(registerRunTargets).not.toHaveBeenCalled();
+            } else {
+                if (!result.ok) throw new Error(JSON.stringify(result));
+                expect(result.env).toMatchObject({ FIXTURE_LOGIN: payer });
+                expect(registerRunTargets).toHaveBeenCalledOnce();
+                await bridge.release({ runId, runnerPid: process.pid, activationId: result.activationId });
+            }
+        } finally {
             Object.defineProperty(configuration, 'happyHomeDir', originalHome);
             await rm(localRunHome, { recursive: true, force: true });
         }

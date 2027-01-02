@@ -2858,6 +2858,7 @@ describe('workflow Session step executor', () => {
         permissionMode: { value: 'read-only' as const, updatedAt: 200 },
         modelSelection: { value: savedClear ? null : model('saved-model'), updatedAt: 200 },
         teamModelSelection: null,
+        teamCredentialBindings: null,
       },
     };
     const execute = createProductionWorkflowSessionStepExecutor({
@@ -3509,6 +3510,11 @@ describe('workflow Session step executor', () => {
     const modelSelection = { v: 1 as const, updatedAt: 123, ref: {
       agentTargetKey: 'agent:happier.agent.claude:claude', providerConnectionId: null, modelId: 'claude-haiku-4-5',
     } };
+    const resolveExistingSessionConversation = vi.fn(async ({ sessionId, machineId }: { sessionId: string; machineId: string }) => ({
+      sessionId, machineId, directory: workspace.directory,
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      runtimeSelection: { modelSelection },
+    }));
     const conversations = createProductionWorkflowConversationOwner({
       machineId: 'machine-1',
       createFreshConversation: async ({ workspace: target, selection }) => {
@@ -3517,8 +3523,7 @@ describe('workflow Session step executor', () => {
       },
       resolveSharedRunConversation: async () => null,
       resolveProducerConversation: async () => null,
-      resolveExistingSessionConversation: async ({ sessionId, machineId }) => ({ sessionId, machineId, directory: workspace.directory,
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, runtimeSelection: { modelSelection } }),
+      resolveExistingSessionConversation,
     });
     const base = {
       runId: 'run-1', step: { result: { kind: 'text' } },
@@ -3530,14 +3535,16 @@ describe('workflow Session step executor', () => {
     const fresh = { ...base, invocation: { logicalInvocationRecordId: 'fresh', recovery: { conversation: 'fresh_agent' } } };
     const prepared = await conversations.prepare(fresh as never);
     await expect(conversations.materialize(prepared, fresh as never)).resolves.toMatchObject({ sessionId: 'replacement', directory: '/repo/dirty' });
+    expect(resolveExistingSessionConversation).not.toHaveBeenCalled();
     const same = { ...base, invocation: { logicalInvocationRecordId: 'same', recovery: { conversation: 'same_conversation' } } };
     await expect(conversations.materialize(await conversations.prepare(same as never), same as never)).resolves.toMatchObject({ sessionId: 'original', directory: '/repo/dirty' });
-    expect(created).toMatchObject([{ directory: '/repo/dirty', selection: { modelSelection } }]);
+    expect(resolveExistingSessionConversation).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'original' }));
+    expect(created).toEqual([{ directory: '/repo/dirty', selection: { agentTarget: base.execution.agentTarget } }]);
   });
 
-  it('starts fresh from a complete authored selection after the earlier Session is removed', async () => {
+  it.each(['defaults', 'explicit automatic choices'] as const)('starts fresh with %s after the earlier Session is removed', async choices => {
     const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
-    const selection = { agentTarget, modelSelection: null, connectedServices: null };
+    const selection = { agentTarget, ...(choices === 'explicit automatic choices' ? { modelSelection: null, connectedServices: null } : {}) };
     const createFreshConversation = vi.fn(async () => ({ sessionId: 'replacement', machineId: 'machine-1', directory: '/repo' }));
     const resolveExistingSessionConversation = vi.fn(async () => null);
     const conversations = createProductionWorkflowConversationOwner({
@@ -4260,7 +4267,7 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => ({ sessionId: 'session-1', machineId: 'machine-1', directory: '/repo',
         runtimeSnapshot: { permissionMode: retainedPermission ? { value: retainedPermission, updatedAt: 200 } : null,
-          modelSelection: null, teamModelSelection: null },
+          modelSelection: null, teamModelSelection: null, teamCredentialBindings: null },
       }),
     });
     await expect(execute({

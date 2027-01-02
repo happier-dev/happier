@@ -1275,7 +1275,7 @@ it.each([
     };
     connectedServices = onAccount({ source: 'connected', selection: 'group', groupId: group.groupId });
   }
-  const inheritsSeed = usesPool && recovery === 'fresh_agent';
+  const retriesOnCurrentPoolMember = usesPool && recovery === 'fresh_agent';
   const starter = signIn === 'own' ? await fixture.enrollDaemon(guest) : undefined;
   const word = `guest-exit-${randomUUID()}`;
   const retryWord = `guest-retry-${randomUUID()}`;
@@ -1284,13 +1284,13 @@ it.each([
       runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
         version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
           kind: 'wait', id: 'expired', waitEndsAt: new Date(Date.now() - 60_000).toISOString(), document: document('Prior question'),
-        }, ...(inheritsSeed ? [{
+        }, ...(retriesOnCurrentPoolMember ? [{
           kind: 'step', id: 'seed', document: document('Set up the conversation'), input: [],
           execution: { conversation: { kind: 'fresh' }, modelSelection, connectedServices }, result: { kind: 'text' },
         }] : []), {
           kind: 'step', id: 'exits', document: document(`${word} lsl 400 20 100 `), input: [],
-          execution: inheritsSeed
-            ? { conversation: { kind: 'from_step', producer: { blockId: 'seed', scope: { kind: 'current' } } } }
+          execution: retriesOnCurrentPoolMember
+            ? { conversation: { kind: 'from_step', producer: { blockId: 'seed', scope: { kind: 'current' } } }, modelSelection, connectedServices }
             : { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) },
           result: { kind: 'text' },
         }, ...(signIn === 'held-pool' && nextCredential ? [{
@@ -1365,7 +1365,7 @@ it.each([
       expect((await loadRun(execute, exact.runId)).state).toBe('interrupted');
       expect(await hasLiveMarker()).toBe(false);
     }
-    if (inheritsSeed || signIn === 'moved-pool') await movePool?.();
+    if (retriesOnCurrentPoolMember || signIn === 'moved-pool') await movePool?.();
     await requireComputerRecovery(exact);
     const interrupted = await loadRun(execute, exact.runId);
     const input = { runId: interrupted.id, expectedRevision: interrupted.revision,
@@ -1412,14 +1412,14 @@ it.each([
     const execution = retried?.progress.execution;
     if (execution?.kind !== 'session') throw new Error('The retry did not record its Session');
     if (recovery === 'same_conversation') expect(execution.sessionId).toBe(sessionId);
-    if (inheritsSeed || signIn === 'moved-pool') {
+    if (retriesOnCurrentPoolMember || signIn === 'moved-pool') {
       const invoke = retryEvents.find(event =>
         event.type === 'invocation' && event.invocationId === retryInputs[0]?.invocationId);
-      if (inheritsSeed) {
+      if (retriesOnCurrentPoolMember) {
         expect(execution.sessionId).not.toBe(sessionId);
         expect(invoke?.argv).toContain(modelSelection.ref.modelId);
       }
-      const payer = inheritsSeed ? nextCredential! : credential!;
+      const payer = retriesOnCurrentPoolMember ? nextCredential! : credential!;
       expect(invoke?.environmentAttestation?.ANTHROPIC_API_KEY?.sha256).toBe(sha256(payer.key));
     }
   });

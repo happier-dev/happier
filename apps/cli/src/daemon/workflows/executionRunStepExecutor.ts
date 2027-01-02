@@ -8,7 +8,7 @@ import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews
 import { ReviewFindingCheckedComparisonV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
-import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, readWorkflowRunPoolAccountsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseAnswerSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -42,7 +42,7 @@ import type {
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { workflowRunRequiresLentConnectedAccounts } from '@/daemon/connectedServices/runs/runnerIdentity';
-import { readPlainGuestWorkflowStepPools, readRequesterPoolMember } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
+import { readPlainGuestWorkflowStepPools } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import {
   classifyWorkflowAbort,
@@ -60,7 +60,7 @@ import {
   stopWorkflowPendingExecutionRunInput,
   type WorkflowDetachedExecutionRunObservation,
 } from './stepExecution';
-import { projectWorkflowRetryStartSelection, resolveWorkflowConversationSelection, retainWorkflowStepPoolChoices, type WorkflowConversationBinding } from './workflowConversation';
+import { projectRetainedWorkflowRunReopenSelection, resolveWorkflowConversationSelection, retainWorkflowStepPoolChoices, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { renderWorkflowRunStartInstructions, withWorkflowRoleInstructions } from './workflowStepInstructions';
 import { readHeldWorkflowStepAccounts, refreshHeldWorkflowStepPools, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
@@ -550,14 +550,13 @@ function validateConversation(
 async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, context: RpcActionExecutorContext,
   chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string, signal?: AbortSignal):
   Promise<Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1; retainedSelection?: WorkflowRetainedRuntimeSelectionV1 }> | ActionExecuteFailure> {
-  const host = deps.startHost;
-  const credentials = host?.credentials;
+  const credentials = deps.startHost?.credentials;
   const admission = context.machineAdmission ?? context.admittedHostWorkflowRequester;
   const foreignAdmission = admission && admission.actorAccountId !== admission.custodianAccountId ? admission : undefined;
   const pressed = foreignAdmission ? credentials?.pressedWorkflowRun : undefined;
   const held = credentials?.heldWorkflowRun;
   const start = held?.birth ?? pressed;
-  if (!host || !credentials) return { ok: true, selection: chosen };
+  if (!credentials) return { ok: true, selection: chosen };
   const provider = start ? selectHeldWorkflowStepProvider(credentials, chosen.modelSelection, machineId) : undefined;
   if (provider && !provider.ok) {
     return { ok: false, errorCode: provider.code, error: describeWorkflowStepProviderRefusalV1(provider), effectAttempted: false };
@@ -580,12 +579,8 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
       .some(binding => binding.source === 'connected' && binding.selection === 'group')
     ? { credentials: requesterSignIn, serverHttpBaseUrl: requester.serverHttpBaseUrl, accountMode: 'plain' as const, signal }
     : undefined;
-  const installedAccountId = readAccountIdFromToken(credentials.token);
-  const attribution = context.requesterWorkAttributionV1 ?? requester?.attribution;
-  const installedOwner = !start && !foreignAdmission && host.machineId === machineId && installedAccountId
-    && (!attribution || attribution.accountId === installedAccountId && attribution.machineId === machineId)
-    && (!context.runtimeAccountId || context.runtimeAccountId === installedAccountId)
-    && (requester ? !requiresLentAccounts : readRestrictedMachineCredentialScope(credentials.token) === undefined);
+  // The native launch materializer resolves connected bindings and refuses an unavailable pool.
+  if (!start && !plainGuestPool) return { ok: true, selection: chosen };
   // A retained Full start on its requester's own Machine can hold just the original bearer.
   const heldAccountId = requesterAccountId ?? (held && readAccountIdFromToken(credentials.token));
   const canRefreshHeldPool = held && requester && requesterSignIn && heldAccountId && signInAccountId === heldAccountId
@@ -608,13 +603,6 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
     }
   }
   let poolSignIns: Pick<NonNullable<typeof signIns>, 'pools'> | undefined = signIns;
-  if (installedOwner && admittedBindings) {
-    // Native materialization owns the account choice; admission only needs the empty pools.
-    const { empty } = await readWorkflowRunPoolAccountsV1([admittedBindings], group => readRequesterPoolMember({
-      credentials, serverHttpBaseUrl: host.serverHttpBaseUrl, signal,
-    }, group));
-    poolSignIns = { pools: empty };
-  }
   if (plainGuestPool && agentTarget && admittedBindings) {
     try {
       poolSignIns = await readPlainGuestWorkflowStepPools(plainGuestPool, machineId, {
@@ -636,7 +624,6 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
   const signIn = selectWorkflowStepSignInGrantsV1({ pools: poolSignIns?.pools, accounts: signIns?.accounts }, connectedServices,
     { requireSealedGrants: Boolean(start && requiresLentAccounts) });
   if (!signIn.ok) return { ok: false, errorCode: signIn.code, error: describeWorkflowStepSignInRefusalV1(signIn), effectAttempted: false };
-  if (!start && !plainGuestPool) return { ok: true, selection: chosen };
   const teamModel = teamCredentialModel ?? readTeamCredentialProviderModelSelection(chosen);
   // A Full installation can open a direct key with the admitted requester's own Account keys.
   const canOpenDirect = canRefreshHeldPool && requester.allowNativeAccountCredentials && requesterSignIn.encryption !== null;
@@ -927,16 +914,11 @@ export async function prepareWorkflowDetachedExecutionRunStep(
   if (!permission.ok) {
     throw new WorkflowExecutionRunCompositionError('workflow_permission_escalation_denied');
   }
-  const earlier = params.recoveryPreviousExecution;
-  const retained = params.invocation.recovery?.conversation === 'fresh_agent' && earlier?.kind === 'detached_run'
-    ? earlier.runtimeSelection : undefined;
-  const retrySelection = retained ? projectWorkflowRetryStartSelection(params.execution, retained, 'current') : undefined;
-  const agentTarget = retrySelection ? retrySelection.agentTarget : params.execution.agentTarget;
+  const { agentTarget } = params.execution;
   const asksBeforeWriting = workflowTriggerRequiresAsk(params.origin, params.automationCause);
   const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
   const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
     ...params.execution,
-    ...retrySelection,
     permissionMode: asksBeforeWriting ? resolveWorkflowAskSessionPermission(permission.normalizedMode) : permission.normalizedMode,
     ...(asksBeforeWriting ? {
       approvalProfileId: resolveWorkflowApprovalProfileSelectionV1({
@@ -1199,7 +1181,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         const sameConversationRetry = params.invocation.recovery?.conversation === 'same_conversation';
         const retained = observation.runtimeSelection;
         let selection: WorkflowRetainedRuntimeSelectionV1 = { ...retained,
-          ...projectWorkflowRetryStartSelection({}, retained, sameConversationRetry ? 'retained' : 'current') };
+          ...projectRetainedWorkflowRunReopenSelection(retained, sameConversationRetry ? 'retained' : 'current') };
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
         if (!selection.agentTarget || !providerResumeIdentity
           || !areExecutionRunBackendTargetsEqual(

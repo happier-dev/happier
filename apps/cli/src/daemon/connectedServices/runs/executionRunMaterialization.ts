@@ -1322,12 +1322,18 @@ export function createExecutionRunConnectedServicesBridge(
                         agentId,
                         error: safeResolutionFailure,
                     });
-                    return error instanceof ConnectedServiceSpawnNoEligibleMemberError
-                        ? { ok: false, errorCode: error.code,
-                            errorMessage: error.failureCause?.code === 'usage_limit' ? safeResolutionFailure : describePoolWithoutAccountV1(),
-                            ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
-                        : { ...blocked(safeResolutionFailure), ...(uxDiagnostic ? { uxDiagnostic } : {}),
-                            ...(failureCause ? { failureCause } : {}) };
+                    if (error instanceof ConnectedServiceSpawnNoEligibleMemberError) {
+                        // Only the owner's detached Workflow receives its native pool name.
+                        const poolName = runner.lentAccountsOwnMachine === true && runner.parentSessionId === null
+                            && retainedRun?.state.originWorkflowRunId
+                            ? boundConnectedServiceMaterializationDiagnosticValue(error.poolName) ?? undefined
+                            : undefined;
+                        return { ok: false, errorCode: error.code,
+                            errorMessage: error.failureCause?.code === 'usage_limit' ? safeResolutionFailure : describePoolWithoutAccountV1(poolName),
+                            ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+                    }
+                    return { ...blocked(safeResolutionFailure), ...(uxDiagnostic ? { uxDiagnostic } : {}),
+                        ...(failureCause ? { failureCause } : {}) };
                 }
 
                 if (!resolved) {

@@ -17,6 +17,7 @@ export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
     readonly excluded: ConnectedServiceAuthGroupMemberExclusions,
     readonly serviceId: ConnectedAccountServiceKey,
     readonly retryAtMs: number | null = null,
+    readonly poolName?: string | null,
   ) {
     super(`Connected-service account group has no eligible member${excluded.length > 0
       ? ` (${excluded.map(member => `${member.profileId}:${member.reason}`).join(', ')})`

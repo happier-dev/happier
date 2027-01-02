@@ -583,7 +583,9 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
     // admission below may probe, refresh material or change the active member.
     const projected = selectCandidates(memberStatesByProfileId);
     if (projected.reason === 'no_eligible_members') {
-      throw new ConnectedServiceSpawnNoEligibleMemberError(projected.excluded, params.serviceId, resolveEarliestRetryAtMs(projected.excluded));
+      throw new ConnectedServiceSpawnNoEligibleMemberError(
+        projected.excluded, params.serviceId, resolveEarliestRetryAtMs(projected.excluded), params.group.displayName,
+      );
     }
     return projected.selected ? { ...state, activeProfileId: projected.selected.profileId } : state;
   }
@@ -654,7 +656,7 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
       const excluded = switched.excluded ?? [];
       if (params.allowQuotaExhaustedPoolLaunch && excluded.length > 0
         && excluded.every(member => member.reason === 'quota_exhausted')) return selectedState;
-      throw new ConnectedServiceSpawnNoEligibleMemberError(excluded, params.serviceId, switched.retryAtMs);
+      throw new ConnectedServiceSpawnNoEligibleMemberError(excluded, params.serviceId, switched.retryAtMs, params.group.displayName);
     }
     return selectedState;
   }
@@ -809,7 +811,7 @@ async function resolveCredentialBindings(params: Readonly<{
       });
     }
     if (group.members.length === 0) {
-      throw new ConnectedServiceSpawnNoEligibleMemberError([], selection.serviceId);
+      throw new ConnectedServiceSpawnNoEligibleMemberError([], selection.serviceId, null, group.displayName);
     }
     const teamMember = (params.refuseSharedPoolMember || params.admitTeamGroupMember) && readActiveConnectedAccountPoolMemberV4(group);
     if (teamMember && teamMember.kind === 'shared') {
@@ -841,7 +843,7 @@ async function resolveCredentialBindings(params: Readonly<{
             throw new ConnectedServiceSpawnModelUnavailableError(modelId);
           }
           throw new ConnectedServiceSpawnNoEligibleMemberError(
-            selected.excluded, selection.serviceId, resolveEarliestRetryAtMs(selected.excluded),
+            selected.excluded, selection.serviceId, resolveEarliestRetryAtMs(selected.excluded), group.displayName,
           );
         }
         throw new ConnectedServiceSpawnAuthGroupAuthorityError({

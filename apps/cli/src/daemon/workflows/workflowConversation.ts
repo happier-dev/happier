@@ -1,4 +1,3 @@
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS, type WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { EXISTING_SESSION_FIELD_APPLICATIONS } from '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication';
@@ -164,30 +163,22 @@ export function retainWorkflowStepPoolChoices(
   return retainedPool ? { v: 2, bindingsByServiceId } : undefined;
 }
 
-export function projectWorkflowRetryStartSelection(
-  authored: Pick<WorkflowRetainedRuntimeSelectionV1, 'agentTarget' | 'modelSelection' | 'connectedServices'>,
+export function projectRetainedWorkflowRunReopenSelection(
   retained: Pick<WorkflowRetainedRuntimeSelectionV1, 'agentTarget' | 'modelSelection' | 'connectedServices'>,
   poolMember: 'current' | 'retained',
 ) {
-  const agentTarget = authored.agentTarget === undefined ? retained.agentTarget : authored.agentTarget;
-  const modelSelection = authored.modelSelection === undefined ? retained.modelSelection : authored.modelSelection;
-  const services = authored.connectedServices === undefined ? retained.connectedServices : authored.connectedServices;
-  const teamModel = readTeamCredentialProviderModelSelection({ modelSelection });
-  const retainedTeamModel = readTeamCredentialProviderModelSelection(retained);
-  const keepsTeamModel = teamModel !== null && retainedTeamModel !== null
-    && sameStrictJsonValue(teamModel, retainedTeamModel, { omitUndefinedObjectMembers: true });
-  const entries = Object.entries(services?.bindingsByServiceId ?? {});
+  const { agentTarget, modelSelection, connectedServices } = retained;
+  const teamModel = readTeamCredentialProviderModelSelection(retained);
+  const entries = Object.entries(connectedServices?.bindingsByServiceId ?? {});
   const bindingsByServiceId = Object.fromEntries(entries.flatMap<(typeof entries)[number]>(([serviceId, binding]) => {
     if (binding.source !== 'connected' || binding.selection !== 'group') return [[serviceId, binding]];
-    const { appliedProfileId: _appliedProfileId, ...group } = binding;
-    const previous = retained.connectedServices?.bindingsByServiceId[serviceId];
-    if (keepsTeamModel && previous?.source === 'connected' && previous.selection === 'group'
-      && previous.groupId === group.groupId && !previous.appliedProfileId) return [];
+    const { appliedProfileId, ...group } = binding;
+    if (teamModel && !appliedProfileId) return [];
     if (poolMember === 'current') return [[serviceId, group]];
-    if (!binding.appliedProfileId) return [[serviceId, binding]];
-    return [[serviceId, { source: 'connected', selection: 'profile', profileId: binding.appliedProfileId }]];
+    if (!appliedProfileId) return [[serviceId, binding]];
+    return [[serviceId, { source: 'connected', selection: 'profile', profileId: appliedProfileId }]];
   }));
-  return { agentTarget, modelSelection, connectedServices: services ? { v: 2 as const, bindingsByServiceId } : services };
+  return { agentTarget, modelSelection, connectedServices: connectedServices ? { v: 2 as const, bindingsByServiceId } : connectedServices };
 }
 
 /**

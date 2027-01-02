@@ -1927,13 +1927,13 @@ describe('workflow detached Execution Run step executor', () => {
     expect(actions).toEqual(['execution.run.get']);
   });
 
-  it.each(['retained', 'step'] as const)('fresh-agent recovery uses the %s model and account in a new conversation', async source => {
+  it.each(['defaults', 'step choices'] as const)('fresh-agent recovery uses %s in a new detached conversation', async source => {
     const base = baseParams();
     const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({ ...base.execution, modelSelection: {
       ...base.execution.modelSelection, ref: { ...base.execution.modelSelection.ref, modelId: 'original-model' },
     } });
     const resolveSharedRunConversation = vi.fn(async () => ({ runId: 'decoy', machineId: 'machine-1', directory: '/repo', runtimeSelection }));
-    const execution = source === 'step' ? { ...base.execution, connectedServices: null }
+    const execution = source === 'step choices' ? base.execution
       : { ...base.execution, modelSelection: undefined, connectedServices: undefined };
     const prepared = await prepareWorkflowDetachedExecutionRunStep({
       actionExecutor: { execute: vi.fn() }, workDepth: 0, buildActionContext,
@@ -1946,8 +1946,8 @@ describe('workflow detached Execution Run step executor', () => {
       recoveryPreviousWorkspace: base.workspace,
     } as never);
     expect(prepared.retainedConversation).toBeNull();
-    expect(prepared.runtimeSelection.modelSelection).toEqual(source === 'step' ? execution.modelSelection : runtimeSelection.modelSelection);
-    expect(prepared.runtimeSelection.connectedServices).toEqual(source === 'step' ? execution.connectedServices : runtimeSelection.connectedServices);
+    expect(prepared.runtimeSelection.modelSelection).toEqual(execution.modelSelection);
+    expect(prepared.runtimeSelection.connectedServices).toEqual(execution.connectedServices);
     expect(resolveSharedRunConversation).not.toHaveBeenCalled();
   });
 
@@ -2357,11 +2357,11 @@ describe('workflow detached Execution Run step executor', () => {
   );
 
   it.each([
-    'shared', 'personal', 'same own pool', 'own to own', 'encrypted scheduled owner without a sealed grant', 'Full guest personal reopen', 'Full guest missing the current grant', 'native secondary pool becomes empty', 'installed owner secondary pool becomes empty', 'installed owner reopens its recorded payer', 'own to shared', 'shared to own', 'lent Agent default', 'own single account', 'restricted shared Pool', 'direct Plain guest model', 'direct E2EE owner', 'direct keyless E2EE guest',
+    'shared', 'personal', 'same own pool', 'own to own', 'encrypted scheduled owner without a sealed grant', 'Full guest personal reopen', 'Full guest missing the current grant', 'native secondary pool becomes empty', 'installed owner reopens its recorded payer', 'own to shared', 'shared to own', 'lent Agent default', 'own single account', 'restricted shared Pool', 'direct Plain guest model', 'direct E2EE owner', 'direct keyless E2EE guest',
   ] as const)(
     'uses or refuses the current %s selection at a Workflow native Run step', async current => {
     const installedReopen = current === 'installed owner reopens its recorded payer';
-    const installedOwner = installedReopen || current === 'installed owner secondary pool becomes empty';
+    const installedOwner = installedReopen;
     const scheduledOwner = current === 'encrypted scheduled owner without a sealed grant' || installedReopen;
     const missingGrant = current === 'Full guest missing the current grant';
     const guestReopen = current === 'Full guest personal reopen' || missingGrant;
@@ -2370,7 +2370,7 @@ describe('workflow detached Execution Run step executor', () => {
       || current === 'own to shared' || current === 'shared to own' || current === 'lent Agent default'
       || current === 'own single account';
     const personal = current === 'personal' || continues && current !== 'shared to own';
-    const secondaryPool = current === 'native secondary pool becomes empty' || current === 'installed owner secondary pool becomes empty';
+    const secondaryPool = current === 'native secondary pool becomes empty';
     const ownMachine = scheduledOwner || secondaryPool || current === 'direct E2EE owner' || current === 'own to own';
     const usesAgentDefault = current === 'lent Agent default';
     const liveSend = current === 'same own pool';
@@ -2724,7 +2724,7 @@ describe('workflow detached Execution Run step executor', () => {
         await expect(createExecutor()({ ...next,
           invocation: { ...next.invocation, attempt: '1', logicalInvocationRecordId: 'fresh-retry',
             recovery: { conversation: 'fresh_agent', input: { kind: 'original' } } },
-          execution: { ...next.execution, connectedServices: undefined },
+          execution: { ...next.execution, modelSelection: startingModel },
           recoveryPreviousExecution: previous, recoveryPreviousWorkspace: next.workspace,
         })).resolves.toMatchObject({ kind: 'failed', code: 'connected_account_not_lendable' });
         expect(nativeAccounts).toEqual([accountId]);
@@ -2772,7 +2772,7 @@ describe('workflow detached Execution Run step executor', () => {
         await expect(createExecutor()({ ...next,
           invocation: { ...next.invocation, attempt: '1', logicalInvocationRecordId: 'fresh-retry',
             recovery: { conversation: 'fresh_agent', input: { kind: 'original' } } },
-          execution: { ...next.execution, connectedServices: undefined },
+          execution: { ...next.execution, modelSelection: startingModel },
           recoveryPreviousExecution: previous, recoveryPreviousWorkspace: next.workspace,
         })).resolves.toMatchObject({ kind: 'completed' });
         expect(nativeAccounts.at(-1)).toBe(secondAccountId);
@@ -2866,19 +2866,23 @@ describe('workflow detached Execution Run step executor', () => {
     expect(nativeRequests[2]).toMatchObject({ teamCredentialModel: replacementModel, connectedServices: noFallback });
     expect(poolReads).toEqual([teamModel.resourceId, replacementModel.resourceId]);
 
-    withdrawn = true;
-    await expect(replacement({ ...first, invocation: { ...first.invocation, logicalInvocationRecordId: 'after-withdrawal' } }))
-      .resolves.toMatchObject({ kind: 'failed', code: teamCredentialRefusalCodeV1('access_removed'), message: expect.stringContaining(poolName) });
-    expect(nativeRequests).toHaveLength(3);
-    await expect(replacement(baseParams({
+    const freshRetry = baseParams({
       invocation: { ...first.invocation, attempt: '1', logicalInvocationRecordId: 'fresh-shared-retry',
         recovery: { conversation: 'fresh_agent', input: { kind: 'original' } } },
       execution: first.execution,
       recoveryPreviousExecution: previous, recoveryPreviousWorkspace: first.workspace,
-    }))).resolves.toMatchObject({ kind: 'completed' });
-    expect(nativeRequests[3]).toMatchObject({ teamCredentialModel: teamModel, connectedServices: noFallback });
+    });
+    await expect(replacement(freshRetry)).resolves.toMatchObject({ kind: 'completed' });
+    expect(nativeRequests[3]).toMatchObject({ teamCredentialModel: replacementModel, connectedServices: noFallback });
     expect(nativeRequests[3]).not.toHaveProperty('resumeHandle');
     expect(poolReads).toEqual([teamModel.resourceId, replacementModel.resourceId, replacementModel.resourceId]);
+
+    withdrawn = true;
+    await expect(replacement({ ...first, invocation: { ...first.invocation, logicalInvocationRecordId: 'after-withdrawal' } }))
+      .resolves.toMatchObject({ kind: 'failed', code: teamCredentialRefusalCodeV1('access_removed'), message: expect.stringContaining(poolName) });
+    await expect(replacement({ ...freshRetry, invocation: { ...freshRetry.invocation, logicalInvocationRecordId: 'fresh-retry-after-withdrawal' } }))
+      .resolves.toMatchObject({ kind: 'failed', code: teamCredentialRefusalCodeV1('access_removed'), message: expect.stringContaining(poolName) });
+    expect(nativeRequests).toHaveLength(4);
   });
 
   it('keeps omitted, explicit-null, and equal-default Run selections distinct at Action admission', async () => {
