@@ -71,6 +71,7 @@ export type VitestRnShimOptions = Readonly<{
 const SHIM_INSTALLED_KEY = '__HAPPIER_VITEST_RN_SHIM_INSTALLED__';
 const ASSET_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ttf', '.otf']);
 const BUNDLED_PLUGIN_UI_CJS_ASSET = /^@happier-dev\/plugins-[^/]+\/happier-plugin-ui\/react-native\/[^/]+\/entry\.cjs\.bundle$/;
+const DESIGN_ILLUSTRATIONS_ASSET = /^\.\.\/\.\.\/\.expo\/hstack\/illustrations\/[0-9a-f]{64}\.json\.bundle$/;
 const ALIAS_REQUIRE_ALLOWLIST: readonly string[] = [];
 
 function hasAssetExtension(path: string): boolean {
@@ -252,6 +253,10 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
                 // Metro selects platform files inside the Router SDK too. Node's
                 // CommonJS loader otherwise picks its native browser-history adapter.
                 const importer = readParentModuleFilename(args[1]);
+                // Metro passes the catalog to Expo Asset instead of loading it as JavaScript.
+                if (importer && DESIGN_ILLUSTRATIONS_ASSET.test(request)) {
+                    return createRequire(importer).resolve(request);
+                }
                 if ((process.env.EXPO_OS === 'web' || typeof window !== 'undefined') && request.startsWith('.')
                     && /[\\/]node_modules[\\/](?:expo-router|expo-linking)[\\/]/.test(importer ?? '')) {
                     const target = resolve(dirname(importer!), request).replace(/\.js$/, '');
