@@ -517,7 +517,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     if (!run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                         tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
                             siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-                            triggerRevision: run.causeTriggerRevision, outcome: retainedReceipt.outcome })) return { kind: 'skip' as const };
+                            triggerRevision: run.causeTriggerRevision, outcome: retainedReceipt.outcome,
+                            ...(socialBrokerPress ? { press: socialBrokerPress.request } : {}) })) return { kind: 'skip' as const };
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId, previousState,
                         state: retainedReceipt.outcome.status === 'published' ? 'succeeded' : 'outcome_uncertain',
                         errorCode: retainedReceipt.outcome.status === 'partial' ? 'social_partial'
@@ -965,7 +966,8 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 ...crossingCandidates.map(trigger => trigger.automationId)] }, { intent });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, intent);
         if (fence.status !== 'ready') return false;
-        const postIds = run.cloudJobKind === 'social_publish' ? readCloudSocialRunTarget(run)?.postIds : undefined;
+        const socialTarget = run.cloudJobKind === 'social_publish' ? readCloudSocialRunTarget(run) : null;
+        const postIds = socialTarget?.postIds;
         const grouped = postIds && postIds.length > 1;
         if (grouped && !await repairCloudSocialGroupReceiptsInTx(tx, params.runId, run, postIds)) return false;
         const socialReceipt = postIds && !grouped
@@ -974,7 +976,8 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             if (!run.automationId || !run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                 tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
                     siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-                    triggerRevision: run.causeTriggerRevision, outcome: socialReceipt.outcome })) return false;
+                    triggerRevision: run.causeTriggerRevision, outcome: socialReceipt.outcome,
+                    ...(socialTarget?.press ? { press: socialTarget.press.request } : {}) })) return false;
         }
         const retainProjection = params.projection && run.cloudDataViewId && run.cloudDataViewRevision !== null
             && run.startedAt && await retainHostedDataViewResultInTx(tx, {

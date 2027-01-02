@@ -2,10 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import type { BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from '@/app/automations/automationCloudMediaHandoffs';
 import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
-import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
+import {
+    canEditFailedScheduledPost, canReconcileScheduledPostOutcome, describeBrokerSocialPart, scheduledPosts,
+    selectedScheduledDraft, selectedScheduledOutcome, SOCIAL_BROKER_PUBLISH_ACTION_ID, SOCIAL_PLUGIN_ID, withScheduledOutcome,
+} from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
 import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
@@ -240,15 +244,16 @@ export async function hasActiveScheduledSocialRunInTx(
 /** Check the one-shot for an active manual Run and project any activated draft before admitting another. */
 export async function projectActivatedScheduledSocialDraftInTx(
     tx: Tx, accountId: string, automationId: string, id: string, reviewedRevision?: number,
-    removed?: Readonly<{ press: BrokerPressV1 | undefined; siteId: string | null; teamId: string | null }>,
+    selection?: Readonly<{ removed: boolean; hasMediaHandoffs: boolean; press: BrokerPressV1 | undefined;
+        siteId: string | null; teamId: string | null }>,
 ): Promise<'currentness_conflict' | 'target_unavailable' | { mediaHandoffs: StoredCloudMediaHandoff[] } | undefined> {
     const row = await readScheduledSocialPostInTx(tx, accountId, id);
     if (!row || row.value.automationId !== automationId) {
-        return reviewedRevision === undefined && !removed ? undefined : 'target_unavailable';
+        return reviewedRevision === undefined && !selection?.removed ? undefined : 'target_unavailable';
     }
     // A previously admitted manual Run can still read this post at claim time.
     if (await hasActiveScheduledSocialRunInTx(tx, accountId, [id], automationId, 'manual')) return 'currentness_conflict';
-    if (!row.value.approvedDrafts && reviewedRevision === undefined && !removed) return;
+    if (!row.value.approvedDrafts && reviewedRevision === undefined && !selection?.removed) return;
     const schedule = await tx.automationTrigger.findFirst({
         where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
         select: { revision: true },
@@ -258,8 +263,8 @@ export async function projectActivatedScheduledSocialDraftInTx(
         return 'currentness_conflict';
     }
 
-    if (removed) {
-        const { press, siteId, teamId } = removed;
+    if (selection?.removed) {
+        const { press, siteId, teamId } = selection;
         const { brokerPublication: pin, outcome } = row.value;
         // A settled sibling keeps its last approved copy after it leaves the due target list.
         if (row.value.siteId !== siteId || (row.value.teamId ?? null) !== teamId
@@ -288,9 +293,39 @@ export async function projectActivatedScheduledSocialDraftInTx(
             ? { mediaHandoffs: handoffs.data.filter(({ handoff }) => handoff.binding.scheduledPostId === id) }
             : 'target_unavailable';
     }
+    const { outcome, scheduledAt, parts } = row.value;
+    if (selection && !selection.hasMediaHandoffs && !row.value.brokerPublication
+        && reviewedRevision !== undefined && (!draft || draft.scheduledAt === scheduledAt)
+        && row.value.siteId === selection.siteId && (row.value.teamId ?? null) === selection.teamId
+        && outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'partial') {
+        const attachments = parts.flatMap(part => part.media ?? []);
+        if (attachments.length > 0) {
+            // Moving the waiting targets replaces the schedule's media. The
+            // selected partial post still uses its own original admitted slot.
+            const previousRuns = await tx.automationRun.findMany({
+                where: { accountId, automationId, cloudSiteId: selection.siteId, cloudTeamId: selection.teamId,
+                    cloudJobKind: 'social_publish', errorCode: 'social_partial', finishedAt: { not: null },
+                    OR: [{ causeKind: 'manual', cloudScheduledPostId: id },
+                        { causeKind: 'trigger', causeScheduledFor: new Date(scheduledAt) }] },
+                select: { cloudMediaHandoffs: true },
+                orderBy: { finishedAt: 'desc' },
+            });
+            for (const previous of previousRuns) {
+                const parsed = StoredCloudMediaHandoffsSchema.safeParse(previous.cloudMediaHandoffs);
+                if (!parsed.success) continue;
+                const handoffs = parsed.data.filter(({ handoff: { binding } }) => binding.scheduledPostId === id
+                    && binding.scheduledAt === scheduledAt && binding.requesterAccountId === accountId
+                    && binding.teamId === selection.teamId && binding.provider === row.value.account.service.localId);
+                if (attachments.every(attachment => handoffs.some(({ handoff: { binding } }) =>
+                    binding.artifactId === attachment.artifactId && binding.revision === attachment.artifactRevision?.bodyVersion))) {
+                    return { mediaHandoffs: handoffs };
+                }
+            }
+            return 'target_unavailable';
+        }
+    }
     if (!schedule || !draft || !row.value.approvedDrafts
         || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)) return;
-    const outcome = row.value.outcome;
     if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return;
     const next = withScheduledOutcome(row.value, selectedScheduledOutcome(row.value, schedule.revision), schedule.revision);
     const key = scheduledSocialKey(id);
@@ -305,7 +340,7 @@ export async function projectActivatedScheduledSocialDraftInTx(
 /** Restore the already published outcome while settling the admitted Cloud Run. */
 export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: string, input: Readonly<{
     id: string; automationId: string; siteId: string; teamId: string | null;
-    triggerRevision: number | null; outcome: unknown;
+    triggerRevision: number | null; outcome: unknown; press?: BrokerPressV1;
 }>): Promise<boolean> {
     const current = await readScheduledSocialPostInTx(tx, accountId, input.id);
     if (!current || current.value.automationId !== input.automationId || current.value.siteId !== input.siteId
@@ -317,8 +352,24 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     // Older manual workers recorded their claim on the current projection only.
     const prior = input.triggerRevision === null ? row.outcome : selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
-    if (!isSocialPublicationInProgress(prior)
-        && !(prior == null && (selected ?? row).brokerPublication)) return false;
+    const draft = selected ?? row;
+    if (!isSocialPublicationInProgress(prior) && !(prior == null && draft.brokerPublication)) {
+        const { press, outcome } = input;
+        if (press?.actionId !== SOCIAL_BROKER_PUBLISH_ACTION_ID || !draft.brokerPublication
+            || !prior || typeof prior !== 'object' || !('status' in prior) || prior.status !== 'partial'
+            || !('brokerOperationId' in prior) || typeof prior.brokerOperationId !== 'string'
+            || !outcome || typeof outcome !== 'object' || !('status' in outcome) || outcome.status !== 'published'
+            || !('brokerOperationId' in outcome) || outcome.brokerOperationId !== press.operationId
+            || outcome.brokerOperationId === prior.brokerOperationId) return false;
+        // The admitted press binds the exact partial operation and reviewed
+        // copy that the Broker continued before Home retained this receipt.
+        const digest = computeActionInputApprovalDigestV1(press.actionId, {
+            continuationOperationId: prior.brokerOperationId,
+            targets: [{ entryDigest: draft.brokerPublication.entryDigest,
+                destination: row.account, parts: draft.parts.map(describeBrokerSocialPart) }],
+        });
+        if (digest !== press.inputDigest) return false;
+    }
     const next = scheduledPosts.schema.parse(withScheduledOutcome(row, input.outcome, selected ? revision : undefined));
     const key = scheduledSocialKey(input.id);
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },

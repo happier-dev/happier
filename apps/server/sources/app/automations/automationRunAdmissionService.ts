@@ -1249,9 +1249,11 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             : readCloudSocialScheduledPostIds(automation) ?? [];
         for (const postId of postIds) {
             const result = await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id,
-                postId, request.scheduledSocialDraftRevision, params.admission.removedSocialTarget ? {
+                postId, request.scheduledSocialDraftRevision, request.scheduledSocialPostId === undefined ? undefined : {
+                    removed: params.admission.removedSocialTarget === true,
+                    hasMediaHandoffs: Array.isArray(cloudMediaHandoffs) && cloudMediaHandoffs.length > 0,
                     press: socialBrokerPress?.request, siteId: automation.cloudSiteId, teamId: automation.cloudTeamId,
-                } : undefined);
+                });
             if (typeof result === 'string') return { kind: 'ineligible', reason: result };
             if (result) cloudMediaHandoffs = result.mediaHandoffs;
         }

@@ -44,7 +44,9 @@ import { reconcileStoppedCloudSocialPublication } from '@/app/automations/automa
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { subscribeHomeWorkerWake } from '@/app/workers/homeWorkerWake';
-import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { createHostedGrowthStore, repairScheduledSocialPostReceiptInTx } from '@/app/growth/growthStore';
+import { inTx } from '@/storage/inTx';
+import type { BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { executeBrokerScheduledSocialIfPinned } from '@/app/workers/hostedScheduledSocialExecution';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -68,7 +70,17 @@ const encode = (value: Uint8Array) => encodeBase64(value, 'base64url');
 it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refuses the replaced permission (%s)', async encryptionMode => {
     const submitToken = encode(randomBytes(32));
     const origin = 'https://broker.example.test';
+    let historyWritesToReject = 0;
+    let rejectedHistoryWrites = 0;
+    const onSqliteStatementAttempt = (sql: string) => {
+        if (historyWritesToReject && sql.includes('UPDATE') && sql.includes('UserKVStore')) {
+            historyWritesToReject--;
+            rejectedHistoryWrites++;
+            throw new Error('injected_social_history_write_failure');
+        }
+    };
     const home = await createLightSqliteHarness({
+        onSqliteStatementAttempt,
         initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-permission-',
         env: {
             HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
@@ -982,7 +994,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 } finally {
                     await shutdownDbClient();
                     process.env.DATABASE_URL = previousDatabaseUrl;
-                    await initDbSqlite();
+                    await initDbSqlite({ onSqliteStatementAttempt });
                 }
                 expect(sends.slice(beforeInterruptedEdit)).toEqual([expect.objectContaining({ text: visibleTarget.parts[0]!.text })]);
 
@@ -1305,7 +1317,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     const lost: typeof lostManualReply = lostHistory
                         ? { operationId: press.press.request.operationId, receipt: null } : undefined;
                     lostManualReply = lost;
-                    const worker = startGrowthWorker();
+                    let worker = startGrowthWorker();
                     const admitDueRun = async () => {
                         vi.setSystemTime(new Date(dueSlot + 1));
                         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({
@@ -1457,6 +1469,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             const continuePost = handlers.get(SOCIAL_ACTIONS.publish);
                             const movePost = handlers.get(SOCIAL_ACTIONS.scheduledUpdate);
                             if (!continuePost || !movePost) throw new Error('Expected the Account publication and edit Actions');
+                            let continuationPress: BrokerPressV1 | undefined;
                             const cloudSocialSchedule: NonNullable<ActionsService['cloudSocialSchedule']> = {
                                 async preparePress({ account, entryDigest, permission, parts, continuationOperationId }) {
                                     expect(continuationOperationId).toBe(press.press.request.operationId);
@@ -1468,6 +1481,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                                         schedulePermission: permission,
                                     });
                                     if (!signedPress) throw new Error('Expected the App to sign the remainder');
+                                    continuationPress = signedPress.press.request;
                                     return signedPress.press;
                                 },
                                 async review({ targets: reviewed, replaces, triggerId, triggerRevision, scheduledAt }) {
@@ -1558,17 +1572,46 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             await runAutomationScheduleWorkerPass({ now: new Date() });
                             expect(await db.automationRun.count({ where: { automationId: rule.id, causeKind: 'trigger' } })).toBe(0);
                             vi.setSystemTime(new Date(slot + 1_000));
-                            const { runId: continuedRunId } = await continuePost({
-                                scheduledPostId: postIds[1]!, startIndex: 1, parts: [{ text: 'Unsent reply' }],
-                            }, context(targets[1]!.destination)) as { runId: string };
+                            const reclaim = reverse && encryptionMode === 'e2ee';
+                            const rejectedBefore = rejectedHistoryWrites;
+                            const rejectedCount = reclaim ? 2 : reverse ? 1 : 0;
+                            historyWritesToReject = rejectedCount;
+                            const remainder = { scheduledPostId: postIds[1]!, startIndex: 1, parts: [{ text: 'Unsent reply' }] };
+                            const { runId: continuedRunId } = await continuePost(
+                                remainder, context(targets[1]!.destination)) as { runId: string };
+                            const repair = { id: remainder.scheduledPostId, automationId: rule.id, siteId, teamId: null, triggerRevision: null };
+                            if (reclaim) {
+                                await vi.waitFor(async () => {
+                                    expect(rejectedHistoryWrites - rejectedBefore).toBe(rejectedCount);
+                                    expect(await db.automationRunEvent.findFirst({ where: {
+                                        runId: continuedRunId, type: 'social_publication_receipt',
+                                    } })).not.toBeNull();
+                                }, { timeout: 10_000 });
+                                await worker.stop();
+                                expect((await store.readScheduledSocialPost(remainder.scheduledPostId))?.value.outcome).toEqual(firstOutcome);
+                                if (!continuationPress) throw new Error('Expected the continued publication press');
+                                const unrelatedPress = { ...continuationPress, inputDigest: press.press.request.inputDigest };
+                                const unrelatedOutcome = { status: 'published', brokerOperationId: unrelatedPress.operationId };
+                                expect(await inTx(tx => repairScheduledSocialPostReceiptInTx(tx, accountId,
+                                    { ...repair, outcome: unrelatedOutcome, press: unrelatedPress }))).toBe(false);
+                                await db.automationRun.update({ where: { id: continuedRunId }, data: { leaseExpiresAt: new Date(0) } });
+                                expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+                                worker = startGrowthWorker();
+                            }
                             await vi.waitFor(async () => {
+                                expect(rejectedHistoryWrites - rejectedBefore).toBe(rejectedCount);
                                 const run = await db.automationRun.findUniqueOrThrow({ where: { id: continuedRunId } });
                                 expect(run.state, run.errorCode ?? undefined).toBe('succeeded');
                             }, { timeout: 10_000 });
-                            expect((await store.readScheduledSocialPost(postIds[1]!))?.value.outcome)
+                            const published = await store.readScheduledSocialPost(remainder.scheduledPostId);
+                            expect(published?.value.outcome)
                                 .toMatchObject({ status: 'published', posts: [expect.any(Object), expect.any(Object)],
                                     publishedAt: firstOutcome && typeof firstOutcome === 'object' && !Array.isArray(firstOutcome)
                                         ? firstOutcome.publishedAt : undefined });
+                            expect(await inTx(tx => repairScheduledSocialPostReceiptInTx(tx, accountId,
+                                { ...repair, outcome: firstOutcome, press: press.press.request }))).toBe(false);
+                            await expect(continuePost(remainder, context(targets[1]!.destination))).rejects.toMatchObject({ code: 'already_settled' });
+                            expect(await store.readScheduledSocialPost(remainder.scheduledPostId)).toEqual(published);
                         }
                         const queries = lostHistory ? vi.spyOn(Pool.prototype, 'query') : undefined;
                         try {
