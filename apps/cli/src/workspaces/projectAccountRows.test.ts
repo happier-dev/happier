@@ -1,3 +1,5 @@
+import { logger } from '@/ui/logger';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1300,6 +1302,24 @@ describe('Project Account row transport', () => {
     ] });
   });
 
+  it('opens a Project organization with a shared Saved Secret before any recovery key replacement', async () => {
+    const secret = new Uint8Array(32).fill(7);
+    const cipher = createProjectAccountRowCipherV1({
+      mode: 'e2ee', material: { type: 'legacy', secret },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      randomBytes: n => new Uint8Array(n).fill(5),
+    });
+    const project = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: 'shared-secret-project' };
+    const value = { environmentBindings: { v: 1 as const,
+      bindings: { TOKEN: { ref: formatSharedSavedSecretRefV1('another-persons-secret'), revision: 3 } } } };
+    boundary([{ key: project, revision: 1, content: cipher.seal({ key: project, value }) }]);
+    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+
+    await expect(readProjectAccountRows({ serverId: ref.serverId, selection: { key: project },
+      credentials: { token: 'unrotated-project-pairing', encryption: { type: 'legacy', secret } },
+    })).resolves.toMatchObject({ rows: [{ key: project, revision: 1, payload: { key: project, value } }] });
+  });
+
   it('asks the paired computer to reconnect when a Project row uses the replacement Account key', async () => {
     const { original, contentRoot, locator, currentness } = await createTwiceReplacedRecoveryAccount({
       homeId: 'srv_project_rotation', accountId: 'project-rotation-account',
@@ -1326,10 +1346,14 @@ describe('Project Account row transport', () => {
     const secret = new Uint8Array(32).fill(7);
     const c = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'project_account_row', material: { type: 'legacy', secret },
       payload: { key: { ...key, id: 'ref-b' }, value: { ...ref, id: 'ref-b' } }, randomBytes: n => new Uint8Array(n).fill(3) });
+    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     const post = boundary([{ key, revision: 0, content: { t: 'encrypted', c } }]);
     await expect(readProjectAccountRows({ credentials, selection: { kinds: ['workspace-ref'] } })).rejects.toMatchObject({ code: 'project_account_mode_mismatch' });
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 0 } });
     await expect(readProjectAccountRows({ credentials: { token: 't', encryption: { type: 'legacy', secret } }, selection: { kinds: ['workspace-ref'] } })).rejects.toMatchObject({ code: 'project_account_row_invalid' });
+    expect(log).toHaveBeenCalledWith('[Project Rows] Open failed', {
+      code: 'project_account_row_binding_invalid', rowKind: 'workspace-ref',
+    });
     expect(post.mock.calls.every(([url]) => url.endsWith('/list'))).toBe(true);
   });
 

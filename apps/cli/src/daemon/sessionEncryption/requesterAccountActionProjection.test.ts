@@ -1,3 +1,6 @@
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -3643,6 +3646,47 @@ describe('admitted requester Action projection', () => {
     expect(JSON.parse(JSON.stringify(result))).toEqual(authorization);
     expect(ExternalActionExecutionAuthorizationV1Schema.parse(result)).toEqual(authorization);
     expect(await projection!.readArtifact({ kind: 'doc', serverId: 'another-home', artifactId: 'artifact' })).toBeNull();
+  });
+
+  it('opens pre-recovery Project organization rows for an admitted requester holding the replacement key', async () => {
+    const homeId = 'srv_project_projection';
+    const accountId = 'bob';
+    const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+    const bearer = fixtureAccountToken(accountId);
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: account.currentness });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, _body, config) => {
+      expect(url).toBe(`https://requester-home.test${ACCOUNT_RECOVERY_HISTORY_PATH_V1}`);
+      expect(config?.headers?.Authorization === `Bearer ${bearer}`).toBe(true);
+      return { status: 200, data: account.history };
+    });
+    try {
+      vi.stubGlobal('fetch', async (url: string) => {
+        expect(new URL(url).pathname).toBe('/v1/features/authenticated');
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+      });
+      const projected = await projectRequesterAccountActionAuthorization({
+        authorization: { ...authorization, binding: { ...authorization.binding, serverIdentityId: homeId } }, serverIdentityId: homeId,
+        bootstrap: bootstrap({ token: bearer, encryption: { type: 'rotatedContent',
+          contentRoot: account.contentRoot, recoveryLocator: account.locator } }),
+      });
+      const reader = projected?.requesterAccountProjection?.projectAccountRowCipher;
+      if (!reader) throw new Error('Requester Project row reader was not admitted');
+      const originalWriter = createProjectAccountRowCipherV1({ mode: 'e2ee',
+        material: { type: 'legacy', secret: account.original },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        randomBytes: n => new Uint8Array(n).fill(5),
+      });
+      const rowKey = { kind: 'project-organization' as const, serverId: 'home-profile', projectKey: 'before' };
+      const before = { key: rowKey, value: { environmentBindings: { v: 1 as const, bindings: {
+        TOKEN: { ref: formatSharedSavedSecretRefV1('another-persons-secret'), revision: 3 },
+      } } } };
+      const after = { key: { ...rowKey, projectKey: 'after' }, value: { label: 'After' } };
+      const rows = [{ key: before.key, content: originalWriter.seal(before) },
+        { key: after.key, content: reader.seal!(after) }];
+      await expect(Promise.resolve().then(() => reader.openStoredRows
+        ? reader.openStoredRows(rows) : rows.map(row => reader.open(row.key, row.content)))).resolves.toEqual([before, after]);
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('refuses wrong requester, Home, installation and lost admission before opening any private content', async () => {

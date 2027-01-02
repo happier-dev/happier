@@ -21,6 +21,9 @@ import { SavedSecretResourceEnvelopeRepairInputV1Schema, SharedSavedSecretUpdate
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowMutationV1Schema, sealProviderConnectionsContentV1,
   splitProviderSettingsV1, type StoredProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowMutationV1Schema,
+  ProfileRowReadRequestV1Schema, type ProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { prepareProviderConnectionCreationV1 } from '@happier-dev/protocol/providers/connections/creationV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
@@ -33,6 +36,7 @@ import { captureSavedSecretReferenceCatalogsForOperation, prepareSavedSecretReso
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createCliProfileStoreForOperation } from '@/settings/profiles/profileStore';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 
@@ -272,6 +276,44 @@ describe('ordinary CLI private Account content after two replacements', () => {
     // Every retained row shares one authenticated history read.
     expect(state.historyReads).toBe(1);
     await expect(capture({ ...replaced, credentialProvenance: 'api_token' })).rejects.toThrow('saved_secret_reference_catalog_unavailable');
+    expect(state.historyReads).toBe(1);
+  });
+
+  it('opens a retained and a new Preset through the addressed reader', async () => {
+    const { state, original, replaced } = await privateContentHome(app);
+    const rows = new Map<string, ProfileRecordContentV1>();
+    app.post(PROFILE_RECORDS_ROUTE_V1, async request => {
+      const row = ProfileRowMutationV1Schema.parse(request.body);
+      if (!row.content) throw new Error('Expected Preset content');
+      rows.set(row.id, row.content);
+      return { status: 'updated', revision: 1, cursor: 1, referenceGuardRevision: 1 };
+    });
+    app.post(PROFILE_RECORD_READ_ROUTE_V1, async request => {
+      const { id } = ProfileRowReadRequestV1Schema.parse(request.body);
+      const content = rows.get(id);
+      return { row: content ? { status: 'present', content, revision: 1 } : { status: 'absent' },
+        transferControl: { status: 'absent' } };
+    });
+    const endpoint = await app.listen({ port: 0, host: '127.0.0.1' });
+    const store = (credentials: StoredCredentials) => createCliProfileStoreForOperation({
+      operationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+        snapshot: { source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials), settings: accountSettingsParse({}),
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] } }),
+    });
+    const save = async (target: ReturnType<typeof store>, id: string, name: string) => {
+      const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [], secretBindings: {},
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name, createdAt: 1, updatedAt: 1 } } });
+      await expect(target.writeRecord({ record, expectedRevision: 'absent', operation: 'create' }))
+        .resolves.toMatchObject({ status: 'updated' });
+      return record;
+    };
+    const older = await save(store(original), 'older-preset', 'Retained Preset');
+    state.replaced = true;
+    const paired = store(replaced);
+    const newer = await save(paired, 'newer-preset', 'New Preset');
+    await expect(paired.readProfileRecord(newer.id)).resolves.toMatchObject({ status: 'opened', row: { record: newer } });
+    expect(state.historyReads).toBe(0);
+    await expect(paired.readProfileRecord(older.id)).resolves.toMatchObject({ status: 'opened', row: { record: older } });
     expect(state.historyReads).toBe(1);
   });
 

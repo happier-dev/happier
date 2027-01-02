@@ -264,9 +264,10 @@ export async function holdsCurrentAccountKeys(
 export async function admitRotatedAccountContent(
   currentness: Parameters<typeof resolveCliAccountContentStorageForIdentity>[0]['currentness'],
   credentials: StoredCredentials, predecessor: 'read' | 'exclude', signal?: AbortSignal,
+  historyScope?: Pick<Parameters<typeof resolveCliAccountContentStorageForIdentity>[0], 'predecessorHistoryHome' | 'shouldContinue'>,
 ) {
   try {
-    return await resolveCliAccountContentStorageForIdentity({ currentness, credentials, predecessor, ...(signal ? { signal } : {}) });
+    return await resolveCliAccountContentStorageForIdentity({ currentness, credentials, predecessor, signal, ...historyScope });
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return null;
     throw error;

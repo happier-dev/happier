@@ -25,7 +25,7 @@ import {
   assertIndexedProjectAccountSnapshotTransition, assertProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1,
   type ProjectAccountSnapshotV1,
 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
-import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1, ProjectAccountRowOpenErrorV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { peekObservedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';
@@ -502,7 +502,10 @@ async function openFetchedRows(input: ReadInput, mode: 'plain' | 'e2ee', selecte
   await timeWebLatencyPhase('projectRows.responseAdmission', () => assertRequesterCurrent(input));
   const contents = selectedRows.flatMap(row => {
     if (row.content === null) return [];
-    if ((mode === 'plain') !== (row.content.t === 'plain')) throw rowError('project_account_mode_mismatch');
+    if ((mode === 'plain') !== (row.content.t === 'plain')) {
+      logger.warnLocalFile('[Project Rows] Open failed', { code: 'project_account_mode_mismatch', rowKind: row.key.kind });
+      throw rowError('project_account_mode_mismatch');
+    }
     return [{ key: row.key, content: row.content }];
   });
   if (contents.length === 0) return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: null }));
@@ -513,6 +516,9 @@ async function openFetchedRows(input: ReadInput, mode: 'plain' | 'e2ee', selecte
   } catch (error) {
     input.signal?.throwIfAborted();
     if (isActionExecuteFailure(error)) throw error;
+    if (error instanceof ProjectAccountRowOpenErrorV1) {
+      logger.warnLocalFile('[Project Rows] Open failed', { code: error.code, rowKind: error.rowKind });
+    }
     // Untagged custody can still open legacy rows. Ask the Account storage owner only after an open fails.
     if (mode === 'e2ee' && !input.authorization && input.credentials && !readRotatedSettingsEncryption(input.credentials)) {
       try {

@@ -902,7 +902,9 @@ async function projectAdmittedAccountCustody(
     // After rotation the rows open with the current root the canonical owner admits;
     // custody holding only predecessor material (an API-token grant) keeps that material.
     const rotatedContent = currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint
-      ? await admitRotatedAccountContent(currentness, bootstrap.credentials, 'read', input.signal) : null;
+      ? await admitRotatedAccountContent(currentness, bootstrap.credentials, 'read', input.signal, {
+        predecessorHistoryHome: { serverBaseUrl: bootstrap.serverHttpBaseUrl }, shouldContinue: isCustodyLive,
+      }) : null;
     const material = currentness.rotatedContentKeyFingerprint ? rotatedContent?.material ?? null : materialSnapshot?.material ?? null;
     if (currentness.mode === 'e2ee' && !material && !input.accountMaterialWithheld) return refused('requester_projection_material');
     if (!await isPreparationCurrent()) return refused('requester_projection_custody');
@@ -913,7 +915,7 @@ async function projectAdmittedAccountCustody(
       throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
         error: 'requester_account_material_unavailable', effectAttempted: false });
     } } : createProjectAccountRowCipherV1({ mode: currentness.mode,
-      material,
+      material, readPredecessorHistory: rotatedContent?.readPredecessorHistory,
       writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
       randomBytes: length => new Uint8Array(randomBytes(length)) });
     const isCurrent = async (): Promise<boolean> => {
