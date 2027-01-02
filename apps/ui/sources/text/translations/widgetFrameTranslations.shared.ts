@@ -113,7 +113,7 @@ export const widgetFrameTranslationsEnglish = { en: {
         stylePlain: 'Plain',
         surfaceHome: 'Home',
         surfaceBoard: 'Board',
-        surfaceCompanion: 'Companion',
+        surfaceCompanion: 'Overview',
         showFrame: 'Show frame',
         hideFrame: 'Hide frame',
         thisWidgetOnly: 'This widget only',

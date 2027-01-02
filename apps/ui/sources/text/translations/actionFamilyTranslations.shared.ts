@@ -151,7 +151,7 @@ export const english = {
         external_sessions: 'External sessions',
         voice_controls: 'Voice controls',
         current_ui_context: 'Current screen',
-        companion_controls: 'Companion',
+        companion_controls: 'Overview',
         memory: 'Memory',
         agent_acp_catalog: 'ACP agents',
         prompt_library: 'Prompt library',

@@ -68,7 +68,7 @@ export function HomeSmallCardsSpecimen(props: Readonly<{ state: HomeSmallCardsSt
         const holdsFootprint = !workflows && !yourHome && readWidgetHomeFrameHold({ kind: 'builtin', id: 'local_services_app' }).holdsFootprint;
         return (
             <WidgetFrame key={id} testID={testID} frameStyle="card" placement="home" fill body={body}
-                mark={workflows ? 'timer' : yourHome ? 'house' : 'hard-drives'}
+                mark={workflows ? 'tree-structure' : yourHome ? 'house' : 'hard-drives'}
                 title={t(workflows ? 'homeWidgets.latestRunsTitle' : yourHome ? 'homeWidgets.yourHomeTitle' : 'widgetGlances.localServicesTitle')}
                 {...(holdsFootprint ? { bodyHeight: 'footprint' as const } : {})}
                 widgetPresentation={resolveHomeHubCardPresentation('small', placement)}
