@@ -231,8 +231,17 @@ describe('fakeTauriDesktop', () => {
             desktopPetOverlayState: windowState,
         });
 
+        const availabilityCommand = 'desktop_host_get_availability';
+        const expectedAvailability = {
+            activity: { kind: 'available' },
+            pet: { kind: 'available' },
+            windows: { kind: 'available' },
+        };
+        const availability = await applyFakeTauriDesktopCommand(initial, availabilityCommand);
+        expect(availability.result).toEqual(expectedAvailability);
+
         const read = await applyFakeTauriDesktopCommand(
-            initial,
+            availability.state,
             'desktop_pet_overlay_read_window_state',
         );
 
@@ -244,7 +253,11 @@ describe('fakeTauriDesktop', () => {
         const shown = await applyFakeTauriDesktopCommand(read.state, command, args);
         expect(shown.state.invokeLog.at(-1)).toEqual({ command, args });
         const browser = await installBrowserBridge();
+        await expect(browser.__TAURI_INTERNALS__!.invoke(availabilityCommand)).resolves.toEqual(expectedAvailability);
         await expect(browser.__TAURI_INTERNALS__!.invoke(command, args)).resolves.toBeNull();
-        expect(browser.__HAPPIER_FAKE_TAURI_DESKTOP__?.invokeLog).toEqual([{ command, args }]);
+        expect(browser.__HAPPIER_FAKE_TAURI_DESKTOP__?.invokeLog).toEqual([
+            { command: availabilityCommand, args: null },
+            { command, args },
+        ]);
     });
 });

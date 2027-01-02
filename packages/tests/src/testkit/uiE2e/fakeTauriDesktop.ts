@@ -42,6 +42,7 @@ export type FakeTauriDesktopState = Readonly<{
     controls: FakeTauriDesktopControlsState;
     currentWindowLabel: string;
     desktopActivityOverlayState: unknown | null;
+    desktopHostAvailability: Readonly<Record<'activity' | 'pet' | 'windows', Readonly<{ kind: 'available' }>>>;
     desktopPetOverlayState: unknown | null;
     invokeLog: readonly FakeTauriDesktopInvokeLogEntry[];
     isMaximized: boolean;
@@ -267,6 +268,11 @@ export function createFakeTauriDesktopState(
         },
         currentWindowLabel: overrides.currentWindowLabel ?? MAIN_WINDOW_LABEL,
         desktopActivityOverlayState: overrides.desktopActivityOverlayState ?? null,
+        desktopHostAvailability: overrides.desktopHostAvailability ?? {
+            activity: { kind: 'available' },
+            pet: { kind: 'available' },
+            windows: { kind: 'available' },
+        },
         desktopPetOverlayState: overrides.desktopPetOverlayState ?? null,
         invokeLog: overrides.invokeLog ?? [],
         isMaximized: false,
@@ -288,6 +294,11 @@ export async function applyFakeTauriDesktopCommand(
     const nextStateBase = createNextStateBase(state, command, args);
 
     switch (command) {
+        case 'desktop_host_get_availability':
+            return {
+                result: nextStateBase.desktopHostAvailability,
+                state: nextStateBase,
+            };
         case 'desktop_activity_overlay_sync':
             return {
                 result: null,
@@ -613,6 +624,11 @@ export async function installFakeTauriDesktopBridge(
             const nextStateBase = createNextStateBase(currentState, command, args);
 
             switch (command) {
+                case 'desktop_host_get_availability':
+                    return {
+                        result: nextStateBase.desktopHostAvailability,
+                        state: nextStateBase,
+                    };
                 case 'desktop_activity_overlay_sync': {
                     const payload = args && 'payload' in args ? args.payload ?? null : null;
                     return {
