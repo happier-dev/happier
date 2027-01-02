@@ -253,10 +253,10 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
         import('@happier-dev/protocol/actions/executor/deploymentRoleChild')]);
     const app = { surface: 'plugin' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
         serverId: person.accountLifetime.scope.serverId, runtimeAccountId: person.accountLifetime.scope.accountId };
-    // Their own yes to this work covers the steps it takes here. An answer from the settings leaves each step its question.
+    // Their own yes to this work covers the steps it takes here. An answer from the settings covers none: where a step asks, this work's question stays.
     const context = { ...app, ...(request.approvedByPerson && work.kind === 'actions' ? { hostReviewedChild: createHostReviewedChildPortV1({
         actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action: work.contribution, input: work.input }, context: app, reviewAdmitted: true }) } : {}) };
-    const host = createDefaultActionExecutor();
+    const host = createDefaultActionExecutor(request.approvedAsk && !request.approvedByPerson ? { answersBySettings: true } : undefined);
     // The naming Action itself always runs for the App, so it is told who asked.
     const asked = { computer: request.computer, agentCaller: isAgentCaller(request.caller), ...(request.caller.authority ? { authority: request.caller.authority } : {}) };
     const namesByPlugin = new Map<string, Names[]>();

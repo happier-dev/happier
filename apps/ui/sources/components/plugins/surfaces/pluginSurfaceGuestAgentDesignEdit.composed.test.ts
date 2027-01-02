@@ -11,7 +11,7 @@ import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/appro
 import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -49,8 +49,16 @@ type Asked = Readonly<{
     localId: string; input: Record<string, unknown>;
     /** What the guest chose for this Action. */
     rule?: Readonly<Record<string, readonly string[]>>;
+    /** The Actions that the guest lets their Agent and plugins do without asking, and what they chose for the save itself. */
+    allowed?: readonly string[]; saveAllowed?: boolean; saveRule?: Readonly<Record<string, readonly string[]>>;
     /** What that computer writes into its question. */
     surface?: 'agent' | 'ui';
+    /** How often the App answers, as two open Apps do. */
+    answers?: number;
+    /** They press Approve on the same question afterwards. */
+    thenApproves?: boolean;
+    /** Who asked, when it was not the guest's Agent in their running Session. */
+    from?: Readonly<{ accountId?: string; sessionId?: string }>;
 }>;
 
 /** The guest's Agent works on another person's computer and asked to edit a Design that a third person owns. */
@@ -80,14 +88,20 @@ async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown 
     onTestFinished(() => homes.reset());
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
     const serverId = await homes.addHome({ name: 'Home', serverUrl, serverIdentityId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-    homes.answer(serverId, '/v1/account/encryption/currentness', { body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At: null } });
+    // The App can also write for this Account, a question of its own as well.
+    const currentness = { body: { ...await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: serverIdentityId, accountId }), accountScopedWriteV2At: null } };
+    homes.answer(serverId, '/v1/account/encryption/currentness', currentness);
+    homes.answer(serverId, '/v1/account/encryption/currentness?recipient=seal', currentness);
     recordAccountStoredContentServerRequirements({ serverUrl,
         requirements: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } });
     // No saved Design preferences.
     homes.answer(serverId, `/v1/account/plugin-storage/${manifest.id}`, { body: { status: 'absent' } });
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing,
-            payload: asked?.rule ? { actionsSettingsV1: { v: 1, actions: { [`${manifest.id}/actions/${asked.localId}`]: asked.rule } } } : {} }) } } });
+            payload: asked ? { actionsSettingsV1: { v: 1, actions: {
+                ...(asked.rule ? { [`${manifest.id}/actions/${asked.localId}`]: asked.rule } : {}), ...(asked.saveRule ? { 'artifact.update': asked.saveRule } : {}) },
+                approvalWaivedSurfaces: { ...Object.fromEntries((asked.allowed ?? []).map(localId => [`${manifest.id}/actions/${localId}`, ['agent']])),
+                    ...(asked.saveAllowed ? { 'artifact.update': ['plugin'] } : {}) } } } : {} }) } } });
 
     const encryption = await createEncryptionFromAuthCredentials(credentials);
     const seal = async (id: string, ownerAccountId: string, header: Record<string, unknown>, body: string) => {
@@ -118,9 +132,13 @@ async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown 
         : { body: { ...savedDesign.row, access } });
     homes.answer(serverId, `POST /v1/artifacts/${designId}`, { select: async raw => {
         if (access !== 'edit') return { status: 403, body: { error: 'artifact_view_only' } };
-        const { body } = raw as { body: string };
+        const { body, expectedBodyVersion } = raw as { body: string; expectedBodyVersion: number };
+        const { headerVersion, bodyVersion, header } = savedDesign.row;
+        if (expectedBodyVersion !== bodyVersion) return { body: { success: false, error: 'version-mismatch',
+            currentHeaderVersion: headerVersion, currentBodyVersion: bodyVersion, currentHeader: header, currentBody: savedDesign.row.body } };
         saved.push(JSON.parse((await savedDesign.cipher.decryptBody(body))?.body as string));
-        return { body: { success: true, headerVersion: 1, bodyVersion: 2 } };
+        Object.assign(savedDesign.row, { body, bodyVersion: bodyVersion + 1 });
+        return { body: { success: true, headerVersion, bodyVersion: bodyVersion + 1 } };
     } });
     const edit = { ref: { serverId: serverIdentityId, artifactId: designId }, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, mutationId: 'agent-edit',
         edits: [{ frameId: 'page', operations: [{ op: 'set_text', nodeId: 'heading-text', text: 'Saved by my Agent' }] }] };
@@ -129,8 +147,8 @@ async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown 
         input: asked?.input ?? edit, secretInputPaths: [], ...(asked ? { askedForSavedData: true } : {}),
         sourceCustody: { kind: 'development', registeredRootId: '/plugins/design' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
         replayPlacement: { serverId: serverIdentityId, machineId }, summary: 'Edit frame layers',
-        executionOriginV1: { v: 1, authority: 'account_automation', surface: asked?.surface ?? 'agent', serverId: serverIdentityId, serverIdentityId, accountId, machineId,
-            caller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: asked?.surface ?? 'agent', serverId: serverIdentityId, serverIdentityId, accountId: asked?.from?.accountId ?? accountId, machineId,
+            caller: { kind: 'session', sessionId: asked?.from?.sessionId ?? 'their-session', starterDepth: 0, turnDepth: 0 },
             target: { kind: 'machine', machineId }, actionId: 'action.invoke', requestId: 'agent-call' } });
     // That computer writes the Ask, so it can hold something else by the time the guest presses Approve.
     const stored = TargetActionApprovalRequestV1Schema.parse({ ...ask, updatedAtMs: 2,
@@ -218,9 +236,14 @@ async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown 
     }
     if (by === 'settings') {
         const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
-        const result = await createLazyDefaultActionExecutor().execute(decide, { artifactId: askId, decision: 'approve', bySettings: true },
+        const answer = () => createLazyDefaultActionExecutor().execute(decide, { artifactId: askId, decision: 'approve', bySettings: true },
             { surface: 'ui', serverId, expectedAccountId: accountId });
-        return { result, saved, arrived };
+        const result = await answer();
+        const again = asked?.answers === 2 ? await answer() : undefined;
+        const press = asked?.thenApproves ? await renderHook(() => useApprovalDecisionHandler({ id: askId, header: null, ownerAccountId: accountId, access: 'owner', sourceServerId: serverId }, ask, 'their-session', serverId)) : undefined;
+        const approved = await press?.getCurrent()('approve').catch((error: unknown) => readApprovalDecisionFailure(error) ?? error);
+        const otherQuestions = homes.artifacts(serverId).list().filter(row => row.id !== askId).length;
+        return { result, again, approved, otherQuestions, saved, arrived };
     }
     // The handler behind every Approve button, with the question as the guest read it.
     const card = await renderHook(() => useApprovalDecisionHandler({ id: askId, header: null, ownerAccountId: accountId, access: 'owner', sourceServerId: serverId }, ask, 'their-session', serverId));
@@ -296,6 +319,50 @@ it.each([{ rule: ask, errorCode: 'present_user_required' }, { rule: off, errorCo
         expect({ result, arrived }, JSON.stringify(result)).toMatchObject({ result: { ok: false, errorCode }, arrived: [] });
     });
 
+/** The same edit, which the guest lets their Agent make without asking. */
+const allowedEdit = { localId: DESIGN_ACTION_IDS.edit, allowed: [DESIGN_ACTION_IDS.edit], saveAllowed: true, input: { ref, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+    mutationId: 'agent-edit', edits: [{ frameId: 'page', operations: [{ op: 'set_text', nodeId: 'heading-text', text: 'Saved by my Agent' }] }] } };
+const savedOnce = { saved: [{ frames: { page: { layerTree: { nodes: { 'heading-text': { text: 'Saved by my Agent' } } } } } }],
+    arrived: [[{ pluginId: manifest.id, kv: [], result: { verdict: 'committed', mutationId: 'agent-edit', revision: { headerVersion: 1, bodyVersion: 2 } } }]] };
+
+it("saves an allowed edit of the guest's Agent by the guest's own settings", async () => {
+    const { result, saved, arrived } = await answerAsk('edit', 'nothing', allowedEdit, 'settings');
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect({ saved, arrived }).toMatchObject(savedOnce);
+});
+
+it('does not save an allowed edit again when a second App answers the same question', async () => {
+    const { result, again, saved, arrived } = await answerAsk('edit', 'nothing', { ...allowedEdit, answers: 2 }, 'settings');
+    expect({ result, again }, JSON.stringify({ result, again })).toMatchObject({ result: { ok: true }, again: { ok: false, errorCode: 'version_mismatch' } });
+    expect({ saved, arrived }).toMatchObject(savedOnce);
+    expect(saved).toHaveLength(1);
+});
+
+it.each([
+    { name: 'their own Ask', access: 'edit', asked: { allowed: [], rule: ask }, errorCode: 'present_user_required' },
+    { name: 'nothing chosen', access: 'edit', asked: { allowed: [] }, errorCode: 'present_user_required' },
+    { name: 'their own Off', access: 'edit', asked: { rule: off }, errorCode: 'action_disabled' },
+    { name: 'another edit allowed', access: 'edit', asked: { allowed: [DESIGN_ACTION_IDS.layout] }, errorCode: 'present_user_required' },
+    { name: "somebody else's question", access: 'edit', asked: { from: { accountId: 'somebody-else' } }, errorCode: 'present_user_required' },
+    { name: 'a question of a Session they have not running there', access: 'edit', asked: { from: { sessionId: 'another-session' } }, errorCode: 'present_user_required' },
+    { name: 'a Design they may only view', access: 'view', asked: {}, errorCode: 'artifact_view_only' },
+    { name: 'a Design they have no access to', access: null, asked: {}, errorCode: 'design_content_unavailable' },
+] as const)('saves no edit by itself with $name', async ({ access, asked, errorCode }) => {
+    const { result, saved, arrived } = await answerAsk(access, 'nothing', { ...allowedEdit, ...asked }, 'settings');
+    expect({ result, saved, arrived }, JSON.stringify(result)).toMatchObject({ result: { ok: false, errorCode }, saved: [], arrived: [] });
+});
+
+it.each([
+    { name: 'nothing chosen for the save', asked: {} },
+    { name: 'Ask before a plugin saves', asked: { saveRule: { approvalRequiredSurfaces: ['plugin'] } } },
+])('leaves an allowed edit with its one question, and saves it once they approve, with ', async ({ asked }) => {
+    const waits = { ok: false, errorCode: 'present_user_required' };
+    const settings = await answerAsk('edit', 'nothing', { ...allowedEdit, saveAllowed: false, ...asked, answers: 2 }, 'settings');
+    expect(settings, JSON.stringify(settings)).toMatchObject({ result: waits, again: waits, otherQuestions: 0, saved: [], arrived: [] });
+    const pressed = await answerAsk('edit', 'nothing', { ...allowedEdit, saveAllowed: false, ...asked, thenApproves: true }, 'settings');
+    expect(pressed, JSON.stringify(pressed)).toMatchObject({ result: waits, otherQuestions: 0, ...savedOnce });
+});
+
 /** Most people answer on the Session page and never opened Design there since the App started. */
 const answerUnopened = (...[access, sinceShown, asked, by]: Parameters<typeof answerAsk>) => answerAsk(access, sinceShown, asked, by, 'unopened');
 
@@ -352,3 +419,9 @@ it.each([{ rule: ask, errorCode: 'present_user_required' }, { rule: off, errorCo
         const { result, arrived } = await answerUnopened('view', 'nothing', { ...read, rule }, 'settings');
         expect({ result, arrived }, JSON.stringify(result)).toMatchObject({ result: { ok: false, errorCode }, arrived: [] });
     });
+
+it('saves an allowed edit by settings where Design was never opened', async () => {
+    const { result, saved, arrived } = await answerAsk('edit', 'nothing', allowedEdit, 'settings', 'unopened');
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect({ saved, arrived }).toMatchObject(savedOnce);
+});

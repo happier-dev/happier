@@ -1084,6 +1084,8 @@ function deferActionPort<T>(create: () => T): () => T {
   listedProjectSourceRequirements?: ListedProjectSourceRequirements;
   /** Native/process task transport for local client Actions; admission stays with this executor. */
   homeRuntimeRunner?: SystemTaskRunner;
+  /** Saved settings answer a question here while the person isn't asked. A step that asks stops, and that question waits for them. */
+  answersBySettings?: true;
   /** Host-local continuation address carried with an admitted pending approval. */
   onPendingApproval?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
   /** Mounted presentation only; the existing blocking executor retains input and decision custody. */
@@ -7475,6 +7477,7 @@ function deferActionPort<T>(create: () => T): () => T {
     }) : undefined,
 
     approvalsCreate: async ({ request, prepareNewRequest }) => {
+      if (opts?.answersBySettings) throw createActionExecuteFailureError({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
       const scope = accountContext?.accountLifetime.scope ?? getActiveServerAccountScope();
       if (!scope) throw new Error('approval_origin_unavailable');
       const context = accountContext ?? await captureLazyActionAccountContext(scope.serverId);

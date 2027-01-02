@@ -3302,7 +3302,8 @@ Action's `personOnly`, `surfaces` and the person's Off and Ask settings allow th
 caller. Off ends the request. In the other cases that computer asks or refuses as
 usual, without the data. When an Agent's call to a listed Action there needs saved
 data, or a listed `readOnly` Action stops there because the computer has no key for
-the person's Account, the call becomes an approval request. Once the person approves it in their App,
+the person's Account, the call becomes an approval request. So does an edit with an
+Artifact `approvalScope` that the settings let through without asking. Once the person approves it in their App,
 the App runs the naming Action for that Agent and sends the data with the decision;
 a `{ result }` then goes along as the answer. A decision given outside the App brings
 no data, so the approved call fails with `requester_account_material_unavailable`.
@@ -3312,7 +3313,12 @@ key used for the answer. With Off, Ask first, the App closed or no matching star
 the request waits for the person. An answer from the settings is saved with
 `decidedVia: 'settings'` and names no person. It never counts as a review
 (`isApprovalPersonReviewedV1`), so host Actions that the approved Action starts keep
-their own question.
+their own question. When such a step asks while the App prepares the answer, the App
+opens no second question: the request waits for the person, and their yes covers the step.
+An Allow for a Design edit for the whole Account doesn't cover its save, `artifact.update`,
+so with no Allow for that save the edit waits, as it would on the person's own computer.
+An edit that fails in the App, for example because the Design has changed or the layer is
+locked, also leaves the request open.
 Nobody else can run the naming Action, it asks
 nothing, and its typed failure ends the request before anything is sent. Plain
 Accounts and the person's own Full computers never run it.

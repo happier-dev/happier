@@ -1337,6 +1337,8 @@ export async function executeContributedAction(params: Readonly<{
     const nativeCredentials = params.admittedManagedProviderOperation?.managedNativeCredentials;
     const requestId = params.context.operationRequestId ?? params.approvalContext?.actionRequestId ?? undefined;
     let asksForSavedData = false;
+    // The settings let this edit of one Artifact through without asking the person.
+    let admittedArtifactEdit = false;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1457,6 +1459,7 @@ export async function executeContributedAction(params: Readonly<{
             const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, !isReadOnly,
               environmentAdmission, true, targetApprovalScope);
             approvalProfileSource = approval.routing.approvalProfileSource;
+            admittedArtifactEdit = approval.required === false && !isReadOnly && targetApprovalScope?.kind === 'artifact';
             if (approval.required) return approval.required;
             const { allowedInSession, answeredBySavedAllow } = approval.routing;
             return allowedInSession ? { allowedInSession, ...(answeredBySavedAllow ? { answeredBySavedAllow } : {}),
@@ -1476,11 +1479,13 @@ export async function executeContributedAction(params: Readonly<{
     /**
      * The call needed what the person saved, which only their own App can open. An Agent's call then becomes an Ask:
      * their yes brings it along. Only for work whose plugin says that it reads saved data. A read that opens an item of
-     * theirs here, such as a Design, stops at the missing key; it changed nothing, so it can ask as well.
+     * theirs here, such as a Design, stops at the missing key; it changed nothing, so it can ask as well. So can an edit
+     * of that item that the settings allowed: it opens the item first. An edit that the person was asked about already
+     * had its question.
      */
     const becomesAskForSavedData = (result: TargetResult): boolean => {
       if (asksForSavedData || result.status !== 'failed' || result.code !== 'requester_account_material_unavailable'
-        && !(action.definition.readOnly === true && ACCOUNT_KEY_NOT_HERE_CODES.has(result.code) && params.accountKeyMissing === true)
+        && !((action.definition.readOnly === true || admittedArtifactEdit) && ACCOUNT_KEY_NOT_HERE_CODES.has(result.code) && params.accountKeyMissing === true)
         || !requestCurrentIntent || invocationSurface === 'ui' || actionSurface === 'plugin'
         || readRequestPluginData(requesterAuthorization, params.approvalContext?.requesterSessionBootstrap)
           .some(sent => sent.pluginId === pluginId)

@@ -4585,7 +4585,7 @@ it("answers an encrypted guest's Agent with the Design edit that their App made 
     if (!invocation || 'ok' in invocation) throw new Error('The App sent no yes');
     const yes = await runWithServerHttpBaseUrl(home.baseUrl, () => dispatchOriginalAccountAction({ actionId, input, requestId, target, credentials: device.credentials,
       serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, authority: 'present_user', invocation }));
-    return { yes, call: await call };
+    return { yes, artifactId, call: yes.ok ? await call : call };
   };
   const result = { mutationId: 'agent-edit', verdict: 'committed', revision: { headerVersion: 1, bodyVersion: 2 } };
   const answered = await decide([{ pluginId, kv: [], result }]);
@@ -4604,13 +4604,51 @@ it("answers an encrypted guest's Agent with the Design edit that their App made 
     expect(answer, `${localId} ${JSON.stringify(answer)}`).toMatchObject({ yes: { ok: true }, call: { ok: true, result: read } });
   }
 
-  // An edit that the guest lets their Agent make without asking stops here as before, without a question.
+  // An edit that the guest lets their Agent make without asking goes the same way, and is answered once.
+  const editId = `${pluginId}/actions/${DESIGN_ACTION_IDS.edit}`;
+  await device.saveActions({}, { [editId]: ['agent'] });
+  await device.sendAnyRequest();
+  const questions = () => db.artifact.count({ where: { accountId: guest.accountId } });
+  const before = await questions();
+  const allowed = await decide([{ pluginId, kv: [], result }], edit, { bySettings: true });
+  expect(allowed, JSON.stringify(allowed)).toMatchObject({ yes: { ok: true }, call: { ok: true, result } });
+  expect(await questions()).toBe(before + 1);
+
+  // Ask waits for the guest, and Off ends the call, as on their own computer.
+  await device.saveActions({ [editId]: { approvalRequiredSurfaces: ['agent'] } });
+  await device.sendAnyRequest();
+  const held = await decide([{ pluginId, kv: [], result }], edit, { bySettings: true });
+  expect(held.yes, JSON.stringify(held.yes)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  await device.saveActions({ [editId]: { disabledSurfaces: ['agent'] } });
+  await device.sendAnyRequest();
+  const asked = await questions();
+  expect(await edit()).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  expect(await questions()).toBe(asked);
+}, 300_000);
+
+it("asks nothing for an allowed edit of a guest's Agent whose access is Restricted", async () => {
+  const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID: pluginId } = await import('@happier-dev/plugins-design');
+  const fixture = await openHome();
+  const { home } = fixture;
+  const guest = await addGuest(fixture, 'e2ee', 'view', 'restricted');
+  const journey = await openSessionActions(fixture, guest);
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [pluginId],
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }) } });
+  fixture.cleanups.push(() => runtime.dispose());
+  const device = await openGuestDevice(fixture, guest, journey.createExecutor);
   await device.saveActions({}, { [`${pluginId}/actions/${DESIGN_ACTION_IDS.edit}`]: ['agent'] });
   await device.sendAnyRequest();
-  const asked = await db.artifact.count({ where: { accountId: guest.accountId } });
-  expect(await edit()).toMatchObject({ ok: false });
-  expect(await db.artifact.count({ where: { accountId: guest.accountId } })).toBe(asked);
-}, 300_000);
+  await device.close();
+  const agent = await runAgent(fixture, journey, guest.accountId);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+  const before = await db.artifact.count({ where: { accountId: guest.accountId } });
+  const refused = await agent.callTool('action.invoke', { action: { pluginId, localId: DESIGN_ACTION_IDS.edit }, input: {
+    ref: { serverId: home.serverId, artifactId: randomUUID() }, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, mutationId: 'agent-edit',
+    edits: [{ frameId: 'page', operations: [{ op: 'set_text', nodeId: 'title', text: 'After' }] }] } }).result;
+  expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false });
+  expect(await db.artifact.count({ where: { accountId: guest.accountId } })).toBe(before);
+}, 180_000);
 
 it("keeps the refusal when a person's own computer can't open one of their Designs, because no answer could help", async () => {
   const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID: pluginId } = await import('@happier-dev/plugins-design');
