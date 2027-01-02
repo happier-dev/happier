@@ -187,7 +187,7 @@ import {
   type DesignLayerGlyph,
 } from './designWorkProjection.js';
 import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, isPhoneDesignViewport, preferDesignViewport, type DesignCanvasInsets } from './designCanvasFit.js';
-import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, designActionName } from '../../actions/designActionIds.js';
 import { DESIGN_EXPORT_CSS, DesignCodeSection, DesignExport, DesignExportMenu, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
 import { say, sayCount } from '../designText.js';
 
@@ -1016,7 +1016,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     } : undefined);
     if (target) commands.push({
       title: 'Propose a change',
-      description: 'Propose edits for a person to review. Provide operations, a short rationale and a localId.',
+      description: proposalParent
+        ? `Propose edits for a person to review, as the answer to the request opened last. Provide operations, a short rationale and a localId. To answer an earlier request, run ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)} with the target and parentMessageRef of its attached Design selection.`
+        : 'Propose edits for a person to review. Provide operations, a short rationale and a localId.',
       actionInputKeys: ['operations', 'rationale', 'localId'],
       command: { kind: 'executeAction' as const, action: DESIGN_ACTION_IDS.proposalsCreate, input: { designName: props.title, target,
         ...(contextRound ? { round: contextRound } : {}),

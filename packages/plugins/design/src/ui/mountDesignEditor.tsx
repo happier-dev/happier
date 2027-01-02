@@ -7,6 +7,7 @@
  */
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { DesignLintResultV1Schema, buildDiscussionPublicReviewDisplayV1, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -2003,6 +2004,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
+  function unlinkContinuation(asked: ProposalContinuation) {
+    if (continuation === asked) {
+      continuation = asked.replaces;
+      return true;
+    }
+    for (let later = continuation; later; later = later.replaces) {
+      if (later.replaces !== asked) continue;
+      later.replaces = asked.replaces;
+      return true;
+    }
+    return false;
+  }
+
   function commentDraftDevice() {
     return !input.frozenPreview && draftDevice && (artifact || linkReviewDemand.openLinkReview)
       ? { request: draftDevice, key: designFeedbackDraftKey(artifact?.ref ?? { serverId: input.serverId, checkoutId: recordId }) }
@@ -2032,13 +2046,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (pending) return { accepted: false, handoff: pending };
     const destination = resumed?.destination ?? (proposal.producerSessionId
       ? { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId } : undefined);
-    const previousContinuation = continuation;
-    const nextContinuation: ProposalContinuation = { ref: proposal.ref, target, sessionId: destination?.sessionId, replaces: previousContinuation };
+    const nextContinuation: ProposalContinuation = { ref: proposal.ref, target, sessionId: destination?.sessionId, replaces: continuation };
     continuation = nextContinuation;
     const restoreContinuation = () => {
-      if (continuation !== nextContinuation) return;
-      continuation = previousContinuation;
-      render();
+      if (unlinkContinuation(nextContinuation)) render();
     };
     render();
     let handoff: DesignHandoff;
@@ -2093,6 +2104,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!accepted) restoreContinuation();
     else if (handoff.sendResult && 'localId' in handoff.sendResult) nextContinuation.inputId = handoff.sendResult.localId;
     if (!resumed && accepted && handoff.session && root && !observationSignal.aborted) {
+      if (continuation !== nextContinuation && unlinkContinuation(nextContinuation)) {
+        nextContinuation.replaces = continuation;
+        continuation = nextContinuation;
+      }
+      // Side Chat resolves commands from the mounted page as soon as the producer opens.
+      flushSync(render);
       try {
         await host.openSideChat({ kind: 'existing', ...handoff.session, record: refinementRecord }, { signal: observationSignal });
       } catch (error) {

@@ -7,11 +7,12 @@ import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { ComposerSnapshotV1 } from '@happier-dev/plugin-sdk/ui';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginUiContextEnrichmentV1Schema } from '@happier-dev/protocol';
 import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import type { PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/plugin-sdk/sessions';
-import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
@@ -1659,9 +1660,14 @@ async function openTwoProposalAsks() {
     producer = otherSession.sessionId;
     const newer = await propose('Newer idea');
     const deviceState = deviceDraftHost();
-    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>(context => {
+        if (context) PluginUiContextEnrichmentV1Schema.parse(context);
+    });
     let notify!: (event: MountedAction) => void;
-    const openSideChat = vi.fn<PluginUiHostApi['openSideChat']>(async () => {});
+    const openedCommands: PluginUiContextEnrichmentV1['commands'][] = [];
+    const openSideChat = vi.fn<PluginUiHostApi['openSideChat']>(async () => {
+        openedCommands.push(publish.mock.lastCall?.[0]?.commands);
+    });
     const decisions = new Map<string, PromiseWithResolvers<void>>();
     const waitForHandoffApproval = vi.fn(async (receipt: { artifactId: string }, signal: AbortSignal) => {
         let decision = decisions.get(receipt.artifactId);
@@ -1701,7 +1707,7 @@ async function openTwoProposalAsks() {
         });
     }
     const closeReview = () => act(async () => view.element.querySelector<HTMLButtonElement>('[aria-label="Close review"]')!.click());
-    return { view, home, older, newer, olderReceipt, newerReceipt, open, settle, closeReview, openSideChat, publish,
+    return { view, home, older, newer, olderReceipt, newerReceipt, open, settle, closeReview, openSideChat, openedCommands,
         handoffs: () => executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1),
         notify: (event: MountedAction) => notify(event) };
 }
@@ -1732,6 +1738,48 @@ it.each(['newer', 'older'] as const)('shows the remaining proposal approval afte
     await asks.settle(receipt, 'reject');
     expect(reopened.review()).toContain('Approval was declined.');
     expect(asks.handoffs()).toHaveLength(2);
+});
+
+it('posts the approved older Ask’s answer under its own proposal while a newer Ask waits', async () => {
+    const asks = await openTwoProposalAsks();
+    await asks.settle(asks.olderReceipt);
+    expect(asks.openSideChat.mock.lastCall?.[0]).toMatchObject({ kind: 'existing', sessionId: session.sessionId });
+    const offered = asks.openedCommands.at(-1)?.find(entry =>
+        entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+    if (offered?.kind !== 'executeAction') throw new Error('Refine did not offer Propose a change');
+    const reply = { ...(offered.input as Record<string, JsonValue>), ...change('Answer for the older idea') } as Invocation;
+    const result = await asks.home.invoke(DESIGN_ACTION_IDS.proposalsCreate, reply) as {
+        message: { replyTarget: { kind: string; messageId: string }; messageRef: ProposalRef };
+    };
+    expect(asks.home.proposals.at(-1)).toMatchObject({
+        discussionId: asks.older.discussion.discussionId,
+        replyTarget: { kind: 'message', messageId: asks.older.messageId },
+    });
+    expect(result.message).toMatchObject({ messageRef: { discussion: asks.older.discussion } });
+    await act(async () => asks.notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: reply as JsonValue, result: result as unknown as JsonValue }));
+    expect(asks.view.review()).toContain('Why Newer idea');
+    expect(asks.view.review()).toContain('Waiting for approval');
+});
+
+it('can post a later answer for the older Ask after the newer producer opens', async () => {
+    const asks = await openTwoProposalAsks();
+    await asks.settle(asks.olderReceipt);
+    const [badge] = (await asks.home.resolveAttachment(asks.home.sends[0]!.input.attachments![0]!)).attachments;
+    const { target, parentMessageRef } = JSON.parse(badge!.context!);
+    expect(parentMessageRef).toEqual(asks.older);
+
+    await asks.settle(asks.newerReceipt);
+    const offered = asks.openedCommands.at(-1)?.find(entry =>
+        entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate);
+    if (!offered || offered.command.kind !== 'executeAction') throw new Error('Refine did not offer Propose a change');
+    expect(offered.command.input).toMatchObject({ parentMessageRef: asks.newer });
+    expect(offered.description).toContain(designActionName(DESIGN_ACTION_IDS.proposalsCreate));
+    await asks.home.invoke(DESIGN_ACTION_IDS.proposalsCreate,
+        { ...change('Later answer for the older idea'), target, parentMessageRef } as Invocation);
+    expect(asks.home.proposals.at(-1)).toMatchObject({
+        discussionId: asks.older.discussion.discussionId,
+        replyTarget: { kind: 'message', messageId: asks.older.messageId },
+    });
 });
 
 it.each([['First', 'Second', 'the Ask'], ['Second', 'First', 'the Ask'], ['First', 'Second', 'more words in its Side Chat']] as const)(
