@@ -52,10 +52,12 @@ function storedTemplateSelection(
   });
 }
 
-function buildLegacyWorkflowDefinition(template: LegacyStoredTemplate['template'], defaults: WorkflowDefinitionV1['defaults']): WorkflowDefinitionV1 {
+function buildLegacyWorkflowDefinition(template: LegacyStoredTemplate['template'], defaults: WorkflowDefinitionV1['defaults'],
+  launchProfileId?: string | null): WorkflowDefinitionV1 {
   const text = template.prompt?.trim() ? template.prompt : '';
   return { version: 1, inputs: [], defaults, blocks: [{ kind: 'step', id: LEGACY_AUTOMATION_WORKFLOW_STEP_ID,
     ...(text ? {} : { inputMode: 'none' as const }),
+    ...(launchProfileId === undefined ? {} : { execution: { profileId: launchProfileId } }),
     document: { text,
       ...(template.displayText === undefined ? {} : { displayText: template.displayText }),
       references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
@@ -97,7 +99,11 @@ function convertStoredTemplate(params: LegacyStoredTemplate, machineId: string |
   }) : incoming;
   if (!selection?.success || !selection.data.agentTarget) return refuse(params.template.runtimeDescriptorV1
     ? 'runtime_descriptor_unsupported' : 'settings_unrepresentable');
-  const definition = buildLegacyWorkflowDefinition(params.template, selection.data);
+  // An existing Session already applied its launch Preset, so that Preset belongs to the step and is no choice for the job.
+  const { profileId: launchProfileId, ...sessionDefaults } = selection.data;
+  const definition = params.targetType === 'existing_session'
+    ? buildLegacyWorkflowDefinition(params.template, sessionDefaults, launchProfileId)
+    : buildLegacyWorkflowDefinition(params.template, selection.data);
   const validated = validateWorkflowDefinition(definition);
   const project = lazyZodSchema(() => z.extend(z.omit(WorkflowProjectTargetV1Schema, { machineId: true }), {
     machineId: z.optional(WorkflowProjectTargetV1Schema.shape.machineId),
