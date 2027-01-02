@@ -1044,7 +1044,7 @@ it.each([
       expect(launchRequests).toEqual([]);
       expect(messages.map(message => message.localId)).toEqual(['opinion-quote']);
       expect(outcome, failureContext).toMatchObject({ status: 'failed', execution: {
-        errorCode: 'permission_denied', failureCause: { phase: 'session.spawn_new', errorCode: 'invalid_token', httpStatus: 401 },
+        errorCode: 'spawn_failed', failureCause: { phase: 'session.creation.home', errorCode: 'invalid_token', httpStatus: 401 },
       } });
       return;
     }
