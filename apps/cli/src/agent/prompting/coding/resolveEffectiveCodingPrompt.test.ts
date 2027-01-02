@@ -454,6 +454,19 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(result.text).toContain(instructions);
     expect(result.plan.blocks.filter((block) => block.id === 'session.role_instructions')).toHaveLength(1);
   });
+  it('takes small work out of a hands-off Lead’s own hands, and only there', async () => {
+    const compose = async (roleId: 'orchestrator' | 'builder') => (await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, memoryRecallGuidanceEnabled: false,
+      roleContext: { role: { ...BUILT_IN_ROLES_V1[roleId], roleId } },
+    })).text;
+    const lead = await compose('orchestrator');
+    const general = lead.indexOf('Do small or clear work yourself.');
+    expect(general).toBeGreaterThanOrEqual(0);
+    expect(lead.indexOf('do not change the workspace, not even for small or clear work')).toBeGreaterThan(general);
+    const builder = await compose('builder');
+    expect(builder).toContain('Do small or clear work yourself.');
+    expect(builder).not.toContain('not even for small or clear work');
+  });
   it('composes role, callable roles, notes, worker and caller startup content into the same session plan', async () => {
     const roleContext = { role: { ...BUILT_IN_ROLES_V1.orchestrator, roleId: 'orchestrator' },
       availableRoles: [{ ...BUILT_IN_ROLES_V1.builder, roleId: 'builder' }], notes: 'CURRENT_NOTES',

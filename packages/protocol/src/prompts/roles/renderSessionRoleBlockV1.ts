@@ -62,7 +62,7 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
         lines.push(context.worker ? pullRequest : `${pullRequest} Before you call other work done, consider a second opinion.`);
       }
     }
-    if (role.workspaceWrites === 'deny') lines.push('Hands-off: do not change the workspace. Coordination and reads remain available.');
+    if (role.workspaceWrites === 'deny') lines.push('Hands-off: do not change the workspace, not even for small or clear work. Coordination and reads remain available.');
     if (!voice && role.canDelegateToOtherRoles === true) {
       lines.push('Available roles (discover the Action schema before supplying its other required input fields):');
       for (const candidate of context.availableRoles ?? []) {
