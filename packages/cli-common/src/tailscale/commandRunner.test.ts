@@ -127,6 +127,45 @@ describe('runTailscaleLogin', () => {
 });
 
 describe('runTailscaleServeEnable', () => {
+  it('does not report an unrelated HTTPS address when status cannot confirm the upstream', async () => {
+    const upstreamUrl = 'http://127.0.0.1:3005';
+    const unrelatedStatus = [
+      'https://other.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:30050',
+    ].join('\n');
+    const runner = vi.fn<TailscaleCommandRunner>(async ({ command, args }) => ({
+      command, args, exitCode: 0, stdout: args.includes('status') ? unrelatedStatus : '', stderr: '',
+    }));
+
+    const result = await runTailscaleServeEnable(
+      { env: {}, upstreamUrl },
+      { resolveTailscaleBin: async () => '/bin/tailscale', runCommand: runner },
+    );
+
+    expect(result.httpsUrl).toBeNull();
+  });
+
+  it('only reports the default HTTPS listener and mount selected by serve enable', async () => {
+    const status = [
+      'https://other.tailnet.ts.net:8443 (tailnet only)',
+      '|-- /relay proxy http://127.0.0.1:3005',
+      '',
+      'https://relay.tailnet.ts.net (tailnet only)',
+      '|-- /other proxy http://127.0.0.1:3005',
+      '|-- /relay proxy http://127.0.0.1:3005',
+    ].join('\n');
+    const runner = vi.fn<TailscaleCommandRunner>(async ({ command, args }) => ({
+      command, args, exitCode: 0, stdout: args.includes('status') ? status : '', stderr: '',
+    }));
+
+    const result = await runTailscaleServeEnable(
+      { env: {}, upstreamUrl: '3005', servePath: '/relay' },
+      { resolveTailscaleBin: async () => '/bin/tailscale', runCommand: runner },
+    );
+
+    expect(result.httpsUrl).toBe('https://relay.tailnet.ts.net/relay');
+  });
+
   it('returns a structured approval URL instead of leaking raw logs when serve needs approval', async () => {
     const runner = vi.fn<TailscaleCommandRunner>().mockRejectedValueOnce(
       new TailscaleCommandError('tailscale serve --bg failed', {

@@ -8,7 +8,6 @@ import { getStackName, resolveExplicitStackEnvFilePath, resolveStackEnvPath } fr
 import { banner, bullets, cmd as cmdFmt, kv, ok, sectionTitle } from './utils/ui/layout.mjs';
 import { cyan, dim, green } from './utils/ui/ansi.mjs';
 import {
-  extractTailscaleServeHttpsUrl,
   runTailscaleServeEnable as runSharedTailscaleServeEnable,
   runTailscaleServeReset as runSharedTailscaleServeReset,
   runTailscaleServeStatus as runSharedTailscaleServeStatus,
@@ -27,7 +26,7 @@ import {
  * - status
  * - enable
  * - disable (alias: reset)
- * - url (print the first https:// URL from status output)
+ * - url (print the HTTPS URL for this stack's upstream)
  */
 
 function getServeConfig(internalServerUrl) {
@@ -40,10 +39,10 @@ function getServeConfig(internalServerUrl) {
   return { upstream, servePath };
 }
 
-export async function tailscaleServeHttpsUrlForInternalServerUrl(internalServerUrl) {
+export async function tailscaleServeHttpsUrlForInternalServerUrl(internalServerUrl, { servePath } = {}) {
   try {
     const status = await tailscaleServeStatus();
-    return tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, internalServerUrl);
+    return tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, getServeConfig(internalServerUrl).upstream, { servePath });
   } catch {
     return null;
   }
@@ -84,19 +83,11 @@ function tailscaleUserResetTimeoutMs() {
   return parseTimeoutMs(process.env.HAPPIER_STACK_TAILSCALE_RESET_TIMEOUT_MS, 15000);
 }
 
-export async function tailscaleServeHttpsUrl({ internalServerUrl } = {}) {
-  try {
-    const status = await tailscaleServeStatus();
-    const comparableInternalServerUrl =
-      String(internalServerUrl ?? '').trim() ||
-      getInternalServerUrl({ env: process.env, defaultPort: 3005 }).internalServerUrl;
-    return (
-      tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, comparableInternalServerUrl) ??
-      extractTailscaleServeHttpsUrl(status)
-    );
-  } catch {
-    return null;
-  }
+export async function tailscaleServeHttpsUrl({ internalServerUrl, servePath } = {}) {
+  const resolvedInternalServerUrl =
+    String(internalServerUrl ?? '').trim() ||
+    getInternalServerUrl({ env: process.env, defaultPort: 3005 }).internalServerUrl;
+  return tailscaleServeHttpsUrlForInternalServerUrl(resolvedInternalServerUrl, { servePath });
 }
 
 export async function tailscaleServeStatus() {
@@ -223,7 +214,7 @@ export async function resolvePublicServerUrl({
   }
 
   const enableServe = (process.env.HAPPIER_STACK_TAILSCALE_SERVE ?? '0') === '1';
-  if (!enableServe || !allowEnable) {
+  if (!enableServe || !allowEnable || getServeConfig(internalServerUrl).servePath !== '/') {
     return { publicServerUrl: envPublicUrl || defaultPublicUrl, source: 'default' };
   }
 
@@ -326,9 +317,10 @@ async function main() {
     case 'status': {
       const status = await tailscaleServeStatus();
       if (json) {
+        const { upstream, servePath } = getServeConfig(internalServerUrl);
         printResult({
           json,
-          data: { status, httpsUrl: await tailscaleServeHttpsUrl({ internalServerUrl }) },
+          data: { status, httpsUrl: tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream, { servePath }) },
         });
       } else {
         process.stdout.write(status);
@@ -336,9 +328,10 @@ async function main() {
       return;
     }
     case 'url': {
-      const url = await tailscaleServeHttpsUrl({ internalServerUrl });
+      const { servePath } = getServeConfig(internalServerUrl);
+      const url = await tailscaleServeHttpsUrl({ internalServerUrl, servePath });
       if (!url) {
-        throw new Error('[tailscale] no https:// URL found in `tailscale serve status` output');
+        throw new Error('[tailscale] no HTTPS mapping for this stack in `tailscale serve status` output');
       }
       printResult({ json, data: { url }, text: url });
       return;

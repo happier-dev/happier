@@ -441,9 +441,9 @@ async function inspectSecureAccessTailscaleState(
 
   const serveStatus = await runTailscaleServeStatus({ timeoutMs: resolveCommandTimeoutMs() }).catch(() => '');
   const upstream = String(params.upstreamUrl ?? '').trim();
-  const httpsBaseUrl = upstream
-    ? tailscaleServeHttpsUrlForInternalServerUrlFromStatus(serveStatus, upstream)
-    : extractTailscaleServeHttpsUrl(serveStatus);
+  const shareableHttpsUrl = upstream
+    ? tailscaleServeHttpsUrlForInternalServerUrlFromStatus(serveStatus, upstream, { servePath: params.servePath })
+    : appendServePathToHttpsUrl(extractTailscaleServeHttpsUrl(serveStatus), params.servePath);
 
   return {
     installed: true,
@@ -451,7 +451,7 @@ async function inspectSecureAccessTailscaleState(
     running: true,
     daemonReachable: true,
     authUrl: status.authUrl,
-    shareableHttpsUrl: appendServePathToHttpsUrl(httpsBaseUrl, params.servePath),
+    shareableHttpsUrl,
   };
 }
 
