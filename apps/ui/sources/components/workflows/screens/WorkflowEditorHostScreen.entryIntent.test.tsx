@@ -1187,7 +1187,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         } });
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('missing_account_scope');
-        const work = { tasks: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
+        const work = { tasks: [], sessionAddresses: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
         const details = (open: boolean) => <DiscussionWorkGroups serverId={serverId} discussionId={discussionId} accountLifetime={accountLifetime}
             open={open} work={work} messages={[]} resolveTaskSource={() => null} onOpenTaskSource={() => {}} onOpenMessage={() => {}} />;
         const screen = await renderScreen(details(true));
@@ -1239,7 +1239,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
             }));
             return triggerId;
         };
-        const work = { tasks: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
+        const work = { tasks: [], sessionAddresses: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
         const open = async (id: string) => {
             const before = home.requests.length;
             const screen = await renderScreen(<DiscussionWorkGroups serverId={serverId} discussionId={id} accountLifetime={accountLifetime}
@@ -1343,7 +1343,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
                 lastRun: { ...failed, canEdit: true, createdAt: '2026-09-08T10:00:00.000Z', startedAt: '2026-09-08T10:00:00.000Z', finishedAt: '2026-09-08T10:05:00.000Z' } }],
                 remainingSourceArtifactIds: [] } };
         } });
-        const work = { tasks: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
+        const work = { tasks: [], sessionAddresses: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
         const screen = await renderScreen(<DiscussionWorkGroups serverId={serverId} discussionId={discussionId} accountLifetime={accountLifetime}
             open work={work} messages={[]} resolveTaskSource={() => null} onOpenTaskSource={() => {}} onOpenMessage={() => {}} />);
         const id = `discussion-details-method-${definitionId}`;
@@ -1408,6 +1408,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const foreign = createWorkflowRunSummaryFixture({ id: 'run-theirs', ownerAccountId: 'account-b', origin: { kind: 'direct' } as never });
         const retryRuns = vi.fn();
         const work = { tasks: [task('one', 'mine', undefined), task('two', 'theirs', 'account-b')], status: 'unavailable', workflowRuns: [running, foreign],
+            sessionAddresses: [{ serverId, sessionId: 'mine' }, { serverId, sessionId: 'theirs' }],
             managedRuns: { phase: 'loaded', refreshFailed: true, retry: retryRuns, runs: [running, foreign], metadataByRunId: {},
                 callerAccessByRunId: { 'run-theirs': { canEdit: false } },
                 activeWaits: [wait('run-mine', 'Approve the release'), wait('run-theirs', 'Their own approval')] },
