@@ -482,7 +482,7 @@ export async function addDesignRepoMedia(checkout: DesignRepoCheckout, ref: Desi
     });
     const media = await acquire();
     const assetIds = [...new Set(media.assets.map(asset => asset.assetId))];
-    const saved = await writeDesignRepoWork(checkout, {
+    const { saved } = await writeDesignRepoWork(checkout, {
         ref, repoSaveBasis, before, work: includeDesignWorkAssetIds(before, assetIds), media,
     }, observed);
     // Duplicate intake may have no guarded write. Check the original basis before acknowledging its result.
@@ -516,7 +516,8 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     if (asset && !updated.data.assets.includes(asset.assetId)) {
         fail('design_invalid_edit', 'The updated work has invalid scene references.');
     }
-    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work: updated.data, confirmUnsupportedMarkup,
+    const { saved, uncheckedSceneMedia } = await writeDesignRepoWork(checkout, {
+        ref, repoSaveBasis, before, work: updated.data, confirmUnsupportedMarkup,
         observeSceneAssets: true,
         ...(opened.repoTokenModes ? { linkedTokens: true } : {}),
         ...(operations.some(designLayerEditRemovesToken) ? { preserveTokenBindings: true } : {}),
@@ -524,14 +525,14 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     }, manifest, source);
     const frameRevision = saved.frameRevisions[frameId]!;
     updated.data.frames[frameId] = { ...updated.data.frames[frameId]!, frameRevision };
-    // Keep the editor's admitted observations in the receipt. Check uses the checkout
-    // scene already read for the edit, plus the hashes for the files this edit wrote.
+    // Keep the editor's observations in its receipt. Check can reuse the edit's
+    // snapshot only when the edit observed or guarded the complete scene.
     const files = { ...saved.repoSaveBasis.files };
     for (const [id, entry] of Object.entries(manifest.value.frames)) {
         if (saved.frameRevisions[id] !== before.frames[id]?.frameRevision) continue;
         for (const file of frameFiles(entry)) files[file] = opened.repoSaveBasis.files[file]!;
     }
-    const [designCheck] = manifest.value.designSystemRef && !opened.repoSaveBasis.systemFiles
+    const [designCheck] = uncheckedSceneMedia || (manifest.value.designSystemRef && !opened.repoSaveBasis.systemFiles)
         ? []
         : await checksAfterEdit({ ref, repoSaveBasis: { ...saved.repoSaveBasis, files } }, updated.data, [frameId],
             () => readBreakpoints(updated.data), opened.repoTokenModes);
@@ -552,7 +553,7 @@ export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input:
     const updated = DesignWorkV1Schema.safeParse(setDesignWorkPages(before, pages));
     if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
     const work = updated.data;
-    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup, observeSceneAssets: true }, manifest, source);
+    const { saved } = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup, observeSceneAssets: true }, manifest, source);
     // This receipt includes the full Work, so it can also acknowledge the retained frames it read.
     const files = { ...saved.repoSaveBasis.files };
     for (const id of Object.keys(work.frames)) {
@@ -563,8 +564,9 @@ export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input:
     return { ...saved, repoSaveBasis: { ...saved.repoSaveBasis, files }, work, diagnostics };
 }
 
-export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
-    return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true, confirmDisplacedMarkup: true });
+export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
+    const { saved } = await writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true, confirmDisplacedMarkup: true });
+    return saved;
 }
 
 function removedWorkTokenNames(previous: readonly DesignTokenModeV1[], next: readonly DesignTokenModeV1[]) {
@@ -578,7 +580,8 @@ function removedWorkTokenNames(previous: readonly DesignTokenModeV1[], next: rea
 
 async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     input: SaveInput & { observeSceneAssets?: true; confirmDisplacedMarkup?: true },
-    observed?: ObservedManifest, source?: Awaited<ReturnType<typeof openDesignRepoManifest>>): Promise<DesignRepoSaveResult> {
+    observed?: ObservedManifest, source?: Awaited<ReturnType<typeof openDesignRepoManifest>>):
+    Promise<{ saved: DesignRepoSaveResult; uncheckedSceneMedia: boolean }> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
     const folder = folderPath(ref);
@@ -753,10 +756,14 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     const manifestChanged = !pluginJsonValuesEqual(manifest, previous);
     // Full Work receipts can introduce media through an externally edited frame. Observe only the
     // newly required members, keeping the caller's hashes for bytes it has already seen.
+    const carriedSceneFiles: string[] = [];
     if (input.observeSceneAssets) {
         const unobserved = [...collectEditableDesignSceneAssetIds(work, fontFaces)].flatMap(id => {
             const file = previous.assets[id]?.file;
-            return file && !Object.hasOwn(files, file) ? [file] : [];
+            if (!file) return [];
+            if (!Object.hasOwn(files, file)) return [file];
+            carriedSceneFiles.push(file);
+            return [];
         });
         for (const [file, bytes] of await readOperands(checkout, ref, unobserved)) {
             if (bytes === undefined) missing(file);
@@ -780,10 +787,14 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         const { [path]: expectedHash, ...operands } = pathsToGuard;
         const hash = await write(path, single.bytes, expectedHash!, { ...operands, [ref.path]: manifestHash });
         files[file] = hash;
-        return { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions,
-            workspaceFileWrite: { workspaceId: ref.workspaceId, path, hash } };
+        return { saved: { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions,
+            workspaceFileWrite: { workspaceId: ref.workspaceId, path, hash } },
+            uncheckedSceneMedia: carriedSceneFiles.some(file => !Object.hasOwn(pathsToGuard, folder + file)) };
     }
-    if (!manifestChanged && writes.length === 0 && !addedAssets.size) return { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions };
+    if (!manifestChanged && writes.length === 0 && !addedAssets.size) {
+        return { saved: { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions },
+            uncheckedSceneMedia: carriedSceneFiles.length > 0 };
+    }
 
     await Promise.all([
         ...writes.map(async member => {
@@ -797,7 +808,8 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     ]);
     const savedHash = await write(ref.path, encodeDesignRepoManifest(manifest, eol), manifestHash, pathsToGuard);
     const retained = new Set([...Object.values(frames).flatMap(frameFiles), ...Object.values(assets).map(asset => asset.file)]);
-    return { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedHash, assetFiles: repoAssetFiles(assets),
+    return { saved: { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedHash, assetFiles: repoAssetFiles(assets),
         files: Object.fromEntries(Object.entries(files).filter(([file]) => retained.has(file))) },
-        frameRevisions, workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path, hash: savedHash } };
+        frameRevisions, workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path, hash: savedHash } },
+        uncheckedSceneMedia: carriedSceneFiles.some(file => !Object.hasOwn(pathsToGuard, folder + file)) };
 }

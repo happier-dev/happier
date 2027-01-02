@@ -165,11 +165,15 @@ it('opens a populated Work in two reads, then saves consecutive frame edits with
     expect(reopened.media?.assets.get(image.assetId)?.bytes).toEqual(Buffer.from(image.bytes));
 });
 
-it.each([false, true])('admits one checkout to save a UI frame edit and preserves the exact stale basis refusal (inherited viewport: %s)', async inherited => {
+it.each([
+    { inherited: false, peerPicture: false },
+    { inherited: true, peerPicture: false },
+    { inherited: false, peerPicture: true },
+])('checks a saved UI frame edit (inherited viewport: $inherited, peer picture change: $peerPicture)', async ({ inherited, peerPicture }) => {
     const io = await checkout();
     const { breakpoints: _breakpoints, ...responsive } = work;
     const manifest = await seed(io.port, inherited ? responsive : work);
-    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: peerPicture ? 'scene' : false });
     const admissions = vi.fn(async () => io.admit());
     const storage = { account: { kv: { async get() { return { value: { breakpoints: [768] } }; } } } } as unknown as StorageService;
     const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
@@ -183,13 +187,16 @@ it.each([false, true])('admits one checkout to save a UI frame edit and preserve
             return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
         },
     };
-    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
     try {
         const sibling = folder + manifest.frames.CON!.file;
         const beforePeer = await readFile(join(root, sibling), 'utf8');
         const originalSibling = Buffer.from(beforePeer.replace('Launch', 'Peer change'));
         expect(originalSibling.toString()).not.toBe(beforePeer);
         await writeFile(join(root, sibling), originalSibling);
+        const picture = manifest.assets[image.assetId]!.file;
+        const peerBytes = new Uint8Array(image.bytes.byteLength).fill(29);
+        if (peerPicture) await writeFile(join(root, folder + picture), peerBytes);
         const input = { ref, repoSaveBasis: opened.repoSaveBasis, frameId: 'Frame',
             expectedFrameRevision: opened.work.frames.Frame!.frameRevision, mutationId: 'repo-text-change',
             operations: [{ op: 'set_text', nodeId: 'title', text: 'Ready to publish' }] };
@@ -202,11 +209,27 @@ it.each([false, true])('admits one checkout to save a UI frame edit and preserve
         const admissionsForEdit = admissions.mock.calls.length;
         const saved = await openDesignRepoWork(io.port, ref, { includeAssets: false });
         expect(saved.work.frames.Frame?.layerTree.nodes.title).toEqual({ kind: 'text', text: 'Ready to publish' });
-        expect(ack).toMatchObject({ frameRevision: saved.work.frames.Frame!.frameRevision,
-            designCheck: { input: { ref, frameRevision: saved.work.frames.Frame!.frameRevision, viewportId: inherited ? 'bp-768' : 'bp-1200' } } });
-        const { designCheck } = ack as { designCheck: { input: JsonValue } };
+        expect(ack).toMatchObject({ frameRevision: saved.work.frames.Frame!.frameRevision });
+        let checkInput: JsonValue;
+        if (peerPicture) {
+            expect(readsForEdit).not.toContain(folder + picture);
+            expect(ack).not.toHaveProperty('designCheck');
+            expect(ack).toHaveProperty(['repoSaveBasis', 'files', picture], opened.repoSaveBasis.files[picture]);
+            const designCheckRead = DesignRepoFrameEditResultSchema.shape.designCheckRead.parse((ack as Record<string, JsonValue>).designCheckRead);
+            expect(designCheckRead?.input).toEqual({ ref, includeAssets: 'scene', renderTarget: { frameId: 'Frame' } });
+            const result = DesignRepoWorkReadResultSchema.parse(await account.invokeAction(
+                designCheckRead!.action, designCheckRead!.input, { surface: 'ui', accountScope },
+            ));
+            expect(result.renderTarget?.repoSaveBasis.files[picture]).toBe(computeSha256HexDigest(peerBytes));
+            checkInput = result.renderTarget!;
+        } else {
+            expect(ack).toMatchObject({ designCheck: { input: {
+                ref, frameRevision: saved.work.frames.Frame!.frameRevision, viewportId: inherited ? 'bp-768' : 'bp-1200',
+            } } });
+            checkInput = DesignRepoFrameEditResultSchema.shape.designCheck.parse((ack as Record<string, JsonValue>).designCheck)!.input;
+        }
         const signal = new AbortController().signal;
-        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, designCheck.input, {
+        const check = () => runDesignRenderAction(DESIGN_ACTION_IDS.lint, checkInput, {
             requesterAccountId: 'designer', signal,
             async reverse() { throw new Error('Repository scenes use the daemon renderer'); },
             async open() { throw new Error('Repository scenes use the checkout'); },
@@ -224,7 +247,12 @@ it.each([false, true])('admits one checkout to save a UI frame edit and preserve
                 });
                 return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
             },
-        })).resolves.toMatchObject({ placement: 'daemon', frameId: 'Frame' });
+        });
+        await expect(check()).resolves.toMatchObject({ placement: 'daemon', frameId: 'Frame' });
+        if (peerPicture) {
+            await writeFile(join(root, folder + picture), image.bytes);
+            await expect(check()).rejects.toMatchObject({ code: 'version_mismatch' });
+        }
         expect(await readFile(join(root, sibling))).toEqual(originalSibling);
         io.writes.length = 0;
         await expect(invoke()).rejects.toMatchObject({ code: 'version_mismatch' });
