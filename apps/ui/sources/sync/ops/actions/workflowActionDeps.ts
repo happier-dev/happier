@@ -69,7 +69,7 @@ import { ActionExecuteFailureAnswerSchema, type ActionExecuteFailure, type Actio
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
-import { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, CloudComputerOfferV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { readWorkflowCloudComputerOffer, selectWorkflowBrokerRentalProviders } from '@/sync/api/machines/cloudComputerOfferApi';
 import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { prepareBrokerRentalSchedule, withdrawBrokerRentalSchedule } from './actionBrokerRentalSchedule';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
@@ -1040,22 +1040,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 }, authoring: { resources: input.resources },
                 readPrivateProvision: async funding => {
                     if (funding?.kind === 'home') {
-                        const response = await account.request(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, { method: 'GET', signal });
+                        const offer = await readWorkflowCloudComputerOffer(account.request, signal);
                         account.assertCurrent();
                         signal?.throwIfAborted();
-                        if (response.status !== 404) {
-                            if (!response.ok) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
-                            const offer = CloudComputerOfferV1Schema.parse(await response.json());
-                            const providers = offer.providers?.filter(provider => provider.sizes?.includes(funding.size));
-                            if (providers?.[0]?.entryDigest) {
-                                const bound = bindUiBrokerAccountCustody(account, signal);
-                                if (!bound?.pin.rentalReceiptPublicKey) {
-                                    throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
-                                }
-                                const published = observation.publishedHomeConnectionDescriptor;
-                                if (!published) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
-                                return { brokerRental: prepareBrokerRentalSchedule(bound, published, reviewed, providers) };
+                        const providers = selectWorkflowBrokerRentalProviders(offer, funding.size);
+                        if (providers) {
+                            const bound = bindUiBrokerAccountCustody(account, signal);
+                            if (!bound?.pin.rentalReceiptPublicKey) {
+                                throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
                             }
+                            const published = observation.publishedHomeConnectionDescriptor;
+                            if (!published) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+                            return { brokerRental: prepareBrokerRentalSchedule(bound, published, reviewed, providers) };
                         }
                     }
                     // The fixed start of an older private service knows due times only.

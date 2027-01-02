@@ -1920,6 +1920,71 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
+    it.each(['missing offer', 'unsigned entry', 'own provider', 'signed rental'] as const)(
+        'shows whether a funded schedule on Happier Cloud is available before saving: %s', async (choice) => {
+        const { FieldSelect } = await import('@/components/workflows/triggers/TriggerPopover');
+        const { refreshAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+        const { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1 } = await import('@happier-dev/protocol/machines/managed/homeComputeV1');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', HAPPIER_CLOUD_ORIGIN, true,
+            choice === 'own provider' ? 'cloud-key' : undefined);
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-trigger-home.example' });
+        try {
+            const resolution = await resolveServerCredentialAccountScope(home.serverId);
+            if (resolution.kind !== 'bound') throw new Error('Expected the schedule Home Account');
+            const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+            harness.answer(home.serverId, 'GET /v1/account/plan', {
+                status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: true } },
+            });
+            const direct = { providerId: 'home-direct', sizes: ['small'] };
+            const signed = { providerId: 'home-signed', sizes: ['small'],
+                entryDigest: encodeBase64(new Uint8Array(32).fill(3), 'base64url') };
+            const providers = choice === 'unsigned entry' ? [direct, signed] : choice === 'signed rental' ? [signed, direct] : null;
+            harness.answer(home.serverId, BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, providers
+                ? { body: { sizes: ['small'], sources: [], providers } }
+                : { status: 404, body: { error: 'not_found' } });
+            harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: {
+                ...createRootLayoutFeaturesResponse({
+                    features: { workflows: { enabled: true, hostedEscrow: { enabled: true } } },
+                    capabilities: { serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: HAPPIER_CLOUD_ORIGIN } },
+                }),
+                homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: HAPPIER_CLOUD_ORIGIN,
+                    revision: 1, endpoints: [{ kind: 'https', url: HAPPIER_CLOUD_ORIGIN }] },
+            } });
+            await refreshAccountPlan({ serverId: home.serverId });
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const definition = createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            });
+            const screen = await renderScreen(<InjectedAuthProvider credentials={home.credentials}>
+                <NewAccountTriggerPopover initialProject={project} accountLifetime={accountLifetime}
+                    initialActionTargets={[{ kind: 'inline', definition }]}
+                    anchorRef={React.createRef()} onRequestClose={vi.fn()} />
+            </InjectedAuthProvider>);
+            const fundedChoice = () => screen.findAllByType(FieldSelect)
+                .find(field => field.props.testID === 'workflows-column-new-trigger-funded-provisioning');
+            await vi.waitFor(() => expect(fundedChoice()?.props.items, screen.getTextContent())
+                .toContainEqual(expect.objectContaining({ id: 'funded' })));
+            if (choice === 'signed rental') {
+                await vi.waitFor(() => expect(fundedChoice()?.props.items).not.toContainEqual(expect.objectContaining({ id: 'funded', disabled: true })));
+                await act(async () => fundedChoice()?.props.onSelect('funded'));
+                expect(fundedChoice()?.props.selectedId).toBe('funded');
+                expect(home.writes).toEqual([]);
+                return;
+            }
+            await vi.waitFor(() => {
+                expect(fundedChoice()?.props.subtitle ?? '').toContain(t('workflows.triggers.custody.refusals.hostedEscrowNotSupported'));
+                expect(fundedChoice()?.props.items).toContainEqual(expect.objectContaining({ id: 'funded', disabled: true }));
+            });
+            await act(async () => fundedChoice()?.props.onSelect('funded'));
+            expect(fundedChoice()?.props.selectedId).toBe('existing');
+            expect(home.writes).toEqual([]);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('keeps one-time triggers on ordinary Home escrow without selecting the private Broker', async () => {
         const home = await createArmingHome();
         try {

@@ -6,6 +6,8 @@ import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readAutomationArmingKindV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { readHeldWorkflowSetupRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import { AutomationTriggerReferenceV1Schema, type AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import { readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
@@ -19,6 +21,8 @@ import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/e
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/managedCreationScopeTrigger';
 import { managedControlRetentionIntents } from '@/components/settings/machines/managed/managedRetentionPresentation';
+import { useWorkflowCloudComputerOffer } from '@/components/settings/machines/managed/useCloudComputerOffer';
+import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 
@@ -29,6 +33,10 @@ import { CollectionListGroupLabel } from '@/components/ui/lists/collection/Colle
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
+import { selectWorkflowBrokerRentalProviders } from '@/sync/api/machines/cloudComputerOfferApi';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { projectPresetArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
+import { readFixedProvisionBroker } from '@/sync/ops/settings/provisionBroker';
 import type { AutomationDefinitionUnavailableRow } from '@/sync/domains/automations/automationTypes';
 import { usePrivateBrokerAvailable, usePrivateBrokerConfigured } from '@/sync/domains/plans/accountPlanResource';
 import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
@@ -39,7 +47,7 @@ import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/wo
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -843,6 +851,32 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [beforeTriggersSkipped, setBeforeTriggersSkipped] = React.useState(false);
     const activeLifetime = useActiveServerAccountScopeLifetime(offersProvisioning() && props.accountLifetime === undefined);
     const beforeTriggersLifetime = offersProvisioning() ? props.accountLifetime ?? activeLifetime : null;
+    const scope = beforeTriggersLifetime?.scope;
+    const placement = project?.sessionPlacement;
+    const fixed = scope && canChooseProvisioning() ? readFixedProvisionBroker(scope.serverId) : null;
+    const checkScheduledProvision = fixed?.kind === 'unavailable' && scope !== undefined && placement?.kind === 'preset'
+        && placement.homeId === getServerProfileById(scope.serverId)?.serverIdentityId;
+    const { state: presetRead } = useMachinePreset(checkScheduledProvision ? scope.serverId : '', checkScheduledProvision ? placement.presetId : '');
+    const preset = presetRead.value;
+    const armPlacement = preset && scope && projectPresetArmingPlacement(preset, scope.accountId);
+    const canUseScheduledProvision = !!preset && preset.archivedAt === undefined && !!armPlacement && armPlacement.kind !== 'device'
+        && readAutomationArmingKindV1(armPlacement) === 'hosted-workflow' && !readHeldWorkflowSetupRefusalV1(preset.setup);
+    const size = canUseScheduledProvision && preset.funding?.kind === 'home' ? preset.funding.size : undefined;
+    const { binding } = useServerCredentialAccountScopeBinding(size !== undefined ? scope?.serverId : null);
+    const rental = useWorkflowCloudComputerOffer(binding && scope && areServerAccountScopesEqual(binding.scope, scope) ? binding : null);
+    const check = () => {
+        if (!checkScheduledProvision) return null;
+        if (!preset) return presetRead.error ?? 'loading';
+        if (!canUseScheduledProvision) return null;
+        if (size === undefined) return fixed.code;
+        if (rental.readFailed) return 'admission_unavailable';
+        if (rental.readPending || !rental.offer) return 'loading';
+        return selectWorkflowBrokerRentalProviders(rental.offer, size) ? null : fixed.code;
+    };
+    const scheduledProvisionRefusal = check();
+    const provisionRefusalText = scheduledProvisionRefusal === null ? undefined
+        : scheduledProvisionRefusal === 'loading' ? t('common.loading')
+            : formatWorkflowProblemMessage(new WorkflowActionError({ rawCode: scheduledProvisionRefusal, message: scheduledProvisionRefusal }));
     React.useEffect(() => {
         const lifetime = beforeTriggersLifetime;
         beforeTriggers.current = false;
@@ -897,6 +931,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
                     target={project}
+                    custodyPreset={checkScheduledProvision ? preset : undefined}
                     copyOnceScheduleWarning={when.kind === 'schedule'}
                     allowRestrictedSchedule={when.kind === 'schedule' && !props.scheduleEnvironment && !props.deploymentEnvironment}
                     onChange={(next) => {
@@ -922,14 +957,16 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     || (when.kind === 'pluginEvent' && when.eventRef?.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)) && <FieldSelect
                     testID="workflows-column-new-trigger-funded-provisioning"
                     title={t('workflows.triggers.hosted.fundedProvisioning')}
-                    subtitle={[t('workflows.triggers.hosted.fundedProvisioningProvider'),
+                    subtitle={[when.kind === 'schedule' && provisionRefusalText !== undefined ? provisionRefusalText
+                        : t('workflows.triggers.hosted.fundedProvisioningProvider'),
                         ...(beforeTriggersSkipped ? [t('workflows.triggers.hosted.fundedProvisioningBeforeTriggers')] : [])].join('\n')}
                     items={[
                         { id: 'existing', title: t('common.no') },
-                        { id: 'funded', title: t('common.yes') },
+                        { id: 'funded', title: t('common.yes'), disabled: when.kind === 'schedule' && scheduledProvisionRefusal !== null },
                     ]}
                     selectedId={fundedProvisioning ? 'funded' : 'existing'}
                     onSelect={(id) => {
+                        if (id === 'funded' && when.kind === 'schedule' && scheduledProvisionRefusal !== null) return;
                         setFundedProvisioning(id === 'funded');
                         setBeforeTriggersSkipped(beforeTriggers.current);
                     }}
@@ -966,6 +1003,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 if (write.target === null || write.trigger === null || project === null) return;
                 const useFundedProvisioning = fundedProvisioning && canChooseProvisioning() && (write.trigger.kind === 'schedule' || (write.trigger.kind === 'pluginEvent'
                     && 'sourceConfig' in write.trigger && readSep3415ManagedWebhookSourceV1(write.trigger.eventRef, write.trigger.sourceConfig) !== null));
+                if (useFundedProvisioning && write.trigger.kind === 'schedule' && scheduledProvisionRefusal !== null) return false;
                 const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(props.scheduleEnvironment, write.trigger.kind);
                 await receipt.add({
                     target: write.target,

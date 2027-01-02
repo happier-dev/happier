@@ -1,8 +1,8 @@
-import { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, CloudComputerOfferV1Schema, type CloudComputerOfferV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, CloudComputerOfferV1Schema, type CloudComputerOfferV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { serverFetch } from '@/sync/http/client';
+import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { inspectUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -11,6 +11,25 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 export type CloudComputerOffer = CloudComputerOfferV1 & Readonly<{ encrypted: boolean }>;
 
 const NO_OFFER: CloudComputerOffer = Object.freeze({ sizes: [], sources: [], encrypted: false });
+
+/** The Home's unfiltered provider order for scheduling a Broker rental. */
+export async function readWorkflowCloudComputerOffer(request: ServerFetch, signal?: AbortSignal): Promise<CloudComputerOfferV1> {
+    const response = await request(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, { method: 'GET', signal });
+    if (response.status === 404) return { sizes: [], sources: [] };
+    if (!response.ok) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+    return CloudComputerOfferV1Schema.parse(await response.json());
+}
+
+/** The first compatible provider decides whether this size uses the Broker rental path. */
+export function selectWorkflowBrokerRentalProviders(offer: CloudComputerOfferV1, size: HomeComputeSizeV1) {
+    const providers = offer.providers?.filter(provider => provider.sizes?.includes(size));
+    return providers?.[0]?.entryDigest ? providers : undefined;
+}
+
+export function fetchWorkflowCloudComputerOffer(scope: ServerAccountScope, signal: AbortSignal): Promise<CloudComputerOfferV1> {
+    return runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch, signal },
+        authority => readWorkflowCloudComputerOffer(authority.request, signal));
+}
 
 /** What this Account can start on this Home without a provider account of its own. A Home without the offer has none. */
 export async function fetchCloudComputerOffer(scope: ServerAccountScope, signal?: AbortSignal, existingManagedId?: string): Promise<CloudComputerOffer> {

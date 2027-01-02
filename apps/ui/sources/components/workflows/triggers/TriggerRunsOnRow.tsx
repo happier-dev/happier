@@ -96,6 +96,7 @@ export function TriggerRunsOnRow(props: Readonly<{
     onUseSame?: () => void;
     cloudPlacement?: Readonly<{ selected: boolean; onChange: (selected: boolean) => void }>;
     copyOnceScheduleWarning?: boolean;
+    custodyPreset?: React.ComponentProps<typeof TriggerPresetCustodyRow>['preset'];
     /** Schedules alone start these Runs. */
     scheduledRuns?: boolean;
     allowRestrictedSchedule?: boolean;
@@ -234,7 +235,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
         <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}
             copyOnceScheduleWarning={props.copyOnceScheduleWarning} />
-        <TriggerPresetCustodyRow testID={`${props.testID}-custody`} target={props.target} accountLifetime={props.accountLifetime} />
+        <TriggerPresetCustodyRow testID={`${props.testID}-custody`} target={props.target} accountLifetime={props.accountLifetime} preset={props.custodyPreset} />
         </>
     );
 }

@@ -52,8 +52,14 @@ async function readPublishedBroker(account: BrokerAccount, signal?: AbortSignal)
     return published.success ? published.data : refuse('automation_hosted_escrow_not_supported');
 }
 
-function isHappierCloudHome(account: BrokerAccount): boolean {
-    return isHappierCloudHomeOrigin(getServerProfileById(account.serverId)?.serverUrl ?? '');
+export function readFixedProvisionBroker(serverId: string): Readonly<
+    { kind: 'selfHosted' } | { kind: 'available'; broker: PrivateProvisionBrokerPublicKeyV1 }
+    | { kind: 'unavailable'; code: 'automation_hosted_escrow_not_supported' }
+> {
+    if (!isHappierCloudHomeOrigin(getServerProfileById(serverId)?.serverUrl ?? '')) return { kind: 'selfHosted' };
+    return HAPPIER_CLOUD_PROVISION_BROKER
+        ? { kind: 'available', broker: HAPPIER_CLOUD_PROVISION_BROKER }
+        : { kind: 'unavailable', code: 'automation_hosted_escrow_not_supported' };
 }
 
 /**
@@ -61,7 +67,7 @@ function isHappierCloudHome(account: BrokerAccount): boolean {
  * has nothing to remember yet: the first Workflow that needs the key does it then.
  */
 export async function readBrokerDigestToRemember(account: BrokerAccount, signal?: AbortSignal): Promise<string | null> {
-    if (isHappierCloudHome(account)) return null;
+    if (readFixedProvisionBroker(account.serverId).kind !== 'selfHosted') return null;
     try {
         return digestPrivateProvisionBrokerPublicKeyV1(await readPublishedBroker(account, signal));
     } catch {
@@ -79,7 +85,9 @@ export async function readBrokerDigestToRemember(account: BrokerAccount, signal?
 export async function readTrustedProvisionBroker(
     account: BrokerAccount & Pick<LazyActionAccountContext, 'readRawSettings' | 'mutateRawSettings'>, signal?: AbortSignal,
 ): Promise<PrivateProvisionBrokerPublicKeyV1 | null> {
-    if (isHappierCloudHome(account)) return HAPPIER_CLOUD_PROVISION_BROKER ?? refuse('automation_hosted_escrow_not_supported');
+    const fixed = readFixedProvisionBroker(account.serverId);
+    if (fixed.kind === 'available') return fixed.broker;
+    if (fixed.kind === 'unavailable') refuse(fixed.code);
     const broker = await readPublishedBroker(account, signal);
     const digest = digestPrivateProvisionBrokerPublicKeyV1(broker);
     const readRemembered = (raw: Readonly<Record<string, unknown>>) => settingsParse(raw).hostedWorkflowCustodyBrokerDigest;

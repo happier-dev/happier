@@ -28,6 +28,7 @@ import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider, type SurfaceFres
 import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { saveUnheldTriggerSet } from '@/sync/domains/workflows/workflowTriggerActions';
 import { workflowBlockCardName, workflowFailingStepName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
@@ -288,6 +289,8 @@ const styles = StyleSheet.create({
 function usePresetCustody(props: Readonly<{
   target: WorkflowRunsOnTargetV1 | null;
   accountLifetime?: ServerAccountScopeLifetime | null;
+  /** The schedule form already reads this preset to offer funded provisioning. */
+  preset?: OpenedManagedMachinePresetV1 | null;
   /** The saved set's arm, when the shown target is the saved one. */
   arming?: AutomationArmingReadbackV1;
   /** The saved start holds an older version of the Workflow, or of one inside it. */
@@ -308,7 +311,9 @@ function usePresetCustody(props: Readonly<{
   const placement = props.target?.sessionPlacement;
   const profile = scope ? getServerProfileById(scope.serverId) : null;
   const presetId = placement?.kind === 'preset' && placement.homeId === profile?.serverIdentityId ? placement.presetId : '';
-  const { state: { value: preset } } = useMachinePreset(scope?.serverId ?? '', presetId);
+  const { state: { value: readPreset } } = useMachinePreset(props.preset === undefined ? scope?.serverId ?? '' : '',
+    props.preset === undefined ? presetId : '');
+  const preset = props.preset === undefined ? readPreset : props.preset;
   const armPlacement = preset && presetId && scope ? projectPresetArmingPlacement(preset, scope.accountId) : null;
   const router = useRouter();
   const cloudRunsEnded = useCloudRunsEndedByEncryption(scope, preset?.hostedProviderSecretRef);
@@ -416,6 +421,7 @@ export function TriggerPresetCustodyRow(props: Readonly<{
   testID: string;
   target: WorkflowRunsOnTargetV1 | null;
   accountLifetime?: ServerAccountScopeLifetime | null;
+  preset?: OpenedManagedMachinePresetV1 | null;
 }>): React.ReactElement | null {
   const custody = useTriggerPresetCustody(props);
   return custody ? <TriggerCustodyItem testID={props.testID} custody={custody} /> : null;
