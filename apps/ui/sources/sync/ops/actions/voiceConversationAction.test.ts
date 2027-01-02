@@ -1544,7 +1544,17 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             await act(async () => { await invoke('ui.voice_global.set_muted', { expectedAttempt, muted: true }); });
             expect(micTrack().enabled).toBe(false);
             const pointer = screen.findAllByTestId('voice-glance-hold').find(node => typeof node.props.onLongPress === 'function')!;
-            await act(async () => { pointer.props.onPressIn(); pointer.props.onLongPress(); });
+            const pointerGesture = () => screen.findAllByTestId('voice-glance-hold-gesture')
+                .find(node => typeof node.props.onPointerDown === 'function')!.props;
+            const contact = {
+                currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, right: 20, bottom: 20 }) },
+                nativeEvent: { pointerId: 1, pointerType: 'touch', clientX: 10, clientY: 10 },
+            };
+            await act(async () => {
+                pointerGesture().onPointerDown(contact);
+                pointer.props.onPressIn();
+                pointer.props.onLongPress();
+            });
             await vi.waitFor(() => expect(micTrack().enabled).toBe(true));
             await act(async () => {
                 if (outcome === 'approved release') decision.resolve(true);
@@ -1557,8 +1567,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             await act(async () => storage.setState(state => ({ settings: { ...state.settings,
                 actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }),
             } })));
-            const pointerGesture = screen.findAllByTestId('voice-glance-hold-gesture').find(node => typeof node.props.onPointerUp === 'function')!;
-            await act(async () => { pointerGesture.props.onPointerUp(); });
+            await act(async () => { pointerGesture().onPointerUp(contact); });
             await vi.waitFor(() => expect(commits()).toHaveLength(1));
             expect(micTrack().enabled).toBe(false);
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });

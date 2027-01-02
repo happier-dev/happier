@@ -9,6 +9,10 @@ import { readHostActivelyFocused, useHostActivelyFocusedEffect } from '@/utils/r
 
 const isActivationKey = (key: string | undefined): boolean => key === 'Enter' || key === ' ' || key === 'Spacebar';
 
+function isOutsideMark({ clientX, clientY }: PointerEvent, { left, right, top, bottom }: DOMRect): boolean {
+    return clientX < left || clientX > right || clientY < top || clientY > bottom;
+}
+
 type VoiceHoldPressProps = Pick<HappierPressableProps, 'onPress' | 'onPressIn' | 'onPressOut' | 'onFocusChange' | 'onKeyDown' | 'onLongPress'>;
 type VoiceHoldProps = Readonly<{
     testID: string;
@@ -39,8 +43,9 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     const heldInput = React.useRef<VoiceHeldInput | null>(null);
     const secondaryGesture = React.useRef(false);
     const moved = React.useRef(false);
-    const mouse = React.useRef<Readonly<{ id: number; mark: HTMLElement; place: DOMRect }> | null>(null);
+    const webPointer = React.useRef<Readonly<{ id: number; type: string; mark: HTMLElement; place: DOMRect }> | null>(null);
     const cancel = React.useCallback(() => {
+        webPointer.current = null;
         moved.current = true;
         const held = heldInput.current;
         heldInput.current = null;
@@ -60,8 +65,8 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
         if (moved.current || heldInput.current || (isActivelyFocused ?? readHostActivelyFocused()) === false) return;
         heldInput.current = beginHoldToTalk?.() ?? null;
         if (!heldInput.current) return;
-        // The call's own words change beside the mark and may move it. The hold stays with the place that was pressed.
-        mouse.current?.mark.setPointerCapture(mouse.current.id);
+        const pointer = webPointer.current;
+        if (pointer?.type === 'mouse') pointer.mark.setPointerCapture(pointer.id);
         onHoldChange?.(true);
     }, [beginHoldToTalk, isActivelyFocused, onHoldChange]);
     // A held key repeats: that is the keyboard's press and hold. A single key press stays the ordinary press.
@@ -79,13 +84,16 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     useHostActivelyFocusedEffect((focused) => {
         if (isActivelyFocused === undefined && !focused) cancel();
     }, [cancel, isActivelyFocused]);
+    const cancelWebPointer = ({ nativeEvent }: React.PointerEvent<HTMLElement>) => {
+        if (webPointer.current?.id === nativeEvent.pointerId) cancel();
+    };
     const control = children({
         onPress: () => { if (!secondaryGesture.current) onPress(); },
         onPressIn: () => { secondaryGesture.current = false; moved.current = false; },
-        onPressOut: (event) => {
+        onPressOut: Platform.OS === 'web' ? undefined : (event) => {
             const native = event?.nativeEvent;
             // Native Pressability deactivates outside its region while the same finger is still down.
-            if (Platform.OS !== 'web' && native && typeof native === 'object'
+            if (native && typeof native === 'object'
                 && 'identifier' in native && 'touches' in native && Array.isArray(native.touches)) {
                 const touches: readonly unknown[] = native.touches;
                 if (touches.some(touch => touch !== null && typeof touch === 'object'
@@ -105,21 +113,41 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     // Successful release is distinct from press-out (which also fires for cancellation).
     // The host handle, not this gesture adapter, owns currentness and exactly one commit.
     return (
-        <View testID={`${testID}-gesture`} onTouchEnd={release} onTouchCancel={cancel}
-            onPointerUp={release} onPointerCancel={cancel} onPointerLeave={cancel}
+        <View testID={`${testID}-gesture`}
             {...(Platform.OS === 'web' ? {
                 onPointerDown: ({ nativeEvent, currentTarget }: React.PointerEvent<HTMLElement>) => {
-                    mouse.current = nativeEvent.pointerType === 'mouse'
-                        ? { id: nativeEvent.pointerId, mark: currentTarget, place: currentTarget.getBoundingClientRect() } : null;
+                    if (!beginHoldToTalk || webPointer.current || heldInput.current) return;
+                    // The call can move the mark while held. Keep the place that was pressed.
+                    webPointer.current = {
+                        id: nativeEvent.pointerId,
+                        type: nativeEvent.pointerType,
+                        mark: currentTarget,
+                        place: currentTarget.getBoundingClientRect(),
+                    };
                 },
-                onPointerMove: ({ nativeEvent: { clientX: x, clientY: y } }: React.PointerEvent<HTMLElement>) => {
-                    const place = mouse.current?.place;
-                    if (heldInput.current && place && (x < place.left || x > place.right || y < place.top || y > place.bottom)) cancel();
+                onPointerMove: ({ nativeEvent }: React.PointerEvent<HTMLElement>) => {
+                    const pointer = webPointer.current;
+                    if (heldInput.current && pointer?.type === 'mouse' && pointer.id === nativeEvent.pointerId
+                        && isOutsideMark(nativeEvent, pointer.place)) cancel();
                 },
+                onPointerUp: ({ nativeEvent }: React.PointerEvent<HTMLElement>) => {
+                    const pointer = webPointer.current;
+                    if (pointer?.id !== nativeEvent.pointerId) return;
+                    webPointer.current = null;
+                    if (!heldInput.current) return;
+                    // Implicit touch capture can deliver this event to the mark from outside it.
+                    if (isOutsideMark(nativeEvent, pointer.place)) cancel();
+                    else release();
+                },
+                onPointerCancel: cancelWebPointer,
+                onPointerLeave: cancelWebPointer,
                 onKeyUp: (event: Readonly<{ key?: string; nativeEvent?: Readonly<{ key?: string }> }>) => {
-                    if (isActivationKey(event.key ?? event.nativeEvent?.key)) release();
+                    if (!webPointer.current && isActivationKey(event.key ?? event.nativeEvent?.key)) release();
                 },
-            } as object : null)}>
+            } as object : {
+                onTouchEnd: release, onTouchCancel: cancel,
+                onPointerUp: release, onPointerCancel: cancel, onPointerLeave: cancel,
+            })}>
             {control}
         </View>
     );

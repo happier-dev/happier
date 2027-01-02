@@ -19,42 +19,81 @@ async function holdMark(pointerType: 'mouse' | 'touch') {
     );
     const gesture = screen.findByTestId('voice-hold-gesture')!.props;
     const button = screen.findByTestId('voice-hold-button')!.props;
-    await act(async () => {
-        gesture.onPointerDown({ currentTarget: mark, nativeEvent: { pointerId: 7, pointerType } });
-        button.onPressIn();
+    const pointer = (clientX: number, clientY: number, pointerId = 7) => ({
+        currentTarget: mark,
+        nativeEvent: { pointerId, pointerType, isPrimary: pointerId === 7, clientX, clientY },
     });
-    expect(mark.setPointerCapture).not.toHaveBeenCalled();
-    await act(async () => button.onLongPress());
-    return { screen, held, mark, gesture, moveTo: (clientX: number, clientY: number) =>
-        act(async () => gesture.onPointerMove({ nativeEvent: { clientX, clientY } })) };
+    const start = () => act(async () => {
+        gesture.onPointerDown(pointer(112, 22));
+        button.onPressIn();
+        button.onLongPress();
+    });
+    await start();
+    return { screen, held, mark, gesture, pointer, start, moveTo: (clientX: number, clientY: number) =>
+        act(async () => gesture.onPointerMove(pointer(clientX, clientY))) };
 }
 
-describe('VoiceHoldControl under a mouse', () => {
+describe('VoiceHoldControl with a web pointer', () => {
     it('keeps the pointer once the hold has begun, and sends once when it is let go', async () => {
-        const { screen, held, mark, gesture, moveTo } = await holdMark('mouse');
+        const { screen, held, mark, gesture, moveTo, pointer } = await holdMark('mouse');
         expect(mark.setPointerCapture).toHaveBeenCalledExactlyOnceWith(7);
         await moveTo(112, 22);
-        await act(async () => { gesture.onPointerUp(); gesture.onPointerLeave(); });
+        await act(async () => { gesture.onPointerUp(pointer(112, 22)); gesture.onPointerLeave(pointer(112, 22)); });
         expect(held.release).toHaveBeenCalledOnce();
         expect(held.cancel).not.toHaveBeenCalled();
         await screen.unmount();
     });
 
     it('cancels when the person moves away from the place that was pressed', async () => {
-        const { screen, held, gesture, moveTo } = await holdMark('mouse');
+        const { screen, held, gesture, moveTo, pointer } = await holdMark('mouse');
         await moveTo(112, 80);
-        await act(async () => gesture.onPointerUp());
+        await act(async () => gesture.onPointerUp(pointer(112, 80)));
         expect(held.cancel).toHaveBeenCalledOnce();
         expect(held.release).not.toHaveBeenCalled();
         await screen.unmount();
     });
 
-    it('leaves a finger to the browser, which already keeps it on the mark', async () => {
-        const { screen, held, mark, moveTo } = await holdMark('touch');
-        await moveTo(112, 80);
-        expect(mark.setPointerCapture).not.toHaveBeenCalled();
-        expect(held.cancel).not.toHaveBeenCalled();
-        await screen.unmount();
+    it('cancels a captured finger lifted outside and sends on a fresh hold released inside', async () => {
+        const { screen, held, gesture, mark, start, moveTo, pointer } = await holdMark('touch');
+        try {
+            expect(mark.setPointerCapture).not.toHaveBeenCalled();
+            await moveTo(112, 80);
+            await act(async () => gesture.onPointerUp(pointer(112, 80)));
+            expect(held.cancel).toHaveBeenCalledOnce();
+            expect(held.release).not.toHaveBeenCalled();
+
+            await start();
+            await moveTo(112, 80);
+            await act(async () => gesture.onPointerUp(pointer(112, 22)));
+            expect(held.cancel).toHaveBeenCalledOnce();
+            expect(held.release).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('leaves a held turn to the finger that started it', async () => {
+        const { screen, held, gesture, start, pointer } = await holdMark('touch');
+        try {
+            await act(async () => {
+                gesture.onPointerDown(pointer(112, 22, 8));
+                gesture.onPointerUp(pointer(112, 22, 8));
+                gesture.onTouchEnd?.({ nativeEvent: { changedTouches: [{ identifier: 8 }] } });
+                gesture.onPointerLeave(pointer(112, 80, 8));
+            });
+            expect(held.release).not.toHaveBeenCalled();
+            expect(held.cancel).not.toHaveBeenCalled();
+
+            await act(async () => gesture.onPointerCancel(pointer(112, 22)));
+            expect(held.cancel).toHaveBeenCalledOnce();
+            expect(held.release).not.toHaveBeenCalled();
+
+            await start();
+            await act(async () => gesture.onPointerUp(pointer(112, 22)));
+            expect(held.release).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('cancels an active hold when host focus drops and refuses hold while inactive without re-rendering', async () => {
@@ -72,7 +111,13 @@ describe('VoiceHoldControl under a mouse', () => {
         try {
             const rendersAfterMount = childRenders;
             const button = screen.findByTestId('voice-hold-button')!.props;
+            const gesture = screen.findByTestId('voice-hold-gesture')!.props;
+            const pointer = (pointerId: number) => ({
+                currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, right: 20, bottom: 20 }) },
+                nativeEvent: { pointerId, pointerType: 'touch', clientX: 10, clientY: 10 },
+            });
             await act(async () => {
+                gesture.onPointerDown(pointer(1));
                 button.onPressIn();
                 button.onLongPress();
             });
@@ -95,10 +140,14 @@ describe('VoiceHoldControl under a mouse', () => {
             await act(async () => { reactNativeWebAppState.emit('active'); });
             expect(childRenders).toBe(rendersAfterMount);
             await act(async () => {
+                // A backgrounded tab may miss the first contact's terminal event.
+                gesture.onPointerDown(pointer(2));
                 button.onPressIn();
                 button.onLongPress();
             });
             expect(beginHoldToTalk).toHaveBeenCalledTimes(2);
+            await act(async () => gesture.onPointerUp(pointer(2)));
+            expect(held.release).toHaveBeenCalledOnce();
         } finally {
             await act(async () => { reactNativeWebAppState.emit('active'); });
             await screen.unmount();

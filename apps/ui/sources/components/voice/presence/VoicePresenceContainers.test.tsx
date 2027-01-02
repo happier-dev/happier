@@ -651,6 +651,11 @@ describe('VoiceIsland', () => {
 });
 
 describe('VoiceTopBarPresence', () => {
+    const pointer = () => ({
+        currentTarget: document.createElement('div'),
+        nativeEvent: { pointerId: 1, pointerType: 'touch', clientX: 0, clientY: 0 },
+    });
+
     it('keeps the disconnected failure in its pill with recovery and dismissal', async () => {
         const voice = projection('failed');
         screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
@@ -681,7 +686,12 @@ describe('VoiceTopBarPresence', () => {
         const idle = { ...projection('idle'), ...hold };
         screen = await renderScreen(<VoiceTopBarPresence voice={idle} />);
         const mark = () => screen!.findAllByTestId('voice-top-bar-rest').find(node => typeof node.props.onLongPress === 'function')!;
-        await act(async () => { mark().props.onPressIn(); mark().props.onLongPress(); });
+        const gesture = () => screen!.findAllByTestId('voice-top-bar-rest-gesture').find(node => node.props.onPointerDown)!;
+        await act(async () => {
+            gesture().props.onPointerDown(pointer());
+            mark().props.onPressIn();
+            mark().props.onLongPress();
+        });
         expect(beginHoldToTalk).toHaveBeenCalledOnce();
         // The person must see when to speak: nothing is heard before the call listens.
         const status = () => screen!.findByTestId('voice-top-bar-hold-status');
@@ -694,8 +704,7 @@ describe('VoiceTopBarPresence', () => {
         expect(screen.getTextContent()).toContain('listening');
         expect(screen.findByTestId('voice-top-bar-label')).toBeNull();
         expect(held.cancel).not.toHaveBeenCalled();
-        const gesture = screen.findAllByTestId('voice-top-bar-rest-gesture').find(node => node.props.onTouchEnd)!;
-        await act(async () => { gesture.props.onTouchEnd(); });
+        await act(async () => { gesture().props.onPointerUp(pointer()); });
         expect(held.release).toHaveBeenCalledOnce();
         expect(held.cancel).not.toHaveBeenCalled();
         expect(idle.onPrimaryAction).not.toHaveBeenCalled();
@@ -730,13 +739,17 @@ describe('VoiceTopBarPresence', () => {
 
         const mark = screen.findAllByTestId('voice-top-bar-mark').find(node => typeof node.props.onLongPress === 'function');
         expect(mark).toBeDefined();
-        await act(async () => { mark!.props.onPressIn(); mark!.props.onLongPress(); });
+        const gesture = () => screen!.findAllByTestId('voice-top-bar-mark-gesture').find(node => node.props.onPointerDown)!;
+        await act(async () => {
+            gesture().props.onPointerDown(pointer());
+            mark!.props.onPressIn();
+            mark!.props.onLongPress();
+        });
         expect(beginHoldToTalk).toHaveBeenCalledOnce();
         await screen.update(<VoiceTopBarPresence voice={{ ...voice, surfaceState, canHoldToTalk }} />);
         expect(held.cancel).not.toHaveBeenCalled();
         expect(screen.findAllByTestId('voice-top-bar-mark').find(node => typeof node.props.onPressIn === 'function')).toBe(mark);
-        const gesture = screen.findAllByTestId('voice-top-bar-mark-gesture').find(node => node.props.onTouchEnd)!;
-        await act(async () => { gesture.props.onTouchEnd(); mark!.props.onPress(); });
+        await act(async () => { gesture().props.onPointerUp(pointer()); mark!.props.onPress(); });
         expect(held.release).toHaveBeenCalledOnce();
         expect(held.cancel).not.toHaveBeenCalled();
         expect(voice.onPrimaryAction).not.toHaveBeenCalled();

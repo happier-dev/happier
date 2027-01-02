@@ -255,8 +255,19 @@ describe('VoiceComposerPlanet', () => {
             await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
             const firstHeldFrame = browser.peer.channel.sent.length;
             render(scene({ beginHoldToTalk }));
+            const gesture = () => tree!.root.findAll((node) => typeof node.type === 'string'
+                && node.props.testID === 'session-composer-voice-gesture')[0]!.props;
+            const pointer = (clientX = 10) => ({
+                currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, right: 20, bottom: 20 }) },
+                nativeEvent: { pointerId: 1, pointerType: 'touch', clientX, clientY: 10 },
+            });
             await act(async () => {
-                if (outcome !== 'keyboard') return control().props.onLongPress();
+                if (outcome !== 'keyboard') {
+                    gesture().onPointerDown(pointer());
+                    control().props.onPressIn();
+                    control().props.onLongPress();
+                    return;
+                }
                 control().props.onKeyDown({ key: ' ', repeat: false, preventDefault() {}, stopPropagation() {} });
                 expect(browser.micTrack.enabled).toBe(false);
                 control().props.onKeyDown({ key: ' ', repeat: true, preventDefault() {}, stopPropagation() {} });
@@ -268,27 +279,20 @@ describe('VoiceComposerPlanet', () => {
                 expect(browser.micTrack.enabled).toBe(true);
                 expect(control()).toBe(mark);
             }
-            const gesture = tree!.root.findAll((node) => typeof node.type === 'string'
-                && node.props.testID === 'session-composer-voice-gesture')[0]!;
             if (outcome === 'background') await act(async () => {
                 update(scene({ beginHoldToTalk, isActivelyFocused: false }));
             });
             await act(async () => {
-                if (outcome === 'jitter') gesture.props.onTouchMove?.();
-                if (outcome === 'drag') {
-                    const onPressOut = tree!.root.findByType(IconButton).props.onPressOut;
-                    if (!onPressOut) throw new Error('Expected the held Voice button to handle press-out');
-                    onPressOut({ nativeEvent: { type: 'touchmove' } });
-                }
-                if (outcome === 'cancel') gesture.props.onTouchCancel();
+                if (outcome === 'jitter') gesture().onPointerMove(pointer(12));
+                if (outcome === 'drag') gesture().onPointerMove(pointer(25));
+                if (outcome === 'cancel') gesture().onPointerCancel(pointer());
                 if (outcome === 'blur') {
                     const onFocusChange = tree!.root.findByType(IconButton).props.onFocusChange;
                     if (!onFocusChange) throw new Error('Expected the held Voice button to handle focus changes');
                     onFocusChange(false);
                 }
-                if (outcome === 'keyboard') return gesture.props.onKeyUp({ key: ' ' });
-                gesture.props.onTouchEnd();
-                gesture.props.onPointerUp();
+                if (outcome === 'keyboard') return gesture().onKeyUp({ key: ' ' });
+                gesture().onPointerUp(pointer(outcome === 'drag' ? 25 : 10));
             });
             expect(browser.micTrack.enabled).toBe(false);
             // The same channel also carries the initial tool/session envelope;
