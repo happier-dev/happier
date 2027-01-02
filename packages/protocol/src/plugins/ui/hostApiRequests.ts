@@ -621,9 +621,16 @@ export type PluginUiOpenDeploymentRequestV1 = z.infer<typeof PluginUiOpenDeploym
  * account ids are qualified by the producing contribution.
  */
 /** The mount supplies the checkout. Authors cannot address a filesystem. */
-export const PluginUiPickWorkspaceFileRequestV1Schema = lazyZodSchema(() => z.strictObject({}));
+export const PluginUiPickWorkspaceFileRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Ask for the picked file itself. A surface without a checkout then picks on the computer that runs its Actions. */
+  content: z.optional(z.literal(true)),
+}));
 export const PluginUiPickWorkspaceFileResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('picked'), relativePath: WorkspaceManifestRelativePathSchema }),
+  z.strictObject({
+    kind: z.literal('picked'), relativePath: WorkspaceManifestRelativePathSchema,
+    /** Only for a request with `content`: read as the person who picked it. */
+    base64: z.optional(z.string()),
+  }),
   z.strictObject({ kind: z.literal('cancelled') }),
   z.strictObject({
     kind: z.literal('unavailable'),

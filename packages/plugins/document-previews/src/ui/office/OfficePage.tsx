@@ -335,7 +335,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             testID="office-viewer-failed" title={copy('unavailable')} description={copy('retryOrMenu')} onRetry={office.startViewer} /> : null;
     const { target } = context.surface;
     const checkout = (target.kind === 'session' ? target.project : target.kind === 'project' ? target : undefined)?.checkout;
-    const choice = choosing && choosing === picturePointed && !computerAway ? <OfficePictureChoice files={file.source?.kind === 'workspaceFile'}
+    const choice = choosing && choosing === picturePointed && !computerAway ? <OfficePictureChoice
+        files={file.source?.kind === 'workspaceFile' || file.source?.kind === 'artifact' && !reviewReadiness.pending && reviewReadiness.ready !== false}
         folder={checkout?.rootPath.split(/[\\/]/).filter(Boolean).at(-1) ?? null} above={!narrow && seat !== undefined && container !== null && Number(seat.top) + CHOICE_ROOM > container.clientHeight}
         onClose={closeChoice} onDevice={picture => { closeChoice(); void pictures.fromDevice(choosing.place, picture); }}
         onFiles={() => { closeChoice(); void pictures.fromFiles(choosing.place); }} /> : null;

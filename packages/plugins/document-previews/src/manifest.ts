@@ -116,7 +116,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         }, ...(['pptx', 'xlsx'] as const).map(format => ({
             id: `office-${format}-kept`, kind: 'hostedWeb' as const,
             source: { kind: 'artifact' as const, artifact: `office-${format}` }, mountedRender: true,
-            requiredHostMethods: officeHostMethods,
+            requiredHostMethods: format === 'pptx' ? [...officeHostMethods, 'pickWorkspaceFile'] : officeHostMethods,
         }))],
     },
 });

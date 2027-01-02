@@ -1697,7 +1697,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertActive(options?.signal);
             assertInstalled('pickWorkspaceFile');
             const result = PluginUiPickWorkspaceFileResultV1Schema.safeParse(
-                await transport.request('pickWorkspaceFile', {}, options),
+                await transport.request('pickWorkspaceFile', options?.content ? { content: true } : {}, options),
             );
             if (!result.success) throwHostApiError('invalid_payload');
             return result.data;

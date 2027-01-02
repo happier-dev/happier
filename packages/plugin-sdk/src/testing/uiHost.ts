@@ -732,7 +732,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         input: PluginUiTestkitReplacePageLocationInput,
     ) => string | Promise<string>;
     setUnsavedChanges?: (input: Readonly<{ isDirty: boolean; signal: AbortSignal }>) => void | Promise<void>;
-    pickWorkspaceFile?: (signal: AbortSignal) => PluginUiPickWorkspaceFileResultV1 | Promise<PluginUiPickWorkspaceFileResultV1>;
+    pickWorkspaceFile?: (signal: AbortSignal, request: Readonly<{ content?: true }>) => PluginUiPickWorkspaceFileResultV1 | Promise<PluginUiPickWorkspaceFileResultV1>;
     deviceState?: (input: PluginUiDeviceStateRequestV1, signal: AbortSignal) => PluginUiDeviceStateResultV1 | Promise<PluginUiDeviceStateResultV1>;
     setPageNavigation?: (input: Readonly<{ navigation: PluginUiPageNavigationV1 | null; signal: AbortSignal }>) => void | Promise<void>;
     /** Delegate presentation to the captured host presenter. */
@@ -1926,10 +1926,9 @@ async function createPluginUiTestkitInternal<TSurface>(
             }
             case 'pickWorkspaceFile': {
                 if (!handlers.pickWorkspaceFile) throw fixtureError('unsupported_method', 'pickWorkspaceFile is not installed.');
-                if (!PluginUiPickWorkspaceFileRequestV1Schema.safeParse(message.payload).success) {
-                    throw fixtureError('invalid_payload', 'pickWorkspaceFile payload is invalid.');
-                }
-                return PluginUiPickWorkspaceFileResultV1Schema.parse(await handlers.pickWorkspaceFile(signal));
+                const payload = PluginUiPickWorkspaceFileRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'pickWorkspaceFile payload is invalid.');
+                return PluginUiPickWorkspaceFileResultV1Schema.parse(await handlers.pickWorkspaceFile(signal, payload.data));
             }
             case 'deviceState': {
                 if (!handlers.deviceState) throw fixtureError('unsupported_method', 'deviceState is not installed.');

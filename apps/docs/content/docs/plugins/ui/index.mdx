@@ -449,6 +449,12 @@ alone. An unavailable checkout or an out-of-checkout selection returns
 ordinary Action when the person confirms it. The picker supplies neither file
 contents nor permission to perform the Action.
 
+Pass `content: true` when you need the file itself: `picked` then also carries
+its bytes as `base64`, read with the access of the person who picked it. A
+surface without a checkout, such as a viewer for a kept file, can only ask this
+way. Happier then shows the files of the computer that runs your plugin's
+Actions, and `relativePath` is the file's name.
+
 ### Name the Session creation review (development)
 
 In unreleased 0.3, pass `creationReview: { title, body }` to

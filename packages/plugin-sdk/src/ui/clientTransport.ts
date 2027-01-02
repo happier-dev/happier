@@ -837,7 +837,7 @@ export async function createPluginUiHostApiClientFromTransport(
         },
         pickWorkspaceFile: async (options) => {
             const result = PluginUiPickWorkspaceFileResultV1Schema.safeParse(
-                await request('pickWorkspaceFile', {}, options?.signal),
+                await request('pickWorkspaceFile', options?.content ? { content: true } : {}, options?.signal),
             );
             if (!result.success) throw new PluginUiHostApiClientError('invalid_payload', 'pickWorkspaceFile_response_invalid');
             return result.data;

@@ -682,6 +682,39 @@ it('copies the pointed picture where the App has a clipboard for one, and says s
     expect(container.textContent).toContain('Couldn’t copy this here.');
 });
 
+it('offers the files of its computer for a picture in a kept deck while that computer answers', async () => {
+    const page = await setupKept('pptx');
+    page.hold(2, workbook);
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await page.loadAdapter();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0 }); return () => {}; } });
+    };
+    const Surface = officeSurface({ loadAdapter, file: page.options.file });
+    const pickWorkspaceFile = vi.fn<PluginUiHostApi['pickWorkspaceFile']>(async () => ({ kind: 'cancelled' }));
+    const surface = createSurfaceContextFixture({ target: { kind: 'app' }, machineExecutionReady: false });
+    let publish: ((next: SurfaceContext) => void) | undefined;
+    const hostApi = { ...page.options.host, pickWorkspaceFile, readResource: vi.fn<PluginUiHostApi['readResource']>(),
+        async watchContext(listener: NonNullable<typeof publish>) { publish = listener; return { async dispose() {} }; },
+    } as unknown as RenderContext['hostApi'];
+    await act(async () => root.render(Surface({ surface, hostApi,
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal })));
+    const control = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    await page.select({ kind: 'picture', place: { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:1' }, rects: [] });
+    await act(async () => { control('office-another-picture')!.click(); });
+    expect(control('office-picture-from-device')).not.toBeNull();
+    expect(control('office-picture-from-files')).toBeNull();
+    await act(async () => { publish!({ ...surface, machineExecutionReady: true }); });
+    await settle(() => expect(control('office-picture-from-files')).not.toBeNull());
+    await act(async () => { control('office-picture-from-files')!.click(); });
+    expect(pickWorkspaceFile).toHaveBeenCalledWith(expect.objectContaining({ content: true }));
+    expect(control('office-picture-choice')).toBeNull();
+});
+
 it('lists every place of a change and goes to the one that is chosen', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);

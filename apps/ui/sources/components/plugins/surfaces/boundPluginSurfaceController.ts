@@ -1585,6 +1585,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     const pickWorkspaceFile = accountLifetime && (!isOpenableContentViewer || viewerMethods.has('pickWorkspaceFile'))
         ? createPluginWorkspaceFilePicker({
             readTarget: () => readActionInputFacts().surfaceTarget,
+            readMachine: readAdmittedMachineBinding,
             lifetimeSignal: mountLifetime.signal,
         })
         : null;

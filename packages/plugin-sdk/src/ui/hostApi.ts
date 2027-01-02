@@ -761,8 +761,12 @@ export interface PluginUiHostApi {
         request?: OpenConnectedAccountsRequest,
         options?: PluginCancellationOptions,
     ): Promise<OpenConnectedAccountsResult>;
-    /** Open Happier's file picker for the checkout admitted by this surface. */
-    pickWorkspaceFile(options?: PluginCancellationOptions): Promise<PickWorkspaceFileResult>;
+    /**
+     * Open Happier's file picker for the checkout admitted by this surface.
+     * With `content` the answer carries the file's bytes, and a surface without
+     * a checkout picks on the computer that runs its Actions.
+     */
+    pickWorkspaceFile(options?: PluginCancellationOptions & Readonly<{ content?: true }>): Promise<PickWorkspaceFileResult>;
     /**
      * Set THIS full-page surface's plugin-local location. Filters and ordering
      * replace the current history entry. Opening a detail from the current `backLocation`

@@ -652,7 +652,7 @@ function request(method: PluginUiHostApiRequestEnvelopeV1['method'], payload?: u
 }
 
 describe('mounted checkout file picker', () => {
-    function mount(kind: 'project' | 'session' | 'services' | 'app' = 'project') {
+    function mount(kind: 'project' | 'session' | 'services' | 'app' = 'project', facts: Readonly<{ daemonInteractionEnabled?: boolean }> = {}) {
         const show = vi.spyOn(Modal, 'show').mockReturnValue('checkout-picker');
         const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
         const project = { kind: 'project' as const, projectKey: 'project-a', checkout: {
@@ -662,7 +662,7 @@ describe('mounted checkout file picker', () => {
         const surfaceTarget = kind === 'project' ? project
             : kind === 'session' ? { kind, sessionId: 'session-a', project }
             : kind === 'services' ? { kind, project } : { kind };
-        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, surfaceTarget } });
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, ...facts, surfaceTarget } });
         onTestFinished(() => {
             controller.dispose();
             show.mockRestore();
@@ -696,6 +696,24 @@ describe('mounted checkout file picker', () => {
     it('reports an unavailable checkout without opening a browser', async () => {
         const { controller, show } = mount('app');
         await expect(controller.hostApi.handleRequest(request('pickWorkspaceFile', {})))
+            .resolves.toEqual({ kind: 'unavailable', reason: 'checkout_unavailable' });
+        expect(show).not.toHaveBeenCalled();
+    });
+
+    it('opens the files of the computer a kept file is changed on, only when asked for the file itself', async () => {
+        const { controller, show } = mount('app');
+        const pending = controller.hostApi.handleRequest(request('pickWorkspaceFile', { content: true }));
+        const modal = show.mock.lastCall?.[0];
+        expect(modal?.props).toMatchObject({
+            machineId: FACTS.machineId, serverId: FACTS.serverId, selectionMode: 'file', allowMachineChange: false,
+        });
+        modal?.onRequestClose?.();
+        await expect(pending).resolves.toEqual({ kind: 'cancelled' });
+    });
+
+    it('opens nothing while the computer of a kept file can’t be reached', async () => {
+        const { controller, show } = mount('app', { daemonInteractionEnabled: false });
+        await expect(controller.hostApi.handleRequest(request('pickWorkspaceFile', { content: true })))
             .resolves.toEqual({ kind: 'unavailable', reason: 'checkout_unavailable' });
         expect(show).not.toHaveBeenCalled();
     });
@@ -4753,8 +4771,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const { admissionMethods } = await mountOfficePage(page);
         // Only a kept letter is handed to a Session, after its computer was chosen.
         const keptOnly = page.renderer === 'office-kept-word' ? [] : ['selectActionInput', 'attachOpenableContentToSession'];
-        // Another picture comes from the Project's files, so only a deck opened in a Project asks for one.
-        const deckOnly = page.renderer === 'office-pptx' ? [] : ['pickWorkspaceFile'];
+        // Only a deck takes another picture from Files.
+        const deckOnly = page.renderer === 'office-pptx' || page.renderer === 'office-pptx-kept' ? [] : ['pickWorkspaceFile'];
         expect(called.filter(method => !admissionMethods.includes(method)
             && !keptOnly.includes(method) && !deckOnly.includes(method))).toEqual([]);
     });

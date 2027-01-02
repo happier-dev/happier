@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import type { OfficePlace, OfficeSource } from '../address.js';
@@ -109,6 +109,15 @@ export function useDeckPictures({ host, file, content, review, name, signal }: D
         setProblem(null);
     }
 
+    /** The picture travels with the change: no folder of the deck holds it. */
+    async function replaceWith(place: PptxPicturePlace, bytes: Uint8Array) {
+        if (!pptxReplacementImageMime(bytes)) {
+            setProblem({ copy: 'officePage.pictureKind' });
+            return;
+        }
+        await replace({ kind: 'replacePicture', place, image: { kind: 'sent', base64: encodeBase64(bytes, 'base64') } });
+    }
+
     async function edit(work: () => Promise<void>, reject = false) {
         if (pending.current || signal?.aborted) {
             if (reject) throw new PluginError({ code: 'office_edit_unavailable' });
@@ -150,18 +159,14 @@ export function useDeckPictures({ host, file, content, review, name, signal }: D
             return edit(async () => {
                 setProblem(null);
                 setWaiting(null);
-                const bytes = new Uint8Array(await picture.arrayBuffer());
-                if (!pptxReplacementImageMime(bytes)) {
-                    setProblem({ copy: 'officePage.pictureKind' });
-                    return;
-                }
-                await replace({ kind: 'replacePicture', place: pictureShape(place), image: { kind: 'sent', base64: encodeBase64(bytes, 'base64') } });
+                await replaceWith(pictureShape(place), new Uint8Array(await picture.arrayBuffer()));
             });
         },
         fromFiles(place: OfficePlace) {
             return edit(async () => {
                 const shape = pictureShape(place);
-                const choice = await host.pickWorkspaceFile?.({ signal });
+                const kept = file.source?.kind === 'artifact';
+                const choice = await host.pickWorkspaceFile?.({ signal, ...(kept ? { content: true } : {}) });
                 if (choice?.kind === 'cancelled') return;
                 setProblem(null);
                 setWaiting(null);
@@ -169,7 +174,8 @@ export function useDeckPictures({ host, file, content, review, name, signal }: D
                     setProblem({ copy: choice?.reason === 'checkout_unavailable' ? 'typing.unreachable' : 'typing.notSaved' });
                     return;
                 }
-                await replace({ kind: 'replacePicture', place: shape, image: { path: choice.relativePath } });
+                if (kept) await replaceWith(shape, decodeBase64(choice.base64 ?? '', 'base64'));
+                else await replace({ kind: 'replacePicture', place: shape, image: { path: choice.relativePath } });
             });
         },
         describe(place: OfficePlace, description: string) {

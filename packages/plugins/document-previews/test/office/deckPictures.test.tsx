@@ -147,6 +147,23 @@ test('reads the original picture, sends both picture sources, and joins only the
     pickWorkspaceFile.mockResolvedValueOnce({ kind: 'unavailable', reason: 'checkout_unavailable' });
     await act(async () => view.fromFiles(place));
     expect(view.problem).toEqual({ copy: 'typing.unreachable' });
+
+    // No folder holds a kept deck, so the picked picture itself goes with the change.
+    const kept = { kind: 'artifact', artifactId: 'kept-deck', revision: '2' } as const;
+    options = { ...options, file: { source: kept, onEdited } };
+    await act(async () => root.render(createElement(Probe)));
+    pickWorkspaceFile.mockResolvedValueOnce({ kind: 'picked', relativePath: 'notes.txt', base64: Buffer.from('words').toString('base64') });
+    await act(async () => view.fromFiles(place));
+    expect(pickWorkspaceFile).toHaveBeenLastCalledWith({ signal: options.signal, content: true });
+    expect(view.problem).toEqual({ copy: 'officePage.pictureKind' });
+    expect(edits()).toHaveLength(sent);
+    pickWorkspaceFile.mockResolvedValueOnce({ kind: 'picked', relativePath: 'new.png', base64 });
+    await act(async () => view.fromFiles(place));
+    expect(edits().slice(sent)).toEqual([{
+        address: { v: 1, source: kept, place, sha256, label: 'Slide 2, the picture' },
+        operations: [{ kind: 'replacePicture', place: operationPlace, image: { kind: 'sent', base64 } }],
+    }]);
+    expect(view.problem).toBeNull();
 });
 
 test('reads only the earlier artifact edition and handles an expired history version', async () => {
