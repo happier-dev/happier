@@ -89,7 +89,7 @@ import { MachineSetupPlanInputV1Schema, MachineSetupRequesterPresetV1Schema, typ
 import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
@@ -855,7 +855,9 @@ z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, revie
   runSignIns === undefined && reviewRoles === undefined
   || backgroundStartMode === 'plain' && reviewRoles === undefined
     && (runSignIns?.workflowRoles === undefined || isRestrictedWorkflowStartBindingV1(binding))
-  || reviewRoles === undefined && runSignIns?.workflowRoles === undefined && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+  || reviewRoles === undefined && runSignIns?.workflowRoles === undefined
+    && (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+      || binding.actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && binding.restrictedRunResume === true)
     && binding.accountEncryptionMode === 'e2ee' && isScopedDetachedRunBindingV1(binding)
   || runSignIns !== undefined && runSignIns.workflowRoles === undefined && reviewRoles !== undefined && restrictedReviewBirth !== undefined
     && binding.actionId === REVIEW_START_ACTION_ID_V1 && admitsScopedReviewRunnerV1(binding, reviewRoles)),

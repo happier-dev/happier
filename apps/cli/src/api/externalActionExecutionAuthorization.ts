@@ -1,10 +1,11 @@
+import { projectKeptRunSignInSelectionV1 } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
-import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { isOriginalSessionInputAccountActionCustody, projectRestrictedReviewEngineDiscoveryV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -29,7 +30,7 @@ import { WORKFLOW_START_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from 
 import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkflowJobPresetWorkSettingsV1, readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowReplayStartRequestV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -63,7 +64,7 @@ import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol
 import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
-import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isDelegatedPresetStartV1, readDetachedExecutionRunResumeIdV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, readDirectMachineRunOrReviewKindV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -3536,13 +3537,18 @@ async function prepareOriginalAccountAction(
     if (plainStartRecipient?.kind === 'invalid' || plainRestrictedStart && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
-    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.ownAgents?.length
+    const resumeId = readDetachedExecutionRunResumeIdV1(actionId, input.input);
+    const scopedRunResume = resumeId !== undefined && root.restrictedRunResume === true;
+    if ((plainRestrictedStart && scopedRunResume || plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.ownAgents?.length
       || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool))
       || mode.mode === 'plain' && (workflowChoices?.startEnvironments.length || workflowChoices?.sessionStartRules?.length))
       && plainStartRecipient?.kind !== 'available') return fail('recipient_key_unavailable');
     const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'available')
       && actionId === EXECUTION_RUN_START_ACTION_ID_V1;
-    if (encryptedForeignRun || preparesScopedRunStart) {
+    if (resumeId && foreign && scopedDetachedMachineAction && !scopedRunResume) {
+      return refuseActionOnSessionWithoutRequesterSignInV1();
+    }
+    if (encryptedForeignRun || preparesScopedRunStart || scopedRunResume) {
       if (!plainRestrictedStart && !startRecipient) return fail('admission_unavailable', 'dispatch.background_run_recipient');
       try {
         if (detachedReviewRound && installationRecipient?.accessClass === 'full'
@@ -3568,12 +3574,28 @@ async function prepareOriginalAccountAction(
             ...(content ? { startContent: { kind: 'direct', content } } : {}),
             ...(omissions ? { startContentOmissions: omissions } : {}),
             reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, selected.reviewer, randomBytes, selected.start) };
-        } else if (!resumesRun && !requesterRunTeamCredential) {
-          // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
+        } else if ((!resumesRun || scopedRunResume) && !requesterRunTeamCredential) {
+          let signInSelection = startInput;
+          if (scopedRunResume) {
+            const kept = await dispatchOriginalAccountAction({
+              actionId: EXECUTION_RUN_GET_ACTION_ID_V1,
+              input: { sessionId: null, runId: resumeId, includeLatestToolResult: false },
+              target: input.target, requestId: randomUUID(), credentials: input.credentials,
+              serverHttpBaseUrl: homeUrl, serverIdentityId: input.serverIdentityId,
+              readExecutorMachine: input.readExecutorMachine,
+              authority: input.authority ?? input.invocation?.authority, signal: input.signal,
+              foreignTargetOnly: 'run_content',
+            });
+            if (kept && !kept.ok) return kept;
+            const run = kept?.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(kept.result).data?.run : undefined;
+            if (!run || run.runId !== resumeId) return fail('execution_run_not_found');
+            signInSelection = projectKeptRunSignInSelectionV1(run);
+          }
           const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
           runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
             serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId },
-            startInput, root.machineId, borrowedRunModel));
+            signInSelection, root.machineId, scopedRunResume ? undefined : borrowedRunModel));
+          if (scopedRunResume) runSignIns ??= { defaultsByAgentTargetKey: {}, accounts: [] };
         }
         if (encryptedForeignRun && resumesRun && input.runResumeReceipt) {
           const { runId } = readRecord(input.input);
@@ -3868,7 +3890,7 @@ async function prepareOriginalAccountAction(
               ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
               ...(restrictedReviewBirth ? { restrictedReviewBirth } : {}),
               ...reviewRunner,
-              ...(preparesScopedRunStart && runSignIns ? { runSignIns } : {}),
+              ...((preparesScopedRunStart || scopedRunResume) && runSignIns ? { runSignIns } : {}),
               ...(restrictedWorkflowBirth ? { restrictedWorkflowBirth } : {}),
               ...(encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
               ...recipient, randomBytes });

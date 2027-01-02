@@ -3,7 +3,8 @@ import { ProjectDefinitionInspectInputSchema, type ProjectDefinitionWorkspace } 
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { ProjectScriptRunInputV1Schema } from '../actions/projectScriptRunInputV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
-import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
@@ -200,10 +201,18 @@ export function isAdmittedReviewStartBindingV1(binding: ExternalActionExecutionA
   return isScopedReviewStartBindingV1(binding) || isPlainSharedReviewStartBindingV1(binding);
 }
 
-/** The exact plain guest starts that can bring launch content without a sign-in. */
+/** The page or terminal can bring fresh sign-ins for this exact retained Run. */
+export function readDetachedExecutionRunResumeIdV1(actionId: string, input: unknown): string | undefined {
+  const request = readRecord(input);
+  return actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && request.sessionId === null && request.resume === true
+    && typeof request.runId === 'string' && request.runId.length > 0 ? request.runId : undefined;
+}
+
+/** The exact plain guest operations that can seal scoped launch content. */
 export function isPlainRestrictedBackgroundStartBindingV1(binding: ScopedRunBindingFactsV1 & Readonly<{
   restrictedWorkflowStart?: true;
   plainRestrictedReviewFollowUp?: true;
+  restrictedRunResume?: true;
 }>): boolean {
   return binding.accountEncryptionMode === 'plain' && binding.restrictedTarget === true
     && binding.accountId !== undefined && binding.custodianAccountId !== undefined
@@ -212,7 +221,8 @@ export function isPlainRestrictedBackgroundStartBindingV1(binding: ScopedRunBind
     && (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1
       || binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && binding.restrictedWorkflowStart === true
       || binding.actionId === EXECUTION_RUN_ACTION_ACTION_ID_V1 && binding.plainRestrictedReviewFollowUp === true
-      || isPlainRestrictedReviewNewRoundBindingV1(binding));
+      || isPlainRestrictedReviewNewRoundBindingV1(binding)
+      || binding.actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && binding.restrictedRunResume === true);
 }
 
 /** Signed scoped codecs carry only installation-specific Action material. */
@@ -222,6 +232,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     restrictedSessionSpawnCodec?: true;
     restrictedReviewStartCodec?: true;
     plainRestrictedReviewFollowUp?: true;
+    restrictedRunResume?: true;
     restrictedWorkflowStart?: true;
     telemetryCollectorCodec?: true;
     managedAcquireDelegation?: true;

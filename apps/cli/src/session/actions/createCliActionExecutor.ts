@@ -863,7 +863,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
         if (projected.token !== originalAuthorization.token
           || !sameStrictJsonValue(projected.binding, originalAuthorization.binding)) return null;
         authorization = retainVerifiedExternalActionRequester({ ...retainedRequester, authorization: projected });
-        if (originalAuthorization.binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
+        if (originalAuthorization.binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+          || originalAuthorization.binding.restrictedRunResume === true) {
           const runSignIns = readScopedRunSignIns(originalAuthorization);
           if (runSignIns) retainScopedRunSignIns(authorization, runSignIns);
         }

@@ -12,7 +12,7 @@ import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
-import { isDelegatedPresetStartV1, isRestrictedProjectScriptBindingV1, readRestrictedProjectScriptWorkspaceV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isDelegatedPresetStartV1, isRestrictedProjectScriptBindingV1, readDetachedExecutionRunResumeIdV1, readRestrictedProjectScriptWorkspaceV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { projectWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -628,7 +628,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (opened && pressedWorkflowStart && authorization.binding.accountEncryptionMode === 'e2ee' && !restrictedWorkflowBirth) {
       return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     }
-    // The managed codec admits sign-ins only on the exact Run or Review start.
+    // The managed codec admits sign-ins only for the signed Run or Review operation.
     if (opened?.backgroundStartMode === 'plain') {
       plainStartSignIns = opened.runSignIns;
       opened.material.machineKey.fill(0);
@@ -1005,6 +1005,16 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     selectedActionInputDigest = envelope.data.selectedActionInputDigest;
     logsOperands = envelope.data;
     hasProtectedLogsOperands = envelope.data.resourceContinuation !== undefined || envelope.data.machineServiceLogsGeneration !== undefined;
+  }
+
+  const scopedRunResume = rootBinding?.restrictedRunResume === true;
+  if (scopedRunResume) {
+    if (!readDetachedExecutionRunResumeIdV1(actionId.data, decodedInput)) {
+      return refuseExternalActionEnvelope(envelope.data, 'opened_input_admission_mismatch');
+    }
+    if (!plainStartSignIns && !reviewRunner?.runSignIns) {
+      return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
+    }
   }
 
   const scopedScriptRows = scopedScriptBinding ? controllerInvocation?.requesterPolicy?.projectRows : undefined;
@@ -1809,9 +1819,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   else if (admittedAuthorization) {
     const scopedRunStart = scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1;
     if (!pressedWorkflowStart && plainStartSignIns) retainScopedRunSignIns(admittedAuthorization, plainStartSignIns);
-    else if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
+    else if ((scopedRunStart || scopedRunResume) && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
     else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1
-      && !rootBinding.plainRestrictedReviewFollowUp && !rootBinding.reviewNewRound) {
+      && !rootBinding.plainRestrictedReviewFollowUp && !rootBinding.reviewNewRound && !rootBinding.restrictedRunResume) {
       const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
         ? envelope.data.workflowRunProviderSignIns : undefined;
       const managedDefaults = scopedRunStart || plainPressedStart ? envelope.data.runManagedDefaults : undefined;

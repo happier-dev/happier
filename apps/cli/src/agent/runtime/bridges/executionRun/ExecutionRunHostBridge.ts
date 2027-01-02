@@ -3343,8 +3343,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // Cold detached recovery has the same requester custody requirement as Start.
     const capture = resolveAccountSettingsSnapshot?.captureForDetachedRun;
     const authorization = readRunRequesterAuthorization(launch?.ingress);
-    if (authorization?.binding.plainRestrictedReviewFollowUp === true && authorization.binding.accountId === runAccountId
-      && readScopedRunSignIns(authorization)) {
+    if (authorization && (authorization.binding.plainRestrictedReviewFollowUp || authorization.binding.restrictedRunResume)
+      && authorization.binding.accountId === runAccountId && readScopedRunSignIns(authorization)) {
       return createRuntime(bindRetainedRunProjectLaunch(launch, authorization), resolveAccountSettingsSnapshot);
     }
     const requester = readRequesterAccountActionContext(authorization);

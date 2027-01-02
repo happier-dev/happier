@@ -29,6 +29,15 @@ export const ExecutionRunResolvedSelectionSchema = lazyZodSchema(() => z.strictO
 })));
 export type ExecutionRunResolvedSelection = z.infer<typeof ExecutionRunResolvedSelectionSchema>;
 
+export function projectKeptRunSignInSelectionV1(run: Pick<ExecutionRunPublicState, 'backendTarget' | 'resolvedSelection'>) {
+  return {
+    backendTarget: run.backendTarget,
+    modelSelection: run.resolvedSelection?.modelSelection,
+    teamCredentialModel: run.resolvedSelection?.teamCredentialModel,
+    connectedServices: run.resolvedSelection?.connectedServices ?? null,
+  };
+}
+
 export function projectExecutionRunResolvedSelection(params: Readonly<{
   source?: ExecutionRunResolvedSelection['source'];
   modelSelection?: PersonalSessionModelRef;

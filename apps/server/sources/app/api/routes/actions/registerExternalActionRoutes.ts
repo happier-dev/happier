@@ -26,7 +26,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -135,6 +135,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { inReadSnapshot } from '@/storage/inTx';
 import { readInstallationCustodianProofInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { isRestrictedProjectScriptBindingV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readDetachedExecutionRunResumeIdV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
     admitsManagedExecRoot, isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
@@ -1654,10 +1655,16 @@ export function registerExternalActionRoutes(
                 const plainRestrictedReviewFollowUp = plainReviewRequest?.kind === 'follow_up' && Boolean(plainReviewRequest.runId)
                     && principal.accountId !== admission.custodianAccountId && signIn === 'account' && principal === requestPrincipal
                     && isVerifiedPresentPersonRequest(request) && !request.authOtherComputer && !body.data.sessionActionSource;
+                const restrictedRunResume = scopedDetachedRun && actionId.data === EXECUTION_RUN_ENSURE_ACTION_ID_V1
+                    && principal.accountId !== admission.custodianAccountId && principal === requestPrincipal
+                    && (signIn === 'account' && isVerifiedPresentPersonRequest(request)
+                        || signIn === 'terminal' && isMachineCliSignIn(request))
+                    && !request.authOtherComputer && !body.data.sessionActionSource
+                    && (body.data.envelope.v === 2 || Boolean(readDetachedExecutionRunResumeIdV1(actionId.data, body.data.envelope.input)));
                 const plainScopedBackgroundStart = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
                     && admission.requesterStart?.placement === 'scoped' && (restrictedWorkflowStart
                         || actionId.data === REVIEW_START_ACTION_ID_V1
-                        || plainRestrictedReviewFollowUp || plainRestrictedReviewNewRound
+                        || plainRestrictedReviewFollowUp || plainRestrictedReviewNewRound || restrictedRunResume
                         || scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1);
                 const { envelope } = body.data;
                 if (envelope.v === 1 && envelope.workspaceSyncAdmission
@@ -1840,6 +1847,7 @@ export function registerExternalActionRoutes(
                     ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                     ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true as const } : {}),
                     ...(plainRestrictedReviewFollowUp ? { plainRestrictedReviewFollowUp: true as const } : {}),
+                    ...(restrictedRunResume ? { restrictedRunResume: true as const } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {
                         requestId: usageCollectorParent.requestId, requestEnvelopeDigest: usageCollectorParent.requestEnvelopeDigest,
                     } } : {}),

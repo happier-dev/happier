@@ -3436,3 +3436,120 @@ it('continues a detached Review for a plain Restricted guest', async () => {
     }, machineContext)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
   }, options);
 }, 480_000);
+
+it.each(['e2ee', 'plain'] as const)('resumes a stopped detached Run as the %s Restricted guest', async mode => {
+  const modelId = 'claude-sonnet-4-5';
+  const guestKey = 'sk-ant-synthetic-resume-guest';
+  const ownerKey = 'sk-ant-synthetic-resume-owner';
+  const { fixture, owner, guest, machine, agent } = await shareComputer('echo-user-text', undefined, {
+    mode, ownerClaudeKey: ownerKey, ...(mode === 'e2ee' ? { approveInstallationWithRecoveryKey: true } : {}),
+  });
+  const connectedServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, guestKey, mode);
+  const ownerServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, owner, ownerKey, mode);
+  const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+  const principal = { kind: 'account', accountId: accountIdOf(guest) };
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted', principal,
+  })).toMatchObject({ kind: 'saved' });
+  const machineId = machine.target.machineId;
+  const context = {
+    executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } },
+  } as const;
+  const asGuest = <Result>(work: (execute: Execute) => Promise<Result>) =>
+    guest.withPersonActionClient(work, { surface: 'coreAction', confirmation: 'direct' });
+  const expectProviderSignIn = async (prompt: string, key: string) => {
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt));
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const turn = events.find(event => event.type === 'sdk_stdin' && String(event.userText).includes(prompt));
+    expect(turn?.invocationId).toBeDefined();
+    const launch = events.find(event => event.type === 'invocation' && event.invocationId === turn?.invocationId);
+    expect(launch?.environmentAttestation).toMatchObject({
+      ANTHROPIC_API_KEY: { present: true, sha256: createHash('sha256').update(key).digest('hex') },
+    });
+  };
+  const readRun = async (execute: Execute, runId: string) => {
+    const reply = await execute('execution.run.get', { sessionId: null, runId }, context);
+    if (!reply.ok) throw new Error('Detached Get refused: ' + JSON.stringify(reply));
+    return ExecutionRunGetResponseSchema.parse(reply.result).run;
+  };
+  const startRun = async (execute: Execute, prompt: string, services: typeof connectedServices, key: string) => {
+    const start = await execute('execution.run.start', {
+      sessionId: null, cwd: machine.workspaceDir, intent: 'agent', backendTarget: agentTarget,
+      connectedServices: services, instructions: prompt, permissionMode: 'read_only', modelId,
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+    }, context);
+    if (!start.ok) throw new Error('Detached Start refused: ' + JSON.stringify(start));
+    const { runId } = ExecutionRunStartResponseSchema.parse(start.result);
+    await expectProviderSignIn(prompt, key);
+    await waitFor(async () => Boolean((await readRun(execute, runId)).resumeHandle), {
+      context: 'the Run has a retained provider conversation before Stop',
+    });
+    expect(await execute('execution.run.stop', { sessionId: null, runId }, context)).toMatchObject({ ok: true });
+    return await readRun(execute, runId);
+  };
+  const retained = await asGuest(execute => startRun(execute, 'Remember this before Stop.', connectedServices, guestKey));
+  const { runId } = retained;
+  expect(retained.resolvedSelection).toMatchObject({ connectedServices, modelId });
+  const request = { sessionId: null, runId, resume: true };
+  for (const stage of ['after Stop', 'after daemon restart']) {
+    if (stage === 'after daemon restart') await machine.restart();
+    if (stage === 'after daemon restart') {
+      const cli = await guest.execute('execution.run.ensure', request, context);
+      expect(cli, 'CLI ' + stage + ' ' + JSON.stringify(cli)).toMatchObject({ ok: true });
+    }
+    await asGuest(async execute => {
+      if (stage === 'after Stop') {
+        const resumed = await execute('execution.run.ensure', request, context);
+        expect(resumed, stage + ' ' + JSON.stringify(resumed)).toMatchObject({ ok: true });
+      }
+      const resumed = await readRun(execute, runId);
+      expect(resumed.resumeHandle).toEqual(retained.resumeHandle);
+      expect(resumed.resolvedSelection?.modelId).toBe(retained.resolvedSelection?.modelId);
+      const prompt = 'Continue ' + stage;
+      expect(await execute('execution.run.send', { sessionId: null, runId, message: prompt }, context))
+        .toMatchObject({ ok: true });
+      await expectProviderSignIn(prompt, guestKey);
+      expect(await execute('execution.run.stop', { sessionId: null, runId }, context)).toMatchObject({ ok: true });
+    });
+  }
+  const { QualifiedConnectedAccountRefSchema } =
+    await import('@happier-dev/protocol/connect/qualified-connected-account-persistence');
+  const { QualifiedConnectedAccountCredentialSnapshotV4Schema } =
+    await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+  const { encodeQualifiedConnectedAccountV4StructuredQueryValue } =
+    await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+  const [profile] = Object.values(connectedServices.bindingsByServiceId);
+  if (!profile) throw new Error('The guest account was not selected');
+  const disconnect = new URL('/v4/connect/qualified/credential', fixture.server.baseUrl);
+  disconnect.searchParams.set('ref', encodeQualifiedConnectedAccountV4StructuredQueryValue(
+    QualifiedConnectedAccountRefSchema, { service: SERVICE, accountId: profile.profileId },
+  ));
+  const headers = { Authorization: `Bearer ${guest.auth.token}` };
+  const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse((await fetchJson(disconnect.href, { headers })).data);
+  expect(credential.credentialRevision).toEqual(expect.any(String));
+  disconnect.searchParams.set('expectedCredentialRevision', String(credential.credentialRevision));
+  disconnect.searchParams.set('cleanupGroupReferences', 'false');
+  expect(await fetchJson(disconnect.href, { method: 'DELETE', headers })).toMatchObject({ status: 200 });
+  const invocationCount = async () => (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'invocation').length;
+  const beforeRefusals = await invocationCount();
+  await asGuest(async execute => {
+    expect(await execute('execution.run.ensure', request, context))
+      .toMatchObject({ ok: false, errorCode: 'connected_service_credential_reconnect_required', effectAttempted: false });
+  });
+  expect(await accept(owner, 'machines.access.grant.remove', { ...machine.target, principal }))
+    .toMatchObject({ kind: 'removed' });
+  await asGuest(async execute => {
+    expect(await execute('execution.run.ensure', request, context)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+  });
+  expect(await invocationCount()).toBe(beforeRefusals);
+
+  await owner.withPersonActionClient(async execute => {
+    const own = await startRun(execute, 'The owner starts a different Run.', ownerServices, ownerKey);
+    expect(await execute('execution.run.ensure', { ...request, runId: own.runId }, context)).toMatchObject({ ok: true });
+    const prompt = 'The owner continues their own Run.';
+    expect(await execute('execution.run.send', { sessionId: null, runId: own.runId, message: prompt }, context))
+      .toMatchObject({ ok: true });
+    await expectProviderSignIn(prompt, ownerKey);
+  }, { surface: 'coreAction', confirmation: 'direct' });
+}, 600_000);

@@ -36,7 +36,7 @@ import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
-import { isAdmittedReviewStartBindingV1, isSessionWithoutRequesterSignInCauseV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readDetachedExecutionRunResumeIdV1, isAdmittedReviewStartBindingV1, isSessionWithoutRequesterSignInCauseV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, isOriginalOwnAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -563,9 +563,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const carriesReview = review?.kind === 'follow_up' ? takeNamedReviewV1(actionId, input).reviewDiscussionId : review;
     const carriesDetachedWork = sessionId === null && params.credentials
       && hasResourceContentRoot(params.credentials.encryption);
-    const startsPlainDetachedRun = sessionId === null && params.credentials?.encryption === null && actionId === EXECUTION_RUN_START_ACTION_ID_V1;
+    const plainDetachedRun = sessionId === null && params.credentials?.encryption === null
+      && (actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        || context && isPresentUserHostInvocation(context) && readDetachedExecutionRunResumeIdV1(actionId, input));
     if (!context || !machineId || machineId === params.machineActionDirectTargetTransport?.machineId
-      || !carriesDetachedWork && !startsPlainDetachedRun && !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)
+      || !carriesDetachedWork && !plainDetachedRun && !carriesReview && !startsSessionRunOnPersonsAccountV1(actionId, input)
         && !(isAttachedExecutionRunStartV1(actionId, input) && context.surface === 'cli' && isPresentUserHostInvocation(context))) return null;
     const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context,
       foreignTargetOnly: 'run_content', detachedWorkObservation, ...(opts?.signal ? { signal: opts.signal } : {}) });
