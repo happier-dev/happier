@@ -279,8 +279,22 @@ export function selectWorkflowInvocationCurrentOpened(invocations: WorkflowRunIn
         ? selectWorkflowInvocationOpened(invocations, id) : undefined;
 }
 
-export function selectWorkflowInvocationRecoveryAvailability(invocations: WorkflowRunInvocations | null | undefined, id: string): WorkflowInvocationGetResultV1['invocation']['recoveryAvailability'] {
-    return invocations?.openedReadMetadataById?.[id]?.recoveryAvailability;
+type WorkflowRecoveryRun = Pick<WorkflowRunSummaryV1, 'state' | 'revision'>;
+
+/** The exact Action reads the Run and row separately. A current row can arrive with an earlier Run's decision. */
+export function readWorkflowInvocationRecoveryAvailability(run: WorkflowRecoveryRun, read: WorkflowInvocationReadMetadata | undefined): WorkflowInvocationReadMetadata['recoveryAvailability'] {
+    if (read?.parentRevision !== run.revision) return undefined;
+    const availability = read.recoveryAvailability;
+    if (availability === undefined) return undefined;
+    const retry = availability.retry;
+    const assessedInterrupted = !(retry.kind === 'unavailable' && retry.reason === 'run_not_interrupted');
+    return assessedInterrupted === (run.state === 'interrupted') ? availability : undefined;
+}
+
+export function selectWorkflowInvocationRecoveryAvailability(invocations: WorkflowRunInvocations | null | undefined, id: string, run: WorkflowRecoveryRun): WorkflowInvocationReadMetadata['recoveryAvailability'] {
+    const fact = invocations?.factsById[id];
+    if (fact?.opened === undefined || fact.opened.index.contentRevision !== fact.contentRevision) return undefined;
+    return readWorkflowInvocationRecoveryAvailability(run, invocations?.openedReadMetadataById?.[id]);
 }
 
 const EMPTY_INVOCATION_WINDOW: WorkflowRunInvocationWindow = { invocationIds: [], nextCursor: null, parentRevision: null, loaded: false };

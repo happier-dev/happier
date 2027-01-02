@@ -83,7 +83,7 @@ import {
     type WorkflowRunInvocations,
 } from '@/sync/store/domains/workflowRuns';
 import { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput, workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
-import { workflowRunStoreKey, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
+import { workflowRunStoreKey, readWorkflowInvocationRecoveryAvailability, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { publishOpenedWorkflowRunDetail, refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
@@ -620,14 +620,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const progressByInvocationId = React.useMemo(() => new Map(
         [...invocationEvidenceById].map(([id, evidence]) => [id, evidence.progress]),
     ), [invocationEvidenceById]);
+    const summary: WorkflowRunSummaryV1 | null = cachedRow?.summary ?? null;
     const readRecoveryAvailabilityById = React.useMemo(() => {
+        if (summary === null) return NO_RECOVERY_AVAILABILITY;
         const next = new Map<string, WorkflowInvocationRecoveryAvailabilityV1>();
         for (const id of invocationEvidenceById.keys()) {
-            const availability = selectWorkflowInvocationRecoveryAvailability(storedInvocations, id);
+            const availability = selectWorkflowInvocationRecoveryAvailability(storedInvocations, id, summary);
             if (availability) next.set(id, availability);
         }
         return next;
-    }, [invocationEvidenceById, storedInvocations]);
+    }, [invocationEvidenceById, storedInvocations, summary]);
     const [loadState, setLoadState] = React.useState<'loading' | 'ready' | 'failed'>('loading');
     const [readProblem, setLoadProblem] = React.useState<WorkflowProblemPresentation | null>(null);
     /**
@@ -1253,7 +1255,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
 
     // The Account-scoped subscription already owns summary currentness. Start
     // acknowledgements and pushed rows can render before the private exact read.
-    const summary: WorkflowRunSummaryV1 | null = cachedRow?.summary ?? null;
     const pendingOriginSessionId = activelyViewed && !historyOnly
         && summary !== null && summary.ownerAccountId === activeAccountScope?.accountId
         && readScheduleDate(summary) !== null && summary.originDeliveryAckRevision !== null
@@ -1636,9 +1637,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         requestedInvocationId === null || requestedInvocationAttempt === null
         || (selectedInvocation?.id === requestedInvocationId && selectedInvocation.attempt !== requestedInvocationAttempt)
     );
-    const selectedRecoveryReadPending = selectedReadPending && selectedInvocationId !== null
-        && activelyViewed && !invalidReviewAddress && canEdit && !historyOnly
-        && interrupted && summary?.machineId != null && !interruptedComputerAway && runMachineGone === null;
+    const canReadRecovery = activelyViewed && canEdit && !historyOnly && interrupted
+        && summary?.machineId != null && !interruptedComputerAway && runMachineGone === null;
+    const selectedRecoveryReadPending = canReadRecovery && !invalidReviewAddress && selectedInvocation !== null
+        && !recoveryAvailabilityByInvocationId.has(selectedInvocation.id);
     const selectedInvocationContentRevision = selectedInvocation?.contentRevision ?? null;
     const selectedInvocationLifecycle = selectedInvocation?.lifecycle ?? null;
     const selectedEvidence = selectedInvocationId === null ? undefined : invocationEvidenceById.get(selectedInvocationId);
@@ -1692,11 +1694,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ?? visibleAttentionInvocations[0] ?? null;
     const failureProgress = failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null;
     const failurePoolName = useWorkflowStepEmptyPoolName(summary, failureProgress, routeServerId);
+    const failureRecoveryReadPending = canReadRecovery && failureInvocation !== null
+        && !recoveryAvailabilityByInvocationId.has(failureInvocation.id);
     const failurePresentation = React.useMemo(() => summary === null ? null : projectWorkflowRunFailure({
         run: summary, invocation: failureInvocation,
         progress: failureProgress, ownPoolName: failurePoolName,
         recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
-        recoveryReadPending: failureInvocation?.id === selectedInvocationId && selectedRecoveryReadPending,
+        recoveryReadPending: failureRecoveryReadPending,
         structure: invocationStructure, projection: announcementProjection,
         readConfiguredAgentTitle,
         machineName: runMachineName,
@@ -1706,8 +1710,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         } }),
         invocations: allInvocations,
         invocationHistoryComplete: invocationWindow?.loaded === true && invocationWindow.nextCursor == null,
-    }), [summary, failureInvocation, failureProgress, failurePoolName, recoveryAvailabilityByInvocationId, selectedInvocationId,
-        selectedRecoveryReadPending, invocationStructure, readConfiguredAgentTitle,
+    }), [summary, failureInvocation, failureProgress, failurePoolName, recoveryAvailabilityByInvocationId,
+        failureRecoveryReadPending, invocationStructure, readConfiguredAgentTitle,
         announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal
     // failure discovery so a completed output cannot briefly displace the failed step.
@@ -1725,24 +1729,48 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         : failurePresentation?.invocationId ?? (summary?.state === 'succeeded'
             // A result the page already shows (its Review, or its Report) opens no step beside it (U8 R4 R1).
             ? resultReview?.isResult === true || resultOnPage ? null : visibleFinalOutputInvocationId ?? lastExecutionInvocation?.id ?? null : null));
-    // The page of an experiment says whether an interrupted one can go on, and only an exact read of the step it stopped at
-    // knows. Where no step opens beside the page, as on a phone, or its frame does, the step is read here.
-    const experimentStopped = interrupted && visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
-        ? visibleAttentionInvocations.find(({ id }) => !allInvocations.some(({ parentRecordId }) => parentRecordId === id))?.id ?? null : null;
-    const unreadExperimentStepId = experimentStopped === null || historyOnly || (detailsPaneAvailable && openingInvocationId === experimentStopped)
-        || recoveryAvailabilityByInvocationId.has(experimentStopped) ? null : experimentStopped;
+    const isExperimentPage = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+        && requestedInvocationId === null && props.embedded !== true;
+    const canCheckExperimentSteps = isExperimentPage && canReadRecovery && !summary?.availability.resumeBoundary;
+    const experimentRecoverySteps = canCheckExperimentSteps ? allInvocations
+        .filter((entry) => isWorkflowAttentionInvocation(entry, invocationStructure.get(entry.id)?.coverageKind, summary?.state)) : [];
+    // The selected step already owns its exact read. Let it settle before asking for the other held steps.
+    const foregroundStep = selectedInvocationId ?? (detailsPaneAvailable && invocationSelection === undefined ? openingInvocationId : null);
+    const foregroundRecoveryStep = experimentRecoverySteps.find(({ id }) => id === foregroundStep)?.id ?? null;
+    const foregroundRecoveryPending = foregroundRecoveryStep !== null && !recoveryAvailabilityByInvocationId.has(foregroundRecoveryStep)
+        && (selectedInvocationId !== foregroundRecoveryStep || selectedReadPending);
+    const experimentRecoveryKey = JSON.stringify(experimentRecoverySteps
+        .filter(({ id }) => id !== foregroundRecoveryStep).map(({ id, contentRevision }) => [id, contentRevision]));
+    const [experimentRecoveryPending, startExperimentRecovery] = React.useTransition();
     React.useEffect(() => {
-        if (!activelyViewed || runId === null || accountLifetime === null || runMachineId === null || unreadExperimentStepId === null) return;
+        if (!canCheckExperimentSteps || foregroundRecoveryPending || runId === null || accountLifetime === null || runMachineId === null
+            || summary === null || experimentRecoveryKey === '[]') return;
+        const steps: readonly (readonly [string, string])[] = JSON.parse(experimentRecoveryKey);
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
-        void workflowRunDetailActions.getInvocation({ runId, invocationId: unreadExperimentStepId }, controller.signal,
-            { externalActionTarget: { kind: 'machine', machineId: runMachineId } }).then(({ invocation }) => {
-            if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
-            getStorage().getState().upsertWorkflowRunInvocation({ scope: accountLifetime.scope, runId,
-                parentRevision: invocation.parentRevision, invocation: { ...invocation.index, opened: invocation } });
-        }, () => { /* Unread, the page keeps saying that it ended early; its steps say why they can't be asked. */ });
+        const storeKey = workflowRunStoreKey(runId, accountLifetime.scope);
+        startExperimentRecovery(async () => {
+            for (const [invocationId] of steps) {
+                if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
+                const storage = getStorage().getState();
+                if (selectWorkflowInvocationRecoveryAvailability(storage.workflowRunInvocationsByRunId[storeKey], invocationId, summary) !== undefined) continue;
+                try {
+                    const { invocation } = await workflowRunDetailActions.getInvocation({ runId, invocationId }, controller.signal,
+                        { externalActionTarget: { kind: 'machine', machineId: runMachineId } });
+                    if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
+                    if (invocation.index.runId === runId && invocation.index.id === invocationId
+                        && invocation.parentRevision >= summary.revision) {
+                        getStorage().getState().upsertWorkflowRunInvocation({ scope: accountLifetime.scope, runId,
+                            parentRevision: invocation.parentRevision, invocation: { ...invocation.index, opened: invocation } });
+                    }
+                } catch {
+                    // A failed read cannot establish recovery. Check the other held steps.
+                }
+            }
+        });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [accountLifetime, activelyViewed, runId, runMachineId, runMachineReachable, summary?.revision, unreadExperimentStepId, workflowRunDetailActions]);
+    }, [accountLifetime, canCheckExperimentSteps, experimentRecoveryKey, foregroundRecoveryPending, runId, runMachineId, runMachineReachable,
+        summary?.revision, workflowRunDetailActions]);
     const currentAttemptOfSelectionId = React.useMemo(() => {
         const selected = allInvocations.find(row => row.id === invocationSelection);
         return selected === undefined ? null : resolveCurrentWorkflowAttempt(allInvocations, selected,
@@ -1848,8 +1876,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             contentRevision: selectedInvocationContentRevision,
         };
         exactInvocationRequestRef.current = token;
-        const held = selectWorkflowInvocationOpened(getStorage().getState()
-            .workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)], selectedInvocationId);
+        const stored = getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)];
+        const held = selectWorkflowInvocationOpened(stored, selectedInvocationId);
         const sameContentRevision = selectedInvocationContentRevision !== null
             && held?.index.contentRevision === selectedInvocationContentRevision;
         const sameLifecycle = selectedInvocationLifecycle !== null
@@ -1858,8 +1886,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         const hydratedTerminal = summary !== null && isTerminalWorkflowRunState(summary.state)
             && contentScopeKeyRef.current === requestIdentity && currentSummaryRevision && sameContentRevision;
         const hydratedInterrupted = summary?.state === 'interrupted'
-            && contentScopeKeyRef.current === requestIdentity && currentSummaryRevision && sameContentRevision
-            && held?.recoveryAvailability !== undefined && !rereadSelectedRef.current;
+            && contentScopeKeyRef.current === requestIdentity && sameContentRevision
+            && selectWorkflowInvocationRecoveryAvailability(stored, selectedInvocationId, summary) !== undefined
+            && !rereadSelectedRef.current;
         const isActiveGeneration = selectedInvocationLifecycle === 'running'
             && held?.progress.blockKind === 'step'
             && held.progress.previousAttemptRecordId !== undefined;
@@ -1884,7 +1913,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setSelectedReadProblem(null);
         void (async () => {
             try {
-                const machineContext = !historyOnly && summary?.state === 'interrupted' && summary.machineId
+                const machineContext = !historyOnly && (!isExperimentPage || canReadRecovery) && summary?.state === 'interrupted' && summary.machineId
                     ? { externalActionTarget: { kind: 'machine' as const, machineId: summary.machineId } }
                     : undefined;
                 const response = await workflowRunDetailActions.getInvocation(
@@ -1912,7 +1941,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             controller.abort();
             retirement.dispose();
         };
-    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, historyOnly, invalidReviewAddress, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, selectedInvocationLifecycle, summary?.machineId, summary?.revision, summary?.state]);
+    }, [accountLifetime, accountScopeKey, activelyViewed, canReadRecovery, contentIdentity, historyOnly, invalidReviewAddress, invocationInvalidationToken, isContentIdentityCurrent, isExperimentPage, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, selectedInvocationLifecycle, summary?.machineId, summary?.revision, summary?.state]);
 
     // One owner decides the haptic and its visible twin together, so a device
     // can never buzz for a completion the screen did not show.
@@ -2199,7 +2228,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         const retirement = lifetime.onRetire(() => controller.abort());
         void (async () => {
             if (selectedRelatedReadInvocationId !== null) {
-                const machineContext = !historyOnly && summary?.state === 'interrupted' && summary.machineId
+                const machineContext = !historyOnly && (!isExperimentPage || canReadRecovery) && summary?.state === 'interrupted' && summary.machineId
                     ? { externalActionTarget: { kind: 'machine' as const, machineId: summary.machineId } }
                     : undefined;
                 const response = await workflowRunDetailActions.getInvocation(
@@ -2502,7 +2531,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             const { invocation } = await workflowRunDetailActions.getInvocation({ runId, invocationId: failureInvocationId }, undefined,
                 { externalActionTarget: { kind: 'machine', machineId: runMachineId } });
             const recovery = projectWorkflowInvocationRecovery({ run: current, invocation: invocation.index, progress: invocation.progress,
-                recoveryAvailability: invocation.recoveryAvailability ?? null, machineHomeDirectory: runMachineHomeDir ?? null });
+                recoveryAvailability: readWorkflowInvocationRecoveryAvailability(current, invocation) ?? null, machineHomeDirectory: runMachineHomeDir ?? null });
             const first = resolveWorkflowRecoveryChoices(recovery, EVERY_RECOVERY_CHOICE).offered[0];
             if (recovery.requiresUncertaintyAcknowledgement || (first !== 'same' && first !== 'fresh' && first !== 'retry')) return null;
             return await workflowRunDetailActions.retryInvocation({ runId, expectedRevision: current.revision,
@@ -3593,8 +3622,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 contentContainerStyle={contentStyle}
             />;
     // An experiment is a Run of its starter: its own page stands before the Run's steps, in a whole window.
-    const experiment = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
-        && requestedInvocationId === null && props.embedded !== true && accountLifetime !== null ? accountLifetime : null;
+    const experiment = isExperimentPage ? accountLifetime : null;
     // The Run's own page says these three beside its steps; the page of the experiment says them where it says what happens now.
     const experimentHold = isTerminalWorkflowRunState(summary.state) ? undefined
         : isWorkflowRunStopPending({ ...summary, cancelRequested }) ? describeWorkflowRunState(summary, { cancelRequested, machineReachable: runMachineReachable, machineName: runMachineName, machineStatus: runMachineStatus }).label
@@ -3638,7 +3666,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 }}
                 onBack={() => safeRouterBack({ router, fallbackHref: '/workflows' })}
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
-                onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined} canResumeSteps={canEdit}
+                onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined} canResumeSteps={canReadRecovery}
+                checkingStepRecovery={canCheckExperimentSteps && (foregroundRecoveryPending || experimentRecoveryPending)}
                 onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
                 onTryAgain={canStop && summary.state === 'cancelled' && summary.availability.cancel ? () => { void submitControl('cancel'); } : undefined}
                 stop={experimentStop}

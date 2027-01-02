@@ -20,7 +20,7 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
-import { workflowRunRowFromSummary, workflowRunStoreKey, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
+import { workflowRunRowFromSummary, workflowRunStoreKey, readWorkflowInvocationRecoveryAvailability, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
@@ -186,8 +186,9 @@ export function useWorkflowInlineInvocationRetry(params: Readonly<{
     );
     const recoveryAvailability = useStorage(state => {
         const observations = state.workflowRunInvocationsByRunId[storeKey];
-        return observations?.factsById[invocation.index.id]?.opened
-            ? selectWorkflowInvocationRecoveryAvailability(observations, invocation.index.id) : invocation.recoveryAvailability;
+        return observations?.factsById[invocation.index.id]
+            ? selectWorkflowInvocationRecoveryAvailability(observations, invocation.index.id, run)
+            : readWorkflowInvocationRecoveryAvailability(run, invocation);
     }, invocationSubscriptionScope);
     const recovery = projectWorkflowInvocationRecovery({ run, invocation: opened.index, progress: opened.progress,
         recoveryAvailability, machineHomeDirectory: null });
@@ -202,10 +203,11 @@ export function useWorkflowInlineInvocationRetry(params: Readonly<{
         setError(null);
     }, [accountLifetime, invocation.index.id]);
     React.useEffect(() => {
-        if (!contentDemand || !canEdit || recoveryAvailability !== undefined) return;
+        if (!contentDemand || !canEdit || run.state !== 'interrupted' || recoveryAvailability !== undefined) return;
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
-        void actions.getInvocation({ runId: run.id, invocationId: invocation.index.id }, controller.signal).then(result => {
+        const context = run.machineId === null ? undefined : { externalActionTarget: { kind: 'machine' as const, machineId: run.machineId } };
+        void actions.getInvocation({ runId: run.id, invocationId: invocation.index.id }, controller.signal, context).then(result => {
             if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
             getStorage().getState().upsertWorkflowRunInvocation({ scope: accountLifetime.scope, runId: run.id,
                 parentRevision: result.invocation.parentRevision, invocation: { ...result.invocation.index, opened: result.invocation } });
@@ -213,7 +215,7 @@ export function useWorkflowInlineInvocationRetry(params: Readonly<{
             if (!controller.signal.aborted && accountLifetime.isCurrent()) setError(resolveWorkflowProblemPresentation(failure, 'run'));
         });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [accountLifetime, actions, canEdit, contentDemand, invocation.index.id, recoveryAvailability, run.id]);
+    }, [accountLifetime, actions, canEdit, contentDemand, invocation.index.id, recoveryAvailability, run.id, run.machineId, run.revision, run.state]);
     const retry = React.useCallback(async () => {
         if (!canEdit || pendingRef.current || !accountLifetime.isCurrent()
             || !recovery.canRetrySameConversation || recovery.requiresUncertaintyAcknowledgement) return;

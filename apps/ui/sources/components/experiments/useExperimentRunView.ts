@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowInvocationInAttentionV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
+import { classifyWorkflowInvocationCoverage } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
@@ -33,16 +34,21 @@ export function projectOpenedExperimentRun(run: WorkflowRunSummaryV1, known: Wor
     }), stop);
 }
 
-/** Whether an interrupted Run goes on from one of its steps: what that step's own page offers, once its computer said so. */
 function goesOnFromStep(run: WorkflowRunSummaryV1, known: WorkflowRunInvocations | undefined): boolean {
-    if (run.state !== 'interrupted' || known === undefined) return false;
-    return selectWorkflowRunWindowInvocations(known, 'history').some((invocation) => {
-        const recoveryAvailability = selectWorkflowInvocationRecoveryAvailability(known, invocation.id);
+    const invocations = new Set([
+        ...selectWorkflowRunWindowInvocations(known, 'attention'),
+        ...selectWorkflowRunWindowInvocations(known, 'history'),
+    ]);
+    for (const invocation of invocations) {
+        if (!isWorkflowInvocationInAttentionV1(invocation)) continue;
         const opened = selectWorkflowInvocationCurrentOpened(known, invocation.id);
-        if (recoveryAvailability === undefined || opened === undefined) return false;
+        const recoveryAvailability = selectWorkflowInvocationRecoveryAvailability(known, invocation.id, run);
+        if (opened === undefined || recoveryAvailability === undefined
+            || classifyWorkflowInvocationCoverage(opened.progress.blockKind) !== 'executable') continue;
         const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress: opened.progress, recoveryAvailability, machineHomeDirectory: null });
-        return recovery.canRetrySameConversation || recovery.canRetryFreshAgent || recovery.canRetry;
-    });
+        if (recovery.canRetrySameConversation || recovery.canRetryFreshAgent || recovery.canRetry) return true;
+    }
+    return false;
 }
 
 /** An experiment as its page and the list draw it, over the Run's retained rows; every row's result comes with the index, in one request. */
@@ -57,16 +63,21 @@ export function useExperimentRunView(input: Readonly<{
     stop?: ExperimentVisitorStop;
     /** The Run's Workflow, whose steps carry the names a stopped one is told by. */
     definition?: WorkflowDefinitionV1 | null;
+    canResumeSteps?: boolean;
+    checkingStepRecovery?: boolean;
 }>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; withVisitors: boolean | undefined; failure: unknown;
     /** It waits in its steps for the person, who goes on with each of them there. */
     resumesInSteps: boolean }> {
     const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition } = input;
-    const { failure } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
+    const { failure, pending: readingHistory } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
     const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
     const known = useStorage((state) => state.workflowRunInvocationsByRunId[storeKey], { workflowRunInvocationsByRunId: [storeKey] });
     const experiment = React.useMemo(() => projectOpenedExperimentRun(run, known, stop), [known, run, stop]);
-    const resumesInSteps = React.useMemo(() => !run.availability.resumeBoundary && goesOnFromStep(run, known), [known, run]);
-    const paused = run.state === 'paused' || run.state === 'pause_requested' || (run.state === 'interrupted' && (run.availability.resumeBoundary || resumesInSteps));
+    const resumesInSteps = React.useMemo(() => input.canResumeSteps !== false && run.state === 'interrupted' && !run.availability.resumeBoundary
+        ? goesOnFromStep(run, known) : false, [input.canResumeSteps, known, run]);
+    const paused = run.state === 'paused' || run.state === 'pause_requested'
+        || (run.state === 'interrupted' && (run.availability.resumeBoundary || resumesInSteps || input.checkingStepRecovery === true
+            || (input.canResumeSteps === true && readingHistory && (known === undefined || !known.history.loaded || known.history.nextCursor !== null))));
     const tried = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),

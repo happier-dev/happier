@@ -517,7 +517,15 @@ describe('workflow run body store', () => {
         store.getState().applyWorkflowRunInvocationPage({ runId: index.runId, invocations: [index],
             invocationDetails: [{ ...content, parentRevision: 4 }], parentRevision: 4, nextCursor: null, mode: 'replace' });
         const latePage = store.getState().workflowRunInvocationsByRunId[index.runId]!;
-        expect(selectWorkflowInvocationRecoveryAvailability(latePage, index.id)).toEqual(recoveryAvailability);
+        const run = { revision: 5, state: 'interrupted' } as const;
+        expect(selectWorkflowInvocationRecoveryAvailability(latePage, index.id, run)).toEqual(recoveryAvailability);
+        expect(selectWorkflowInvocationRecoveryAvailability(latePage, index.id, { ...run, revision: 6 })).toBeUndefined();
+        expect(selectWorkflowInvocationRecoveryAvailability(latePage, index.id, { ...run, state: 'running' })).toBeUndefined();
+        store.getState().applyWorkflowRunInvocationPage({ runId: index.runId,
+            invocations: [{ ...index, contentRevision: '5' }], parentRevision: 5, nextCursor: null, mode: 'replace' });
+        expect(selectWorkflowInvocationRecoveryAvailability(
+            store.getState().workflowRunInvocationsByRunId[index.runId], index.id, run,
+        )).toBeUndefined();
         expect(latePage.openedReadMetadataById).toBe(exact.openedReadMetadataById);
         expect(latePage.factsById).toBe(exact.factsById);
     });

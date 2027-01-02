@@ -89,6 +89,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen as renderTestScreen, invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import {
     createWorkflowDefinitionFixture,
@@ -274,6 +275,7 @@ let catalogMachineReadUnavailable = false;
 // real shared recovery owner at the external Machine Action boundary below.
 const nativeRecoveryEvidence = new Map<string, Awaited<ReturnType<NonNullable<WorkflowAccountRunActionDeps['observeRecovery']>>>>();
 const nativeRecoveryReads: string[] = [];
+const refusedNativeRecoveryReads: string[] = [];
 let nativeRecoveryFailure: 'target_unavailable' | 'run_access_denied' | null = null;
 let supplementalRecoveryLookupFailure: 503 | 403 | null = null;
 let supplementalRecoveryLookupPending = false;
@@ -1417,6 +1419,7 @@ beforeEach(async (context) => {
     catalogMachineReadUnavailable = false;
     nativeRecoveryEvidence.clear();
     nativeRecoveryReads.splice(0);
+    refusedNativeRecoveryReads.splice(0);
     nativeRecoveryFailure = null;
     homeComputer = undefined;
     scheduledRepository = undefined;
@@ -1460,8 +1463,10 @@ beforeEach(async (context) => {
                     return startResponse(input);
                 }
                 if (actionId === 'workflow.run.resume') return detailActions.restoreWorkspace(input, context.target.kind === 'machine' ? context.target.machineId : '', undefined);
-                if (actionId === 'workflow.run.invocations.get' && nativeRecoveryFailure)
+                if (actionId === 'workflow.run.invocations.get' && nativeRecoveryFailure) {
+                    refusedNativeRecoveryReads.push(String(fixtureRecord(input).invocationId));
                     return { ok: false, errorCode: nativeRecoveryFailure, error: nativeRecoveryFailure };
+                }
                 if (actionId === 'workflow.run.invocations.get') return nativeReader.execute({ actionId,
                     input: { runId: String(fixtureRecord(input).runId), invocationId: String(fixtureRecord(input).invocationId) },
                     context: { surface: 'ui', authority: 'present_user', externalActionTarget: context.target },
@@ -2723,7 +2728,8 @@ describe('WorkflowRunScreen', () => {
 
     it.each([
         { width: 'desktop', goesOn: true }, { width: 'phone', goesOn: true }, { width: 'desktop', goesOn: false },
-    ] as const)('says that an experiment whose computer was stopped is paused only while its step can go on ($width, $goesOn)', async ({ width, goesOn }) => {
+    ] as const)('says that an experiment whose computer was stopped is paused while recovery is unknown and while its step can go on ($width, $goesOn)', async ({ width, goesOn }) => {
+        stubBrowserEventWindowForTests('https://server-a');
         Object.assign(platformViewport, width === 'phone' ? { width: 390, height: 844 } : { width: 1440, height: 900 });
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'workflow_step_stopped_with_daemon', workflowCustodyState: 'settled',
             origin: { kind: 'direct' }, availability: { cancel: true, pause: false, resumeBoundary: false } });
@@ -2735,17 +2741,23 @@ describe('WorkflowRunScreen', () => {
             // Only a step known to have stopped goes on; one that may still work has no Resume.
             ...(goesOn ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
             execution: { kind: 'session', sessionId: 'builder', localInputId: 'input-1' } }) };
-        detailActions.getInvocation.mockResolvedValue({ invocation: detail });
+        const exact = createDeferred<WorkflowInvocationGetResultV1>();
+        detailActions.getInvocation.mockImplementation(({ invocationId }) => invocationId === step.id
+            ? exact.promise : Promise.resolve({ invocation: detail }));
         nativeRecoveryEvidence.set(step.id, { activity: goesOn ? 'not_active' : 'unknown', canReattach: false, canContinueConversation: goesOn });
         keyInvocationReads([root, step], new Map([[step.id, detail.progress]]));
         const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
             invocations: [root, step], invocationDetails: [detail] });
         try {
             await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await vi.waitFor(() => expect(detailActions.getInvocation.mock.calls.some(([input]) => input.invocationId === step.id)).toBe(true));
+            expect.soft(screen.getTextContent()).not.toContain(t('experiments.endFailed'));
+            expect.soft(screen.getTextContent()).toContain(t('experiments.paused'));
+            expect(screen.findByTestId('experiment-resume')).toBeNull();
+            await act(async () => exact.resolve({ invocation: detail }));
             await vi.waitFor(() => expect(nativeRecoveryReads).toContain(step.id));
-            await act(async () => {});
             if (!goesOn) {
-                expect(screen.getTextContent()).toContain(t('experiments.endFailed'));
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('experiments.endFailed')));
                 expect(screen.findByTestId('experiment-resume')).toBeNull();
                 return;
             }
@@ -2758,6 +2770,71 @@ describe('WorkflowRunScreen', () => {
             await vi.waitFor(() => expect(readContentProps()?.failurePresentation?.recovery.canRetrySameConversation).toBe(true));
             expect(detailActions.retryInvocation).not.toHaveBeenCalled();
             expect(screen.findByTestId('experiment-resume')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['earlier failed try', 'two held steps', 'second step can resume', 'permanent read failure', 'read-only viewer'] as const)(
+        'settles experiment recovery from its open steps (%s)', async (scenario) => {
+        stubBrowserEventWindowForTests('https://server-a');
+        Object.assign(platformViewport, { width: 390, height: 844 });
+        const canEdit = scenario !== 'read-only viewer';
+        const secondCanResume = scenario === 'second step can resume' || !canEdit;
+        const twoSteps = scenario === 'two held steps' || scenario === 'second step can resume';
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'workflow_step_stopped_with_daemon',
+            workflowCustodyState: 'settled', origin: { kind: 'direct' }, availability: { cancel: true, pause: false, resumeBoundary: false } });
+        const root = createWorkflowInvocationIndexFixture({ runId: run.id, id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
+        const detail = (id: string, sequence: string, lifecycle: 'failed' | 'needs_attention', stopped = false) => {
+            const index = createWorkflowInvocationIndexFixture({ runId: run.id, id, parentRecordId: root.id, sequence, memberOrdinal: sequence, lifecycle });
+            return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt, logicalInvocationRecordId: id,
+                invocationPath: { blockId: 'build', scope: [{ kind: 'iteration', blockId: 'trials', index: Number(sequence) - 8 }] },
+                reason: { code: 'workflow_step_stopped_with_daemon' },
+                ...(stopped ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
+                execution: { kind: 'session', sessionId: 'builder', localInputId: 'input-1' },
+            }) };
+        };
+        const earlier = detail('44444444-4444-4444-8444-444444444444', '9', 'failed');
+        const first = detail('55555555-5555-4555-8555-555555555555', '10', 'needs_attention');
+        const last = detail('66666666-6666-4666-8666-666666666666', '11', 'needs_attention', secondCanResume);
+        const held = twoSteps ? [first, last] : [last];
+        const measured = await createFallenExperimentRows(run.id);
+        const history = measured.slice(0, measured.findIndex(({ progress }) => progress.invocationPath.blockId === 'evaluate') + 1)
+            .map((row) => ({ ...row, parentRevision: run.revision }));
+        const rows = [...history, ...(scenario === 'earlier failed try' || scenario === 'permanent read failure' ? [earlier] : []), ...held];
+        const invocations = [root, ...rows.map(({ index }) => index)];
+        const exactLast = createDeferred<WorkflowInvocationGetResultV1>();
+        if (scenario !== 'second step can resume') exactLast.resolve({ invocation: last });
+        detailActions.getInvocation.mockImplementation(({ invocationId }) => invocationId === last.index.id
+            ? exactLast.promise : Promise.resolve({ invocation: rows.find(({ index }) => index.id === invocationId) ?? last }));
+        if (secondCanResume) nativeRecoveryEvidence.set(last.index.id, { activity: 'not_active', canReattach: false, canContinueConversation: true });
+        if (scenario === 'permanent read failure') nativeRecoveryFailure = 'run_access_denied';
+        keyInvocationReads(invocations, new Map(rows.map(({ index, progress }) => [index.id, progress])));
+        const screen = await renderRunScreen({ run, canEdit, invocations, invocationDetails: rows, attentionInvocations: held.map(({ index }) => index),
+            definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            if (scenario === 'second step can resume') {
+                await vi.waitFor(() => expect(detailActions.getInvocation.mock.calls.some(([input]) => input.invocationId === last.index.id)).toBe(true));
+                expect(nativeRecoveryReads).toEqual([first.index.id]);
+                expect(screen.getTextContent()).toContain(t('experiments.paused'));
+                expect(screen.findByTestId('experiment-resume')).toBeNull();
+                await act(async () => exactLast.resolve({ invocation: last }));
+                await vi.waitFor(() => expect(screen.findByTestId('experiment-resume')).not.toBeNull());
+                expect(nativeRecoveryReads).toEqual([first.index.id, last.index.id]);
+                return;
+            }
+            if (canEdit) {
+                const exactReads = scenario === 'permanent read failure' ? refusedNativeRecoveryReads : nativeRecoveryReads;
+                await vi.waitFor(() => expect(exactReads).toEqual(held.map(({ index }) => index.id)));
+            }
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('experiments.endFailed')));
+            expect(screen.getTextContent()).not.toContain(t('experiments.paused'));
+            expect(screen.findByTestId('experiment-resume')).toBeNull();
+            expect(screen.findByTestId('experiment-stop') !== null).toBe(canEdit);
+            expect(screen.findByTestId('experiment-keep') !== null).toBe(canEdit);
+            expect(nativeRecoveryReads).toEqual(canEdit && scenario !== 'permanent read failure' ? held.map(({ index }) => index.id) : []);
         } finally {
             await screen.unmount();
         }
@@ -7156,12 +7233,116 @@ describe('WorkflowRunScreen', () => {
                 } else {
                     await vi.waitFor(() => expect(readContentProps()?.selectedContentUnavailable).toBe(false));
                 }
-                expect(screen.getTextContent()).toContain(t('workflows.recovery.noChoices'));
                 expect(screen.findByTestId('workflow-run-retry-fresh')).toBeNull();
-                if (outcome !== 'viewer') expect(next()).toBe(t('workflows.recovery.nextStop'));
+                if (outcome === 'failed read') {
+                    expect(screen.getTextContent()).not.toContain(t('workflows.recovery.noChoices'));
+                    expect(next()).toBeUndefined();
+                } else {
+                    expect(screen.getTextContent()).toContain(t('workflows.recovery.noChoices'));
+                    if (outcome !== 'viewer') expect(next()).toBe(t('workflows.recovery.nextStop'));
+                }
             }
         },
     );
+
+    it('can resume a third interrupted step after two retries without reopening the Run', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', revision: 10, workflowCustodyState: 'settled', invocationAttentionRequired: true, origin: { kind: 'direct' },
+            availability: { cancel: true, pause: false } });
+        const root = createWorkflowInvocationIndexFixture({ runId: run.id, sequence: '0' });
+        const steps = ['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555',
+            '66666666-6666-4666-8666-666666666666'].map((id, i) => createWorkflowInvocationIndexFixture({
+            id, runId: run.id, parentRecordId: root.id, sequence: String(i + 1), memberOrdinal: String(i), lifecycle: 'needs_attention',
+        }));
+        const [first, second, third] = [steps[0]!, steps[1]!, steps[2]!];
+        const blocks = steps.map((_, i) => ({ ...DEFINITION.blocks[0]!, id: `build-${i}` }));
+        const definition = createWorkflowDefinitionFixture({ blocks });
+        const progressById = new Map(steps.map((step, i) => [step.id, WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: step.attempt,
+            logicalInvocationRecordId: step.id, invocationPath: { blockId: blocks[i]!.id, scope: [] },
+            uncertainPriorEffects: { activity: 'stopped' },
+            execution: { kind: 'session', sessionId: `builder-${i}`, localInputId: `input-${i}` },
+        })]));
+        for (const step of steps) nativeRecoveryEvidence.set(step.id, {
+            activity: 'not_active', canReattach: false, canContinueConversation: true,
+        });
+
+        let current = run;
+        const row = (index: typeof root, parentRevision = current.revision) => ({
+            index, parentRevision, progress: progressById.get(index.id) ?? WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: index.attempt,
+                logicalInvocationRecordId: index.id, invocationPath: { blockId: '$root', scope: [] },
+            }),
+        });
+        const readAcrossInterruption = createDeferred<WorkflowInvocationGetResultV1>();
+        detailActions.getInvocation.mockImplementation(async ({ invocationId }) => {
+            if (invocationId === third.id && current.state === 'running' && current.revision === 13) {
+                return readAcrossInterruption.promise;
+            }
+            return { invocation: row(requireDefined([root, ...steps].find(step => step.id === invocationId), 'Stored step')) };
+        });
+        const setRunAtHome = (summary: typeof run) => {
+            current = summary;
+            const detail = { ...requireDefined(storedRunDetails.get(run.id), 'Stored Run'), run: summary };
+            storedRunDetails.set(run.id, detail);
+            detailActions.getRun.mockResolvedValue(detail);
+            detailActions.listRuns.mockResolvedValue({ runs: [summary] });
+        };
+        detailActions.retryInvocation.mockImplementation(async ({ invocation }) => {
+            const step = requireDefined(steps.find(step => step.id === invocation.recordId), 'Resumed step');
+            setRunAtHome({ ...current, state: 'running', revision: current.revision + 1 });
+            return { run: current, invocation: step, disposition: 'accepted' };
+        });
+
+        routeState.invocationId = first.id;
+        const screen = await renderRunScreen({ run, definition, invocations: [root, ...steps],
+            invocationPageParentRevision: run.revision, invocationDetails: steps.map(step => row(step)) });
+        const scope = requireDefined(getStorage().getState().profileScope ?? undefined, 'Account scope');
+        const interrupt = async (after: typeof root) => {
+            const revision = current.revision + 1;
+            const i = steps.findIndex(step => step.id === after.id);
+            steps[i] = { ...after, lifecycle: 'completed', contentRevision: String(revision) };
+            setRunAtHome({ ...current, state: 'interrupted', revision });
+            detailActions.listInvocations.mockImplementation(async ({ includeContent, parentRecordId, memberOrdinal, lifecycles }) => {
+                const invocations = [root, ...steps].filter(index =>
+                    (memberOrdinal === undefined || index.memberOrdinal === memberOrdinal && index.parentRecordId === parentRecordId)
+                    && (lifecycles === undefined || lifecycles.includes(index.lifecycle)));
+                return { invocations, parentRevision: revision,
+                    ...(includeContent ? { invocationDetails: invocations.map(index => row(index)) } : {}) };
+            });
+            await act(async () => getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(current)], scope));
+        };
+        const resume = async (step: typeof root, revision: number) => {
+            await vi.waitFor(() => {
+                expect(readContentProps()?.selectedInvocationId).toBe(step.id);
+                expect(readContentProps()?.onRetrySameConversation).toBeTypeOf('function');
+            });
+            await act(async () => readContentProps()?.onAcknowledgeUncertainPriorEffects?.());
+            await screen.pressByTestIdAsync('workflow-run-retry-same');
+            await vi.waitFor(() => expect(readContentProps()?.run).toMatchObject({ state: 'running', revision: revision + 1 }));
+            expect(detailActions.retryInvocation).toHaveBeenLastCalledWith(expect.objectContaining({
+                expectedRevision: revision, invocation: { recordId: step.id }, conversation: 'same_conversation',
+            }));
+        };
+        await resume(first, 10);
+        await interrupt(first);
+        await act(async () => readContentProps()?.onSelectInvocation(second.id));
+        await resume(second, 12);
+
+        await act(async () => readContentProps()?.onSelectInvocation(third.id));
+        await vi.waitFor(() => expect(detailActions.getInvocation.mock.calls.some(([input]) => input.invocationId === third.id)).toBe(true));
+        // The exact Action reads the Run and its invocation separately. The Run read saw
+        // the accepted retry, while the delayed invocation row came from the next Home revision.
+        await act(async () => readAcrossInterruption.resolve({ invocation: row(third, 14) }));
+        await vi.waitFor(() => expect(getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(run.id, scope)]
+            ?.openedReadMetadataById?.[third.id]).toMatchObject({
+            parentRevision: 14, recoveryAvailability: { retry: { kind: 'unavailable', reason: 'run_not_interrupted' } },
+        }));
+        await interrupt(second);
+        expect.soft(screen.getTextContent()).not.toContain(t('workflows.recovery.nextStop'));
+        expect.soft(screen.getTextContent()).not.toContain(t('workflows.recovery.noChoices'));
+        await resume(third, 14);
+    });
 
     it('wires no plain Retry for an Agent step', async () => {
         const rootId = '66666666-6666-4666-8666-666666666666';

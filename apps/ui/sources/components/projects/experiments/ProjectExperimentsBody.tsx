@@ -165,7 +165,10 @@ function RunEntry(props: Readonly<{
     run: WorkflowRunSummaryV1; accountLifetime: ServerAccountScopeLifetime; entry: ExperimentsEntry; draw: (entry: ExperimentsEntry) => React.ReactNode;
 }>) {
     const { run, accountLifetime, entry, draw } = props;
-    const { view, withVisitors } = useExperimentRunView({ run, accountLifetime, title: entry.title, maxTries: null });
+    const { view, withVisitors, resumesInSteps } = useExperimentRunView({ run, accountLifetime, title: entry.title, maxTries: null });
+    if (run.state === 'interrupted' && !run.availability.resumeBoundary && !resumesInSteps) {
+        return draw({ ...entry, now: t('workflows.runState.interrupted') });
+    }
     if (view === null) return draw(entry);
     const { sentence, tally } = describeExperimentHeadline(view);
     const now = view.end !== null ? undefined : view.asksAfterId ? t('experiments.rounds.waits') : view.paused ? t('experiments.paused')

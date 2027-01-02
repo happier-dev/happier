@@ -1652,7 +1652,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability,
         props.selectedInvocationRecoveryReadPending, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection, readConfiguredAgentTitle, selectedPoolName]);
     // A group can explain why the Run stopped while its selected held step owns the way forward.
-    const selectedChoices = props.run.state === 'interrupted' && failureChoices?.noChoices === true
+    const selectedChoices = props.run.state === 'interrupted' && (failureChoices?.noChoices === true || failureChoices?.awaitingChoices === true)
         && failureChoices.waitLine === null && selectedInvocation !== null
         && selectedInvocation.id !== failurePresentation?.invocationId
         && attentionRows.some((row) => row.id === selectedInvocation.id)
