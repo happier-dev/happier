@@ -102,10 +102,10 @@ export async function createRegisteredWorkbenchFixture(
     // The test Home attests an addressed row and its grant for this exact requester.
     function accountStorage(accountId: string): PluginAccountStorageScope {
         const queries = { ...queryRows,
-            async query(...args: Parameters<typeof queryRows.query>) {
+            query: (async request => {
                 queryListReads += 1;
-                return accountId === ownerAccountId ? queryRows.query(...args) : { rows: [] };
-            },
+                return accountId === ownerAccountId ? queryRows.query(request) : { rows: [], changeCursor: 0 };
+            }) satisfies typeof queryRows.query,
             sharing: { ...queryRows.sharing,
             async get(address: { ownerAccountId: string; rowId: string }) {
                 const row = address.ownerAccountId === ownerAccountId && grants.queryViewers.includes(accountId) &&
