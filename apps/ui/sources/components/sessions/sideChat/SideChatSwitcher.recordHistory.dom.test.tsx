@@ -231,6 +231,11 @@ it('loads only visible record history, retires an old page and applies exact row
         await act(async () => testNode('side-chat-switcher-record-more')!.click());
         await vi.waitFor(() => expect(historyRow(later.sessionId)?.textContent).toContain(laterTitle));
         expect(sessionReads()).toEqual(displayReads);
+        // The whole history is read: its count stands in the heading, above the rows it counts.
+        const count = () => [...document.querySelectorAll('*')].find(node => node.children.length === 0
+            && node.textContent === t('sideChat.agentHistory', { count: 2 }));
+        await vi.waitFor(() => expect(count()).toBeDefined());
+        expect(count()!.compareDocumentPosition(historyRow(next.sessionId)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         await act(async () => {
             historyRow(later.sessionId)!.click();
             expect(await open.mock.results[0]?.value).toEqual({ status: 'applied' });

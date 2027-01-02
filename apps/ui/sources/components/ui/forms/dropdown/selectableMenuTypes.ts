@@ -86,4 +86,9 @@ export type SelectableMenuCategory = Readonly<{
 }>;
 
 /** Keyed by category title: the section's identity mark (agent, provider) and one quiet line under its rows. */
-export type SelectableMenuCategoryDecorations = Readonly<Record<string, Readonly<{ icon?: React.ReactNode; note?: string }>>>;
+export type SelectableMenuCategoryDecorations = Readonly<Record<string, Readonly<{
+    icon?: React.ReactNode;
+    /** A fact about the group at the end of its heading, such as its count. */
+    titleMeta?: string;
+    note?: string;
+}>>>;

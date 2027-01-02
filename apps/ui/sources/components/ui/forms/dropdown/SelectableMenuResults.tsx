@@ -492,6 +492,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
+    categoryHeaderLabel: {
+        ...Typography.variant('meta', 'medium'),
+        flexShrink: 1,
+        color: theme.colors.text.secondary,
+    },
+    categoryHeaderMeta: {
+        ...Typography.variant('meta', 'regular'),
+        marginLeft: 'auto',
+        color: theme.colors.text.secondary,
+    },
     categoryNote: {
         ...Typography.variant('meta', 'regular'),
         paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
@@ -1124,10 +1134,11 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                     <View key={category.id}>
                         {separated ? <MenuGroupSeparator onLayout={chromeLayout(`${category.id}:separator`, MENU_ROW_METRICS.groupSeparatorSpacingPx * 2)} /> : null}
                         {showCategoryTitles && category.title.trim().length > 0 ? (
-                            decoration?.icon ? (
+                            decoration?.icon || decoration?.titleMeta ? (
                                 <View style={styles.categoryHeader} accessibilityRole="header" onLayout={chromeLayout(`${category.id}:title`)}>
                                     {decoration.icon}
-                                    <Text style={styles.categoryHeaderTitle}>{category.title}</Text>
+                                    <Text style={decoration.icon ? styles.categoryHeaderTitle : styles.categoryHeaderLabel}>{category.title}</Text>
+                                    {decoration.titleMeta ? <Text style={styles.categoryHeaderMeta}>{decoration.titleMeta}</Text> : null}
                                 </View>
                             ) : (
                                 <Text style={styles.categoryTitle} accessibilityRole="header" onLayout={chromeLayout(`${category.id}:title`)}>

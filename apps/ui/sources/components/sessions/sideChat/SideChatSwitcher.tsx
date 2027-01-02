@@ -59,7 +59,7 @@ function SwitcherMeta({ place, status }: Readonly<{ place: string; status: strin
     const style = useItemSubtitleTextStyle();
     return <View style={{ flexDirection: 'row' }}>
         <Text style={[style, { flexShrink: 1 }]} numberOfLines={1}>{place}</Text>
-        <Text style={[style, { flexShrink: 0 }]} numberOfLines={1}>{` · ${status}`}</Text>
+        <Text style={[style, { flexShrink: 0 }]} numberOfLines={1}>{`\u00a0· ${status}`}</Text>
     </View>;
 }
 
@@ -236,7 +236,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
     const historyCount = recordRef && history && !history.failed && !history.nextCursor && forRecord.length > 0
         ? forRecord.length : null;
     const categoryDecorations = React.useMemo(() => historyCount === null ? undefined
-        : { [t('sideChat.forThisRecord')]: { note: t('sideChat.agentHistory', { count: historyCount }) } }, [historyCount]);
+        : { [t('sideChat.forThisRecord')]: { titleMeta: t('sideChat.agentHistory', { count: historyCount }) } }, [historyCount]);
     return <DropdownMenu
         testID="side-chat-switcher"
         open
