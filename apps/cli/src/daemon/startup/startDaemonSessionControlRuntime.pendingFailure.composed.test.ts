@@ -13,6 +13,7 @@ import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { observeSessionHostAdd } from '@/daemon/testkit/hostedSession.testkit';
 import { createSessionNotificationContextFixture, createSessionRecordFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -468,9 +469,10 @@ it.each([
     expect.soft(resolveSessionAutoResumeAdmissionV1({ metadata: afterStop, machineAvailable: true, authorityAvailable: true }))
       .toBe(personHold || stopped ? 'held_by_person' : 'eligible');
   }
-  // Physical process launch is the boundary; Pending, metadata, resume admission,
-  // requester custody and installed Agent preparation remain production owners.
+  // A Session launch means sending Add to the host or starting its own runner.
+  // The host process may start once for the computer before any Session joins it.
   const launches: unknown[] = [];
+  const startSharedHost = observeSessionHostAdd(request => launches.push(request.argv));
   const actualSpawn = childProcesses.spawn;
   vi.spyOn(childProcesses, 'spawn').mockImplementation((...args: Parameters<typeof childProcesses.spawn>) => {
     if (JSON.stringify(args[1] ?? []).includes('--started-by')) {
@@ -481,6 +483,7 @@ it.each([
   });
   syncBuiltinESMExports();
   vi.mocked(cliProcess.spawnHappyCLI).mockImplementation((...args) => {
+    if (args[0][0] === 'session-host') return startSharedHost();
     launches.push(args);
     throw new Error('Fixture native launch');
   });

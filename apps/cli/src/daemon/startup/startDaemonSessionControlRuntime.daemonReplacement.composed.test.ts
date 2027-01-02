@@ -4,6 +4,8 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { observeSessionHostAdd } from '@/daemon/testkit/hostedSession.testkit';
+import * as cliProcess from '@/utils/spawnHappyCLI';
 import { activatePendingInactiveSession } from '@/daemon/sessions/activatePendingInactiveSession';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
@@ -14,12 +16,12 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { hashProcessCommand } from '../sessionRegistry';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null,
-  onProcessRead: null as ((pid: number) => void) | null, processLaunches: 0 }));
-// Launching a Session process is an OS boundary: it is counted, never done.
-vi.mock('@/daemon/platform/linux/linuxProcessLaunchScope', async original => ({
-  ...await original<typeof import('@/daemon/platform/linux/linuxProcessLaunchScope')>(),
-  buildSystemdScopedHappyCliLaunchSpec: async () => {  boundary.processLaunches += 1; throw new Error('no Session process in this test'); },
-}));
+  onProcessRead: null as ((pid: number) => void) | null }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem, readFile: (...args: Parameters<typeof filesystem.readFile>) =>
+    args[0] === '/proc/self/cgroup' ? Promise.resolve('0::/user.slice\n') : filesystem.readFile(...args) };
+});
 // The listener is an OS boundary. Home is HTTP; admission, Resume and Pending activation stay real.
 vi.mock('@/daemon/controlServer', async original => ({
   ...await original<typeof import('@/daemon/controlServer')>(),
@@ -37,7 +39,7 @@ vi.mock('@/daemon/processIdentity', async original => {
     return identity;
   } };
 });
-afterEach(() => { vi.restoreAllMocks(); boundary.control = null; boundary.onProcessRead = null; boundary.processLaunches = 0; });
+afterEach(() => { vi.restoreAllMocks(); boundary.control = null; boundary.onProcessRead = null; });
 
 const localId = 'message-during-replacement';
 
@@ -185,23 +187,31 @@ it('still starts another person\'s Session on a computer that saved its own Acco
   expect(start).not.toMatchObject({ errorDetail: { code: 'daemon_draining' } });
 });
 
-it.each([false, true])('launches no Session process once the Account key was saved while the start was prepared (saved: %s)', async saved => {
+it.each([false, true])('leaves Session start to the new daemon if its Account key is saved during preparation (saved: %s)', async saved => {
   const { h, accountKey } = await createReplacedDaemon({ HAPPIER_CLAUDE_PATH: process.execPath });
   h.trackedSessionsByKey.clear();
-  const start = await h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd, agentTarget: h.tracked.spawnOptions!.agentTarget!,
-    // The last question before the process: the start was admitted long before.
-    beforeSessionRunnerLaunch: async () => { accountKey.received = saved; return true; } });
-  expect(boundary.processLaunches, JSON.stringify(start)).toBe(saved ? 0 : 1);
+  const add = vi.fn();
+  const startSharedHost = observeSessionHostAdd(add);
+  vi.spyOn(cliProcess, 'spawnHappyCLI').mockImplementation(args => {
+    expect(args).toEqual(['session-host']);
+    return startSharedHost();
+  });
+  const beforeSessionRunnerLaunch = vi.fn(async () => { accountKey.received = saved; return true; });
+  const start = await h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd,
+    agentTarget: h.tracked.spawnOptions!.agentTarget!, beforeSessionRunnerLaunch });
+  expect(beforeSessionRunnerLaunch).toHaveBeenCalledOnce();
+  expect(add, JSON.stringify(start)).toHaveBeenCalledTimes(saved ? 0 : 1);
   if (saved) expect(start).toMatchObject({ type: 'error', errorDetail: { code: 'daemon_draining' } });
 });
 
 it.each(['automatic', 'press', undefined] as const)('refuses a new %s Session before launch on a shutting-down computer', async startOrigin => {
   const { h, drain } = await createReplacedDaemon();
   drain.beginShutdown();
+  const launchProcess = vi.spyOn(cliProcess, 'spawnHappyCLI').mockImplementation(() => { throw new Error('Unexpected spawn'); });
   const poolId = 'c7979cce-b129-49a7-878c-3a4b0765c230';
   const launch = await h.daemon.spawnSession({ directory: h.cwd,
     ...(startOrigin ? { poolWorkerStart: { startOrigin, poolId } } : {}) });
-  expect(boundary.processLaunches).toBe(0);
+  expect(launchProcess).not.toHaveBeenCalled();
   expect(launch).toMatchObject({
     type: 'error',
     effectAttempted: false,
