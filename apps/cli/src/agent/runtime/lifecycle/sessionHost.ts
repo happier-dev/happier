@@ -64,11 +64,11 @@ export async function startSessionHost(params: Readonly<{
   readTrustedCaller: () => Promise<ProcessBirthWitness | null>;
   holdAccountCurrentness?: LocalSessionHostAdmission['holdAccountCurrentness'];
   holdHomeFeatures?: LocalSessionHostAdmission['holdHomeFeatures'];
-  /** Loads the runner code a Session command runs, before the first held-for Session arrives. */
+  /** Loads the runner code a Session command runs. A rejection means its modules did not load. */
   preloadSessionRunner?: () => Promise<unknown>;
-  /** Loads the rest of what a Session starts with, once a person is about to start one. */
+  /** Loads the rest of what a Session starts with. A rejection means its modules did not load. */
   preloadSessionRuntime?: () => Promise<unknown>;
-  /** Loads what an Agent start typed in a terminal needs besides, in a host that waits for one. */
+  /** Loads the modules a typed start needs besides. Optional warm-up reads handle their own failures. */
   preloadTypedCommand?: () => Promise<unknown>;
   process?: Pick<EventEmitter, 'on' | 'removeListener'>;
   exit?: (code: number) => void;
@@ -187,10 +187,12 @@ export async function startSessionHost(params: Readonly<{
   const lent = Promise.withResolvers<OfferedCommand>();
   const lendIfIdle = async (socketPath: string): Promise<(() => void) | null> => {
     if (!isIdle()) return null;
+    await Promise.all([runnerPreload, runtimePreload, typedCommandPreload]);
+    if (!isIdle()) return null;
     const { readOfferedCommand } = await import('@/terminal/lent/borrower');
     const offered = await readOfferedCommand(socketPath);
     if (!offered) return null;
-    if (!isIdle()) {
+    if (!isIdle() || pendingPreloads > 0) {
       offered.socket.destroy();
       return null;
     }
@@ -201,8 +203,11 @@ export async function startSessionHost(params: Readonly<{
     return () => { void Promise.resolve(retireEndpoint?.()).then(() => lent.resolve(offered), lent.reject); };
   };
 
-  const finishAccountRetirement = (): void => {
-    if (accountRevocation && sessions.size === 0) termination.requestTermination(accountRevocation.event);
+  const finishClosing = (): void => {
+    if (!closing || sessions.size > 0) return;
+    if (accountRevocation) termination.requestTermination(accountRevocation.event);
+    // An Add already on the endpoint must receive its refusal before the socket closes.
+    else if (pendingAdmissions === 0) termination.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
   };
   const addSession = (request: SessionHostAddRequest): Promise<SessionHostCommandEnd> => {
     if (closing || handoverRequested) throw new SessionHostClosingError('The session host is ending');
@@ -233,7 +238,7 @@ export async function startSessionHost(params: Readonly<{
           ? accountRevocation.exitCode : exitCode;
         resolveEnded({ exitCode: settledExitCode, ...(failureCause ? { failureCause } : {}),
           ...(observedProviderSessionId ? { observedProviderSessionId } : {}) });
-        finishAccountRetirement();
+        finishClosing();
         reclaimIdleMemory();
         onWorkChanged();
       };
@@ -269,7 +274,7 @@ export async function startSessionHost(params: Readonly<{
           scope.readAdmittedInstalledAccountId = (observedToken, serverHttpBaseUrl) =>
             observedToken === token && normalizeServerHttpBaseUrl(serverHttpBaseUrl) === admittedHome ? account.accountId : undefined;
           scope.onInstalledAccountAuthRefusal = (refusal, observedToken) => {
-            if (closing || ended || observedToken !== token) return;
+            if (accountRevocation || ended || observedToken !== token) return;
             closing = true;
             const event = { kind: refusal.reasonCode, statusCode: refusal.statusCode } satisfies Revocation;
             accountRevocation = { account, event, exitCode: computeRunnerTerminationOutcome(event).exitCode };
@@ -304,13 +309,18 @@ export async function startSessionHost(params: Readonly<{
   };
   const watchSession = (trackingKey: string) => sessions.get(trackingKey)?.ended ?? null;
   const readSessionLiveWork = (trackingKey: string) => sessions.get(trackingKey)?.scope?.readLiveWork?.() ?? null;
-  const preload = async (load: () => Promise<unknown>): Promise<void> => {
+  const preload = async (part: 'Runner' | 'Runtime' | 'Typed command', load: () => Promise<unknown>): Promise<void> => {
+    if (closing) return;
     pendingPreloads += 1;
     try {
       await load();
     } catch (error) {
-      // The Session command loads the same code itself; a failed preload only loses the head start.
-      logger.warn('[session-host] Runner preload failed', { error: error instanceof Error ? error.message : String(error) });
+      logger.warn(`[session-host] ${part} preload failed`, { error: error instanceof Error ? error.message : String(error) });
+      if (!closing) {
+        // A failed import stays failed in this process. Refuse new work while existing Sessions drain normally.
+        closing = true;
+        finishClosing();
+      }
     } finally {
       pendingPreloads -= 1;
     }
@@ -323,12 +333,12 @@ export async function startSessionHost(params: Readonly<{
     disconnectIdleReclaim();
     // A Spawn or an Add already admitted to this endpoint takes priority over speculative work.
     if (speculative && pendingAdmissions === 0) {
-      if (params.preloadSessionRunner) runnerPreload ??= preload(params.preloadSessionRunner);
+      if (params.preloadSessionRunner) runnerPreload ??= preload('Runner', params.preloadSessionRunner);
       if (kind !== 'warmth' && params.preloadSessionRuntime) {
         const { preloadSessionRuntime } = params;
-        runtimePreload ??= Promise.resolve(runnerPreload).then(() => preload(preloadSessionRuntime));
+        runtimePreload ??= Promise.resolve(runnerPreload).then(() => preload('Runtime', preloadSessionRuntime));
         const { preloadTypedCommand } = params;
-        if (kind === 'terminal' && preloadTypedCommand) typedCommandPreload ??= runtimePreload.then(() => preload(preloadTypedCommand));
+        if (kind === 'terminal' && preloadTypedCommand) typedCommandPreload ??= runtimePreload.then(() => preload('Typed command', preloadTypedCommand));
       }
     }
     let released = false;
@@ -336,7 +346,10 @@ export async function startSessionHost(params: Readonly<{
       if (released) return;
       released = true;
       holds -= 1;
-      if (!speculative) pendingAdmissions -= 1;
+      if (!speculative) {
+        pendingAdmissions -= 1;
+        finishClosing();
+      }
     };
   };
   // Transfer held Agents with outstanding work. The newer host replays only

@@ -205,6 +205,36 @@ describe('session host', () => {
     }
   });
 
+  it('refuses another Add after a preload rejection and lets an admitted Session exit', async () => {
+    const turn = deferred();
+    const preload = Promise.withResolvers<void>();
+    const running = await startHost(sessionInTurn(turn), process.pid, () => preload.promise);
+    const ongoing = addLocalSessionHostSession({ hostPid: process.pid, request: {
+      trackingKey: 'before-preload', argv: ['codex'], env: {}, cwd: testHome,
+    } });
+    expect(await ongoing.admitted).toBe(true);
+    const release = running.hold();
+    try {
+      preload.reject(new SyntaxError('A runner module did not link'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const next = addLocalSessionHostSession({ hostPid: process.pid, request: {
+        trackingKey: 'after-preload', argv: ['codex'], env: {}, cwd: testHome,
+      } });
+      await expect(next.admitted).resolves.toBe(false);
+      await expect(next.ended).resolves.toMatchObject({ closing: true });
+      expect(running.watchSession('before-preload')).not.toBeNull();
+      expect(hostExit).not.toHaveBeenCalled();
+
+      turn.resolve();
+      await expect(ongoing.ended).resolves.toMatchObject({ exitCode: 0 });
+      await running.whenEnded;
+      expect(hostExit).toHaveBeenCalledExactlyOnceWith(0);
+    } finally {
+      release();
+      turn.resolve();
+    }
+  });
+
   it('logs unavailable Inspector only once and keeps admitting Sessions', async () => {
     const inspector = observeInspector(false);
     const warn = vi.spyOn(logger, 'warnLocalFile');

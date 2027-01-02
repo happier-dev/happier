@@ -6,6 +6,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+import { compileFunction, constants as vmConstants } from 'node:vm';
 
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveEntrypointIdentityFromLaunchSpec } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
@@ -238,13 +240,18 @@ async function createHarness(startupFailure?: Error,
   processEnv: NodeJS.ProcessEnv = {},
   processCommand = HOST_COMMAND,
   readReportedProcessIdentity: NonNullable<Parameters<typeof createOnHappySessionWebhook>[0]['readProcessIdentityByPidFn']> =
-    async pid => ({ pid, processStartTimeMs: 1_000, command: processCommand })) {
+    async pid => ({ pid, processStartTimeMs: 1_000, command: processCommand }),
+  moduleLoads: Readonly<{
+    runner?: (hostIndex: number, phase: 'preload' | 'command') => Promise<unknown>;
+    typedCommand?: () => Promise<unknown>;
+  }> = {}) {
   peerHelper.path ??= resolvePeerHelper();
   const releaseSessions: Array<() => void> = [];
   const hostedEnvironments: Array<Readonly<Record<string, string | undefined>>> = [];
   const hostedLaunches: SessionHostLaunchRecordV1[] = [];
   const hosts: InProcessHost[] = [];
   census.startHost = async () => {
+    const hostIndex = hosts.length;
     const hostProcess = new EventEmitter();
     const child = census.hostChildren.at(-1);
     // A host process that exits breaks every connection to it.
@@ -259,6 +266,7 @@ async function createHarness(startupFailure?: Error,
       runSessionCommand: async (argv, launch, bindInstalledAccountContact) => {
         hostedEnvironments.push({ ...sessionProcessEnvironment() });
         hostedLaunches.push(launch);
+        if (moduleLoads.runner) await moduleLoads.runner(hostIndex, 'command');
         if (runSessionCommand) return await runSessionCommand(argv, launch, bindInstalledAccountContact);
         if (startupFailure) {
           endSessionCommand(reportSessionRunnerFailure(startupFailure));
@@ -271,9 +279,15 @@ async function createHarness(startupFailure?: Error,
         termination.dispose();
       },
       readTrustedCaller,
-      preloadSessionRunner: async () => { census.runnerPreloads += 1; },
+      preloadSessionRunner: async () => {
+        census.runnerPreloads += 1;
+        if (moduleLoads.runner) await moduleLoads.runner(hostIndex, 'preload');
+      },
       preloadSessionRuntime: async () => { census.runtimePreloads += 1; },
-      preloadTypedCommand: async () => { census.typedCommandPreloads += 1; },
+      preloadTypedCommand: async () => {
+        census.typedCommandPreloads += 1;
+        if (moduleLoads.typedCommand) await moduleLoads.typedCommand();
+      },
       process: hostProcess,
       exit: hostExit,
     });
@@ -1376,6 +1390,33 @@ describe.skipIf(process.platform === 'win32')('a warm host for a command typed i
       started.resolve();
       harness.releaseAll();
       // A daemon that still wants a warm host would start one into the next test.
+      await harness.sessionHost.setIdleWarmth(false);
+    }
+  });
+
+  it('declines the terminal loan while a typed-command import is failing', async () => {
+    await mkdir(dirname(terminalStartMarker()), { recursive: true });
+    await writeFile(terminalStartMarker(), '');
+    const importing = Promise.withResolvers<void>();
+    const typedImport = Promise.withResolvers<void>();
+    const harness = await createHarness(undefined, undefined, undefined, undefined, undefined, undefined, {
+      typedCommand: () => {
+        importing.resolve();
+        return typedImport.promise;
+      },
+    });
+    const offer = await offerCommand(shell({}));
+    try {
+      await harness.sessionHost.setIdleWarmth(true);
+      await importing.promise;
+      const lending = harness.sessionHost.lendIdleHost(offer.path);
+      typedImport.reject(new SyntaxError('A typed-command module did not link'));
+      await expect(lending).resolves.toBe(false);
+      await harness.hosts[0]!.host.whenEnded;
+      expect(harness.hosts[0]!.exit).toHaveBeenCalledExactlyOnceWith(0);
+    } finally {
+      typedImport.resolve();
+      offer.close();
       await harness.sessionHost.setIdleWarmth(false);
     }
   });
@@ -3771,6 +3812,64 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     await harness.sessionHost.stopIdleHost();
     expect(harness.hosts[0]!.exit).toHaveBeenCalledExactlyOnceWith(0);
     expect(census.hostLaunches - launchesAtStart).toBe(0);
+  });
+
+  it.each([false, true])('starts cold after an idle runner module fails to load (still broken: %s)', async stillBroken => {
+    const directory = await mkdtemp(join(testHome, 'runner-import-'));
+    const dependency = join(directory, 'runner.mjs');
+    await writeFile(dependency, 'export const oldRunner = 1;\n');
+    // Use Node's loader for the temporary fixture: Vite's transformed imports do not enforce ESM linkage.
+    const importFixture = compileFunction('return import(url)', ['url'], {
+      importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+    }) as (url: string) => Promise<unknown>;
+    const warmed = Promise.withResolvers<unknown>();
+    const commanded = Promise.withResolvers<number>();
+    const loadRunner = async (hostIndex: number, phase: 'preload' | 'command') => {
+      // The simulated processes have separate module graphs. Within each one, preload and the
+      // command import the same entry.
+      const entry = join(directory, `host-${hostIndex}.mjs`);
+      await writeFile(entry, `import { runner } from './runner.mjs?host=${hostIndex}'; export { runner };\n`);
+      if (phase === 'command') commanded.resolve(hostIndex);
+      try {
+        const module = await importFixture(pathToFileURL(entry).href);
+        if (phase === 'preload') warmed.resolve(null);
+        return module;
+      } catch (error) {
+        if (phase === 'preload') warmed.resolve(error);
+        throw error;
+      }
+    };
+    const harness = await createHarness(undefined, undefined, undefined, undefined, undefined, undefined, { runner: loadRunner });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const launchesBefore = census.hostLaunches;
+    const preloadsBefore = census.runnerPreloads;
+    try {
+      await harness.sessionHost.setIdleWarmth(true);
+      await expect(warmed.promise).resolves.toMatchObject({
+        name: 'SyntaxError', message: expect.stringContaining("does not provide an export named 'runner'"),
+      });
+      // The incident's Start arrived after the failed preload had already settled.
+      await harness.hosts[0]!.host.whenEnded;
+      expect(harness.hosts[0]!.exit).toHaveBeenCalledExactlyOnceWith(0);
+      expect(census.hostLaunches - launchesBefore).toBe(1);
+      expect(census.runnerPreloads - preloadsBefore).toBe(1);
+      if (!stillBroken) await writeFile(dependency, 'export const runner = 1;\n');
+
+      if (stillBroken) {
+        await expect(harness.startSpawn()).resolves.toMatchObject({
+          type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+        });
+        expect(harness.exits.at(-1)?.exit).toMatchObject({ code: 1, reason: 'process-exited-before-webhook' });
+      } else {
+        await expect(harness.spawnSession('after-runner-import-failure')).resolves.toMatchObject({
+          result: { type: 'success', sessionId: 'after-runner-import-failure' },
+        });
+      }
+      await expect(commanded.promise).resolves.toBe(1);
+    } finally {
+      await harness.sessionHost.setIdleWarmth(false);
+      harness.releaseAll();
+    }
   });
 
   it('warms a single idle host, replaces it after the last Session ends, and retires it when disabled', { timeout: 120_000 }, async () => {
