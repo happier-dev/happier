@@ -262,9 +262,10 @@ it.each(['ready', 'decision-before-create-ack', 'reject', 'cancel', 'retire'] as
       if (mode === 'retire') {
         lifetime.abort();
         await pending.catch(() => undefined);
+        expect(await f.store.targetActionApprovalsGet({ artifactId })).toMatchObject({ status: 'canceled' });
         const response = await deciding.execute('approval.request.decide', { artifactId, decision: 'approve' },
           { ...f.context, authority: 'present_user' });
-        expect(response).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+        expect(response).toMatchObject({ ok: false, errorCode: 'approval_not_open' });
       } else {
         const decision = mode === 'reject' || mode === 'cancel' ? mode : 'approve';
         expect(await deciding.execute('approval.request.decide', { artifactId, decision },
