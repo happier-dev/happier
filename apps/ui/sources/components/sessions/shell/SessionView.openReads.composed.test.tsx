@@ -29,6 +29,9 @@ import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/t
 import { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, type SessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { Socket } from 'socket.io-client';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -104,6 +107,13 @@ const linkedOpenMetadata = {
     },
 };
 const linkedOpenTranscripts: Array<string | null> = [];
+// A stopped Session whose conversation only its computer keeps, opened by its address.
+const stoppedLinkedId = 'cold-linked-stopped-session';
+const stoppedLinkedMachineReads: string[][] = [];
+let stoppedLinkedMachineKnown = true;
+let stoppedLinkedMachineReadsFail = false;
+// Set only while one of these cases runs: for every other Session here the computer stays unknown.
+let stoppedLinkedMachineAnswer: Promise<void> | null = null;
 
 // A cold deep link: the route's exact read and the sidebar row's lean read demand the same Session.
 let racedOpenId = 'cold-open-raced-row-read';
@@ -149,7 +159,19 @@ const physicalSockets = new Set<Socket>();
 const recordSocketRequest = (event: string) => { socketRequests.push(event); };
 const runtime = installSessionPaneRuntimeTestHarness({
     additionalRequestOrigins: [otherPendingHomeUrl],
-    rpc: async method => { machineRequests.push(method); return null; },
+    rpc: async (method, _input, targetId) => {
+        machineRequests.push(method);
+        if (targetId !== 'machine-1') return null;
+        if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER) return ExternalSessionTranscriptReadAfterResponseSchema.parse({
+            ok: true, items: [], nextCursor: 'tail-1', truncated: false,
+        });
+        if (method !== RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE) return null;
+        return ExternalSessionTranscriptPageResponseSchema.parse({
+            ok: true, nextCursor: null, tailCursor: 'tail-1', hasMore: false,
+            items: [{ id: 'native:answer', localId: 'native:answer', createdAtMs: 2, messageRole: 'agent',
+                raw: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: 'Kept on the computer' } } } }],
+        });
+    },
     onHttpRequest: (input, init) => {
         httpRequests.push(String(input));
         const url = new URL(String(input));
@@ -251,6 +273,22 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 ...createPlainSessionWithDisplayRecordFixture({ id: linkedOpenId, metadata: linkedOpenMetadata }),
                 currentStorageState: 'machine_only',
             } });
+        }
+        if (url.pathname === `/v2/sessions/${stoppedLinkedId}`) {
+            return Response.json({ session: {
+                ...createPlainSessionWithDisplayRecordFixture({ id: stoppedLinkedId, active: false, metadata: linkedOpenMetadata }),
+                currentStorageState: 'machine_only',
+            } });
+        }
+        if (url.pathname === `/v1/sessions/${stoppedLinkedId}/turns`) {
+            return Response.json(buildSessionTurnsProjectionV1({ sessionId: stoppedLinkedId, updatedAt: 1, turns: [] }));
+        }
+        if (stoppedLinkedMachineAnswer && url.pathname === '/v1/machines/read-batch' && String(init?.body).includes('"machine-1"')) {
+            stoppedLinkedMachineReads.push(JSON.parse(String(init?.body)).machineIds);
+            await stoppedLinkedMachineAnswer;
+            if (stoppedLinkedMachineReadsFail) return new Response('{}', { status: 503 });
+            return createMachineReadBatchResponseFixture(init?.body, id => id === 'machine-1' && stoppedLinkedMachineKnown
+                ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
         }
         if (url.pathname === `/v1/sessions/${linkedOpenId}/turns`) {
             return Response.json(buildSessionTurnsProjectionV1({ sessionId: linkedOpenId, updatedAt: 1, turns: [] }));
@@ -1426,6 +1464,57 @@ it('keeps one drawn Session page after committing the Home of a bare address', a
             expect(mounts.get(name) ?? 0, `${name} ${summary}`).toBe(0);
         }
     } finally {
+        await screen.unmount();
+    }
+});
+
+it.each([
+    { computer: 'is there', known: true, shown: 'Kept on the computer' },
+    { computer: 'is no longer open to this person', known: false, shown: 'This conversation is on a computer you can’t use' },
+])('opens a stopped Session by its address from a computer that $computer', async ({ known, shown }) => {
+    stoppedLinkedMachineKnown = known;
+    stoppedLinkedMachineReads.length = 0;
+    const answer = createDeferred<void>();
+    stoppedLinkedMachineAnswer = answer.promise;
+    // A reloaded page holds no Session, no list row and no computer.
+    expect(storage.getState().sessions[stoppedLinkedId]).toBeUndefined();
+    expect(Object.values(storage.getState().sessionListRowsByServerId).some(rows => rows && stoppedLinkedId in rows)).toBe(false);
+    expect(storage.getState().machines['machine-1']).toBeUndefined();
+
+    legendViewport.renderAllRows = true;
+    const screen = await mountPendingSession(stoppedLinkedId);
+    try {
+        // The computer's row arrives late: everything the page reads without it has settled by then.
+        await waitForHomeGovernance(() => expect(stoppedLinkedMachineReads).toContainEqual(['machine-1']));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+        answer.resolve();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(shown));
+        expect(storage.getState().getSessionTranscriptLoadIssue(stoppedLinkedId)).toEqual(known ? null
+            : { kind: 'authority_unavailable', reason: 'session_asleep' });
+    } finally {
+        answer.resolve();
+        stoppedLinkedMachineAnswer = null;
+        legendViewport.renderAllRows = false;
+        await screen.unmount();
+    }
+});
+
+it('shows a stopped Session opened by its address once the Home answers for its computer again', async () => {
+    stoppedLinkedMachineKnown = true;
+    stoppedLinkedMachineReadsFail = true;
+    stoppedLinkedMachineAnswer = Promise.resolve();
+    legendViewport.renderAllRows = true;
+    const screen = await mountPendingSession(stoppedLinkedId);
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().getSessionTranscriptLoadIssue(stoppedLinkedId))
+            .toMatchObject({ kind: 'read_failed' }));
+        stoppedLinkedMachineReadsFail = false;
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Kept on the computer'));
+        expect(storage.getState().getSessionTranscriptLoadIssue(stoppedLinkedId)).toBeNull();
+    } finally {
+        stoppedLinkedMachineReadsFail = false;
+        stoppedLinkedMachineAnswer = null;
+        legendViewport.renderAllRows = false;
         await screen.unmount();
     }
 });

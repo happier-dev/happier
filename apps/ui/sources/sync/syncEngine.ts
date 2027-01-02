@@ -14102,6 +14102,23 @@ class Sync {
                 externalSessionLink = readExternalSessionLinkFromSession(session);
             }
         }
+        // A Session opened by its address arrives before the list of computers. Only the computer's row tells
+        // whose it is, and so whether a stopped conversation can be read there: open that row first.
+        if (externalSessionLink && !this.embedSessionScope
+            && !resolveServerScopedMachine(storage.getState(), session.serverId, externalSessionLink.machineId)) {
+            const authority = this.resolveTranscriptAuthority(session, externalSessionLink);
+            if (authority.kind === 'unavailable' && authority.reason === 'session_asleep') {
+                const isCurrent = this.createServerScopeGuard();
+                const sessionServerId = session.serverId;
+                await this.ensureMachineInventoryTarget({
+                    serverId: this.getExternalSessionServerScope(sessionId) ?? '', machineId: externalSessionLink.machineId,
+                });
+                session = storage.getState().sessions[sessionId] ?? null;
+                if (!isCurrent() || read.signal.aborted || !session
+                    || !areServerProfileIdentifiersEquivalent(session.serverId, sessionServerId)) return;
+                externalSessionLink = readExternalSessionLinkFromSession(session);
+            }
+        }
         if (!externalSessionLink && this.hasFetchedSessionsSnapshotForActiveServer && !read.isSessionKnown(sessionId)) {
             // Do not fetch messages when we cannot resolve the session to either the active server
             // or a locally known owner server. This avoids cross-server message fetches. A
