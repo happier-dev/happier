@@ -3955,7 +3955,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             onRedo: async () => { await replay('redo'); },
             ...(canWrite() ? {
               onInsertImage: insertImage,
-              ...(repo ? { readReplaceBasis: checkoutReplaceBasis } : {}),
+              readReplaceBasis: replaceBasis,
               // One Undo for the whole drop needs the Home's version history; a checkout keeps placing pictures in a frame.
               ...(repo ? {} : { onInsertPictureFrames: insertPictureFrames }),
               importAssets: {
@@ -5810,9 +5810,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return file ? repo.basis.files[file] : undefined;
   }
 
-  function checkoutReplaceBasis(frameId: string, layerId: string, snapshot = work): DesignLayerInsertTarget['replaceBasis'] {
+  function replaceBasis(frameId: string, layerId: string, snapshot = work): DesignLayerInsertTarget['replaceBasis'] {
     const layer = snapshot.frames[frameId]?.layerTree.nodes[layerId];
-    if (!repo || layer?.kind !== 'element') return;
+    if (layer?.kind !== 'element') return;
+    // Home asset IDs already identify the bytes. Checkout files also carry their own observation.
+    if (!repo) return { layer, assetHash: undefined };
     const assetId = layer.assetId;
     const hash = assetId ? checkoutAssetHash(assetId) : undefined;
     const savedLayer = committed?.frames[frameId]?.layerTree.nodes[layerId];
@@ -5822,11 +5824,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { layer, assetHash: pendingAsset ? computeSha256HexDigest(pendingAsset.bytes) : hash };
   }
 
-  function matchesCheckoutReplace(shown: NonNullable<DesignLayerInsertTarget['replaceBasis']>,
-    current: DesignLayerInsertTarget['replaceBasis']) {
+  function matchesReplace(shown: NonNullable<DesignLayerInsertTarget['replaceBasis']>,
+    current: DesignLayerInsertTarget['replaceBasis'], replaceMedia = false) {
     return current && current.layer.tag === shown.layer.tag && current.layer.namespace === shown.layer.namespace
-      && current.layer.assetId === shown.layer.assetId && current.assetHash === shown.assetHash
-      && DESIGN_MEDIA_CREDIT_ATTRIBUTES.every(name => current.layer.attributes[name] === shown.layer.attributes[name]);
+      && (replaceMedia || (current.layer.assetId === shown.layer.assetId && current.assetHash === shown.assetHash
+        && DESIGN_MEDIA_CREDIT_ATTRIBUTES.every(name => current.layer.attributes[name] === shown.layer.attributes[name])));
   }
 
   async function insertPreparedMedia(
@@ -5858,8 +5860,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const original = target?.replaceBasis;
     const group = groups[0]!;
     const previewFrame = work.frames[frameId];
-    const preview = replace && original && previewFrame && groups.length === 1 && !restoredCheckoutDraft()
-      && matchesCheckoutReplace(original, checkoutReplaceBasis(frameId, replace))
+    const preview = repo && replace && original && previewFrame && groups.length === 1 && !restoredCheckoutDraft()
+      && matchesReplace(original, replaceBasis(frameId, replace))
       ? foldLayerWrite(frameId, { snapshot: work, ...placement(group, previewFrame), asset: group.prepared.asset,
         expectedFrameRevision: previewFrame.frameRevision }, previewFrame.frameRevision + 1)
       : undefined;
@@ -5947,8 +5949,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     async function placeGroup(frameId: string, group: PreparedMediaGroup, snapshot: DesignWorkV1, refuse: RefuseSave, replaceFrame: boolean,
       keepGroupReopen: (ids: readonly string[], read: ReopenSaved) => void) {
       const frame = snapshot.frames[frameId];
-      if (replace && original && !matchesCheckoutReplace(original, checkoutReplaceBasis(frameId, replace, snapshot))) {
-        throw new PluginError({ code: 'version_mismatch' });
+      if (replace && original) {
+        const current = replaceBasis(frameId, replace, snapshot);
+        if (!matchesReplace(original, current, !repo && replaceFrame)) {
+          const canReplaceMedia = !repo && frame && matchesReplace(original, current, true);
+          throw new PluginError({
+            code: 'version_mismatch',
+            ...(canReplaceMedia ? { details: { frameRevision: frame.frameRevision } } : {}),
+          });
+        }
       }
       if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
       const { prepared: { asset }, pickedFile } = group;
@@ -5957,7 +5966,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const alreadyOpened = asset && snapshot.assets.includes(asset.assetId) && (!repo || checkoutAssetHash(asset.assetId) !== undefined);
       const suppliedAsset = alreadyOpened ? undefined : asset;
       const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
-      const expectedFrameRevision = repo || replaceFrame ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;
+      const expectedFrameRevision = repo || replaceFrame || (replace && original)
+        ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;
       let acknowledged = false;
       const write: LayerWriteOptions = {
         asset: suppliedAsset,

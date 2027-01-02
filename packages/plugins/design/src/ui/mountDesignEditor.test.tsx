@@ -11571,6 +11571,60 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[f.layerId]).toMatchObject({ assetId: original.assetId });
     });
 
+    it.each(['the selected picture', 'another picture'] as const)('finishes a slow Home Replace after a colleague changes %s', async changed => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const original = createDesignPackageAssetV1('image/gif', gif);
+        const peer = createDesignPackageAssetV1('image/png', png);
+        const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='), char => char.charCodeAt(0));
+        const local = createDesignPackageAssetV1('image/png', bytes);
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-test-image', revokeObjectURL() {},
+        }));
+        const f = await studio({ image: original, secondImage: true, observeSaves: 'plain' });
+        await f.uploadFromAnotherStudio();
+        await act(async () => f.publishRevision());
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+        const picker = f.host.querySelector<HTMLInputElement>('.dci input[aria-label="Replace image file"]')!;
+        const reading = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<ArrayBuffer>();
+        onTestFinished(() => release.resolve(bytes.buffer));
+        const picked = new File([bytes], 'image.png', { type: 'image/png' });
+        Object.defineProperty(picked, 'arrayBuffer', { value: () => { reading.resolve(); return release.promise; } });
+        Object.defineProperty(picker, 'files', { configurable: true, value: [picked] });
+        await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+        await reading.promise;
+
+        const same = changed === 'the selected picture';
+        const peerTarget = same ? f.layerId : 'second-image';
+        await f.saveObservedEdit([{ op: 'set_asset', nodeId: peerTarget, assetId: peer.assetId }]);
+        await act(async () => f.publishRevision());
+        await act(async () => release.resolve(bytes.buffer));
+        expect(f.writes()).toHaveLength(same ? 0 : 1);
+        if (same) {
+            const retry = f.status.mock.lastCall?.[1];
+            expect(retry?.label).toBe('Retry');
+            expect(f.status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+            const reopened = await f.reopen();
+            expect(reopened.work.frames[f.frameId]!.layerTree.nodes[f.layerId]).toMatchObject({ assetId: peer.assetId });
+            expect(reopened.media?.assets.get(peer.assetId)?.bytes).toEqual(peer.bytes);
+            await act(async () => retry!.run());
+            expect(f.writes()).toHaveLength(1);
+            const replaced = await f.reopen();
+            expect(replaced.work.frames[f.frameId]!.layerTree.nodes[f.layerId]).toMatchObject({ assetId: local.assetId });
+            expect(replaced.media?.assets.get(local.assetId)?.bytes).toEqual(local.bytes);
+            await act(async () => { f.key('z', { ctrlKey: true }); });
+        }
+
+        await f.reload();
+        const saved = same ? peer : local;
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: saved.assetId });
+        expect(f.media()?.assets.get(saved.assetId)?.bytes).toEqual(saved.bytes);
+        expect(f.nodes()[peerTarget]).toMatchObject({ assetId: peer.assetId });
+        expect(f.media()?.assets.get(peer.assetId)?.bytes).toEqual(peer.bytes);
+    });
+
     it('replaces image bytes and layer in one Work write and replays the acknowledged swap', async () => {
         const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
         const previous = createDesignPackageAssetV1('image/gif', gif);
