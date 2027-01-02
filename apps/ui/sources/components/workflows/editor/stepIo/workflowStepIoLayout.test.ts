@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  fitWorkflowStepIoPane,
   fitWorkflowStepIoPaneWidths,
   resolveWorkflowStepIoPresentation,
   WORKFLOW_STEP_IO_CENTER_MIN_PX,
   WORKFLOW_STEP_IO_COLUMNS_MIN_PX,
   WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS,
+  WORKFLOW_STEP_IO_HEIGHT_MIN_PX,
+  WORKFLOW_STEP_IO_PAGE_VISIBLE_PX,
   WORKFLOW_STEP_IO_SIDE_MIN_PX,
 } from './workflowStepIoLayout';
 
@@ -84,5 +87,31 @@ describe('resolveWorkflowStepIoPresentation', () => {
         overlayWidthPx: WORKFLOW_STEP_IO_COLUMNS_MIN_PX,
       }),
     ).toBe('columns');
+  });
+});
+
+describe('fitWorkflowStepIoPane', () => {
+  const unsized = { height: null, left: null, right: null };
+  const fit = (size: Partial<Record<'height' | 'left' | 'right', number>>, widthPx: number, heightPx: number) =>
+    fitWorkflowStepIoPane({ size: { ...unsized, ...size }, room: { widthPx, heightPx }, gutterPx: 16 });
+
+  it('takes the lower half at full width until the person sizes it', () => {
+    expect(fit({}, 1440, 800)).toMatchObject({ height: 400, left: 16, right: 16 });
+    expect(fit({ height: 520, left: 200 }, 1440, 800)).toMatchObject({ height: 520, left: 200, right: 16 });
+  });
+
+  it('leaves part of the page visible in every window, before its own minimum height', () => {
+    // A size remembered on a tall display, opened in a low window.
+    expect(fit({ height: 900 }, 1440, 500).height).toBe(500 - WORKFLOW_STEP_IO_PAGE_VISIBLE_PX);
+    // Half would be too low to work in.
+    expect(fit({}, 1440, 460).height).toBe(WORKFLOW_STEP_IO_HEIGHT_MIN_PX);
+    expect(fit({}, 1440, 360).height).toBe(360 - WORKFLOW_STEP_IO_PAGE_VISIBLE_PX);
+  });
+
+  it('gives a narrow room back what the side edges took, and the remembered size returns with the room', () => {
+    const size = { left: 500, right: 300 };
+    const narrow = fit(size, 900, 800);
+    expect(900 - narrow.left - narrow.right).toBeGreaterThanOrEqual(WORKFLOW_STEP_IO_CENTER_MIN_PX);
+    expect(fit(size, 1900, 800)).toMatchObject(size);
   });
 });

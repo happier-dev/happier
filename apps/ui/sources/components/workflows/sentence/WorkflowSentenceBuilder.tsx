@@ -55,7 +55,7 @@ import { useWorkflowAuthoringHost } from '../screens/useWorkflowAuthoringHost';
 import { readWorkflowCommandFacts, validateWorkflowEditorPage } from '../screens/WorkflowEditorBody';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
-import { WorkflowTriggerInspectorBoundary } from '../triggers/WorkflowTriggerSentenceLines';
+import { WorkflowStepPaneHost } from '../editor/stepIo/WorkflowStepPaneHost';
 import { WorkflowSentenceRowsContext } from './WorkflowSentenceChip';
 import { WorkflowSentenceView } from './WorkflowSentenceView';
 
@@ -512,7 +512,7 @@ function WorkflowSentenceBuilderBody(
  */
 function BuilderOverlayLayer(props: Readonly<{ own: boolean; children: React.ReactNode }>): React.ReactElement {
   if (!props.own) return <>{props.children}</>;
-  return <WorkflowTriggerInspectorBoundary>{props.children}</WorkflowTriggerInspectorBoundary>;
+  return <WorkflowStepPaneHost>{props.children}</WorkflowStepPaneHost>;
 }
 
 /** The host names what it automates; without one the builder says "Automate this". */

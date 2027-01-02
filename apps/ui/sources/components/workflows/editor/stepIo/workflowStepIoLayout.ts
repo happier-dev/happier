@@ -40,6 +40,53 @@ export const WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS: WorkflowStepIoPaneWidths =
     output: WORKFLOW_STEP_IO_SIDE_PREFERRED_PX,
   });
 
+/** The room a pane opens in: the page below its tool band. `heightPx` is null until it is measured. */
+export type WorkflowStepIoRoom = Readonly<{ widthPx: number; heightPx: number | null }>;
+
+/**
+ * The pane's own size as the person left it: its height, and how far each side edge was pulled in. `null` is the
+ * default, the lower half at full width.
+ */
+export type WorkflowStepIoPaneSize = Readonly<{
+  height: number | null;
+  left: number | null;
+  right: number | null;
+}>;
+
+/** One header, its column headings and a few rows to work in. */
+export const WORKFLOW_STEP_IO_HEIGHT_MIN_PX = 280;
+/** What stays of the page above the pane: the open step's card, air above it, and the Canvas's zoom below it. */
+export const WORKFLOW_STEP_IO_PAGE_VISIBLE_PX = 136;
+
+/**
+ * The pane as it is drawn in the room there is now. It always leaves part of the page visible, which comes before
+ * the pane's own minimum in a low window; a narrow room takes back what the side edges gave away.
+ */
+export function fitWorkflowStepIoPane(
+  input: Readonly<{ size: WorkflowStepIoPaneSize; room: WorkflowStepIoRoom; gutterPx: number }>,
+): Readonly<{ left: number; right: number; height: number | null; minHeight: number; maxHeight: number }> {
+  const { size, room, gutterPx } = input;
+  const spare = Math.max(0, room.widthPx - WORKFLOW_STEP_IO_CENTER_MIN_PX - 2 * gutterPx);
+  const askedLeft = Math.max(0, (size.left ?? gutterPx) - gutterPx);
+  const askedRight = Math.max(0, (size.right ?? gutterPx) - gutterPx);
+  const asked = askedLeft + askedRight;
+  const share = asked > spare ? spare / asked : 1;
+  const sides = {
+    left: gutterPx + Math.floor(askedLeft * share),
+    right: gutterPx + Math.floor(askedRight * share),
+  };
+  if (room.heightPx === null) return { ...sides, height: size.height, minHeight: 0, maxHeight: 0 };
+  const half = Math.round(room.heightPx / 2);
+  const maxHeight = Math.max(half, room.heightPx - WORKFLOW_STEP_IO_PAGE_VISIBLE_PX);
+  const minHeight = Math.min(WORKFLOW_STEP_IO_HEIGHT_MIN_PX, maxHeight);
+  return {
+    ...sides,
+    height: Math.min(maxHeight, Math.max(minHeight, size.height ?? half)),
+    minHeight,
+    maxHeight,
+  };
+}
+
 /** Columns when the overlay can hold all three panes at their minimums; otherwise one-level tabs. */
 export function resolveWorkflowStepIoPresentation(
   input: Readonly<{ compact: boolean; overlayWidthPx: number | null }>,

@@ -1232,12 +1232,13 @@ it.each([8, 100, 500])('measures the real %s-root editor: one live composer for 
     expect(key.menuSerializations).toBe(0);
     expect(publication.commits).toBe(0);
     expect(publication.machineComparisons).toBe(0);
-    // Editing the next prompt moves the one live composer; the first keeps its text as a summary.
+    // The options left the first step open in the pane: pressing the next prompt shows that step there, with the
+    // one live composer; the first keeps its text as a summary.
     await activatePromptPreview(screen, 'workflow-editor-wait-diag185-1-prompt');
     expect(liveComposerCount(screen)).toBe(1);
     const firstSummary = screen.findHostByTestId('workflow-editor-wait-diag185-0-summary-text');
     expect(firstSummary?.props.children).toContain('Reviewx');
-    const sibling = screen.findHostByTestId('workflow-editor-wait-diag185-1-prompt')!.findAll(node =>
+    const sibling = screen.findHostByTestId('workflow-editor-step-io-step')!.findAll(node =>
         node.props.testID === 'new-session-composer-input' && typeof node.props.onComposerChange === 'function').at(-1)!;
     await act(async () => sibling.props.onComposerChange({ nativeEvent: {
         text: 'Reviewy', selection: { start: 7, end: 7 }, eventCount: 1, references: [],
@@ -5706,7 +5707,7 @@ describe('the Sentence view (round 1116c)', () => {
 });
 
 describe('Step I/O overlay (Plan D UD4)', () => {
-    it('keeps the dimmed Canvas and Step I/O side panes still while typing a prompt', async () => {
+    it('keeps the Step I/O side panes still while typing a prompt, and the Canvas above follows once per change', async () => {
         const harness = await loadHarness();
         const { buildWorkflowResultFieldsContract } = await import('@happier-dev/protocol/workflows/workflowResultFieldsV1');
         const flow = await import('../flow/workflowFlowProjection');
@@ -5757,7 +5758,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             const canvas = editorCosts.views.get('workflow-editor-flow-canvas-surface');
             const input = editorCosts.views.get(inputPane);
             const output = editorCosts.views.get(outputPane);
-            if (!canvas || !input || !output) throw new Error('Expected the dimmed Canvas and both Step I/O side panes');
+            if (!canvas || !input || !output) throw new Error('Expected the Canvas and both Step I/O side panes');
             const option = (field: string) => screen.findAll(node => typeof node.props.testID === 'string'
                 && node.props.testID.startsWith(`${inputPane}-option-`) && node.props.testID.includes(`"${field}"`)).length > 0;
             // The prompt edit contains no mention query, so suggestion lookups do not project inputs.
@@ -5800,7 +5801,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
                 result: result('field'),
             });
 
-            // Genuine draft changes still reach the panes and the Canvas on return.
+            // Genuine draft changes still reach the panes and the Canvas.
             await act(async () => {
                 const upstream = harness.updateWorkflowBlock(store.get(), 'collect-2', block =>
                     block.kind === 'step' ? { ...block, result: result('publishedReport') } : block);
@@ -5815,7 +5816,10 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             expect(zoom()).toEqual(zoomed);
             await screen.unmount();
 
-            expect(typingCosts).toEqual({ canvasProjections: 0, canvasCommits: 0, inputProjections: 0, inputCommits: 0, outputCommits: 0 });
+            expect(typingCosts).toMatchObject({ inputProjections: 0, inputCommits: 0, outputCommits: 0 });
+            // The Canvas stays in view above the pane, so it reads each change, and never more than that.
+            expect(typingCosts.canvasProjections).toBeLessThanOrEqual(typed.length);
+            expect(typingCosts.canvasCommits).toBeLessThanOrEqual(typed.length);
         } finally {
             canvasProjection.mockRestore();
             inputProjection.mockRestore();

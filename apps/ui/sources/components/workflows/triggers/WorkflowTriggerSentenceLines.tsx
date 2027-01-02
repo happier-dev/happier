@@ -33,6 +33,7 @@ import { listWorkflowEventPayloadFields } from '../editor/workflowConditionValue
 import { WorkflowFieldPair } from '../editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '../editor/workflowEditorStyles';
 import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { useRevealAboveWorkflowStepPane, useWorkflowStepPaneHost } from '../editor/stepIo/WorkflowStepPaneHost';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from '../editor/stepIo/WorkflowStepIoPane';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
@@ -452,26 +453,11 @@ function TriggerPanel({ folderSetup, retained, ...panel }: TriggerPanelProps & {
     : <WorkflowTriggerInspector {...panel} />;
 }
 
-const TriggerInspectorBoundaryContext = React.createContext<HTMLElement | null>(null);
-
-/** The wide Sentence builder's inspector fills the builder's existing overlay box. */
-export function WorkflowTriggerInspectorBoundary({ children }: React.PropsWithChildren) {
-  const [target, setTarget] = React.useState<HTMLDivElement | null>(null);
-  const attach = React.useCallback((node: HTMLDivElement | null) => {
-    // Activity disconnects refs. The same DOM target remains mounted until the boundary goes away.
-    if (node !== null) setTarget(node);
-  }, []);
-  return <TriggerInspectorBoundaryContext.Provider value={target}>
-    {children}
-    <div ref={attach} style={{ display: 'contents' }} />
-  </TriggerInspectorBoundaryContext.Provider>;
-}
-
+/** A phone's builder sheet has no page of its own to open over: there the trigger is a page over the window. */
 const webWindowInspectorLayer: ViewStyle = {
   position: 'fixed' as ViewStyle['position'],
   zIndex: SCREEN_OVERLAY_Z_INDEX,
 };
-const webBuilderInspectorLayer: ViewStyle = { zIndex: SCREEN_OVERLAY_Z_INDEX };
 
 /** Canvas, Sentence and List show the same trigger editor and Input/Output owners. */
 export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'sentence' | 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless' | 'bringsSession'> & Readonly<{
@@ -484,7 +470,8 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
 }>) {
   const [stepping, setStepping] = React.useState(false);
   const web = Platform.OS === 'web';
-  const boundary = React.useContext(TriggerInspectorBoundaryContext);
+  const boundary = useWorkflowStepPaneHost()?.target ?? null;
+  useRevealAboveWorkflowStepPane(props.anchorRef);
   const modalTarget = useModalPortalTarget();
   const modalLayer = useModalLayerZIndex();
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
@@ -493,7 +480,7 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
   const overlay = (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
-      layerStyle={web ? (boundary ? webBuilderInspectorLayer : webWindowInspectorLayer) : undefined}
+      layerStyle={web && boundary === null ? webWindowInspectorLayer : undefined}
       label={stepping ? t('workflows.triggers.popover.configureEvent') : props.sentence ?? props.title}
       glyph={props.glyph}
       kindLine={t('workflows.destination.columns.trigger')}

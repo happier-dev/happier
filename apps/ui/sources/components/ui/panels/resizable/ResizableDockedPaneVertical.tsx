@@ -14,6 +14,8 @@ export type ResizableDockedPaneVerticalProps = Readonly<{
     onDragHeightPx?: (heightPx: number | null, meta?: ResizableDockedPaneVerticalCommitMeta | null) => void;
     onResetRequest?: () => void;
     resizeEdge?: 'top' | 'bottom';
+    /** The pane takes the whole height its host lays out, with no handle (`ResizableDockedPane.fill` for a column). */
+    fill?: boolean;
     children: React.ReactNode;
     testID?: string;
     resizeHandleTestID?: string;
@@ -24,7 +26,7 @@ export const ResizableDockedPaneVertical = React.memo((props: ResizableDockedPan
     const resizeEdge = props.resizeEdge ?? 'top';
     const {
         effectiveSizePx,
-        canResize,
+        canResize: hasRange,
         panHandlers,
         webHandleProps,
         accessibilityHandleProps,
@@ -38,14 +40,14 @@ export const ResizableDockedPaneVertical = React.memo((props: ResizableDockedPan
         onDragSizePx: props.onDragHeightPx,
         onResetRequest: props.onResetRequest,
     });
+    const canResize = hasRange && !props.fill;
 
     return (
         <View
             testID={props.testID}
             style={{
-                height: effectiveSizePx,
+                ...(props.fill ? { flex: 1 } : { height: effectiveSizePx, flexShrink: 0 }),
                 position: 'relative',
-                flexShrink: 0,
                 alignSelf: 'stretch',
                 width: '100%',
                 minHeight: 0,

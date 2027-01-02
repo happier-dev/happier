@@ -8,13 +8,14 @@ import {
 
 import {
   WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS,
+  type WorkflowStepIoPaneSize,
   type WorkflowStepIoPaneWidths,
 } from './workflowStepIoLayout';
 
 /**
- * The Step I/O overlay's Input and Output widths as the person last dragged them (Plan D `OD-D3`: remembered widths).
+ * An open step's pane as the person last dragged it: its height and side edges, and the Input and Output widths in it.
  * Observed view geometry on this device only: never Account settings, never the definition. A double-click on a
- * divider forgets the remembered width and the default returns.
+ * divider or an edge forgets that one and its default returns.
  */
 const KEY = 'step-io-panes:v1';
 let storage: MMKV | null = null;
@@ -31,15 +32,16 @@ function store(): MMKV | null {
 }
 
 const listeners = new Set<() => void>();
-let snapshot: WorkflowStepIoPaneWidths | null = null;
+type Remembered = WorkflowStepIoPaneWidths & WorkflowStepIoPaneSize;
+let snapshot: Remembered | null = null;
 
-function positive(value: unknown, fallback: number): number {
+function positive<Fallback>(value: unknown, fallback: Fallback): number | Fallback {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? value
     : fallback;
 }
 
-export function readWorkflowStepIoPaneWidths(): WorkflowStepIoPaneWidths {
+export function readWorkflowStepIoPaneWidths(): Remembered {
   if (snapshot !== null) return snapshot;
   let parsed: unknown = null;
   try {
@@ -52,19 +54,13 @@ export function readWorkflowStepIoPaneWidths(): WorkflowStepIoPaneWidths {
     typeof parsed === 'object' && parsed !== null
       ? (parsed as Record<string, unknown>)
       : {};
-  const input = positive(
-    value.input,
-    WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS.input,
-  );
-  const output = positive(
-    value.output,
-    WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS.output,
-  );
-  snapshot =
-    input === WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS.input &&
-    output === WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS.output
-      ? WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS
-      : { input, output };
+  snapshot = {
+    input: positive(value.input, WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS.input),
+    output: positive(value.output, WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS.output),
+    height: positive(value.height, null),
+    left: positive(value.left, null),
+    right: positive(value.right, null),
+  };
   return snapshot;
 }
 
@@ -83,14 +79,23 @@ export function rememberWorkflowStepIoPaneWidth(
 
 /** Records the drawn pair so a later fit keeps the stationary divider where it was released. */
 export function rememberWorkflowStepIoPaneWidths(widths: WorkflowStepIoPaneWidths): void {
+  remember({ input: Math.round(widths.input), output: Math.round(widths.output) });
+}
+
+/** Records the pane's height or one side edge (`null` returns it to its default) once per gesture. */
+export function rememberWorkflowStepIoPaneEdge(edge: keyof WorkflowStepIoPaneSize, px: number | null): void {
+  remember({ [edge]: px === null ? null : Math.round(px) });
+}
+
+function remember(change: Partial<Remembered>): void {
   const current = readWorkflowStepIoPaneWidths();
-  const next = { input: Math.round(widths.input), output: Math.round(widths.output) };
-  if (current.input === next.input && current.output === next.output) return;
+  const next = { ...current, ...change };
+  if ((Object.keys(next) as (keyof Remembered)[]).every((key) => next[key] === current[key])) return;
   snapshot = next;
   try {
     store()?.set(KEY, JSON.stringify(snapshot));
   } catch {
-    // The width still applies for this visit; it just is not remembered.
+    // The size still applies for this visit; it just is not remembered.
   }
   for (const listener of listeners) listener();
 }
@@ -102,7 +107,7 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function useWorkflowStepIoPaneWidths(): WorkflowStepIoPaneWidths {
+export function useWorkflowStepIoPaneWidths(): Remembered {
   return React.useSyncExternalStore(
     subscribe,
     readWorkflowStepIoPaneWidths,

@@ -53,6 +53,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { PopoverScrollSourceProvider } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -72,6 +73,7 @@ import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
 import type { WorkflowDocumentPresentation } from '../editor/workflowDocumentPresentation';
 import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
 import { WorkflowFloatingBar } from '../editor/stepIo/WorkflowFloatingBar';
+import { useWorkflowStepPaneCoveredPx, WorkflowOpenStepAnchor } from '../editor/stepIo/WorkflowStepPaneHost';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import type { WorkflowSettingsPart } from '../editor/workflowSettingsReveal';
 import {
@@ -108,6 +110,8 @@ import {
 const ZOOM_STEP = 0.1;
 /** The Starts card (360) centred, with the zoom pill and its margin free on either side of it, and room below it. */
 const ZOOM_FLOATS_FROM = { width: 780, height: 360 } as const;
+/** What the floating zoom takes of the drawing's foot, with air above it. */
+const ZOOM_CLEAR_PX = 64;
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 1.5;
 // The mark is where a step is held to drag it.
@@ -128,6 +132,8 @@ type Props = Readonly<{
   onBlockRemoved?: (removal: WorkflowBlockRemoval) => void;
   selectedBlockId: string | null;
   highlightedBlockIds?: readonly string[];
+  /** The step open in the pane over the Canvas's foot: its card stays in the part that is left. */
+  openBlockId?: string | null;
   onSelectBlock: (blockId: string | null) => void;
   onEditStep: (target: WorkflowFlowEditTarget) => void;
   composerScope?: AuthoringComposerScope;
@@ -281,11 +287,14 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     () => props.highlightedBlockIds?.length ? new Set(props.highlightedBlockIds) : null,
     [props.highlightedBlockIds],
   );
-  const renderRowDecoration = React.useCallback((node: WorkflowFlowNode) => (
-    highlightedIds?.has(node.blockId) && ownBlock(node) !== null
+  const openBlockId = props.openBlockId ?? null;
+  const topClearPx = props.topInsetPx ?? 0;
+  const renderRowDecoration = React.useCallback((node: WorkflowFlowNode) => (<>
+    {highlightedIds?.has(node.blockId) && ownBlock(node) !== null
       ? <WorkflowAgentChangeTint blockId={node.blockId} onCard />
-      : null
-  ), [highlightedIds, ownBlock]);
+      : null}
+    {node.nodeId === openBlockId ? <WorkflowOpenStepAnchor topClearPx={topClearPx} bottomClearPx={ZOOM_CLEAR_PX} /> : null}
+  </>), [highlightedIds, openBlockId, ownBlock, topClearPx]);
   const handleRequestPromptFocus = useEventCallback((blockId: string) =>
     onEditStep({ kind: 'prompt', blockId }),
   );
@@ -530,7 +539,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       blockForNode,
       onNodeKeyDown,
       renderLabel,
-      ...(highlightedIds === null ? {} : { renderRowDecoration }),
+      ...(highlightedIds === null && openBlockId === null ? {} : { renderRowDecoration }),
       renderSlot,
       renderFact,
       renderSubtitle,
@@ -547,6 +556,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       canvasHeader,
       holdsList,
       highlightedIds,
+      openBlockId,
       props.result,
       onNodeKeyDown,
       renderAnswer,
@@ -658,6 +668,9 @@ function WorkflowCanvasScrollViewport({
   const zoomFloats = floats && runTitle === undefined && !runContinuation;
   const { paddingTop: ownTop, paddingBottom } = zoomFloats ? styles.canvasUnderZoom : styles.canvasScrollContent;
   const paddingTop = ownTop + topInsetPx;
+  // An open step lies over the drawing's foot: the drawing scrolls clear of it, and the zoom and Fit keep to what is left.
+  const coveredPx = useWorkflowStepPaneCoveredPx();
+  const contentCoveredPx = zoomFloats ? coveredPx : 0;
   const onFrameLayout = React.useCallback(
     (event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width),
     [],
@@ -674,7 +687,7 @@ function WorkflowCanvasScrollViewport({
     if (viewportHeight === null || mapHeight === null || mapHeight === 0) {
       setZoom(1);
     } else {
-      const availableHeight = viewportHeight - paddingTop - paddingBottom;
+      const availableHeight = viewportHeight - paddingTop - paddingBottom - contentCoveredPx;
       setZoom(fitZoom(availableHeight, mapHeight));
     }
     scrollRef.current?.scrollTo({ y: 0, animated: false });
@@ -706,7 +719,8 @@ function WorkflowCanvasScrollViewport({
   );
 
   return (
-    <View style={style} testID={`${testIDPrefix}-canvas-surface`}>
+    <View style={[style, coveredPx > 0 && !zoomFloats ? { paddingBottom: coveredPx } : null]} testID={`${testIDPrefix}-canvas-surface`}>
+      <PopoverScrollSourceProvider scrollSourceRef={scrollRef}>
       <ScrollView
         ref={scrollRef}
         testID={`${testIDPrefix}-viewport`}
@@ -714,12 +728,14 @@ function WorkflowCanvasScrollViewport({
         onLayout={onViewportLayout}
         // Dragging the ground and the wheel move it, as any canvas; a scrollbar would say it is a page.
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.canvasScrollContent, zoomFloats ? styles.canvasUnderZoom : null, topInsetPx === 0 ? null : { paddingTop }]}
+        contentContainerStyle={[styles.canvasScrollContent, zoomFloats ? styles.canvasUnderZoom : null, topInsetPx === 0 ? null : { paddingTop },
+          contentCoveredPx === 0 ? null : { paddingBottom: paddingBottom + contentCoveredPx }]}
         keyboardShouldPersistTaps="handled"
       >
         {cancelNativePresses ? <GestureDetector gesture={cancelNativePresses}>{frame}</GestureDetector> : frame}
       </ScrollView>
-      <View style={zoomFloats ? styles.floatingToolbar : styles.scrollToolbar} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
+      </PopoverScrollSourceProvider>
+      <View style={zoomFloats ? [styles.floatingToolbar, contentCoveredPx === 0 ? null : { bottom: styles.floatingToolbar.bottom + contentCoveredPx }] : styles.scrollToolbar} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
         <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} zoom={zoom} fit={fit} runTitle={runTitle}
           zoomOut={() => setZoom(value => clampZoom(value - ZOOM_STEP))}
           zoomIn={() => setZoom(value => clampZoom(value + ZOOM_STEP))}
@@ -1324,7 +1340,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.space.s24,
   },
   // With room for the zoom to float, the drawing stands apart from the header and its last step scrolls clear of the zoom.
-  canvasUnderZoom: { paddingTop: theme.space.s40, paddingBottom: 80 },
+  canvasUnderZoom: { paddingTop: theme.space.s40, paddingBottom: theme.space.s16 + ZOOM_CLEAR_PX },
   floatingToolbar: { position: 'absolute', left: theme.space.s16, bottom: theme.space.s16 },
   // How an error branch ends (lab `.wc-grp.err .then`).
   thenPill: { minHeight: 22, borderWidth: 1, borderColor: theme.colors.border.divider, backgroundColor: theme.colors.surface.base },

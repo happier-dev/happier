@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet as RNStyleSheet,
   ScrollView,
@@ -22,6 +23,7 @@ import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/wor
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { HappierResizeHandle, useResizableSize } from '@happier-dev/plugin-ui/presentation';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
@@ -36,9 +38,9 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
+import { ResizableDockedPaneVertical } from '@/components/ui/panels/resizable/ResizableDockedPaneVertical';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
@@ -46,6 +48,7 @@ import type { SessionAuthoringControlFacts } from '@/components/sessions/authori
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowRunOccurrenceSelector } from '@/components/workflows/run/WorkflowRunSteps';
@@ -83,13 +86,18 @@ import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../Wor
 import { sameWorkflowCodeInputReference, WorkflowStepIoInputPane } from './WorkflowStepIoInputPane';
 import { WorkflowStepIoOutputPane, type WorkflowStepIoOutputFormat } from './WorkflowStepIoOutputPane';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoReadFailure } from './WorkflowStepIoPane';
+import { useWorkflowStepPaneHost } from './WorkflowStepPaneHost';
 import {
+  fitWorkflowStepIoPane,
   fitWorkflowStepIoPaneWidths,
   maxWorkflowStepIoSideWidth,
   resolveWorkflowStepIoPresentation,
+  WORKFLOW_STEP_IO_CENTER_MIN_PX,
   WORKFLOW_STEP_IO_SIDE_MIN_PX,
+  type WorkflowStepIoRoom,
 } from './workflowStepIoLayout';
 import {
+  rememberWorkflowStepIoPaneEdge,
   rememberWorkflowStepIoPaneWidth,
   rememberWorkflowStepIoPaneWidths,
   useWorkflowStepIoPaneWidths,
@@ -167,17 +175,20 @@ function readStepPosition(draft: WorkflowEditorDraft, blockId: string): string |
 }
 
 /**
- * The Step I/O overlay (Plan D `UD4`, `OD-D3`): one step opened over the dimmed editor, with what it reads (Input),
- * what it is and how it runs (Step | Settings), and what it returns (Output) side by side. Its header renames the step
- * in place and offers Test step, the step's own actions, Expand/Restore and Close; Escape and a press on the dim close it. Below the room for
- * three columns, and on a phone, it is one page with one level of tabs. The Input and Output widths are remembered
- * on this device; a double-click on a divider returns one to its default.
+ * One step opened over the lower part of the editor (Plan D `UD4`, `OD-D3`; the size by the owner's ruling of 2027-01-01),
+ * with what it reads (Input), what it is and how it runs (Step | Settings), and what it returns (Output) side by side.
+ * The page above stays in use: pressing another step shows that one here. Its header renames the step in place and
+ * offers Test step, the step's own actions, Expand/Restore and Close; Escape closes it too. Below the room for three
+ * columns it has one level of tabs, and on a phone it is a page of its own. Its height, side edges and the Input and
+ * Output widths are remembered on this device; a double-click on an edge or a divider returns that one to its default.
  */
 export function WorkflowStepIoOverlay(
   props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
     blockId: string;
     initialTab: WorkflowStepIoTab;
+    /** The press that opened it; a new one on the step already open goes to its tab. */
+    openRequest?: object;
     expansion?: WorkflowStepIoExpansion;
     onChange: (
       next: WorkflowEditorDraft,
@@ -234,8 +245,6 @@ export function WorkflowStepIoOverlay(
     /** The page's own block edits, for the header's ⋯ (Duplicate, Delete); without them it offers no edits. */
     blockEdits?: WorkflowBlockEditActionContext;
     onCopyBlockYaml?: (block: WorkflowEditorDraft['blocks'][number]) => void;
-    /** Where the page's tool band ends: the overlay opens under it. */
-    topInsetPx?: number;
     /** The Agents and models the head's engine line names, as the step's List card reads them. */
     authoringFacts?: SessionAuthoringControlFacts;
     testIDPrefix: string;
@@ -651,6 +660,7 @@ export function WorkflowStepIoOverlay(
       testID={id}
       label={label}
       initialTab={props.initialTab}
+      {...(props.openRequest === undefined ? {} : { openRequest: props.openRequest })}
       {...(props.expansion === undefined ? {} : { expansion: props.expansion })}
       compact={props.compact}
       anchorRef={props.anchorRef}
@@ -669,7 +679,6 @@ export function WorkflowStepIoOverlay(
       settings={props.settings}
       {...(kindLabel === null ? {} : { settingsNote: kindLabel })}
       {...(openBlock === null ? {} : { settingsKind: openBlock.kind })}
-      {...(props.topInsetPx === undefined ? {} : { topInsetPx: props.topInsetPx })}
     />
   );
 }
@@ -714,6 +723,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   testID: string;
   label: string;
   initialTab: WorkflowStepIoTab;
+  openRequest?: object;
   expansion?: WorkflowStepIoExpansion;
   compact: boolean;
   anchorRef: React.RefObject<View | null>;
@@ -740,8 +750,6 @@ export function WorkflowStepIoFrame(props: Readonly<{
   settingsNote?: string;
   /** The kind as the workflow's document writes it, at the end of that line. */
   settingsKind?: string;
-  /** Where the host's tool band ends; the layer, its dim and the surface start below it. */
-  topInsetPx?: number;
   /** A portalled host supplies its layer positioning and stacking. */
   layerStyle?: ViewStyle;
 }>): React.ReactElement {
@@ -755,16 +763,43 @@ export function WorkflowStepIoFrame(props: Readonly<{
   // The Side Chat launcher floats over the line's trailing corner there: the step's own controls end before it.
   const launcherReservePx = useSideChatLauncherReservePx();
   const { theme } = useUnistyles();
-  const [hostWidth, setHostWidth] = React.useState<number | null>(null);
+  const host = useWorkflowStepPaneHost();
+  const [room, setRoom] = React.useState<WorkflowStepIoRoom | null>(host?.room.current ?? null);
   const [localExpanded, setLocalExpanded] = React.useState(false);
   const { expanded, onChange: setExpanded } = props.expansion ?? { expanded: localExpanded, onChange: setLocalExpanded };
   const renderStepTab = props.renderStepTab ?? null;
   const hasStepTab = renderStepTab !== null;
   const [selectedTab, setSelectedTab] = React.useState(props.initialTab);
-  // Use the host width for both presentations. Tabs fill the host, but the
-  // column breakpoint budgets the insets the column frame would have.
-  const frameInset = expanded ? 0 : theme.space.s24;
-  const overlayWidth = hostWidth === null ? null : hostWidth - 2 * frameInset;
+  const [openRequest, setOpenRequest] = React.useState(props.openRequest);
+  if (openRequest !== props.openRequest) {
+    setOpenRequest(props.openRequest);
+    setSelectedTab(props.initialTab);
+  }
+  // A phone's step is a page and an expanded one takes the whole editor; otherwise it lies over the editor's foot.
+  const docked = !props.compact && !expanded;
+  // The gutter is where the side edges are held, clear of the navigation column's own edge.
+  const gutter = theme.space.s16;
+  const fit = fitWorkflowStepIoPane({ size: remembered, room: room ?? { widthPx: 0, heightPx: null }, gutterPx: gutter });
+  const roomWidth = room?.widthPx ?? null;
+  const fittedWidth = (roomWidth ?? 0) - fit.left - fit.right;
+  const edge = (side: 'left' | 'right') => ({
+    axis: 'x' as const,
+    resizeEdge: side === 'left' ? 'start' as const : 'end' as const,
+    sizePx: fittedWidth,
+    minSizePx: Math.min(WORKFLOW_STEP_IO_CENTER_MIN_PX, fittedWidth),
+    maxSizePx: fittedWidth + fit[side] - gutter,
+    onCommitSizePx: (width: number) => {
+      const px = fit[side] + fittedWidth - width;
+      rememberWorkflowStepIoPaneEdge(side, px <= gutter ? null : px);
+    },
+    onResetRequest: () => rememberWorkflowStepIoPaneEdge(side, null),
+  });
+  const leftEdge = useResizableSize(edge('left'));
+  const rightEdge = useResizableSize(edge('right'));
+  // While one edge is dragged the other stays where it is.
+  const left = leftEdge.dragging ? fit.left + fittedWidth - leftEdge.effectiveSizePx : fit.left;
+  const right = rightEdge.dragging ? fit.right + fittedWidth - rightEdge.effectiveSizePx : fit.right;
+  const overlayWidth = roomWidth === null ? null : docked ? roomWidth - left - right : roomWidth;
   const presentation = resolveWorkflowStepIoPresentation({
     compact: props.compact,
     overlayWidthPx: overlayWidth,
@@ -792,6 +827,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   useEscapeLayer({
     enabled: presented,
+    // The page above a docked pane stays in use, so it keeps its own keys.
+    passive: docked,
     priority: ESCAPE_LAYER_PRIORITIES.overlay,
     focusReturnRef: props.anchorRef,
     onEscape: () => {
@@ -801,16 +838,30 @@ export function WorkflowStepIoFrame(props: Readonly<{
   });
 
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
-    const width = Math.round(event.nativeEvent.layout.width);
-    if (presented && width > 0) setHostWidth((current) => (current === width ? current : width));
-  }, [presented]);
+    const { width, height } = event.nativeEvent.layout;
+    const next = { widthPx: Math.round(width), heightPx: height > 0 ? Math.round(height) : null };
+    if (!presented || next.widthPx <= 0) return;
+    if (host) host.room.current = next;
+    setRoom((current) => current?.widthPx === next.widthPx && current.heightPx === next.heightPx ? current : next);
+  }, [host, presented]);
+  const claim = host?.claim;
+  const cover = host?.cover;
+  const close = useEventCallback(props.onClose);
+  React.useEffect(() => claim?.(close), [claim, close]);
+  const covered = docked && presented && room !== null ? fit.height ?? 0 : 0;
+  // A layout effect: the page makes room in the same frame the pane takes it.
+  React.useLayoutEffect(() => {
+    if (covered === 0) return;
+    cover?.(covered);
+    return () => cover?.(0);
+  }, [cover, covered]);
 
   const centre =
     centreTab === 'step' && renderStepTab !== null
       ? renderStepTab(navigation)
       : typeof props.settings === 'function' ? props.settings(navigation) : props.settings;
 
-  const pushed = tabs && props.backLabel !== undefined;
+  const pushed = props.compact && props.backLabel !== undefined;
   const header = (
     <>
     {pushed ? (
@@ -833,7 +884,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
         </>
       )}
       {pushed ? null : props.headerActions}
-      {tabs ? null : (
+      {props.compact ? null : (
         <IconButton
           iconName={expanded ? 'arrows-in' : 'arrows-out'}
           variant="plain"
@@ -968,47 +1019,67 @@ export function WorkflowStepIoFrame(props: Readonly<{
     </View>
   );
 
-  const flush = tabs || expanded;
-  return (
-    <View style={[styles.layer, props.layerStyle, props.topInsetPx ? { top: props.topInsetPx } : null, presented ? null : { display: 'none' }]}
-      testID={id} onLayout={onLayout}>
-      <FloatingScrim mode="dim" style={styles.fillAbsolute} />
-      <Pressable
-        style={styles.fillAbsolute}
-        accessibilityLabel={t('common.close')}
-        onPress={props.onClose}
-        testID={`${id}-dismiss`}
+  const sideHandle = (side: 'left' | 'right') => {
+    const handle = side === 'left' ? leftEdge : rightEdge;
+    return !docked || !handle.canResize ? null : (
+      <HappierResizeHandle
+        labels={{ label: t('ui.resizableDockedPane.resizeA11y'), hint: t('ui.resizableDockedPane.resizeHint'), value: (px) => t('ui.resizableDockedPane.resizeValue', { px }) }}
+        testID={`${id}-pane-resize-${side}`}
+        axis="x"
+        edge={side === 'left' ? 'start' : 'end'}
+        interactionProps={Platform.OS === 'web' ? handle.webHandleProps : handle.panHandlers}
+        accessibilityHandleProps={handle.accessibilityHandleProps}
+        style={[styles.sideHandle, side === 'left' ? { left: 0 } : { right: 0 }]}
+        showIndicator={false}
+        active={handle.dragging}
+        inkColor={theme.colors.text.primary}
       />
-      {/* One floating surface in every size: only its inset and corners change, never its component type. */}
-      <View
-        style={[styles.frame, flush ? styles.frameFlush : { left: frameInset, right: frameInset }]}
-        pointerEvents="box-none"
-      >
-        <FloatingOverlay
-          surfaceChrome="modal"
-          solidSurface
-          fillContainer
-          scrollEnabled={false}
-          maxHeight={100_000}
-          containerStyle={[styles.surface, flush ? styles.surfaceFlush : null]}
-          scrollViewStyle={styles.fill}
+    );
+  };
+  const measured = docked && fit.height !== null && room !== null;
+  const topInsetPx = host?.topInsetPx ?? 0;
+  return (
+    <View style={[styles.layer, props.layerStyle, topInsetPx ? { top: topInsetPx } : null, presented ? null : { display: 'none' }]}
+      pointerEvents="box-none" testID={id} onLayout={onLayout}>
+      {/* One surface in every size: only its box and corners change, never its component type, so what is typed stays. */}
+      <View style={[styles.place, docked ? { left, right } : styles.placeAll, docked && !measured ? styles.placeUnmeasured : null]} pointerEvents="box-none">
+        {sideHandle('left')}
+        <ResizableDockedPaneVertical
+          testID={`${id}-pane`}
+          fill={!measured}
+          heightPx={fit.height ?? 0}
+          minHeightPx={fit.minHeight}
+          maxHeightPx={fit.maxHeight}
+          onCommitHeightPx={(px) => rememberWorkflowStepIoPaneEdge('height', px)}
+          onResetRequest={() => rememberWorkflowStepIoPaneEdge('height', null)}
         >
-          <View
-            style={styles.fill}
-            accessibilityViewIsModal
-            accessibilityLabel={t('workflows.run.stepIo.overlay')}
+          <FloatingOverlay
+            surfaceChrome="modal"
+            solidSurface
+            fillContainer
+            scrollEnabled={false}
+            maxHeight={100_000}
+            containerStyle={[styles.surface, docked ? styles.surfaceDocked : styles.surfaceFlush]}
+            scrollViewStyle={styles.fill}
           >
-            {header}
-            {/* Option A rows keep their label column; at phone width the same rows read label over value. The columns
-                are inspector panes, not a menu: their sections take the side-pane inspector anatomy, with their actions. */}
-            <SidePaneInspectorSections>
-              <WorkflowKindCardLabelTrack.Provider value={props.compact ? WORKFLOW_STACKED_LABEL_TRACK : null}>
-                {body}
-              </WorkflowKindCardLabelTrack.Provider>
-            </SidePaneInspectorSections>
-            {props.footer}
-          </View>
-        </FloatingOverlay>
+            <View
+              style={styles.fill}
+              accessibilityViewIsModal={!docked}
+              accessibilityLabel={t('workflows.run.stepIo.overlay')}
+            >
+              {header}
+              {/* Option A rows keep their label column; at phone width the same rows read label over value. The columns
+                  are inspector panes, not a menu: their sections take the side-pane inspector anatomy, with their actions. */}
+              <SidePaneInspectorSections>
+                <WorkflowKindCardLabelTrack.Provider value={props.compact ? WORKFLOW_STACKED_LABEL_TRACK : null}>
+                  {body}
+                </WorkflowKindCardLabelTrack.Provider>
+              </SidePaneInspectorSections>
+              {props.footer}
+            </View>
+          </FloatingOverlay>
+        </ResizableDockedPaneVertical>
+        {sideHandle('right')}
       </View>
     </View>
   );
@@ -1057,15 +1128,13 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
     zIndex: 10,
   },
-  fillAbsolute: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
-  // Lab wc `.wc-io.ovl`: inset from the canvas below the band, a little closer at the top than at the sides and foot.
-  frame: {
-    position: 'absolute',
-    top: theme.space.s20,
-    bottom: theme.space.s24,
-  },
-  frameFlush: { top: 0, right: 0, bottom: 0, left: 0 },
+  // Over the editor's foot, standing on its lower edge.
+  place: { position: 'absolute', bottom: 0 },
+  placeAll: { top: 0, right: 0, left: 0 },
+  placeUnmeasured: { top: '50%' },
+  sideHandle: { position: 'absolute', top: 0, bottom: 0, width: 10, zIndex: 1000 },
   surface: { flex: 1, overflow: 'hidden' },
+  surfaceDocked: { borderBottomLeftRadius: 0, borderBottomRightRadius: 0 },
   surfaceFlush: { borderRadius: 0 },
   fill: { flex: 1, minHeight: 0 },
   header: {

@@ -83,6 +83,7 @@ import { workflowUnreachedStepLabel } from '../presentation/workflowUnreachedSte
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkflowHowAndWhereCard } from '../editor/WorkflowHowAndWhereCard';
 import { WorkflowSettingsPanel } from '../editor/WorkflowSettingsPanel';
+import { WorkflowStepPaneHost, WorkflowStepPaneSpacer } from '../editor/stepIo/WorkflowStepPaneHost';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { WorkflowSuitePage } from '../suite/WorkflowSuitePage';
 import { WorkflowSuitePlace } from '../suite/WorkflowSuitePlace';
@@ -1001,8 +1002,7 @@ function WorkflowEditorPaneScopeHost(props: Omit<React.ComponentProps<typeof App
     return <AppPaneScopeHost {...host} mainColumn={mainColumn} />;
 }
 
-/** Flow: mounted only while shown, it reads the normalized definition and its nested children. */
-function WorkflowEditorFlowContent(props: Readonly<{
+type WorkflowEditorFlowContentProps = Readonly<{
     draftStore: WorkflowEditorDraftStore;
     /** The checkout of a repository file, whose called files are read there. */
     repositoryProject: WorkflowEditorBodyProps['projectTarget'] | null;
@@ -1019,9 +1019,15 @@ function WorkflowEditorFlowContent(props: Readonly<{
     canvas: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
         | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'issueTexts' | 'stepsMissingDefaultAgent' | 'testIDPrefix'>;
     revealIssues?: boolean;
-}>) {
-    const { testIDPrefix } = props;
-    const incomingFacts = useWorkflowEditorSelector(props.draftStore, (draft) => {
+}>;
+
+type WorkflowEditorFlowFacts = Readonly<{
+    drawn: WorkflowDefinitionV1; issueTexts: Record<string, string>; pageIssueText: string; stepsMissingDefaultAgent: Record<string, true>;
+}>;
+
+/** Flow: mounted only while shown, it reads the normalized definition and its nested children. */
+function WorkflowEditorFlowContent(props: WorkflowEditorFlowContentProps) {
+    const facts = useWorkflowEditorSelector(props.draftStore, (draft) => {
         const validation = props.readValidation(draft);
         const issueTexts: Record<string, string> = {};
         let pageIssueText = '';
@@ -1039,6 +1045,13 @@ function WorkflowEditorFlowContent(props: Readonly<{
         }
         return { drawn: validation.normalizedDefinition ?? buildWorkflowDefinitionCandidate(draft), issueTexts, pageIssueText, stepsMissingDefaultAgent };
     }, sameFlowFacts, props.presented);
+    // While a step is written in the pane below, the map follows the typing without holding it up.
+    const followingFacts = React.useDeferredValue(facts);
+    return <WorkflowEditorFlowMap {...props} incomingFacts={props.canvas.openBlockId == null ? facts : followingFacts} />;
+}
+
+const WorkflowEditorFlowMap = React.memo(function WorkflowEditorFlowMap(props: WorkflowEditorFlowContentProps & Readonly<{ incomingFacts: WorkflowEditorFlowFacts }>) {
+    const { incomingFacts, testIDPrefix } = props;
     // An edit rebuilds the whole definition; every part it left alone keeps its identity, so its card is not drawn again.
     const [shown] = React.useState((): { facts?: typeof incomingFacts; projection?: WorkflowFlowProjection } => ({}));
     const facts = shown.facts = retainDeep(shown.facts, incomingFacts);
@@ -1092,7 +1105,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
                 testIDPrefix={`${testIDPrefix}-flow`} />
         </>
     );
-}
+});
 const sameFlowFacts = (
     left: Readonly<{ drawn: unknown; issueTexts: unknown; pageIssueText: string; stepsMissingDefaultAgent: unknown }>,
     right: Readonly<{ drawn: unknown; issueTexts: unknown; pageIssueText: string; stepsMissingDefaultAgent: unknown }>,
@@ -1241,6 +1254,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const [detailsCompanion, setDetailsCompanion] = React.useState<WorkflowEditorCompanion | null>(null);
     const [settingsReveal, setSettingsReveal] = React.useState<WorkflowSettingsReveal | null>(null);
     const openSettingsDrawer = React.useCallback((part: WorkflowSettingsPart) => {
+        // The settings take the column beside the page down to its foot, where an open step's pane lies.
+        setSettingsPopover(null);
         setSettingsReveal({ part });
         setDetailsCompanion('settings');
     }, []);
@@ -1266,7 +1281,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
     const [issuesRevealed, setIssuesRevealed] = React.useState(false);
     /**
-     * The step open in the Step I/O overlay (Plan D `UD4`): one opener for every block control and the canvas,
+     * The step open in the pane over the page's foot (Plan D `UD4`): one opener for every block control and the canvas,
      * the centre tab it opens on, and the control focus returns to when it closes.
      */
     const [settingsPopover, setSettingsPopover] = React.useState<Readonly<{
@@ -1553,6 +1568,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             return;
         }
         if (id === 'events') {
+            if (shownCompanion !== 'events') setSettingsPopover(null);
             setDetailsCompanion((current) => (current === 'events' ? null : 'events'));
             return;
         }
@@ -1669,6 +1685,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         setEditingBlockId((current) => current === blockId ? null : current);
         // A Code step's code is edited nowhere else, so its options open there.
         setSettingsPopover({ blockId, anchorRef, tab: tab ?? (block.kind === 'code' ? 'step' : 'settings') });
+        // The step's pane takes the page's foot at full width, the column of Workflow settings or Live events included.
+        setDetailsCompanion(null);
     }, [props.onCustomizeBlock, readDraft]);
     // The Canvas edits in place through the same opener: a step opens on its Step tab, a container on Settings.
     // Its Edit control is the map's own, so focus returns to the Canvas frame rather than to a List control.
@@ -1870,6 +1888,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}
             blockId={settingsPopover.blockId}
             initialTab={settingsPopover.tab}
+            openRequest={settingsPopover}
             expansion={{ expanded: stepIoExpanded, onChange: setStepIoExpanded }}
             onChange={onChange}
             {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
@@ -1933,10 +1952,23 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             blockEdits={!documentEditable ? undefined : { readDraft, onChange, onSelect: props.onSelectBlock,
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }) }}
             onCopyBlockYaml={copyBlockYaml}
-            topInsetPx={stepLayerTopInsetPx}
             testIDPrefix={testIDPrefix}
         />
     </>);
+    // Over the foot of the page the open step leaves the rest of it in use; otherwise it takes the page's place.
+    const stepCoversPage = settingsPopoverShown && (recordingShown || stepIoExpanded || !detailsPaneAvailable);
+    // The open step keeps its mark while another part of the page is pressed.
+    const openBlockId = settingsPopoverShown && !recordingShown ? settingsPopover?.blockId ?? null : null;
+    const markedBlockId = openBlockId ?? props.selectedBlockId;
+    // While a step is open, the List shows the one pressed in the same pane, where its one live composer is.
+    const requestEditBlock = useEventCallback((blockId: string) => {
+        if (settingsPopover !== null && openBlockId !== null) openInspector(blockId, settingsPopover.anchorRef, 'step');
+        else setEditingBlockId(blockId);
+    });
+    const selectListBlock = useEventCallback((blockId: string | null) => {
+        props.onSelectBlock(blockId);
+        if (blockId !== null && openBlockId !== null && blockId !== openBlockId) openStepIoBlock(blockId);
+    });
 
     // The workflow's Result: the spine's last node at the document's foot (round 1116).
     const resultFoot = React.useMemo(() => (
@@ -1948,13 +1980,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             draftStore,
             readValidation,
             highlightedBlockIds: props.highlightedBlockIds,
+            openBlockId,
             list: { kind: 'root' as const },
             depth: 0,
-            selectedBlockId: props.selectedBlockId,
+            selectedBlockId: markedBlockId,
             composerScope: props.composerScope,
             composerCustody,
             onChange,
-            onSelect: props.onSelectBlock,
+            onSelect: selectListBlock,
             onBlockRemoved: props.onBlockRemoved,
             onCustomize: openInspector,
             onCommitChange: props.onCommitChange,
@@ -1962,7 +1995,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             registerPromptRef,
             requestPromptFocus,
             editingBlockId,
-            onRequestEditBlock: setEditingBlockId,
+            onRequestEditBlock: requestEditBlock,
             ...(documentPresentation === undefined ? {} : { presentation: documentPresentation }),
             // The page's commands own when issues speak; a composition without
             // them (the Automation wrapper) keeps its incumbent always-on text.
@@ -1987,9 +2020,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         props.highlightedBlockIds,
         props.onCommitChange,
         props.onBlockRemoved,
-        props.onSelectBlock,
+        selectListBlock,
         props.resolveActionFieldOptions,
-        props.selectedBlockId,
+        markedBlockId,
+        openBlockId,
+        requestEditBlock,
         readValidation,
         registerPromptRef,
         requestPromptFocus,
@@ -2041,17 +2076,18 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The Canvas reads the same triggers, Result and inspected Run as the List and the step overlay.
     const canvasResult = canvasShown ? (
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
-            presentation="canvas" onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} presented={!settingsPopoverShown} testIDPrefix={`${testIDPrefix}-canvas`} />
+            presentation="canvas" onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} presented={!stepCoversPage} testIDPrefix={`${testIDPrefix}-canvas`} />
     ) : null;
     const flowContent = canvasShown ? (
         <WorkflowEditorFlowContent draftStore={draftStore}
             repositoryProject={props.repositoryWorkflowRef === undefined ? null : props.projectTarget}
-            calledFileProblemSaid={props.calledFileProblemSaid} readValidation={readValidation} presented={!settingsPopoverShown}
+            calledFileProblemSaid={props.calledFileProblemSaid} readValidation={readValidation} presented={!stepCoversPage}
             testIDPrefix={testIDPrefix}
-            selectedBlockId={props.selectedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
+            selectedBlockId={markedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
             onOpenStep={openCanvasStep}
             revealIssues={revealIssues}
             canvas={{
+                openBlockId,
                 onChange,
                 onCopyBlockYaml: copyBlockYaml,
                 ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
@@ -2170,6 +2206,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         { id: 'workflow-settings', title: t('workflows.run.stepIo.workflowSettings'), testID: `${testIDPrefix}-workflow-settings`,
             onSelect: () => {
                 setSettingsReveal(null);
+                if (shownCompanion !== 'settings') setSettingsPopover(null);
                 setDetailsCompanion((current) => current === 'settings' ? null : 'settings');
             } },
         // Folded, the tab row's own More holds these.
@@ -2587,6 +2624,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                         {toolBand ? null : pageTabsNode}
                         {suitePageContent ?? stepsPresentation}
                         {sentenceContent === null ? null : <View style={[styles.document, phoneNavigation ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
+                        <WorkflowStepPaneSpacer />
                     </View>
                 </KeyboardAwareScrollView>
             )}
@@ -2638,6 +2676,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     return (
         <View testID={testIDPrefix} style={styles.root} ref={liveEventsAnchorRef} collapsable={false}>
+            <WorkflowStepPaneHost topInsetPx={stepLayerTopInsetPx}>
             {navigationScope && props.currentWorkflowRef
                 ? <WorkflowStartingComputerNotice serverId={navigationScope.serverId} workflow={props.currentWorkflowRef} /> : null}
             <WorkflowCanvasTriggerInspectorHost canvasAvailable={canvasAvailable}>
@@ -2677,6 +2716,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     </View>}
                 </Popover>
             ) : null}
+            </WorkflowStepPaneHost>
         </View>
     );
 }

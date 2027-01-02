@@ -23,7 +23,8 @@ const { SCREEN_OVERLAY_Z_INDEX, POPOVER_Z_INDEX, MODAL_Z_INDEX } = await import(
 const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
 const { OverlayPortalHost, OverlayPortalProvider } = await import('@/components/ui/popover/OverlayPortal');
 const { useLayoutPresentationActive } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
-const { WorkflowCanvasTriggerChips, WorkflowCanvasTriggerInspectorHost, WorkflowTriggerInspectorBoundary, WorkflowTriggerSentenceLines } = await import('./WorkflowTriggerSentenceLines');
+const { WorkflowCanvasTriggerChips, WorkflowCanvasTriggerInspectorHost, WorkflowTriggerSentenceLines } = await import('./WorkflowTriggerSentenceLines');
+const { WorkflowStepPaneHost } = await import('../editor/stepIo/WorkflowStepPaneHost');
 
 const taskPayload: PluginJsonSchemaV2 = { type: 'object', properties: { label: { type: 'string' } } };
 
@@ -167,11 +168,11 @@ it('fills the Sentence builder overlay box when it is open in a wide popover', a
     try {
         await act(async () => root.render(
             <div data-testid="builder-box">
-                <WorkflowTriggerInspectorBoundary>
+                <WorkflowStepPaneHost>
                     <WorkflowCanvasTriggerInspectorHost canvasAvailable>
                         <Canvas folder={false} />
                     </WorkflowCanvasTriggerInspectorHost>
-                </WorkflowTriggerInspectorBoundary>
+                </WorkflowStepPaneHost>
             </div>,
         ));
         await act(async () => byTestId(detail).click());

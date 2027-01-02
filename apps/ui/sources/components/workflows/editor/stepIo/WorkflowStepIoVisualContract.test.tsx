@@ -48,6 +48,7 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOutputPane } = await import('./WorkflowStepIoOutputPane');
 const { WorkflowStepIoFrame, WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
+const { WorkflowStepPaneHost } = await import('./WorkflowStepPaneHost');
 const { WorkflowBlockActionsMenu } = await import('../WorkflowBlockActionsMenu');
 const { WorkflowLoopOptions } = await import('../WorkflowLoopEditor');
 
@@ -445,7 +446,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const onOpenBlock = vi.fn();
     const screen = await renderScreen(
-      <WorkflowStepIoOverlay
+      <WorkflowStepPaneHost topInsetPx={64}><WorkflowStepIoOverlay
         draftStore={draftStore}
         blockId="step-2"
         initialTab="step"
@@ -466,9 +467,8 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
         pinScope={null}
         onClose={vi.fn()}
         onOpenBlock={onOpenBlock}
-        topInsetPx={64}
         testIDPrefix="wf"
-      />,
+      /></WorkflowStepPaneHost>,
     );
 
     const layer = screen.findHostByTestId('wf-step-io');

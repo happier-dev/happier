@@ -119,6 +119,7 @@ import {
 } from './workflowEditorStyles';
 import type { WorkflowDocumentPresentation } from './workflowDocumentPresentation';
 import { WorkflowAgentChangeTint } from './WorkflowAgentChangeTint';
+import { WorkflowOpenStepAnchor } from './stepIo/WorkflowStepPaneHost';
 import { WorkflowRunWhenCaption } from './WorkflowRunWhenConnector';
 import {
   projectWorkflowActionRowPresentation,
@@ -147,6 +148,7 @@ export type WorkflowBlockListEditorProps = Readonly<{
   /** Live custody for multiple edits before React publishes the next rendered draft. */
   readDraft?: () => WorkflowEditorDraft;
   highlightedBlockIds?: readonly string[];
+  openBlockId?: string | null;
   list: WorkflowBlockListRef;
   blocks: readonly WorkflowBlock[];
   depth: number;
@@ -572,6 +574,7 @@ function WorkflowBlockList(
             }
             slots={slotsFor?.(block.id) ?? null}
             highlighted={props.highlightedBlockIds?.includes(block.id) === true}
+            openBlockId={container || props.openBlockId === block.id ? props.openBlockId ?? null : null}
             summary={summary}
             previousSummarized={index > 0 && summarized(blocks[index - 1])}
             waitIssue={
@@ -765,6 +768,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
       | import('./workflowDocumentPresentation').WorkflowDocumentStepSlots
       | null;
     highlighted: boolean;
+    /** This step, or one in a container's lists, is open in the pane over the page's foot. */
+    openBlockId: string | null;
     /** The written prompt while this block shows as its summary row; `null` mounts its editor. */
     summary: string | null;
     /** Whether the block before this one is a summary row too: then this gap's Add waits to be reached. */
@@ -1862,6 +1867,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         {row.highlighted ? (
           <WorkflowAgentChangeTint blockId={block.id} />
         ) : null}
+        {row.openBlockId === block.id ? <WorkflowOpenStepAnchor /> : null}
       </View>
       {/* A nested list's last gap appends there; the root's end row adds after its last block. */}
       {row.addAfter

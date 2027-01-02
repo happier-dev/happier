@@ -130,10 +130,10 @@ function releaseDraft() {
         { name: 'channel', valueType: 'string' as const, required: false, default: 'preview', description: 'Where the release is published' }] };
 }
 
-function Release() {
+function Release(props: Readonly<{ view: WorkflowEditorView }>) {
     const [draft, setDraft] = React.useState<WorkflowEditorDraft>(releaseDraft);
     const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<WorkflowEditorView>('steps');
+    const [view, setView] = React.useState<WorkflowEditorView>(props.view);
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget>({ machineId: HABIT_MACHINE.id, directory: '/home/me/src/happier' });
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: 'home-a' });
     return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NODE4-5-40-40"
@@ -143,6 +143,9 @@ function Release() {
         existingSessions={host.existingSessions}
         description="Changelog, issue checks and tests before a release." onChangeDescription={() => {}}
         triggersSummary="Every night at 02:00 · 1 more" saveStatus={{ kind: 'saved', savedAtMs: Date.now() - 120_000 }}
+        triggersSentence={<WorkflowTriggerSection testIDPrefix="workflow-editor" presentation="sentence" set={HABIT_TRIGGERS} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT}
+            onChangeDraft={() => {}} status="ready" onRetry={() => {}} stepsUnsaved={false}
+            whereTarget={{ machineId: HABIT_MACHINE.id, directory: '/home/me/src/happier' }} whereSummary="NODE4-5-40-40" inputs={[]} />}
         onEditWithAgent={() => {}} onTestRun={() => {}} onRunNow={() => {}} onSave={() => {}} onExportJson={() => {}} />;
 }
 
@@ -174,7 +177,7 @@ function Editor() {
 }
 
 /** Real editor and workspace owners; only the browser viewport/theme are supplied by the fixture. */
-function mount(phone: boolean, theme: 'light' | 'dark', state: 'wait' | 'lost-copy' | 'habit' | 'keep-going' | 'release' | 'pristine' | 'review-builtin' | 'plan') {
+function mount(phone: boolean, theme: 'light' | 'dark', state: 'wait' | 'lost-copy' | 'habit' | 'keep-going' | 'release' | 'pristine' | 'review-builtin' | 'plan', view: WorkflowEditorView = 'steps') {
     UnistylesRuntime.setAdaptiveThemes(false);
     UnistylesRuntime.setTheme(theme);
     publishAppliedActiveServerSnapshot({ serverId: 'home-a', serverUrl: location.origin, generation: 0 });
@@ -196,7 +199,7 @@ function mount(phone: boolean, theme: 'light' | 'dark', state: 'wait' | 'lost-co
             phone={phone} navigation={navigation.navigationForTab(tab.id)}>
             <View style={{ flex: 1, height: window.innerHeight }}>{state === 'wait' ? <Editor />
                 : state === 'habit' ? <Habit />
-                : state === 'release' ? <Release />
+                : state === 'release' ? <Release view={view} />
                 : state === 'pristine' ? <Pristine />
                 : state === 'review-builtin' ? <WorkflowBuiltinEditorHostScreen workflow="builtin:review-and-converge" />
                 : state === 'keep-going' ? <WorkflowBuiltinEditorHostScreen workflow="builtin:keep-going" />
