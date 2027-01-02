@@ -927,6 +927,16 @@ it('writes a kept text exactly as the sheet showed it', () => {
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
 });
 
+it('names the tester’s Agent for a later repair, while no step of the test asks an Agent', () => {
+  const draft = readDraft(TYPED, new Map([[TYPED.actions[0]!, foundAgain('type', { locator: 'label=Name', text: 'Ada' })]]));
+  const build = (agentId: 'codex' | null) => buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, [TYPED]),
+    decisions: {}, address: '', agentId }).definition;
+  expect(build('codex').defaults.agentTarget).toMatchObject({ kind: 'agent', identity: { localId: 'codex' } });
+  expect(build('codex').blocks.map(block => block.kind)).not.toContain('step');
+  expect(validateWorkflowDefinition(build('codex')).issues.filter(issue => issue.severity === 'error')).toEqual([]);
+  expect(build(null).defaults).not.toHaveProperty('agentTarget');
+});
+
 const PIN_KEYS = [...'7391'];
 const PIN = (protection: 'protected' | 'unobserved') => step('sign-in', 'pin', 'Enter the PIN', [...PIN_KEYS.map((key, index) => ({ requestId: `key-${index}`, actionId: 'browser.automation.press', status: 'succeeded' as const,
   withheldOperand: { protection } })), act_('press', { key: 'Enter' }), sees('Invoices')]);

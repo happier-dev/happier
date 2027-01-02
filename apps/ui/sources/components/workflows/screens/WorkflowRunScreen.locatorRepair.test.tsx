@@ -203,6 +203,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
     let refusedWrite: string | null = null;
     const reads: string[] = [];
     let asks = false;
+    let lacksAgent = false;
     const store = async (id: string, definition: WorkflowDefinitionV1, source: unknown, inputs: Record<string, unknown>, state: WorkflowRunSummaryV1['state'], rows: ReturnType<typeof storedRow>[]) => {
         const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' }, context: {
             source, inputs, machineId: 'machine-1', executionTarget: { kind: 'detached_run' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
@@ -242,6 +243,8 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
         set refusesFurtherPages(value: boolean) { refusesPages = value; },
         /** The computer asks a person before it starts anything. */
         set asksFirst(value: boolean) { asks = value; },
+        /** The Agent the search would use isn't on the computer. */
+        set hasNoAgent(value: boolean) { lacksAgent = value; },
         openRedRun: () => store(RED, suite, options.savedInline ? { kind: 'inline', sourceArtifactId: SUITE } : savedSource(), {}, 'failed', [
             storedRow(RED, owner, ROOT, 'failed', 0, { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] } }),
             ...ALL_STOPS.slice(0, options.stops ?? tests.length).flatMap((id, index) => {
@@ -283,6 +286,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
         },
         async start(input: unknown) {
             starts.push(input as Record<string, unknown>);
+            if (lacksAgent) return NO_AGENT;
             if (asks) return { kind: 'approval_request_created', artifactId: '66666666-6666-4666-8666-666666666666', actionId: 'workflow.run.start' };
             const request = WorkflowRunStartRequestV1Schema.parse(input);
             const run = request.source.kind === 'inline'
@@ -325,6 +329,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
     };
 }
 
+const NO_AGENT = { errorCode: 'target_unavailable', error: 'target_unavailable', details: { code: 'target_unavailable', reason: 'selection_unavailable' } };
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let home: ReturnType<typeof createHome>;
 
@@ -335,7 +340,7 @@ async function connect(next: ReturnType<typeof createHome>) {
     const baseline = createWorkflowActionHttpTransport({ accountId: () => 'account-a', fixtureResponse: async () => ({ ok: true, result: undefined }) });
     const serverIdentityId = 'srv_locator_repair';
     const machineStart = await createExternalActionAccountHttpBoundary({ serverUrl: HOME, serverIdentityId, accountId: 'account-a', machineId: 'machine-1',
-        actionId: 'workflow.run.start', tokenEpoch: 0, execute: (input) => home.start(input) });
+        actionId: 'workflow.run.start', tokenEpoch: 0, execute: (input) => home.start(input), failure: (result) => result === NO_AGENT ? NO_AGENT : null });
     connection = await restoreServerAccountForTest({ serverUrl: HOME, serverIdentityId, accountId: 'account-a',
         credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', tokenEpoch: 0,
             provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }) })).toString('base64url')}.signature` },
@@ -735,6 +740,18 @@ it('says that somebody changed the step instead of overwriting it', async () => 
     await says(screen, 'changed.title');
     expect(home.writes).toEqual([]);
     expect(home.starts).toHaveLength(1);
+});
+
+it('leads to the suite’s own choice when no Agent can search, and offers no search that would fail again', async () => {
+    const next = createHome({ stops: 1 });
+    next.hasNoAgent = true;
+    await connect(next);
+    const screen = await openStep();
+    await says(screen, 'unsearched.title');
+    await screen.pressByTestIdAsync(`${CARD}-search`);
+    await says(screen, 'noAgent.title');
+    expect(said(screen, 'why')).toContain('noAgent.body workflowSuites.settings.repairAgent');
+    expect(screen.findByTestId(`${CARD}-search`)).toBeNull();
 });
 
 it('shows the stop to somebody who may look but not repair', async () => {

@@ -36,6 +36,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     },
     searchStopped: { title: 'Die Suche wurde nicht fertig', body: 'Es wurde nichts geändert. Du kannst erneut suchen.' },
     searchStoppedBy: ({ agent }) => `${agent} hat die Suche nicht abgeschlossen`,
+    noAgent: { title: 'Kein Agent konnte danach suchen', body: ({ field }) => `Der Agent, der hier suchen würde, läuft nicht auf dem Computer dieses Laufs. Wähle in einer Suite mit diesem Test unter „${field}“ einen anderen und starte dann die Suite.` },
     changed: { title: 'Dieser Schritt wurde nach dem Lauf geändert', body: 'Führe den Test erneut aus, um zu sehen, ob er noch stehen bleibt.' },
     conflicting: { title: 'Ein Schritt braucht zwei verschiedene Reparaturen', body: 'Ändere ihn im Editor.' },
     halfSaved: ({ total, done }) => `In ${done} von ${total} Tests gespeichert`,

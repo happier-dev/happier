@@ -377,6 +377,12 @@ function presentRefusal(repair: WorkflowLocatorRepairController, problem: NonNul
     if (typeof details === 'object' && details !== null && 'code' in details && details.code === 'conflicting_locator_proposals') {
         return { mark: 'warning-circle', title: t('workflowLocatorRepair.conflicting.title'), body: t('workflowLocatorRepair.conflicting.body') };
     }
+    // The test needs no Agent, so its own steps hold nothing to choose. Looking again would ask the same Agent.
+    if (problem.during === 'search' && code === 'target_unavailable' && typeof details === 'object' && details !== null
+        && 'reason' in details && details.reason === 'selection_unavailable') {
+        return { mark: 'warning-circle', title: t('workflowLocatorRepair.noAgent.title'),
+            body: t('workflowLocatorRepair.noAgent.body', { field: t('workflowSuites.settings.repairAgent') }) };
+    }
     const shown = resolveWorkflowProblemPresentation(problem.error, 'run', { machineName: subject.offlineMachine });
     // What is already saved leads, and then only a cause the owner can name follows it.
     const outcome = allSaved ? t('workflowLocatorRepair.notStarted') : partly ? t('workflowLocatorRepair.halfSaved', saved) : null;

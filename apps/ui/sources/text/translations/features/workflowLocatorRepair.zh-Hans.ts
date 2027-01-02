@@ -36,6 +36,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     },
     searchStopped: { title: '查找没有完成', body: '没有更改任何内容。你可以再找一次。' },
     searchStoppedBy: ({ agent }) => `${agent} 没有完成查找`,
+    noAgent: { title: '没有智能体可以查找', body: ({ field }) => `这次查找要用的智能体无法在这次运行的电脑上使用。请在包含此测试的套件中，在“${field}”下选择另一个智能体，然后运行该套件。` },
     changed: { title: '此步骤在运行后被修改过', body: '请再次运行测试，看看是否仍会停下。' },
     conflicting: { title: '同一步骤需要两种不同的修复', body: '请在编辑器中修改。' },
     halfSaved: ({ total, done }) => `已保存到 ${total} 个测试中的 ${done} 个`,

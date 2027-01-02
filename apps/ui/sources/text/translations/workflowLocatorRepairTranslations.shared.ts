@@ -45,6 +45,8 @@ export type WorkflowLocatorRepairCopy = Readonly<{
     searchStopped: Line;
     /** The search’s own Agent when it is known, unless its sign-in is what’s missing. */
     searchStoppedBy: (params: Readonly<{ agent: string }>) => string;
+    /** The Agent the search would use can't run on the Run's computer. `field`: the suite's own name for its choice. */
+    noAgent: Readonly<{ title: string; body: (params: Readonly<{ field: string }>) => string }>;
     changed: Line;
     conflicting: Line;
     halfSaved: (params: Saved) => string;

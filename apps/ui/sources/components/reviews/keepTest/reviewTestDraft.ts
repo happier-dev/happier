@@ -216,10 +216,14 @@ const input = (name: string) => ({ kind: 'input', name } as const);
 const fallback = (declared: WorkflowInputDefinition, value: WorkflowInputDefinition['default']): WorkflowInputDefinition =>
   ({ ...declared, required: false, default: value });
 
+const agentTargetOf = (agentId: AgentId | null) => agentId && isBundledAgentId(agentId)
+  ? { kind: 'agent' as const, identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId] } : null;
+
 function agentStep(item: ReviewTestStep, id: string, task: 'step' | 'secret' | 'check', agentId: AgentId | null, inputs: WorkflowStep['input']): WorkflowStep {
   const { title } = item.step;
   const expected = task === 'check' ? item.needsCheck?.expected.trim() : item.step.expected;
   const secret = task === 'secret';
+  const agentTarget = agentTargetOf(agentId);
   const text = [
     { step: `Do one step of a test in the browser page that is already open: “${title}”.`,
       secret: `Do only the confidential fill in the browser page that is already open, for “${title}”.`,
@@ -230,8 +234,7 @@ function agentStep(item: ReviewTestStep, id: string, task: 'step' | 'secret' | '
     `Report completion only if ${secret ? 'the fill succeeds' : 'the step is done and any expectation holds'}. If it fails, say what you saw.`,
   ].join('\n');
   return { kind: 'step', id, name: title, document: { text, references: [], attachments: [] },
-    execution: agentId && isBundledAgentId(agentId) ? { agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId] } }
-      : { participant: input('agent') },
+    execution: agentTarget ? { agentTarget } : { participant: input('agent') },
     input: inputs,
     result: { kind: 'json', schema: { type: 'object', required: ['completed'], additionalProperties: false,
       properties: { completed: { type: 'boolean', const: true } } } } };
@@ -359,5 +362,7 @@ export function buildReviewTest(params: Readonly<{
   if (kept.some(block => block.kind === 'step' && block.execution?.participant)) {
     inputs.push({ name: 'agent', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
   }
-  return { definition: { ...definition, inputs, blocks: [...definition.blocks.filter(block => block.kind !== 'action'), ...kept] }, stepOf, checks, decidedBy };
+  // No recorded step asks an Agent. "Find a repair" does later: this one has just worked with the app, while the default one may be missing there.
+  const repairAgent = agentTargetOf(agentId);
+  return { definition: { ...definition, inputs, ...(repairAgent ? { defaults: { ...definition.defaults, agentTarget: repairAgent } } : {}), blocks: [...definition.blocks.filter(block => block.kind !== 'action'), ...kept] }, stepOf, checks, decidedBy };
 }

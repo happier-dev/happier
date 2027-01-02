@@ -36,6 +36,8 @@ const many = { ...verified, accepted: MANY.slice(0, 7).map(([id]) => `test-${id}
         oldLocator: 'role=button[name="Save filter"]', reason: 'source_refused' as const, errorCode: 'currentness_conflict' }] };
 const newRun = (state: 'running' | 'succeeded' | 'failed') => ({ kind: 'accepted' as const, findings: verified,
     run: createWorkflowRunSummaryFixture({ id: 'run-new', state, workflowCustodyState: state === 'running' ? 'pending' : 'settled', origin: { kind: 'direct' } }) });
+const noAgent = { during: 'search' as const, saved: null, error: new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable',
+    rawDetails: { code: 'target_unavailable', reason: 'selection_unavailable' } }) };
 const refused = (errorCode: 'currentness_conflict' | 'artifact_write_unavailable', saved: NonNullable<WorkflowLocatorRepairController['problem']>['saved']) => ({
     during: 'accept' as const, saved, error: new WorkflowActionError({ message: errorCode, rawCode: errorCode,
         actionFailure: { ok: false, errorCode, error: errorCode } }) });
@@ -70,6 +72,7 @@ const SCENES = {
     running: { state: newRun('running') },
     passed: { state: newRun('succeeded') },
     red: { state: newRun('failed') },
+    'no-agent': { state: { kind: 'unsearched' }, problem: noAgent },
     changed: { state: FOUND, problem: refused('currentness_conflict', null) },
     half: { state: FOUND, problem: refused('artifact_write_unavailable', { done: 1, total: 2 }) },
     approval: { state: FOUND, pending: 'accept', waiting: { artifactId: 'approval', serverId: 'home' } },
