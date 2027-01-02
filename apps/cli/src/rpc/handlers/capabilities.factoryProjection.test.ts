@@ -12,7 +12,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
-import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createMachineAgentInventoryPublication, type MachineAgentInventoryObservation } from '@/capabilities/snapshots/machineAgentInventory';
 import type { CapabilitiesDetectRequest } from '@/capabilities/types';
 import { bindProcessLogger, Logger } from '@/ui/logger';
@@ -141,15 +141,23 @@ else if (args.join(' ') === 'auth status --agent') {
         pruneCurrentProcessLogs: false });
     const restoreLogger = bindProcessLogger(log);
     try {
-        native = await runAddedHostedSession({ environment: { ...process.env,
+        const hostedNative = await runAddedHostedSession({ environment: { ...process.env,
             HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
             PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`, HAPPIER_LOG_LEVEL: 'debug' },
-            workingDirectory: fixture.happyHomeDir, end() {} }, () => createCliCapabilitiesService({
-                observeCliSnapshot: async observation => {
-                    observations.push(observation);
-                    published = publish(observation, published);
-                },
-            }));
+            workingDirectory: fixture.happyHomeDir, end() {} }, async () => {
+                const service = await createCliCapabilitiesService({
+                    observeCliSnapshot: async observation => {
+                        observations.push(observation);
+                        published = publish(observation, published);
+                    },
+                });
+                const readDiagnostics = bindToHostedSessionScope(() => {
+                    log.flushSync();
+                    return readFileSync(log.getLogPath(), 'utf8');
+                });
+                return { service, readDiagnostics };
+            });
+        native = hostedNative.service;
         const scenarios = [
             { authenticated: true, exitCode: 0, isLoggedIn: true, signIn: 'signedIn', readiness: 'ready',
                 authStatus: { state: 'logged_in', method: 'unknown' } },
@@ -174,9 +182,8 @@ else if (args.join(' ') === 'auth status --agent') {
             expect(inventory.unavailable ?? []).toEqual([]);
             expect(resolveMachineAgentExecutionStateV1(inventory.items[0]!)).toBe(scenario.readiness);
             expect(published).toEqual({ checkedAt: expect.any(Number), installedAgentIds: [coderabbitId] });
-            log.flushSync();
             const retained = JSON.stringify({ response, inventory, observations, published });
-            const diagnostics = readFileSync(log.logFilePath, 'utf8');
+            const diagnostics = hostedNative.readDiagnostics();
             expect(diagnostics.length).toBeGreaterThan(0);
             for (const value of privateValues) {
                 expect(retained).not.toContain(value);
