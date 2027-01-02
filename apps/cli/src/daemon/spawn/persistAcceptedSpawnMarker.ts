@@ -101,6 +101,7 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
     ...(trackedSession.sessionRunnerStartingMode !== undefined
       ? { sessionRunnerStartingMode: trackedSession.sessionRunnerStartingMode } : {}),
     cwd: trackedSession.spawnOptions.directory,
+    ...(trackedSession.activeTurnId ? { activeTurnId: trackedSession.activeTurnId } : {}),
     processStartTimeMs: processIdentity.processStartTimeMs,
     ...(trackedSession.linuxLaunchUnit ? { linuxLaunchUnit: trackedSession.linuxLaunchUnit } : {}),
     ...(observedProcessCommand

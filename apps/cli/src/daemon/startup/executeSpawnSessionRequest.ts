@@ -2703,6 +2703,8 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    const adoptedTurnId = effectiveOptionsForSpawn.adoptSessionHolder?.turnId;
+                    if (adoptedTurnId) trackedSession.activeTurnId = adoptedTurnId;
                     trackedSession.connectedAccountDelivery = brokerCredentialDelivery;
                     params.onStartingWorkerTracked?.(trackedSession);
                     if (connectedServiceAuth?.nativeHomeDirectCredentialResources) {
