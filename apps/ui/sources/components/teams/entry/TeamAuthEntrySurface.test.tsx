@@ -364,6 +364,40 @@ describe('TeamAuthEntrySurface', () => {
         expect(actionIconNames(screen, 'team-auth-entry-action:home-password')).toContain('sign-in');
     });
 
+    it('offers a provider once to a newcomer, whose Account and encryption come behind that one button', async () => {
+        entryScope = 'invitation';
+        const homeAction = (methodId: string, action: string, mode: string, displayName: string) => ({
+            kind: 'authenticate', methodId, action, mode, origin: 'home', presentation: { displayName },
+        });
+        const actions = [
+            homeAction('key_challenge', 'login', 'keyed', 'Device key'),
+            homeAction('acme-oidc', 'provision', 'keyed', 'Test provider'),
+            homeAction('acme-oidc', 'provision', 'keyless', 'Test provider'),
+            homeAction('acme-oidc', 'login', 'keyless', 'Test provider'),
+        ];
+        endpointFetch.mockImplementation(async (path: string) => (
+            String(path).includes('/team-invitations/preview')
+                ? new Response(JSON.stringify(previewResult), { status: 200 })
+                : readyResponse('invitation', undefined, undefined, 'Acme Home', actions)
+        ));
+        const onSelectAction = vi.fn();
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface invitation={{ token: 'E'.repeat(43) }} target={target}
+                onSelectAction={onSelectAction} onAdmissionComplete={() => {}} />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-ready');
+
+        const label = t('teams.entry.continueWith', { method: 'Test provider' });
+        const cards = new Set(screen.tree.root.findAll((node) => node.props.title === label && typeof node.props.testID === 'string')
+            .map((node) => String(node.props.testID)));
+        expect([...cards]).toEqual(['team-auth-entry-action:acme-oidc']);
+        expect(screen.findByTestId('team-auth-entry-action:key_challenge')).not.toBeNull();
+        await screen.pressByTestIdAsync('team-auth-entry-action:acme-oidc');
+        expect(onSelectAction).toHaveBeenCalledWith(expect.objectContaining({
+            action: expect.objectContaining({ methodId: 'acme-oidc', action: 'login', mode: 'keyless' }),
+        }));
+    });
+
     it('offers each Home sign-in and sign-up journey once, named by what it does, leading with New here', async () => {
         // A Home publishes `login` and `provision` per native method. Both are
         // genuinely different journeys; naming both "Continue with <method>"

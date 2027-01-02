@@ -25,7 +25,7 @@ import type {
     TeamInvitationPostAuthContinuationV1,
 } from '@happier-dev/protocol/teams/invitation';
 
-import { omitRepeatedCertificateSignUp } from '@/auth/capabilities/authMethodCapabilities';
+import { omitRepeatedCertificateSignUp, selectOAuthEntryActions } from '@/auth/capabilities/authMethodCapabilities';
 import { fetchAuthEntry } from '@/auth/entry/authEntryClient';
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
@@ -168,6 +168,26 @@ function leadWithHomeSignUp(actions: readonly AuthEntryActionV1[]): readonly Aut
     const [signUp] = ordered.splice(firstSignUp, 1);
     ordered.splice(firstHome, 0, signUp!);
     return ordered;
+}
+
+/**
+ * One button per Home sign-in provider: its sign-in finds the person's Account or leads to creating
+ * one, where they choose its encryption. Every other action keeps its own button and place.
+ */
+function listProvidersOnce(actions: readonly AuthEntryActionV1[]): readonly AuthEntryActionV1[] {
+    const providers = actions.flatMap((source) => {
+        const row = source.kind === 'authenticate' && source.origin === 'home' ? projectTeamAuthAction(source) : null;
+        return row?.execution.kind === 'oauth' && row.action.id !== 'connect' ? [{ ...row, source, providerId: row.execution.providerId }] : [];
+    });
+    const listed = new Map(selectOAuthEntryActions(providers).map((row) => [row.providerId, row.source]));
+    const places = new Map<AuthEntryActionV1, string>(providers.map((row) => [row.source, row.providerId]));
+    return actions.flatMap((source) => {
+        const provider = places.get(source);
+        if (provider === undefined) return [source];
+        const chosen = listed.get(provider);
+        listed.delete(provider);
+        return chosen ? [chosen] : [];
+    });
 }
 const NOOP = () => {};
 
@@ -830,13 +850,13 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const offeredActions = omitRepeatedCertificateSignUp<AuthEntryActionV1>(projection.actions, (action) => (
             action.kind === 'authenticate' && action.origin === 'home'
                 ? { methodId: action.methodId, actionId: action.action, mode: action.mode } : null));
-        const entryActions = invitationProjection
+        const entryActions = listProvidersOnce(invitationProjection
             ? leadWithHomeSignUp(offeredActions)
             : meetingSignInRule
                 // Creating an Account would not meet this member's rule; only the accepted sign-ins remain.
                 ? offeredActions.filter((action) => action.kind !== 'switch_account'
                     && !(action.kind === 'authenticate' && action.action === 'provision'))
-                : offeredActions;
+                : offeredActions);
         const requiredSignIns = meetingSignInRule ? teamAcceptedSignInNames(entryActions.flatMap((action): readonly TeamSignInNameSource[] =>
             action.kind !== 'authenticate' && action.kind !== 'provider_unavailable' ? []
                 : action.origin === 'team' ? [{ kind: 'team_connection' }]
