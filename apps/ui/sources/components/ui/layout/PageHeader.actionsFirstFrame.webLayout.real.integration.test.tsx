@@ -158,3 +158,49 @@ it.each([390, 1440])('keeps the start of the facts and Setup in place when facts
         host.remove();
     }
 });
+
+it.each([
+    { name: 'a plain title', markSpan: undefined, leading: false },
+    { name: 'a mark beside the whole identity', markSpan: undefined, leading: true },
+    { name: 'a mark beside the title only', markSpan: 'title' as const, leading: true },
+])('stands wrapped actions right under the facts and above the page, whatever box was reported last ($name)', async ({ markSpan, leading }) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const viewport = { width: 1112, height: 844 };
+    try {
+        await act(async () => root.render(
+            <View style={{ width: 1112 }}>
+                <HappierPageHeader
+                    testID="view"
+                    columnMaxWidthPx={864}
+                    markSpan={markSpan}
+                    actionsLayout={markSpan === 'title' ? 'hang' : undefined}
+                    leading={leading ? <View testID="mark" style={{ width: 64, height: 64 }} /> : undefined}
+                    title={<View testID="name" style={{ width: 320, height: 28 }} />}
+                    meta={[{ key: 'source', text: 'Draft query' }]}
+                    actions={<View testID="controls" style={{ width: 747, height: 32 }} />}
+                />
+                <View testID="first-line" style={{ height: 18 }} />
+            </View>,
+        ));
+        await measureWebLayout(host, { viewport, settle: replay => act(replay) });
+        // The identity was read while its controls still wrapped inside it, and took that size back before the browser
+        // looked again: no further report comes, because the box is the one the browser reported before.
+        const identity = [...host.querySelectorAll('*')].filter(node => node.contains(host.querySelector('[data-testid="name"]')) && node.contains(host.querySelector('[data-testid="controls"]')))
+            .map(node => ({ node, report: Reflect.get(node, '__reactLayoutHandler') as ((event: unknown) => void) | undefined }))
+            .filter(({ node, report }) => report !== undefined && (node as HTMLElement).dataset.testid !== 'view');
+        expect(identity).not.toHaveLength(0);
+        await act(async () => identity.forEach(({ node, report }) => report!({ nativeEvent: { layout: {
+            x: 0, y: 0, width: (node as HTMLElement).offsetWidth, height: (node as HTMLElement).offsetHeight + 44,
+        } } })));
+        const shown = await measureWebLayout(host, { viewport });
+        const identityBottom = Math.max(shown.rect('view-meta').bottom, leading && markSpan === undefined ? shown.rect('mark').bottom : 0);
+        expect(shown.rect('controls').top).toBe(identityBottom + 12);
+        expect(shown.rect('controls').left).toBe(shown.rect(leading ? 'mark' : 'name').left);
+        expect(shown.rect('first-line').top).toBeGreaterThanOrEqual(shown.rect('controls').bottom);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
