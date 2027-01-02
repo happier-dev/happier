@@ -25,6 +25,7 @@ import { ProjectOpenResolutionPage } from '@/components/projects/ProjectOpenReso
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import { keptPageHref } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages, type KeptPage } from '@/components/sessions/board/kept/useKeptPages';
+import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -48,7 +49,6 @@ import { t } from '@/text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
 import { openReturnedResult, ResultRow, ResultSheet } from './ReturnedResults';
@@ -388,7 +388,10 @@ function useStandingWords(tasks: ReturnedTasks): StandingWords {
     }, [accountId, tasks]);
 }
 
-const changedWords = (row: ListedRow) => changedAt(row) > 0 ? formatShortRelativeTime(changedAt(row)) : null;
+/** When it last changed. It follows the clock by itself, so the table isn't drawn again for it. */
+function ChangedAge({ at }: Readonly<{ at: number }>) {
+    return <Text variant="body" style={styles.fact}>{useWorkRelativeTime(at)}</Text>;
+}
 
 function MadeBy({ row }: Readonly<{ row: ListedRow }>) {
     return isPage(row) ? <ConversationProvenanceLine serverId={row.livePage.serverId} sessionId={row.livePage.sessionId} testID={`${rowTestID(row)}:by`} />
@@ -417,9 +420,10 @@ const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readAr
 /** A phone has no table: each result is the same card an Overview shows, with its version, its age and who made it. */
 function ResultCard({ row, standing, store, selectable, itemFacts, onOpen, onDelete }: Readonly<{ row: ListedRow; standing: readonly string[]; store: ListMultiSelectionStore; selectable: boolean; itemFacts: ItemFacts; onOpen: (key: string) => void; onDelete?: () => void }>) {
     const said = present(row);
+    const age = useWorkRelativeTime(changedAt(row));
     const selection = useCollectionRowSelection(store, row.key);
     const card = <ResultRow testID={rowTestID(row)} icon={said.icon} {...pictureOf(row)} title={said.title}
-            fact={itemFacts.refusalOf(row) ?? joinHappierFacts(itemFacts.sourceOf(row), saysKind(row) ? said.fact : null, isSnapshotRow(row) ? null : versionWords(row), latestWords(row), changedWords(row))}
+            fact={itemFacts.refusalOf(row) ?? joinHappierFacts(itemFacts.sourceOf(row), saysKind(row) ? said.fact : null, isSnapshotRow(row) ? null : versionWords(row), latestWords(row), changedAt(row) > 0 ? age : null)}
             below={<><Standing row={row} words={standing} />{isReview(row) ? <ReviewedConversation row={row} /> : <MadeBy row={row} />}</>}
             chosen={selection.isSelectionMode && selectable ? selection.isSelected : undefined}
             press={{ controlRef: selection.pressableRef, onLongPress: selectable ? selection.onLongPress : undefined, onKeyDown: selection.onPressableKeyDown, onFocusChange: focused => { if (focused) selection.onFocus(); } }}
@@ -472,7 +476,7 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonl
             render: (row: ListedRow) => <Standing row={row} words={standingWords(row, outcomes.get(row.key))} /> }] : []),
         // A field, not the narrow age slot: its heading needs the room.
         { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 72, maxWidth: 120, priority: 9, align: 'end', age: true,
-            render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
+            render: (row: ListedRow) => changedAt(row) > 0 ? <ChangedAge at={changedAt(row)} /> : null }],
         accessibilityLabel: row => [present(row).title, refusalOf(row) ?? sourceOf(row) ?? present(row).fact, versionWords(row), latestWords(row), ...standingWords(row, outcomes.get(row.key))].filter(Boolean).join(', '),
         testID: rowTestID,
         columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.madeBy') },

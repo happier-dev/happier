@@ -67,6 +67,7 @@ const { createPluginReactNativeBundleCache } = await import('@/components/plugin
 const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { EMPTY_PLUGIN_UI_PROJECTION, resolvePluginUiClientExecutablePlatform } = await import('@/sync/domains/plugins/ui/projection');
+const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
@@ -210,6 +211,26 @@ describe('/projects/results', () => {
         for (const index of [2, 3, address === 'project' ? 5 : 4]) {
             expect(page.findHostByTestId(row(index))).toBeNull();
         }
+    });
+
+    it.each([1440, 390])('lets the age of a result grow while the page stays open, at width %i', async width => {
+        fixture.inventory = [document(1, 'Matched return')];
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId(row(1))!)).toContain(formatShortRelativeTime(updatedAt)));
+        const before = formatShortRelativeTime(updatedAt);
+        const requests = artifactRequests().length;
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            // The App's one clock takes up the timers of this test.
+            await act(async () => { sessionListRuntimeClock.requestWake({}, Date.now() + 1); vi.advanceTimersByTime(1); });
+            await act(async () => { vi.advanceTimersByTime(60 * 60 * 1000); });
+            const after = formatShortRelativeTime(updatedAt);
+            expect(after).not.toBe(before);
+            expect(textOf(page.findHostByTestId(row(1))!)).toContain(after);
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(artifactRequests()).toHaveLength(requests);
     });
 
     const person = (bodyVersion: number, displayName: string | null) => ({ bodyVersion, acceptedAt: 30, acceptedBy: { bodyVersion, displayName }, actor: { kind: 'person' as const } });
