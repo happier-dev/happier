@@ -5060,7 +5060,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Keep it going',
-                detail: 'Choose Use this again, then Keep it going. A schedule starts it on the first Monday of the month, a Bot remembers what you corrected, or use both. Choose who the draft is for again, so nobody gets it by accident.',
+                detail: 'Choose Use again on the report. Pick “Every month”, and the next one makes itself on the day you choose. Pick “When something happens”, and you get one each time, for example when a sale ends. Each one is waiting in the same chat. Or keep it as a Bot, and ask it about the numbers.',
                 featureSlug: '/features/bots',
                 featureLabel: 'Bots',
                 shot: {
@@ -5156,6 +5156,14 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 q: 'Do I have to build a workflow first?',
                 a: 'No. Start from the finished report. Happier keeps the request, the steps and the corrections you made, and shows you what it leaves behind.',
+            },
+            {
+                q: 'Can a report come when something happens, instead of every month?',
+                a: 'Yes. Choose Use again, then “When something happens”, and pick an event from your plugins, such as a sale that ended. Each time, a report like this one is waiting in the chat, about what happened. It can run beside the monthly one, and you can turn it off at any time.',
+            },
+            {
+                q: 'Can I save how it was made?',
+                a: 'Yes. “Save the setup” keeps it as a Template for a new Bot, as a Workflow or as a Skill, whichever fits how it was made. It opens first, so you can read it. Names and numbers somebody wrote into the steps come along, so look through them before you share it.',
             },
             {
                 q: 'Can I pause it for a month?',

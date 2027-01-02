@@ -938,6 +938,44 @@ agent isn't known, and any key, account, folder or computer it used, is asked
 for at each run. **Open in editor** opens an unsaved workflow; nothing is saved
 or started before you choose **Save**. The conversation isn't copied.
 
+### Use a result again (unreleased 0.3 development)
+
+Open a finished [result of a session](/organize/artifacts#results-agents-give-back)
+and choose **Use again**. You need to be able to write in that session, not only view
+it. What fits this result is listed:
+
+- **Another month** makes the report once more for a month you choose. The one you
+  have stays as it is.
+- **Every month…** makes it by itself. Choose the day and the time, and find each
+  one in the same chat.
+- **When something happens…** makes one each time, for example when a sale ends.
+- **Keep it as a Bot…** turns the chat into a Bot you can ask about it. If it
+  already is one, you see the Bot's name instead, and it opens that chat.
+- **Save the setup…** keeps how it was made, to use elsewhere or to share.
+- **Repeat it exactly…** runs the same steps again.
+
+For **When something happens…**, pick an event. The list holds the events of the
+plugins on the chat's computer. **Continue** then asks where it comes from, and
+**Turn it on** starts it. Each time it happens, you'll find a report like this one in
+the chat, about what happened. If the original request isn't known, you write what it
+should make. Open **Use again** to change it or turn it off. It is separate from
+**Every month…**, and both can be on.
+
+**Save the setup…** asks for a name and what to save it as: a **Template** to start a
+new Bot from, a **Workflow** with the same steps, or a **Skill** any agent can read.
+Only the kinds this result can become are offered. Its editor opens, and nothing is
+saved before you save there. A Workflow made from a Run asks for its inputs again and
+leaves out accounts, secrets and approvals. What somebody wrote into the steps is
+copied as it stands, including names and numbers, so read it before you share it.
+
+**Repeat it exactly…** appears when a Workflow made the result, its Run has ended and
+its computer can be reached. It opens that Run's **Run again** window. The steps do
+what they did the first time, so a step that sent the result somewhere can send it
+there again.
+
+**When something happens…**, **Save the setup…** and **Repeat it exactly…** only appear
+when the result is on the Home your app is connected to.
+
 Plugin authors contribute these definitions through the existing Workflow
 contribution and use the same typed Actions for start, controls, capture and
 save. The [SDK and Action API](/extending/sdk#workflow-actions-development-source)
@@ -1097,7 +1135,8 @@ entry whenever the limit is crossed, with or without a Channel. Open the entry
 or the phone alert to go to the saved View. A plaintext Account's threshold
 notice names the limit and direction and leads with the newest reading. When a
 check finds several readings, it can also show earlier readings that were past
-the limit. Hourly times use UTC on a Home and local time on your computer.
+the limit. An hourly reading is named by the end of its hour: in UTC in the alert
+message, and in your own time inside the app.
 Daily and weekly readings show the period's starting date.
 An end-to-end encrypted Account sees “Your alert was reached” in the Inbox and on
 the phone. A chosen Telegram chat shows the measured value. If the Inbox refuses the entry, a successful Channel
@@ -1114,6 +1153,12 @@ The message always comes first and doesn't wait for the Agent. The Agent starts 
 crossing, on the computer the window names. If that computer is off, the message still
 comes and the Agent starts when the computer is back. **When no number comes** adds a
 message when a finished period is missing.
+
+A check of a number from your script or an installed plugin can start an answer too.
+Choose **Look into it** for an Agent, or **Run something of mine** for a saved Workflow,
+a saved prompt or a script of a Project. It gets the number, your limit and the day,
+but no chart. A computer reads these numbers, never your Home. The Inbox entry opens
+the check.
 
 When a computer looks at the number, the Agent is part of the same Workflow. When your
 Home looks, saving also creates a Workflow named after the check, with the Agent step in
