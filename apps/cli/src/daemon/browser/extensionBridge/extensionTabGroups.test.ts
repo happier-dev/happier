@@ -1866,6 +1866,81 @@ describe('browser extension tab groups', () => {
     } finally { release.resolve(); ext.dispose(); }
   });
 
+  it.each(['accepts', 'refuses'] as const)('ends an outstanding Alpha command before Beta %s a direct move', async decision => {
+    const ext = await connectExtension();
+    const oldReload = { started: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>() };
+    const newReload = { started: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>() };
+    const authorization = Promise.withResolvers<string>();
+    const byNextTurn = () => new Promise<'still waiting'>(resolve => setImmediate(() => resolve('still waiting')));
+    try {
+      await expect(ext.routes.dispatchCommand(page('userBrowser'), ext.context)).resolves.toMatchObject({ status: 'dispatched' });
+      await expect(ext.routes.dispatchCommand({ ...page('userBrowser', 'sibling-open'), viewId: 'sibling' }, ext.context))
+        .resolves.toMatchObject({ status: 'dispatched' });
+      const betaPage = await ext.open('https://example.test/beta', 'Beta', 'sess-beta');
+      const [tab, sibling] = [...ext.mock.tabs.values()];
+      const alpha = tab!.groupId;
+      const beta = ext.mock.tabs.get(Number(betaPage.targetId.slice('tab-'.length)))!.groupId;
+      expect(sibling!.groupId).toBe(alpha);
+      expect(beta).not.toBe(alpha);
+      const attachmentId = ext.controller.getAttachedTabs().get(tab!.id)?.attachmentId;
+      expect(attachmentId).toEqual(expect.any(String));
+
+      const nativeSend = ext.mock.nativePort.postMessage.getMockImplementation()!;
+      ext.mock.nativePort.postMessage.mockImplementation(message => {
+        const request = message as { kind?: string; requestId?: string };
+        if (request.kind === 'drag_in_authorize' && request.requestId) authorization.resolve(request.requestId);
+        else nativeSend(message);
+      });
+      const cdp = ext.mock.chrome.debugger.sendCommand;
+      const send = cdp.getMockImplementation()!;
+      const heldReloads = [oldReload, newReload];
+      cdp.mockImplementation(async (target, method, params) => {
+        if (target.tabId === tab!.id && method === 'Page.reload') {
+          const held = heldReloads.shift()!;
+          held.started.resolve();
+          await held.finish.promise;
+        }
+        return send(target, method, params);
+      });
+
+      const oldCommand = ext.routes.dispatchCommand(reload, ext.context);
+      await oldReload.started.promise;
+      tab!.groupId = beta;
+      ext.mock.emitTabUpdated(tab!.id, { groupId: beta });
+      const requestId = await authorization.promise;
+      const ended = { status: 'failed', error: { code: 'debugger_detached' } };
+      expect.soft(await Promise.race([oldCommand, byNextTurn()])).toMatchObject(ended);
+      await expect(ext.routes.dispatchCommand({ ...reload, commandId: 'sibling-reload', viewId: 'sibling' }, ext.context))
+        .resolves.toMatchObject({ status: 'dispatched' });
+
+      const allowed = decision === 'accepts';
+      ext.mock.emitNativeMessage({ kind: 'drag_in_ack', requestId, allowed, policy: allowed ? 'allow' : 'deny' });
+      if (allowed) {
+        await vi.waitFor(async () => expect(await ext.daemonGroups()).toEqual(expect.arrayContaining([
+          expect.objectContaining({ sessionId: 'sess-beta', tabCount: 2 }),
+        ])));
+      } else {
+        await vi.waitFor(() => {
+          expect(tab!.groupId).toBe(alpha);
+          expect(ext.controller.getAttachedTabs().get(tab!.id)).toMatchObject({ attachmentId });
+          expect(ext.controller.getAttachedTabs().get(tab!.id)?.suspended).toBeUndefined();
+        });
+        const freshCommand = ext.routes.dispatchCommand({ ...reload, commandId: 'reload-after-return' }, ext.context);
+        await newReload.started.promise;
+        oldReload.finish.resolve();
+        expect.soft(await oldCommand).toMatchObject(ended);
+        await expect(Promise.race([freshCommand, byNextTurn()])).resolves.toBe('still waiting');
+        newReload.finish.resolve();
+        await expect(freshCommand).resolves.toMatchObject({ status: 'dispatched' });
+      }
+    } finally {
+      oldReload.finish.resolve();
+      newReload.finish.resolve();
+      await byNextTurn();
+      ext.dispose();
+    }
+  });
+
   it('takes a tab moved straight from one group into another into the second one', async () => {
     const ext = await connectExtension();
     try {

@@ -1956,20 +1956,19 @@ export function createExtensionController(chromeApi) {
         if (paused && newGroupId === paused.groupId) return;
         if (paused) departPausedTab(paused, readTabEnd(tabId, 'group_exit'));
 
-        // Drag-out: user dragged attached tab out of its happier · <session> group. A closing tab leaves its group first too.
+        // End commands when a tab leaves its group, even if a refused transfer brings it back.
         if (existing && newGroupId !== existing.groupId && !attachment) {
+          try {
+            postToNativeHost({
+              kind: 'tab_commands_withdrawn', targetId: existing.targetId, attachmentId: existing.attachmentId,
+            });
+          } catch {
+            console.warn('Happier could not publish the browser tab command withdrawal to the native host.');
+          }
           if (target) {
             joinDraggedTab(tabId, target, tab, existing);
           } else {
             existing.suspended = 'departure';
-            // End command waits while Chrome determines whether the tab moved or closed.
-            try {
-              postToNativeHost({
-                kind: 'tab_commands_withdrawn', targetId: existing.targetId, attachmentId: existing.attachmentId,
-              });
-            } catch {
-              console.warn('Happier could not publish the browser tab command withdrawal to the native host.');
-            }
             void finishTabDeparture(existing);
           }
           return;
