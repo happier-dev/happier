@@ -47,6 +47,7 @@ function createRelease(root, { version, minisig, minisig2, change }) {
     const payload = join(root, 'payload', stem);
     mkdirSync(payload, { recursive: true });
     executable(join(payload, target === 'windows-x64' ? 'happier.exe' : 'happier'), `#!/usr/bin/env bash
+: > "$HAPPIER_TEST_STARTED"
 if [[ "$1" == self && "$2" == __install-payload ]]; then
   : > "$HAPPIER_TEST_INSTALLED"
   mkdir -p "$HAPPIER_INSTALL_DIR/bin" && cp "$0" "$HAPPIER_INSTALL_DIR/bin/hprev.exe"
@@ -107,8 +108,23 @@ const scripts = {
   },
 };
 
+/** The computer's own unpacking programs; the minisign they unpack can't start. */
+function unpackMinisignThatCannotStart(tools) {
+  const program = join(tools, 'cannot-start');
+  executable(program, '#!/bin/sh\nkill -9 $$\n');
+  for (const name of ['tar', 'ditto', 'unzip']) {
+    const found = spawnSync('bash', ['-c', `command -v ${name}`], { encoding: 'utf8' });
+    if (found.status !== 0) continue;
+    executable(join(tools, name), `#!/bin/sh
+${found.stdout.trim()} "$@" || exit
+for folder; do :; done
+if [ -d "$folder" ]; then find "$folder" -type f -name minisign -exec cp ${program} {} \\;; fi
+`);
+  }
+}
+
 /** Runs one real script against one release. `publicKey` is the key the person's own setting names, if any. */
-function run(script, { publicKey, oldProgram = false, upgradedProgram = true, ...release }) {
+function run(script, { publicKey, oldProgram = false, upgradedProgram = true, downloadedProgramStarts = true, ...release }) {
   const root = mkdtempSync(join(tmpdir(), 'happier-installer-signature-'));
   try {
     const assets = createRelease(root, release);
@@ -118,12 +134,13 @@ if [ "$1" = -v ]; then echo 'minisign 0.12'; exit 0; fi
 case "$*" in *.minisig2*) echo 'Unsupported signature algorithm' >&2; exit 1 ;; esac
 exec ${minisign2} "$@"
 `);
+    if (!downloadedProgramStarts) unpackMinisignThatCannotStart(join(root, 'tools'));
     const env = {
       ...process.env,
       PATH: `${join(root, 'tools')}:${process.env.PATH}`,
       HOME: join(root, 'home'), USERPROFILE: join(root, 'home'), HAPPIER_HOME_DIR: join(root, 'state'),
       HAPPIER_INSTALL_DIR: join(root, 'install'), HAPPIER_BIN_DIR: join(root, 'install', 'bin'),
-      HAPPIER_RELEASE_ASSETS_DIR: assets, HAPPIER_TEST_INSTALLED: join(root, 'installed'),
+      HAPPIER_RELEASE_ASSETS_DIR: assets, HAPPIER_TEST_INSTALLED: join(root, 'installed'), HAPPIER_TEST_STARTED: join(root, 'started'),
       HAPPIER_NO_PATH_UPDATE: '1', HAPPIER_NONINTERACTIVE: '1', NO_COLOR: '1', GITHUB_TOKEN: '', HAPPIER_GITHUB_TOKEN: '',
     };
     mkdirSync(env.HOME);
@@ -132,7 +149,7 @@ exec ${minisign2} "$@"
     const result = scripts[script]({ root, assets, env, version: release.version, upgradedProgram, publicKey });
     const output = `${result.stdout}\n${result.stderr}`;
     return {
-      installed: existsSync(env.HAPPIER_TEST_INSTALLED), status: result.status, output,
+      installed: existsSync(env.HAPPIER_TEST_INSTALLED), started: existsSync(env.HAPPIER_TEST_STARTED), status: result.status, output,
       // PowerShell draws an error as a block with a bar at each line start.
       text: output.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s*\n[\s|]*/g, ' '),
     };
@@ -191,6 +208,18 @@ test('fetch-verified-release-artifact.sh names the minisign it needs for 0.3', (
   assert.notEqual(result.status, 0);
   assert.equal(result.installed, false);
   assert.match(result.text, /minisign 2 or newer is required/);
+});
+
+test("install.sh installs nothing and says why when the minisign it downloaded can't start", () => {
+  const result = run('install.sh', {
+    version: '0.3.0', minisig: 'old', minisig2: 'new', publicKey: 'new', oldProgram: true, downloadedProgramStarts: false,
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.started, false, result.output);
+  assert.equal(result.installed, false, result.output);
+  assert.doesNotMatch(result.text, /verification passed/i);
+  assert.match(result.text, /The downloaded minisign doesn't run on this computer\./);
+  assert.match(result.text, /Happier CLI 0\.3\.0 needs minisign 2 or newer .* nothing was installed\. Install minisign \(https:\S+\)/);
 });
 
 test('install.ps1 names the minisign it needs for 0.3 when none can be installed', {

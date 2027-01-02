@@ -2767,7 +2767,7 @@ refuse_release_signature() {
 verify_release_signature() {
   if ! ensure_minisign; then
     if [[ "${SIGNATURE_EXTENSION}" == "minisig2" ]]; then
-      echo "${INSTALL_NAME} ${VERSION} needs minisign 2 or newer to check its release signature. Install it and rerun." >&2
+      echo "${INSTALL_NAME} ${VERSION} needs minisign 2 or newer to check its release signature, so nothing was installed. Install minisign (https://github.com/jedisct1/minisign#installation) and run this again." >&2
       return 1
     fi
     echo "minisign is required for installer signature verification." >&2
