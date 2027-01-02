@@ -465,9 +465,10 @@ export async function startProjectDaemonFixture(params: Readonly<{
         execute => execute(actionId, input, context), { surface: 'coreAction' });
     }
     return { get server() { return server; }, serverId, sourceOptions, actionServerApiUrl, personActionConnection, requestProxy, createAccount,
-      async restartHome(whileOff?: () => Promise<void>) {
+      async restartHome(whileOff?: () => Promise<void>, envOverrides?: EnvOverrides) {
         await server.stop();
         await whileOff?.();
+        Object.assign(serverEnv, envOverrides);
         server = await startHome('reuse-existing');
       },
       resolveSessionControlExecute,

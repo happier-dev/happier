@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { hostname, tmpdir } from 'node:os';
@@ -13,12 +13,17 @@ import {
 } from '@happier-tests/ui-action-client';
 
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
+import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance';
+import { ManagedGitHubAppCreateOutputV1Schema } from '@happier-dev/protocol/identity/githubApps';
 import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/specs/workflowEvents';
 import { readScmPullRequestReviewSetupSourceV1 } from '@happier-dev/protocol/automations/event';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { PluginWebhookEndpointEnsureResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, GITHUB_HOME_APP_INSTALL_PATH_V1,
+  HOME_CHANNEL_APP_RETURN_PARAMS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { GithubHomeAppInstallationV1Schema, GithubHomeAppInstallResultV1Schema,
+  PluginWebhookEndpointEnsureResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PluginWebhookAccountStatusResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -97,6 +102,9 @@ const forges = {
 
 type Forge = keyof typeof forges;
 type Delivery = 'selected' | 'sibling' | 'moved' | 'fork';
+const githubAppFixture = { appId: 456, installationId: 123, userId: 25, login: 'octo-org',
+  clientId: 'isolated-review-client', clientSecret: 'isolated-review-client-secret',
+  appSlug: 'isolated-review-app', code: 'isolated-review-approval', userToken: 'isolated-review-oauth-user' };
 
 async function loadForgeAccountPlugins() {
   const [github, gitlab] = await Promise.all([
@@ -159,7 +167,7 @@ function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-async function startForge(testDir: string, forge: Forge) {
+async function startForge(testDir: string, forge: Forge, githubApp: boolean) {
   const { origin, hosts, requesterToken } = forges[forge];
   const checkout = await mkdtemp(join(tmpdir(), 'happier-pull-request-review-'));
   onTestFinished(() => rm(checkout, { recursive: true, force: true }));
@@ -226,6 +234,7 @@ async function startForge(testDir: string, forge: Forge) {
   const refusedAuthentication: string[] = [];
   const proxy = await startConnectedAccountTlsRecordingProxy({
     additionalDnsNames: hosts,
+    ...(githubApp ? { pinnedHttpsHost: 'api.github.com' } : {}),
     async responseForRequest(request, { rawBody }): Promise<ConnectedAccountTlsResponse> {
       const url = new URL(request.path, origin);
       const path = url.pathname;
@@ -240,6 +249,23 @@ async function startForge(testDir: string, forge: Forge) {
         });
         return { statusCode: response.status, body: null, rawBody: Buffer.from(await response.arrayBuffer()),
           headers: { 'content-type': response.headers.get('content-type') ?? 'application/octet-stream' } };
+      }
+      if (githubApp) {
+        const personalProfile = { id: githubAppFixture.userId, login: githubAppFixture.login };
+        if (request.method === 'POST' && path === '/login/oauth/access_token') {
+          const approval = JSON.parse(rawBody.toString('utf8'));
+          expect(approval.code === githubAppFixture.code && Boolean(approval.code_verifier)).toBe(true);
+          return { statusCode: 200, body: { access_token: githubAppFixture.userToken } };
+        }
+        const userFingerprint = 'sha256:' + createHash('sha256').update(githubAppFixture.userToken).digest('hex');
+        if (request.method === 'GET' && path === '/user' && request.authorizationFingerprint === userFingerprint) {
+          return { statusCode: 200, body: personalProfile };
+        }
+        if (request.method === 'GET' && path === `/repos/${repository}/installation`) {
+          expect(Boolean(request.authorizationFingerprint) && request.authorizationFingerprint !== fingerprint).toBe(true);
+          return { statusCode: 200, body: { id: githubAppFixture.installationId, app_id: githubAppFixture.appId,
+            account: { ...personalProfile, type: 'User' }, suspended_at: null } };
+        }
       }
       if (request.authorizationFingerprint !== fingerprint) {
         refusedAuthentication.push(path);
@@ -304,7 +330,11 @@ async function startForge(testDir: string, forge: Forge) {
   // Keep the advertised forge URL visible to checkout discovery. Only the HTTPS transport goes to the fixture.
   git(checkout, 'config', '--file', gitConfig, `http.${origin}.proxy`, proxy.url);
   git(checkout, 'config', '--file', gitConfig, `http.${origin}.sslCAInfo`, proxy.caCertPath);
-  const preload = await writeConnectedAccountTlsProxyPreload(testDir, proxy, hosts);
+  const localNetworkHost = githubApp ? hostname().toLowerCase() : undefined;
+  const preload = await writeConnectedAccountTlsProxyPreload(testDir, { url: proxy.url, caCertPath: proxy.caCertPath }, hosts,
+    undefined, { localNetworkHost });
+  const serverPreload = githubApp ? await writeConnectedAccountTlsProxyPreload(testDir, proxy, hosts, undefined,
+    { localNetworkHost, pinnedIdentityTls: true }) : preload;
   const undici: typeof import('undici') = createRequire(new URL('../../../../apps/cli/package.json', import.meta.url))('undici/index.js');
   const dispatcher = new undici.ProxyAgent({ uri: proxy.url, requestTls: { ca: await readFile(proxy.caCertPath) } });
   const originalFetch = globalThis.fetch.bind(globalThis);
@@ -318,7 +348,7 @@ async function startForge(testDir: string, forge: Forge) {
     await dispatcher.close();
   });
   return {
-    checkout, gitConfig, preload, headSha, baseSha, requests: proxy.entries, refusedAuthentication,
+    checkout, gitConfig, preload, serverPreload, caCertPath: proxy.caCertPath, headSha, baseSha, requests: proxy.entries, refusedAuthentication,
     body(delivery: Delivery = 'selected') {
       const prNumber = delivery === 'moved' ? movedNumber : delivery === 'fork' ? forkNumber : number;
       const announcedHead = delivery === 'sibling' ? newerSha : headSha;
@@ -344,12 +374,18 @@ function signedDelivery(forge: Forge, deliveryId: string, secret: string, raw: s
     : { 'x-gitlab-webhook-uuid': deliveryId, 'x-gitlab-event': 'Merge Request Hook', 'x-gitlab-token': secret };
 }
 
-it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s starter for a raw signed pull request', async forge => {
+it.each([
+  { lane: 'github', forge: 'github', githubApp: false },
+  { lane: 'gitlab', forge: 'gitlab', githubApp: false },
+  { lane: 'github-app-installation', forge: 'github', githubApp: true },
+] as const)('creates one Review from the installed $lane starter for a raw signed pull request', async ({ lane, forge, githubApp }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(forge);
+  const testDir = run.testDir(lane);
   const manifestRoot = await prepareDaemonManifests();
-  const provider = await startForge(testDir, forge);
+  const provider = await startForge(testDir, forge, githubApp);
+  const appSecret = randomUUID();
+  const appRouteId = 'wh_route_' + randomUUID().replaceAll('-', '');
   const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   onTestFinished(() => postgres.stop());
   const features = {
@@ -360,20 +396,40 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
   const ingressHost = hostname();
   const home = await startProjectDaemonFixture({
     testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
-    guestReachableHome: { host: ingressHost }, serverPreloadModules: [provider.preload],
+    guestReachableHome: { host: ingressHost }, serverPreloadModules: [provider.serverPreload],
     daemonEnv: { ...features, HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT: manifestRoot },
     serverEnv: { ...features, DATABASE_URL: postgres.homeDatabaseUrl,
+      ...(githubApp ? { HAPPIER_FEATURE_AUTH_MANAGED_IDENTITY__PRIVATE_NETWORK_ENABLED: '1',
+        NODE_EXTRA_CA_CERTS: provider.caCertPath } : {}),
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '0' },
   });
   onTestFinished(() => home.stop());
   const requester = await home.createAccount('review-owner', { encryptionMode: 'plain' });
   await home.claimHomeOwner(requester);
+  if (githubApp) {
+    const governance = HomeGovernanceProjectionV1Schema.parse(result('read the fixture Home policy',
+      await requester.executeAsPerson('home.governance.get', {})));
+    result('allow only the fixture vendor sockets for managed identity', await requester.executeAsPerson('home.policy.set', {
+      expectedRevision: governance.policy.revision, confirmWidening: true,
+      identityNetworkPolicy: { v: 1, mode: 'private_allowlist', hostnames: forges.github.hosts, cidrs: ['127.0.0.1/32'], ports: [443] },
+    }, { presentUserConfirmation: { actionId: 'home.policy.set' } }));
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } });
+    const registration = ManagedGitHubAppCreateOutputV1Schema.parse(result('register fixture Home App',
+      await requester.executeAsPerson('identity.githubApps.create', { owner: { kind: 'home' }, githubHost: forges.github.origin,
+        githubAppId: String(githubAppFixture.appId), githubClientId: githubAppFixture.clientId, githubAppSlug: githubAppFixture.appSlug,
+        secrets: { privateKey, clientSecret: githubAppFixture.clientSecret, webhookSecret: appSecret } },
+      { presentUserConfirmation: { actionId: 'identity.githubApps.create' } }))).registration;
+    await home.restartHome(undefined, { HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID: registration.id,
+      HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID: appRouteId });
+  }
   const requesterId = readAccountIdFromToken(requester.auth.token);
   assert(requesterId);
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent'),
     captureEnvironmentKeys: [], logFullStdin: false });
   const machineEnv = { NODE_OPTIONS: `${home.sourceOptions} --import ${provider.preload}`, HAPPIER_CLAUDE_PATH: agent.executablePath,
+    ...(githubApp ? { GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', CHECKPOINT_DISABLE: '1', HAPPIER_CLI_UPDATE_CHECK: '0' } : {}),
     GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_ENTERPRISE_TOKEN: '', GH_ENTERPRISE_TOKEN: '' };
   const eventComputer = forge === 'gitlab' ? await home.enrollDaemon(requester, { env: machineEnv }) : undefined;
   const worker = await home.enrollDaemon(requester, { workspaceDir: provider.checkout, env: {
@@ -438,25 +494,76 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
   assert(declaration?.observationBinding && declaration.setupAction && declaration.webhookEndpointSetup);
   expect(declaration.event.automation.source.scmPullRequestReviewSetup).toMatchObject({ providerKind: forge });
   const watcherTarget = { kind: 'machine' as const, machineId: watcher.target.machineId, project: watcherProject };
-  const source = PluginEventAutomationSetupResultV1Schema.parse(result('configure the forge Event source',
-    await actor.execute('action.invoke', {
-      action: declaration.setupAction.identity, expectedContributorOccurrenceId: declaration.setupAction.occurrenceId,
-      input: { credentialRef: connection.account, repository, ...(forge === 'gitlab' ? { baseUrl: forges[forge].origin } : {}) },
-    }, { externalActionTarget: watcherTarget, presentUserConfirmation: { actionId: 'action.invoke' } })));
+  const sourceAnswer = await actor.execute('action.invoke', {
+    action: declaration.setupAction.identity, expectedContributorOccurrenceId: declaration.setupAction.occurrenceId,
+    input: { credentialRef: connection.account, repository, ...(forge === 'gitlab' ? { baseUrl: forges[forge].origin } : {}) },
+  }, { externalActionTarget: watcherTarget, presentUserConfirmation: { actionId: 'action.invoke' } });
+  const source = PluginEventAutomationSetupResultV1Schema.parse(result(githubApp && !sourceAnswer.ok
+    ? `configure the forge Event source (requests: ${JSON.stringify(provider.requests().map(({ method, path }) =>
+      [method, path.split('?')[0]]))})`
+    : 'configure the forge Event source', sourceAnswer));
   const selectedSource = readScmPullRequestReviewSetupSourceV1(declaration.event.automation, source.sourceConfig);
   assert(selectedSource, 'The Event identifies the selected repository and connection for a Review');
   expect(selectedSource).toMatchObject({ repository: { kind: forge, deployment: origin, repository },
     credentialRef: connection.account });
   const { repository: repositoryIdentity, repositoryScope } = selectedSource;
-  const webhookContribution = declaration.event.automation.source.webhookContributionRef;
-  assert(webhookContribution);
-  const setup = declaration.webhookEndpointSetup;
   const targetMaterialization = declaration.observationBinding.materializationRef;
-  const endpoint = PluginWebhookEndpointEnsureResultV1Schema.parse(result('install the real webhook endpoint',
-    await personAction('plugin.webhook.endpoint.ensure', {
-      webhookContribution, targetMaterialization, setup, sourceInstanceId: source.sourceInstanceId, idempotencyKey: randomUUID(),
-    })));
-  const secret = endpoint.oneTimeGeneratedSecret;
+  const personalContribution = declaration.event.automation.source.webhookContributionRef;
+  const personalSetup = declaration.webhookEndpointSetup;
+  const configureSharedApp = async () => {
+    const post = (withTarget: boolean) => fetchJson<unknown>(new URL(GITHUB_HOME_APP_INSTALL_PATH_V1, home.server.baseUrl).href, {
+      method: 'POST', headers: { authorization: `Bearer ${requester.auth.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ repository, ...(withTarget ? { targetMaterialization } : {}) }),
+    });
+    const started = await post(true);
+    expect(started.status).toBe(200);
+    const visit = GithubHomeAppInstallResultV1Schema.parse(started.data);
+    assert('authorizeUrl' in visit);
+    const authorize = new URL(visit.authorizeUrl);
+    expect(authorize.origin).toBe(forges.github.origin);
+    const redirect = authorize.searchParams.get('redirect_uri');
+    const state = authorize.searchParams.get('state');
+    assert(redirect && state);
+    const callback = new URL(redirect);
+    callback.searchParams.set('state', state);
+    callback.searchParams.set('code', githubAppFixture.code);
+    const approved = await fetch(callback, { redirect: 'manual' });
+    expect(approved.status).toBe(302);
+    const address = approved.headers.get('location');
+    assert(address);
+    const returned = new URL(address);
+    expect(returned.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBeNull();
+    const authorization = returned.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation);
+    assert(authorization);
+    const installation = GithubHomeAppInstallationV1Schema.parse(JSON.parse(authorization));
+    expect(installation.installationId).toBe(String(githubAppFixture.installationId));
+    expect(installation.targetMaterialization).toEqual(targetMaterialization);
+    const sourceInstanceId = `github:installation:${installation.installationId}`;
+    const endpoint = PluginWebhookEndpointEnsureResultV1Schema.parse(result('redeem the approved Home App installation',
+      await personAction('plugin.webhook.endpoint.ensure', {
+        webhookContribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, targetMaterialization, sourceInstanceId, idempotencyKey: randomUUID(),
+        setup: { kind: 'githubSharedInstallationV1', installationId: installation.installationId,
+          installationAuthorizationRef: installation.installationAuthorizationRef },
+      })));
+    expect(endpoint.oneTimeGeneratedSecret).toBeUndefined();
+    const lookup = await post(false);
+    expect(lookup.status).toBe(200);
+    expect(GithubHomeAppInstallResultV1Schema.parse(lookup.data)).toEqual({ connected: {
+      webhookEndpointId: endpoint.webhookEndpointId, sourceInstanceId, installationId: installation.installationId, targetMaterialization,
+    } });
+    expect(new URL(endpoint.publicUrl).pathname).toBe(`/v1/plugins/webhooks/${appRouteId}`);
+    return { endpoint, routingSourceInstanceId: sourceInstanceId, setup: undefined, secret: appSecret };
+  };
+  const configurePersonalEndpoint = async () => {
+    assert(personalContribution);
+    const endpoint = PluginWebhookEndpointEnsureResultV1Schema.parse(result('install the real webhook endpoint',
+      await personAction('plugin.webhook.endpoint.ensure', {
+        webhookContribution: personalContribution, targetMaterialization, setup: personalSetup, sourceInstanceId: source.sourceInstanceId, idempotencyKey: randomUUID(),
+      })));
+    return { endpoint, routingSourceInstanceId: source.sourceInstanceId, setup: personalSetup,
+      secret: endpoint.oneTimeGeneratedSecret };
+  };
+  const { endpoint, routingSourceInstanceId, setup, secret } = await (githubApp ? configureSharedApp() : configurePersonalEndpoint());
   assert(secret);
   const deliveryUrl = new URL(endpoint.publicUrl);
   expect(deliveryUrl.protocol).toBe('https:');
@@ -520,7 +627,7 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
       trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: source.sourceInstanceId,
         sourceContractVersion: source.sourceContractVersion, sourceConfig: source.sourceConfig, displayLabel: source.displayLabel,
         observationTransport: { kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
-          endpointMaterializationRef: targetMaterialization, webhookRoutingSourceInstanceId: source.sourceInstanceId, setup },
+          endpointMaterializationRef: targetMaterialization, webhookRoutingSourceInstanceId: routingSourceInstanceId, ...(setup ? { setup } : {}) },
         // The installer explicitly chose to run external events. Forks still require their own approval.
         defaultApprovalProfileId: null, filter: null, maximumObservationAgeMs: null },
     })));
@@ -530,8 +637,8 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
     .then(value => WorkflowRunListResultV1Schema.parse(result('read installed starter Runs', value)).runs);
   const listReviews = (person: typeof requester) => person.executeAsPerson('reviews.list', {})
     .then(value => ReviewListResponseV1Schema.parse(result('list Reviews', value)).items);
-  const deliver = async (body: unknown, deliveryId = randomUUID()) => {
-    const raw = JSON.stringify(body);
+  const deliver = async (body: ReturnType<typeof provider.body>, deliveryId = randomUUID()) => {
+    const raw = JSON.stringify(githubApp ? { ...body, installation: { id: githubAppFixture.installationId } } : body);
     const response = await fetch(deliveryUrl, { method: 'POST',
       headers: { 'content-type': 'application/json', ...signedDelivery(forge, deliveryId, secret, raw) }, body: raw });
     expect(response.status).toBe(202);
@@ -552,7 +659,7 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
   const invocations = async (runId: string) => WorkflowInvocationListResultV1Schema.parse(result('read the starter invocation result',
     await actor.execute('workflow.run.invocations.list', { runId, includeContent: true })));
   const deliveryId = randomUUID();
-  await deliver(provider.body('sibling'));
+  if (!githubApp) await deliver(provider.body('sibling'));
   await deliver(provider.body(), deliveryId);
   if (forge === 'gitlab') await deliver(provider.body(), deliveryId);
   const started = await observeNextRun([]);
@@ -569,6 +676,13 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
     })}`);
   }
 
+  const reviewsBeforeReplay = githubApp ? await listReviews(requester) : undefined;
+  if (githubApp) {
+    expect(reviewsBeforeReplay).toHaveLength(1);
+    const pullRequestPath = `/repos/${repository}/pulls/${number}`;
+    expect(provider.requests().some(request => request.method === 'GET' && request.path === pullRequestPath)).toBe(true);
+    expect(provider.refusedAuthentication).not.toContain(pullRequestPath);
+  }
   if (forge === 'github') await deliver(provider.body(), deliveryId);
   await waitFor(async () => {
     const status = await fetchJson<unknown>(new URL(PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, home.server.baseUrl).href, {
@@ -578,9 +692,17 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
     expect(status.status).toBe(200);
     const entry = PluginWebhookAccountStatusResultV1Schema.parse(status.data).endpoints.find(row => row.webhookEndpointId === endpoint.webhookEndpointId);
     assert(entry);
+    if (githubApp) expect(entry).toMatchObject({ routing: 'providerInstallation', contribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+      sourceInstanceId: routingSourceInstanceId, targetMaterialization });
     expect(entry.queue.deadLetter).toBe(0);
     return entry.queue.queued + entry.queue.claimed + entry.queue.retrying === 0;
   }, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'signed sibling and replay deliveries settle' });
+  if (githubApp) {
+    // This Home has only the App endpoint: one durable delivery and one started dispatch after replay.
+    const counts = await postgres.sql('happier', `SELECT json_build_array(count(*), coalesce(sum("attemptCount"), 0))
+      FROM "PluginWebhookDelivery"`);
+    expect(JSON.parse(counts)).toEqual([1, 1]);
+  }
   expect(await history()).toHaveLength(1);
   const reviews = await listReviews(requester);
   if (reviews.length === 0) {
@@ -606,12 +728,19 @@ it.each(['github', 'gitlab'] as const)('creates one Review from the installed %s
   }
   expect(reviews).toMatchObject([{ workflowRunId: started.id, sourceSessionId: sessionId }]);
   assert(reviews[0]);
+  if (githubApp) expect(reviews.map(row => row.reviewId)).toEqual(reviewsBeforeReplay?.map(row => row.reviewId));
   const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(requester.credentials)));
   const record = await runWithServerHttpBaseUrl(home.server.baseUrl, () => records.read(reviews[0]!.reviewId));
   expect(record?.rounds[0]?.comparisonCapture?.input.source).toMatchObject({ kind: 'pullRequest', locator: {
     providerId: forge, repository: forge === 'github' ? repository : `${origin}/${repository}`,
     number, baseOid: provider.baseSha, headOid: provider.headSha,
   } });
+
+  if (githubApp) {
+    console.info('Signed GitHub App Review evidence', { workflowRunId: started.id, reviewId: reviews[0].reviewId,
+      headOid: provider.headSha, repository, installationSource: routingSourceInstanceId, dispatches: 1 });
+    return;
+  }
 
   await deliver(provider.body('moved'));
   const moved = await observeNextRun([started.id]);

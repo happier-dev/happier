@@ -51,8 +51,11 @@ export async function writeConnectedAccountTlsProxyPreload(
   proxy: Pick<ConnectedAccountTlsRecordingProxy, 'url' | 'caCertPath' | 'pinnedHttpsPort'>,
   hosts: readonly string[],
   nativeGateway?: string,
+  isolated: Readonly<{ localNetworkHost?: string; pinnedIdentityTls?: true }> = {},
 ): Promise<string> {
-  const preload = join(directory, 'provider-tls-preload.mjs');
+  const { localNetworkHost, pinnedIdentityTls = false } = isolated;
+  if (pinnedIdentityTls && (!localNetworkHost || proxy.pinnedHttpsPort === undefined)) throw new Error('Pinned identity TLS requires a fixture network');
+  const preload = join(directory, pinnedIdentityTls ? 'provider-pinned-identity-tls-preload.mjs' : 'provider-tls-preload.mjs');
   const cliPackage = pathToFileURL(join(repoRootDir(), 'apps/cli/package.json')).href;
   await writeFile(preload, `import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -65,8 +68,10 @@ const external = input => {
 };
 const originalUndiciFetch = undici.fetch;
 const originalFetch = globalThis.fetch;
-undici.fetch = (input, init) => originalUndiciFetch(input, external(input) ? { ...init, dispatcher } : init);
-globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input, { ...init, dispatcher }) : originalFetch(input, init);
+// A caller that owns a pinned dispatcher still uses its real address and TLS checks.
+const useProxy = (input, init) => external(input) && !(${pinnedIdentityTls} && init?.dispatcher);
+undici.fetch = (input, init) => originalUndiciFetch(input, useProxy(input, init) ? { ...init, dispatcher } : init);
+globalThis.fetch = (input, init) => useProxy(input, init) ? originalUndiciFetch(input, { ...init, dispatcher }) : originalFetch(input, init);
 ${proxy.pinnedHttpsPort === undefined ? '' : `
 // The pinned HTTP client uses the native resolver and TLS socket instead of a proxy.
 import dns from 'node:dns/promises';
@@ -80,6 +85,34 @@ https.request = function (options, ...args) {
   return Reflect.apply(request, this, [options, ...args]);
 };
 syncBuiltinESMExports();
+`}
+${!pinnedIdentityTls ? '' : `
+// Keep the actual identity resolver, allowlist, TLS verification and pinned peer.
+// Only the test vendor's loopback socket uses the fixture's ephemeral port.
+import tls from 'node:tls';
+const connectTls = tls.connect;
+tls.connect = function (options, ...args) {
+  if (options && hosts.has(options.servername) && options.host === '127.0.0.1') {
+    options = { ...options, port: ${proxy.pinnedHttpsPort} };
+  }
+  return Reflect.apply(connectTls, this, [options, ...args]);
+};
+syncBuiltinESMExports();
+`}
+${localNetworkHost === undefined ? '' : `
+// Contain every Node TCP client, even a caller with its own dispatcher.
+import { Socket } from 'node:net';
+const socketConnect = Socket.prototype.connect;
+const local = new Set(['localhost', '127.0.0.1', '::1', ${JSON.stringify(localNetworkHost)}]);
+Socket.prototype.connect = function (...args) {
+  const first = Array.isArray(args[0]) ? args[0][0] : args[0];
+  const host = typeof first === 'object' && first !== null ? first.host
+    : typeof first === 'number' ? args[1] : undefined;
+  if (typeof host === 'string' && !local.has(host.toLowerCase())) {
+    throw new Error('Fixture refuses a non-local TCP connection');
+  }
+  return Reflect.apply(socketConnect, this, args);
+};
 `}
 ${nativeGateway === undefined ? '' : `
 import childProcess from 'node:child_process';
