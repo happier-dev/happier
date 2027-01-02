@@ -1,5 +1,6 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -306,7 +307,17 @@ describe('Team credential usage-limit administration', () => {
             operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
         } });
-        await db.teamCredentialResource.update({ where: { id: f.resource.id }, data: { brokerMachineId: broker.id } });
+        const sourceBinding = TeamCredentialSourceBindingV1Schema.parse({
+            v: 1,
+            kind: 'provider_connection',
+            connectionId: 'audience-limit-provider',
+            connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`,
+            credentialSlotId: 'apiKey',
+        });
+        await db.teamCredentialResource.update({
+            where: { id: f.resource.id },
+            data: { brokerMachineId: broker.id, sourceBindingJson: JSON.stringify(sourceBinding) },
+        });
         const limit = await db.teamCredentialUsageLimit.create({ data: {
             resourceId: f.resource.id, subjectKind: 'resource', subjectId: '', period: 'day',
             metric: 'total_tokens', maximum: '10', enabled: true,
