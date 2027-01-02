@@ -139,6 +139,11 @@ const vercelProvider = vi.hoisted(() => ({
       vercelProvider.deployments.push(id);
       return Response.json({ id, projectId: 'prj_orders', readyState: 'BUILDING' });
     }
+    const rollback = /^\/v1\/projects\/prj_orders\/rollback\/([^/]+)$/u.exec(path);
+    if (init?.method === 'POST' && rollback && vercelProvider.deployments.includes(rollback[1]!)) {
+      vercelProvider.servingDeployment = rollback[1]!;
+      return Response.json({});
+    }
     const events = /^\/v3\/deployments\/([^/]+)\/events$/u.exec(path);
     if (events && vercelProvider.deployments.includes(events[1]!)) {
       return Response.json([{ type: 'stdout', payload: { text: `Built ${events[1]}` } }]);

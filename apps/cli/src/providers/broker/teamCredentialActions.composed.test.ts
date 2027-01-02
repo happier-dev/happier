@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+  DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
   DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
@@ -44,6 +45,8 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { startTeamCredentialActionRuntimeFixture } from './teamCredentialActionRuntime.composed.testkit';
+
+vi.mock('expo-updates', async () => (await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -329,7 +332,7 @@ describe('two-Account finite broker Action through the real generic registry and
         };
         result = await send(input, context);
         if ((actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
-          || actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1)
+          || actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
           && !result.ok && result.errorCode === 'action_interactive_review_required') {
           result = await confirmOwnUiRefusal(actionId, input, context, result, confirm,
             async (confirmedInput, reviewDigest, reviewedDeploymentInput) => {
@@ -567,6 +570,29 @@ describe('two-Account finite broker Action through the real generic registry and
           const memberDeployment = await confirmAndWait(shared.recipient.id, colleague, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
             { ...target, requestKey: crypto.randomUUID() });
           expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_2');
+          phase = 'Confirm rollback to the owner’s first deployment as the member with Can use';
+          const beforeRollback = fixture.vercelProvider.requests.length;
+          const confirmRollback = vi.fn(async () => true);
+          const rollbackId = await confirmAndWait(shared.recipient.id, (id, input) => colleague(id, input, confirmRollback),
+            DEPLOYMENT_ROLLBACK_ACTION_ID_V1, { ...address, deploymentId: firstDeployment, requestKey: crypto.randomUUID() });
+          expect(confirmRollback).toHaveBeenCalledTimes(1);
+          expect(fixture.vercelProvider.requests.slice(beforeRollback).filter(request => request.method !== 'GET')).toEqual([
+            { method: 'POST', path: '/v1/projects/prj_orders/rollback/dpl_orders_1', authorization: 'Bearer shared-token' },
+          ]);
+          expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_1');
+          phase = 'Reopen the successful rollback receipt as the member';
+          const query = new URLSearchParams({ serverId: homeId, environmentId: link.environmentId });
+          const metadata = await fixture.app.inject({
+            method: 'GET', url: `/v1/deployments/receipts/${rollbackId}?${query}`,
+            headers: { authorization: `Bearer ${fixture.recipientCredentials.token}` },
+          });
+          expect(metadata.statusCode, metadata.body).toBe(200);
+          expect(DeploymentActionOutputSchemasV1['deployments.receipts.get'].parse(metadata.json())).toMatchObject({
+            ok: true, deployment: {
+              id: rollbackId, operation: 'rollback', rollbackOfDeploymentId: firstDeployment, state: 'succeeded',
+              requestedByAccountId: shared.recipient.id,
+            },
+          });
           phase = 'Read the build logs as owner and member';
           const readLog = (send: typeof owner, deploymentId: string) =>
             send(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, { ...target, deploymentId, kind: 'build' });

@@ -4154,7 +4154,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             if (!usesCapturedPromotionSource(request.actionId, environment.environment.protection)) return failure('action_forbidden');
                         } else {
                             retainedSource = request.actionId === 'deployments.rollback' && 'deploymentId' in request.input
-                                ? await targetHostReaders.readReceipt({ environmentId: request.input.environmentId,
+                                ? await targetHostReaders.readAnyReceipt({ environmentId: request.input.environmentId,
                                     deploymentId: request.input.deploymentId, context: request.context }) : undefined;
                             admitUseDeploymentDefinition(environment, candidate.content, request.input.targetLinkId, retainedSource?.content);
                             savedCommitOnly = retainedSource === undefined && candidate.content.sourceIntent?.kind === 'repository';
