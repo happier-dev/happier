@@ -4301,6 +4301,21 @@ describe('WorkflowRunContent', () => {
     expect(await render({ run: createWorkflowRunSummaryFixture({ state: 'running' }), onCancel: vi.fn() }))
       .toBeUndefined();
     expect(lastScreen!.findByTestId('workflow-run-recovery-run-again')).toBeNull();
+    // Just after another interrupted step was resumed, the Run is parked on this one: it is neither a review nor a reason to stop.
+    expect(await render({ run: createWorkflowRunSummaryFixture({ state: 'waiting_for_review' }), onCancel: vi.fn(),
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'needs_attention' })] })).toBeUndefined();
+    expect.soft(lastScreen!.getTextContent()).not.toContain('workflows.recovery.nextStop');
+    expect.soft(lastScreen!.getTextContent()).not.toContain('workflows.run.attentionReviewSentence');
+    expect.soft(lastScreen!.getTextContent()).not.toContain('workflows.runState.waiting_for_review');
+    expect.soft(lastScreen!.getTextContent()).toContain('workflows.runState.interrupted');
+    // As soon as one of the steps really asks, the Run still says that it waits for the person.
+    for (const asking of ['inv-1', 'inv-2']) {
+      await render({ run: createWorkflowRunSummaryFixture({ state: 'waiting_for_review' }), onCancel: vi.fn(),
+        invocations: ['inv-1', 'inv-2'].map((id) => createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root',
+          lifecycle: id === asking ? 'waiting_for_review' : 'needs_attention' })) });
+      expect.soft(lastScreen!.getTextContent()).toContain('workflows.runState.waiting_for_review');
+      expect.soft(lastScreen!.getTextContent()).not.toContain('workflows.runState.interrupted');
+    }
     // Ended: Run workflow again is the way on, offered once on the page, in the header; the card says only why
     // (DESIGN-ACCEPT-7 NF-10).
     const onRunAgain = vi.fn();

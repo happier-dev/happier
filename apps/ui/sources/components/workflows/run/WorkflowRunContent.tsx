@@ -1248,6 +1248,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const asksQuestion = (invocation: WorkflowRunInvocationIndexV1) =>
         isWorkflowQuestionHold(invocation.lifecycle, structureProgressById?.get(invocation.id));
     const firstAttention = attentionRows[0];
+    // Resuming one of several interrupted steps parks the Run on the others until its computer reports them
+    // interrupted: nobody is asked for a review, and each can still go on.
+    const parkedOnInterruptedSteps = props.run.state === 'waiting_for_review' && firstAttention !== undefined
+        && props.invocations.every((row) => row.lifecycle !== 'waiting_for_review' || derivedStructure.get(row.id)?.coverageKind === 'structural');
+    const outcomeRun = React.useMemo(() => parkedOnInterruptedSteps ? { ...props.run, state: 'interrupted' as const } : props.run,
+        [parkedOnInterruptedSteps, props.run]);
     // Only a date ends this wait, so the Run says until when and asks nobody; the date arrives with the steps.
     const dateWaitInvocation = props.invocations.find(({ lifecycle, waitDateOnly }) => lifecycle === 'waiting_for_review' && waitDateOnly === true);
     const dateWait = props.run.state !== 'waiting_for_review' || attentionCount > 0 || props.run.attentionRequired
@@ -1377,7 +1383,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const outcomeWord = resumingLabel ?? (skippedDate ? t('workflows.runState.skipped') : formatWorkflowRunOutcomeLabel({
         loopOutcome: props.loopOutcome,
         catalogRef: props.catalogRef,
-        state: props.run.state,
+        state: outcomeRun.state,
         errorCode: props.run.errorCode,
         startWaitReason: props.run.startWaitReason,
         workflowCustodyState: props.run.workflowCustodyState,
@@ -1412,7 +1418,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // Only the person ends this wait, and its computer uses hours until then.
     const computerHoursUntil = !props.ownComputerHours || props.cancelRequested ? null
         : props.run.state === 'paused' ? 'resume' : outcomeIsAttention ? 'answer' : null;
-    const outcomePresentation = describeWorkflowRunState(resuming ? 'running' : props.run, {
+    const outcomePresentation = describeWorkflowRunState(resuming ? 'running' : outcomeRun, {
         word: outcomeWord,
         cancelRequested: props.cancelRequested,
         machineReachable: props.machineReachable,
@@ -1460,12 +1466,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             catalogRef: props.catalogRef,
             dateWait,
             datedWaits,
-            run: props.run,
+            run: outcomeRun,
             cancelRequested: props.cancelRequested,
             coverage,
             finishedSteps,
             historyComplete: props.invocationHistoryComplete,
-            failure: failedStepLabel === null ? null : { step: failedStepLabel, lifecycle: failedStepFacts?.lifecycle },
+            failure: parkedOnInterruptedSteps && firstAttentionLabel !== null ? { step: firstAttentionLabel, lifecycle: 'needs_attention' }
+                : failedStepLabel === null ? null : { step: failedStepLabel, lifecycle: failedStepFacts?.lifecycle },
             setup: runSetupOutcome,
             runningStep: runningStepLabel,
             attention: !viewerCanAct || firstAttention === undefined || firstAttentionLabel === null ? null : {
@@ -2484,9 +2491,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             // header shows Run workflow again the card says only why (DESIGN-ACCEPT-7 NF-10).
             : onRunAgain !== undefined ? runAgainFolded && onRunFailedTests === undefined ? 'run_again' : null
                 : props.sourceAction ? 'open_workflow' : null;
-    // A running Run gets past a failed attempt by itself, so its card doesn't say to stop it.
+    // A running Run gets past a failed attempt by itself, and a held one offers the step's choices once it is
+    // interrupted, so the card doesn't say to stop either.
     // A test is not something to resume: it is run again.
-    const goesOn = retryContinues || props.waitingMachine != null || props.run.state === 'running' || purpose !== undefined;
+    const goesOn = retryContinues || props.waitingMachine != null || props.run.state === 'running' || props.run.state === 'waiting_for_review' || purpose !== undefined;
     const stepTitle = selectedInvocation === null ? undefined : invocationLabel(selectedInvocation) ?? undefined;
     const origin = props.run.origin;
     const checkIdentity = React.useMemo(() => selectedDetail.checkLook && origin.kind === 'automation' && origin.cause?.kind === 'trigger'
