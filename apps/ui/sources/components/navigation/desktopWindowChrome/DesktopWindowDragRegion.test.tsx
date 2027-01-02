@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopWindowPointerLikeEvent } from './DesktopWindowDragRegion';
 // This owner only needs the hook harness; avoid unrelated plugin-projection fixture imports.
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -62,9 +63,11 @@ describe('useDesktopWindowDragMouseProps', () => {
         const hook = await renderHook(() => useDesktopWindowDragMouseProps(), {
             flushOptions: { cycles: 1, turns: 1 },
         });
-        const props = hook.getCurrent();
-        expect(props).toMatchObject({ dataSet: { desktopWindowDragRegion: 'true' } });
-        expect(props.onMouseDown).toBeUndefined();
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 1, turns: 1 });
+            expect(hook.getCurrent()).toMatchObject({ dataSet: { desktopWindowDragRegion: 'true' } });
+        });
+        expect(hook.getCurrent().onMouseDown).toBeUndefined();
         expect(document.getElementById('happier-electron-window-drag-regions')?.textContent).toContain('[role="tab"]');
         expect(windowActions()).toEqual([]);
 
