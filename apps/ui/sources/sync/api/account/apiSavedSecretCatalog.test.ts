@@ -151,6 +151,7 @@ describe('SavedSecret catalog captured request boundary', () => {
         const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
         const savedShare = (id: string, teamId: string, resourceRevision: number) => ({ id, teamId,
             source: { v: 1, kind: 'saved_secret', resourceId: 'broker-deployment-key', resourceRevision } });
+        let brokerKeyAllowed = true;
         try {
             connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId,
                 credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
@@ -158,11 +159,13 @@ describe('SavedSecret catalog captured request boundary', () => {
                     const url = new URL(String(rawUrl));
                     if (url.pathname === '/v1/account/saved-secrets/resources') {
                         if (url.searchParams.get('includeHostedWorkerConsents') === 'broker') {
-                            return Response.json({ resources: [{ ...legacy, hostedWorkerConsents: undefined }, broker] });
+                            return Response.json({ resources: [{ ...legacy, hostedWorkerConsents: undefined },
+                                brokerKeyAllowed ? broker : { ...broker, hostedWorkerConsents: undefined }] });
                         }
                         return Response.json({ resources: [legacy, broker] });
                     }
                     if (url.pathname === teamShares.path) {
+                        if (!brokerKeyAllowed) return Response.json({ error: 'internal' }, { status: 500 });
                         return Response.json({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null,
                             brokerPermissionSources: [savedShare('other-team-share', 'team-b', 3), savedShare('old-share', 'team-a', 2),
                                 savedShare('team-share', 'team-a', 3)] });
@@ -196,6 +199,9 @@ describe('SavedSecret catalog captured request boundary', () => {
             await expect(catalog.readHostedWorkerSecretChoices(scope, consent, undefined, 'team-c')).resolves.toEqual({ ok: true, choices: [
                 { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
             ] });
+            // Without one usable key its sharing isn't asked for, so a Home that can't answer that changes nothing.
+            brokerKeyAllowed = false;
+            await expect(catalog.readHostedWorkerSecretChoices(scope, consent, undefined, 'team-a')).resolves.toEqual({ ok: true, choices: [] });
         } finally {
             installedPin.mockRestore();
         }

@@ -6,6 +6,7 @@ import type { SecretValueControlsProps, SecretValueTextProps } from '@happier-de
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
+import { useDeclareItemCompactAccessory } from '@/components/ui/lists/itemCompactAccessory';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -48,6 +49,8 @@ export function SecretValueControls(
   }>,
 ) {
   const label = props.revealed ? props.hideLabel : props.revealLabel;
+  // The eye is a button too: alone it stays on the row's line, and with Replace or Copy beside it the row holds two.
+  useDeclareItemCompactAccessory('action');
   return (
     <View style={styles.actions}>
       <IconButton

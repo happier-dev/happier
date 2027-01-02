@@ -957,6 +957,42 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         expect(harness.requestsFor(path)[0]?.input).toMatchObject({
             referenceCensus: { opaquePresetReferences: { presets: [], snapshots: [] } } });
     });
+    it.each([
+        ['does not call a key allowed for deployments unused', true, 'secretsSettings.usedByUnknown', 'secretsSettings.usedByEmpty'],
+        ['calls a key without that permission unused', false, 'secretsSettings.usedByEmpty', 'secretsSettings.usedByUnknown'],
+    ] as const)('%s, and still deletes it', async (_label, allowed, shown, absent) => {
+        const { screen, scope, entries } = await mount(false, true, async scope => {
+            harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/materials', { body: {
+                resources: [entry('secret-a'), entry('secret-b')].map(item => ({ ...materialFor(item), storedContent: { t: 'plain', v: {
+                    v: 1, name: item.name ?? '', kind: 'apiKey', value: 'test-secret',
+                    ...(allowed ? { hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } : {}),
+                } } })) } });
+            await initializeRemovalSettings(scope, false, false, true);
+        });
+        const secret = entries[0]!;
+        const path = '/v1/account/saved-secrets/resources/delete';
+        harness.answer(scope.serverId, path, { body: { resourceId: 'secret-a' } });
+        const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        await openSecretPage(secret.ref);
+        // The two catalogs whose absent row this fixture's Home doesn't confirm hold nothing.
+        const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { applyPromptLibraryCatalogSnapshot } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        await act(async () => {
+            applyConnectedAccountCatalogSnapshot(scope, 'configurations', { status: 'ready', revision: 1,
+                record: { key: 'configurations', value: { v: 1, entries: [] } } }, true);
+            applyPromptLibraryCatalogSnapshot(scope, { catalog: { status: 'ready', rows: [{ revision: 1, record: {
+                key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+            } }], diagnostics: [], tombstones: [] }, rawSettings: {}, sourceSettingsVersion: 1 }, true);
+            // A value reader elsewhere in the App has the Home check the key's uses.
+            await refreshSavedSecretCatalog(scope);
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(shown));
+        expect(screen.getTextContent()).not.toContain(absent);
+        confirm.mockResolvedValue(true);
+        await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:delete`);
+        await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
     it('defers a former Connected Account reference to the Home deletion authority', async () => {
         const { screen, scope, entries } = await mount(false, true, scope => initializeRemovalSettings(scope, true));
         const { storage } = await import('@/sync/domains/state/storage');

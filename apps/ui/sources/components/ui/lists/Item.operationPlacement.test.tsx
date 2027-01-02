@@ -462,6 +462,28 @@ describe('Item adaptive short value or compact action on a narrow row', () => {
     expect(direction()).toBe('column');
   });
 
+  it.each([['with Replace beside it', true], ['alone', false]] as const)('places a secret\'s eye %s on a phone row', async (_case, replaceable) => {
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const { SecretValueControls } = await import('@/components/ui/copy/SecretValueDisclosure');
+    const { SavedSecretReplaceButton } = await import('@/components/secrets/SavedSecretReplaceButton');
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <Item title="Value" subtitle="••••" mode="info" showChevron={false} rightElementOutsidePressable accessoryLayout="adaptive"
+          rightElement={React.createElement('View', { testID: 'operation' },
+            <SecretValueControls testIDPrefix="value" revealed={false} revealLabel="Show" hideLabel="Hide" onToggleReveal={() => {}}>
+              {replaceable ? <SavedSecretReplaceButton onPress={() => {}} /> : null}
+            </SecretValueControls>)} />
+      </ListPresentationProvider>,
+    );
+    const { direction, layout } = measuredAccessoryRow(screen, 'Value');
+    await layout({ row: 371, accessory: replaceable ? 114 : 28 });
+    expect(direction() === 'column').toBe(replaceable);
+    // A wide row holds both beside the value.
+    await layout({ row: 720, accessory: replaceable ? 114 : 28 });
+    expect(direction()).not.toBe('column');
+  });
+
   it('places one button by the same fit whether it is a page operation or an adaptive row\'s action', async () => {
     const { Item } = await import('./Item');
     const { ListPresentationProvider } = await import('./listPresentation');

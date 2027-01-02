@@ -32,6 +32,7 @@ import { observeConnectedMetadataCatalog } from '@/sync/engine/settings/connecte
 import { observeSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { readSavedSecretCatalogEntry, subscribeSavedSecretCatalogSnapshots } from './savedSecretCatalogSnapshot';
 import { projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { isHostedDeploymentSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { projectManagedMachinePresetSavedSecretReferenceV1, readManagedMachinePresetSavedSecretUseV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readMachinePresetsSnapshot, subscribeMachinePresets } from '@/sync/engine/machines/machinePresetsResource';
@@ -172,6 +173,7 @@ export function readSavedSecretUsedBySources(scope: ServerAccountScope | null, r
     const state = getStorage().getState();
     const homeId = scope ? getServerProfileById(scope.serverId)?.serverIdentityId : undefined;
     const scoped = scope ? accountSourcesByScope.get(serverAccountScopeKeySuffix(scope))?.sources : undefined;
+    const entry = ref ? readSavedSecretCatalogEntry(scope, ref) : null;
     return {
         settings: !scope ? null : areServerAccountScopesEqual(state.settingsScope, scope)
             ? state.savedSecretReferenceSettings : scoped?.settings ?? null,
@@ -186,7 +188,8 @@ export function readSavedSecretUsedBySources(scope: ServerAccountScope | null, r
         registry: getPromptLibraryCatalogValue(scope, 'registry-sources'),
         remoteHosts: getRemoteHostCatalogSnapshot(scope),
         machinePresets: scope && homeId ? readMachinePresetsSnapshot(scope.serverId, homeId, scope.accountId) : NO_PRESETS,
-        deploymentReferenceState: ref ? readSavedSecretCatalogEntry(scope, ref)?.deploymentReferenceState : undefined,
+        deploymentReferenceState: entry?.deploymentReferenceState,
+        allowedForDeployments: entry?.hostedWorkerConsents?.some(isHostedDeploymentSavedSecretConsentV1) === true,
     };
 }
 
@@ -227,6 +230,8 @@ export function projectSavedSecretUsedBy(scope: ServerAccountScope | null, ref: 
         // A preset this Account can't open never proves the secret unused.
         if (known.length === 0 && opened.length < machinePresets.value.length) return { status: 'unavailable', references: null };
         const references = projectSavedSecretUsedByV1({ ref, deploymentReferenceState: source.deploymentReferenceState, references: known });
+        // The Home doesn't look at hosting platforms' links, so a key allowed for deployments is never proven unused.
+        if (references?.length === 0 && source.allowedForDeployments) return { status: 'unavailable', references: null };
         return references === null ? { status: 'unavailable', references: null } : { status: 'ready', references };
     } catch { return { status: 'unavailable', references: null }; } // Invalid carriers settle unknown, rather than retaining an unused claim.
 }

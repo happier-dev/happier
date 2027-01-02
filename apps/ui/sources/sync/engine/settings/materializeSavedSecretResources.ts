@@ -1,4 +1,4 @@
-import { mayRecognizeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, recognizesOwnedSavedSecretIdV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { mayRecognizeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, readBrokerSavedSecretConsentV1, recognizesOwnedSavedSecretIdV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretCatalogCorruptEntryV1, SavedSecretCatalogEntryV1, SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
@@ -103,7 +103,12 @@ export async function materializeSavedSecretResources(params: Readonly<{
                 throw Object.assign(new Error('Saved Secret catalog entry contradicts its opened material'), { code: 'saved_secret_material_identity_mismatch' });
             }
 
-            const entry = { ...resource.entry, name: content.name };
+            // The opened content says what the owner allowed hosted work to use this secret for.
+            const { broker } = resource.storedContent;
+            const hostedWorkerConsents = resource.entry.relationship !== 'owner' ? undefined
+                : broker ? [readBrokerSavedSecretConsentV1(broker)]
+                    : content.v === 1 || content.v === 3 ? content.hostedWorkerConsents : undefined;
+            const entry = { ...resource.entry, name: content.name, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}) };
             if (params.labelsOnly) return { kind: 'passthrough', entry };
             const secret = content.v === 1 ? Object.freeze({
                 id: resource.entry.ref,

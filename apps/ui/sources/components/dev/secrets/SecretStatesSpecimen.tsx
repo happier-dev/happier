@@ -12,7 +12,7 @@ import { Modal } from '@/modal';
  * Dev-only specimen of two states a QA Account cannot reach on its own, drawn by the real owners over fixtures
  * (nothing is read from or written to the Account). `?frame=rows`: a shared secret in each trouble status, which
  * needs another person's share and withdrawal. `?frame=requirement`: a profile's required secret, which only a
- * legacy or imported profile declares. Never linked from product surfaces.
+ * legacy or imported profile declares. `?frame=value`: one owned key's own page, its value with the eye and Replace. Never linked from product surfaces.
  */
 const noop = () => {};
 const accepted = async () => true;
@@ -75,11 +75,22 @@ const resolveSharedReference: SecretsSettingsPageProps['resolveSharedReference']
         ENTRIES.find((entry) => entry.ref === ref)?.materialStatus ?? 'ready',
     }) as ReturnType<SecretsSettingsPageProps['resolveSharedReference']>;
 
-function TroubledRows() {
+const SPECIMEN_SCOPE = { serverId: 'specimen-home', accountId: 'specimen-owner' };
+
+const OWN_KEY: SavedSecretCatalogEntryV1 = {
+  ...sharedEntry('vercel', 'Vercel deploy token', 'ready', 'owner'),
+  capabilities: { use: true, rename: true, rotate: true, reveal: true, manageAccess: false, delete: true },
+};
+
+function TroubledRows(props: Readonly<{ open?: SavedSecretCatalogEntryV1 }>) {
   return (
     <SecretsSettingsPage
       personalSecrets={[]}
-      sharedEntries={ENTRIES}
+      sharedEntries={props.open ? [props.open] : ENTRIES}
+      selectedRef={props.open?.ref ?? null}
+      scope={props.open ? SPECIMEN_SCOPE : null}
+      onRenameShared={props.open ? accepted : undefined}
+      onRotateShared={props.open ? accepted : undefined}
       corruptEntries={[]}
       resolveSharedReference={resolveSharedReference}
       sharedCatalogStale={false}
@@ -123,5 +134,5 @@ function RequiredSecret() {
 }
 
 export function SecretStatesSpecimen(props: Readonly<{ frame?: string }>) {
-  return props.frame === 'requirement' ? <RequiredSecret /> : <TroubledRows />;
+  return props.frame === 'requirement' ? <RequiredSecret /> : <TroubledRows open={props.frame === 'value' ? OWN_KEY : undefined} />;
 }

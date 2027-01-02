@@ -177,17 +177,20 @@ export async function readHostedWorkerSecretChoices(
         }
         const read = await readSavedSecretCatalogLabelsInContext(context, signal, { includeHostedWorkerConsents });
         if (!read.ok) return read;
-        // Only the private service deploys with a key for somebody who doesn't hold it.
-        const shared = teamId && includeHostedWorkerConsents === 'broker' ? await readSavedSecretTeamShares(context, teamId, signal) : null;
-        if (shared && !shared.ok) return shared;
-        return { ok: true, choices: read.resources.flatMap(entry => {
+        const choices: HostedWorkerSecretChoice[] = read.resources.flatMap(entry => {
             if (entry.relationship !== 'owner' || entry.materialStatus !== 'ready' || entry.revision === null || entry.name === null
                 || !entry.hostedWorkerConsents?.some(granted => granted.service === consent.service && granted.purpose === consent.purpose)) return [];
             const ref = parseSavedSecretRefV1(entry.ref);
             if (ref.kind !== 'shared_resource') return [];
-            const share = shared?.shares.find(item => item.resourceId === ref.resourceId && item.resourceRevision === entry.revision);
-            return [{ resourceId: ref.resourceId, revision: entry.revision, name: entry.name,
-                ...(share ? { teamCredentialResourceId: share.id } : {}) }];
+            return [{ resourceId: ref.resourceId, revision: entry.revision, name: entry.name }];
+        });
+        // Only the private service deploys with a key for somebody who doesn't hold it, and only a usable key can be shared.
+        if (!teamId || includeHostedWorkerConsents !== 'broker' || choices.length === 0) return { ok: true, choices };
+        const shared = await readSavedSecretTeamShares(context, teamId, signal);
+        if (!shared.ok) return shared;
+        return { ok: true, choices: choices.map(choice => {
+            const share = shared.shares.find(item => item.resourceId === choice.resourceId && item.resourceRevision === choice.revision);
+            return share ? { ...choice, teamCredentialResourceId: share.id } : choice;
         }) };
     } finally {
         context.dispose();
