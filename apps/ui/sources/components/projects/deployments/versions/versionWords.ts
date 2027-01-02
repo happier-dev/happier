@@ -144,11 +144,19 @@ export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<Deploymen
 
 type Scope = NonNullable<DeploymentVersionRuleV1['within']>['scopes'][number];
 
+/** Every condition a rule sets, its own kind's and those it was kept within: whoever it is for meets them all. */
+export function ruleScopes(rule: DeploymentVersionRuleV1): readonly Scope[] {
+    return [...(rule.kind === 'group' ? [{ groupIds: rule.groupIds }] : rule.kind === 'visitors' ? [{ visitors: rule.visitors }] : []), ...(rule.within?.scopes ?? [])];
+}
+
+/** The kinds of visitors a rule is only for. */
+export const ruleVisitors = (rule: DeploymentVersionRuleV1) => ruleScopes(rule).flatMap((scope) => 'visitors' in scope ? [scope.visitors] : []);
+
 /** Who a rule with several conditions is for, as one phrase: "phones in Group A who came from the campaign spring". */
 function restrictedRuleWords(rule: DeploymentVersionRuleV1, groups: DeploymentVersionView['audience']['groups'], people: DeploymentVersionView['audience']['people'] = []): string {
-    const scopes: Scope[] = [...(rule.kind === 'group' ? [{ groupIds: rule.groupIds }] : rule.kind === 'visitors' ? [{ visitors: rule.visitors }] : []), ...(rule.within?.scopes ?? [])];
+    const scopes = ruleScopes(rule);
     const groupNames = scopes.flatMap((scope) => 'groupIds' in scope ? [testGroupWords(scope.groupIds, groups)] : []);
-    const visitors = scopes.flatMap((scope) => 'visitors' in scope ? [scope.visitors] : []);
+    const visitors = ruleVisitors(rule);
     const device = visitors.flatMap((selection) => 'device' in selection ? [selection.device] : [])[0];
     const origins = visitors.filter((selection) => !('device' in selection));
     const named = rule.kind === 'team' ? t('visitorVersions.us')

@@ -112,7 +112,7 @@ describe('planning a counted deployment test', () => {
 });
 
 it('offers nobody on a computer for a rule that is only for phones', () => {
-    const { items } = testVisitorItems(plan, NO_VISITOR_CHOICES, [], { words: 'people on phones', visitors: { device: 'phones' } });
+    const { items } = testVisitorItems(plan, NO_VISITOR_CHOICES, [], { words: 'people on phones', visitors: [{ device: 'phones' }] });
     expect(items).toEqual([{ id: '', title: 'people on phones', checked: true }]);
 });
 

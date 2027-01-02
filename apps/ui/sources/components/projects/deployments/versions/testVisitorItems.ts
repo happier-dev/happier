@@ -13,7 +13,11 @@ const NONE: TestVisitorChoices = { choices: [], nextOffset: null };
 export const NO_VISITOR_CHOICES: KnownVisitorChoices = { device: NONE, source: NONE, campaign: NONE };
 
 /** The rule the test runs with, when it is for some visitors only. */
-export type TestRuleAudience = Readonly<{ words: string; visitors?: DeploymentVersionVisitorSelectionV1 }>;
+export type TestRuleAudience = Readonly<{ words: string; visitors: readonly DeploymentVersionVisitorSelectionV1[] }>;
+
+/** Nobody on a phone is also on a computer: a rule for one of a kind leaves no other of it to choose. */
+export const setsVisitorsOf = (rule: TestRuleAudience['visitors'], dimension: TestVisitorDimension) =>
+    rule.some((visitors) => deploymentVersionVisitorSelectionEntryV1(visitors)[0] === dimension);
 
 /** So many sources or campaigns stand in the list itself; the others open beside it, with a search. */
 const FIRST = 3;
@@ -42,15 +46,14 @@ type ChosenVisitors = Pick<TestPlan, 'visitors' | 'groupIds'>;
 /** Who a test can be for, as rows with the chosen one checked, and what each row means for the plan. */
 export function testVisitorItems({ visitors: chosen, groupIds }: ChosenVisitors, known: KnownVisitorChoices, groups: TestStartNumbers['groups'],
     within?: TestRuleAudience, ownSourceHosts?: ReadonlySet<string>) {
-    // Nobody on a phone is also on a computer: a rule for one of a kind leaves no other of it to choose.
-    const fixed = within?.visitors && deploymentVersionVisitorSelectionEntryV1(within.visitors)[0];
+    const fixed = (dimension: TestVisitorDimension) => setsVisitorsOf(within?.visitors ?? [], dimension);
     const offered = {
-        device: fixed === 'device' ? NONE : known.device,
-        source: fixed === 'source' ? NONE : { ...known.source,
+        device: fixed('device') ? NONE : known.device,
+        source: fixed('source') ? NONE : { ...known.source,
             choices: known.source.choices.filter(({ visitors }) => !('source' in visitors && ownSourceHosts?.has(visitors.source))) },
-        campaign: fixed === 'campaign' ? NONE : known.campaign,
+        campaign: fixed('campaign') ? NONE : known.campaign,
     };
-    const devices = (fixed === 'device' ? [] : DEVICES).map((visitors) =>
+    const devices = (fixed('device') ? [] : DEVICES).map((visitors) =>
         offered.device.choices.find((choice) => idOf(choice.visitors) === idOf(visitors)) ?? { visitors, share: null });
     const all = [...devices, ...offered.source.choices, ...offered.campaign.choices];
     // Several groups are no one row.

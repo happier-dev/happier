@@ -658,6 +658,38 @@ describe('a test with visitors', () => {
         await act(async () => { modal.spies.hideAll(); });
     });
 
+    it('offers only visitors whom a kept group with a condition can still hold', async () => {
+        const everyone = { id: 'original', kind: 'everyone' as const, versionId: 'original', off: false };
+        const open = async (within?: { scopes: { visitors: { device: 'phones' } | { campaign: string } }[] }) => {
+            modal.spies.hideAll();
+            standardCleanup();
+            const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+            // As keeping a version for a part of a group leaves it: the kept rule first, and the next test goes on with it.
+            const serving = { ...four.serving, rules: [{ id: 'kept', kind: 'group' as const, versionId: 'b', off: false, kept: true as const, groupIds: ['trade'], ...(within ? { within } : {}) }, everyone],
+                test: { ...four.serving.test!, ruleId: 'kept', state: 'kept' as const, keptVersionId: 'b' } };
+            await act(async () => { void openTestStart({ change, version: { ...four, serving, test: null }, actions: { start: async () => ({ status: 'done' }) }, counted: true, numbers: createVisitorStartNumbers() }); });
+            await sheet.pressByTestIdAsync('visitor-start.who.open');
+            await offers(sheet, 'visitor-start.group', 'dropdown-option-trade');
+            return Object.assign((id: string) => sheet.findByTestId(`dropdown-option-_device_${id}`) !== null, { sheet });
+        };
+        const whole = await open();
+        expect([whole('phones'), whole('computers')]).toEqual([true, true]);
+        const phones = await open({ scopes: [{ visitors: { device: 'phones' } }] });
+        expect([phones('phones'), phones('computers')]).toEqual([false, false]);
+        // Computers chosen for everybody don't stay chosen for a rule that holds phones only.
+        const { sheet } = phones;
+        const chosen = () => (sheet.tree.findAllByType(TestStartPlan)[0]!.props as React.ComponentProps<typeof TestStartPlan>).plan.visitors;
+        await pick(sheet, 'dropdown-option-trade');
+        await choose(sheet, 'visitor-start.rule', 'visitor-start.rule.original');
+        await choose(sheet, 'visitor-start.group', 'dropdown-option-_device_computers');
+        expect(chosen()).toEqual({ device: 'computers' });
+        await choose(sheet, 'visitor-start.rule', 'visitor-start.rule.kept');
+        expect(chosen()).toBeUndefined();
+        const campaign = await open({ scopes: [{ visitors: { campaign: 'spring' } }] });
+        expect([campaign('phones'), campaign('computers')]).toEqual([true, true]);
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
     it('counts an amount of the event that carries one, for as long as somebody chooses', async () => {
         const { sheet, needsLength, startIt } = await startWindow();
         await choose(sheet, 'visitor-start.goal', 'dropdown-option-order_placed');
