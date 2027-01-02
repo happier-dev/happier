@@ -955,7 +955,7 @@ function isVirtualizedList<Item>(
 
 /** The RNW fallback draws its scroll view directly inside the List's box. */
 function readListWebScroller(root: unknown, role: string | null): HTMLElement | null {
-  if (role === null || typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return null;
+  if (Platform.OS !== 'web' || role === null || typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return null;
   return root.querySelector<HTMLElement>(`:scope > [role="${role}"]`);
 }
 

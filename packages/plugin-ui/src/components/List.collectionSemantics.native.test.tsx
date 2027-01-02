@@ -159,6 +159,47 @@ function gridRowFrames(): readonly Record<string, unknown>[] {
 }
 
 describe('plugin-ui selectable List collection semantics on native', () => {
+  it('reveals an opened row when the Android host ref is an HTMLElement', () => {
+    // React Native 0.88 exposes HTMLElement for View refs without browser selectors.
+    class NativeHTMLElement {}
+    vi.stubGlobal('HTMLElement', NativeHTMLElement);
+    try {
+      const context = createSurfaceContext();
+      const onHandled = vi.fn();
+      function OpenableList() {
+        const [request, setRequest] = React.useState<{ key: string; onHandled: () => void }>();
+        return (
+          <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+            <List
+              accessibilityLabel="Repositories"
+              items={entries}
+              keyForItem={item => item.id}
+              revealRequest={request}
+              renderItem={item => (
+                <List.Item testID={`row-${item.id}`} title={item.label}
+                  expanded={request?.key === item.id}
+                  expandedContent={<Text testID="repository-details">Repository details</Text>}
+                  onPress={() => setRequest({ key: item.id, onHandled })} />
+              )}
+            />
+          </PluginUiProvider>
+        );
+      }
+      act(() => {
+        renderer = create(<OpenableList />, {
+          createNodeMock: element => element.type === 'View' ? new NativeHTMLElement() : null,
+        });
+      });
+      const row = renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'row-b');
+      act(() => { row.props.onPress({}); });
+      expect(renderer!.root.find(node => node.type === 'Text' && node.props.testID === 'repository-details').props.children)
+        .toBe('Repository details');
+      expect(onHandled).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('retains mounted grid row bodies when independent accessories arrive and leave', () => {
     const context = createSurfaceContext();
     let mounts = 0;
