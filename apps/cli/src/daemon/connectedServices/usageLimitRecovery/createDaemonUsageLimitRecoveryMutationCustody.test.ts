@@ -335,7 +335,7 @@ describe('createDaemonSessionMutationCustody', () => {
           },
         },
       },
-    }));
+    }), { awaitDelivery: undefined });
   });
 
   it('normalizes a retained legacy ciphertext before the daemon commits stored content', async () => {
