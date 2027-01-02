@@ -103,7 +103,8 @@ function assertCurrent(
     }
 }
 
-function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1, retryable = false): PluginError {
+function unavailableError(unavailable: ActivePluginCollectionUnavailableReasonV1, retryable = false): PluginError {
+    const reason = retryable ? 'transport-unavailable' : unavailable;
     switch (reason) {
         case 'mutation-outcome-unknown':
             return dataError('plugin_collection_outcome_unknown', 'Collection mutation outcome is unknown');
@@ -133,7 +134,6 @@ function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1, ret
             return dataError(
                 ACCOUNT_STORAGE_UNAVAILABLE_CODE,
                 'Plugin Account Collection is unavailable for the current Account',
-                retryable,
             );
     }
 }

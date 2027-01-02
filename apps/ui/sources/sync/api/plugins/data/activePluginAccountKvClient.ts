@@ -51,11 +51,12 @@ const ACCOUNT_KV_INVALID_CODE = 'plugin_account_kv_invalid';
 const PROTOCOL_INVALID_CODE = 'plugin_collection_protocol_invalid';
 const CANCELLED_CODE = 'plugin_collection_cancelled';
 
-function kvError(code: string, message: string, retryable = false): PluginError {
+function kvError(code: string, message: string, retryable = false, details?: JsonValue): PluginError {
     return new PluginError({
         code,
         message,
         ...(retryable ? { retryable: true } : {}),
+        ...(details === undefined ? {} : { details }),
     });
 }
 
@@ -68,7 +69,7 @@ function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1): Pl
         case 'request-not-serializable':
             return kvError(ACCOUNT_KV_INVALID_CODE, 'Account KV row cannot be serialized by this runtime');
         case 'transport-unavailable':
-            return kvError(ACCOUNT_STORAGE_UNAVAILABLE_CODE, 'Plugin Account KV transport is unavailable', true);
+            return kvError(ACCOUNT_STORAGE_UNAVAILABLE_CODE, 'Plugin Account KV transport is unavailable', true, { reason });
         default:
             return kvError(
                 ACCOUNT_STORAGE_UNAVAILABLE_CODE,
@@ -153,7 +154,9 @@ async function prepare(
     usage?: Parameters<typeof prepareCollectionOperation>[3],
 ): Promise<PreparedCollectionOperation> {
     const outcome = await prepareCollectionOperation(options, accountLifetime, invocationSignal, usage);
-    if (outcome.status !== 'ready') throw unavailableError(outcome.reason);
+    if (outcome.status !== 'ready') {
+        throw unavailableError(outcome.currentnessReadRetryable ? 'transport-unavailable' : outcome.reason);
+    }
     return outcome.operation;
 }
 

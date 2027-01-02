@@ -1,5 +1,9 @@
 import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 import { describe, expect, it, vi } from 'vitest';
+import { t } from '@/text';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import * as React from 'react';
 import { defineAccountCollection, type PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -35,7 +39,13 @@ import { publishActivePluginCollectionChanges, resetActivePluginCollectionChange
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 import { createActivePluginCollectionClient, createActivePluginCollectionClientForContractRef, prepareCollectionOperation, requestCollectionOperation,
     type ActivePluginCollectionClientV1 } from './activePluginCollectionClient';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import {
+    configureConnectedServerSocketBoundary,
+    configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+    installDisconnectedServerSocketBoundary,
+} from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { getActiveServerSnapshot, setActiveShareableServerUrl } from '@/sync/domains/server/serverRuntime';
+import type { Socket } from 'socket.io-client';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 
@@ -1708,6 +1718,115 @@ describe('mounted Collection contract acquisition through real Home authority', 
 
 
 describe('Account KV change delivery through the mounted Data owner', () => {
+    it('reports temporary Home currentness loss as retryable through public Account KV', async () => {
+        let syncSocket: Socket | undefined;
+        installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundaryWithoutInitialCurrentness(socket);
+            const auth = socket.auth;
+            if (typeof auth === 'object' && auth.clientPurpose === 'sync') syncSocket = socket;
+        });
+        try {
+            const kvPath = `/v1/account/plugin-storage/${pluginId}`;
+            await withRowReadClient(request => request.path === kvPath
+                ? Response.json({ status: 'absent' }) : undefined, async (_collection, home) => {
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime) throw new Error('Expected the Home Account lifetime');
+                const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+                let currentnessFailure: 'transport' | 'forbidden' | undefined;
+                const removeOverlay = pushRuntimeFetchOverlay(next => async (input, init) => {
+                    if (new URL(String(input)).pathname === '/v1/account/encryption/currentness') {
+                        if (currentnessFailure === 'transport') throw new TypeError('Network request failed');
+                        if (currentnessFailure === 'forbidden') return new Response(null, { status: 403 });
+                    }
+                    return next(input, init);
+                });
+                try {
+                    let enabled = true;
+                    const readAvailability = () => createPluginAccountAvailabilityReader({ scope: lifetime.scope, snapshot: {
+                        availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId, response: {
+                            availabilityCursor: 1, packageAssets: [], hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+                            intent: { pluginId, desiredVersion: '1.0.0', enabled, offlineUiHosting: 'enabled', writableCollections: [], revision: 'one' },
+                            release: { ref: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                                normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+                                packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } }, uiArtifacts: [],
+                        } }],
+                    } });
+                    const { kv } = createPluginUiAccountStorageScope({ pluginId, accountLifetime: lifetime, readAvailability });
+                    const get = () => kv.get('selected', { fresh: true });
+                    const readFailure = <T>(operation: Promise<T>) => operation.then(() => null, (error: unknown) => error);
+                    const unavailable = { status: 'unavailable', reason: 'account-currentness-unavailable' };
+                    const unavailableCode = { code: 'plugin_account_storage_unavailable' };
+
+                    await expect(get()).resolves.toBeNull();
+                    const socket = syncSocket;
+                    expect(socket?.connected).toBe(true);
+                    if (!socket) throw new Error('Expected the connected Sync transport');
+
+                    socket.connected = false;
+                    for (const listener of socket.listeners('disconnect')) listener('transport close');
+                    currentnessFailure = 'transport';
+                    const lost = await prepareCollectionOperation(undefined, lifetime);
+                    expect(lost).toMatchObject(unavailable);
+                    const lostKv = await readFailure(get());
+
+                    socket.connect();
+                    const reconnecting = await prepareCollectionOperation(undefined, lifetime);
+                    expect(reconnecting).toMatchObject({ ...unavailable, currentnessReadRetryable: true });
+                    const reconnectingKv = await readFailure(get());
+
+                    currentnessFailure = undefined;
+                    await expect(get()).resolves.toBeNull();
+                    const { generation, serverId } = getActiveServerSnapshot();
+                    await setActiveShareableServerUrl('https://shared-collection-row-reads.test');
+                    const changed = getActiveServerSnapshot();
+                    expect(changed.serverId).toBe(serverId);
+                    expect(changed.generation).toBeGreaterThan(generation);
+                    await expect(get()).resolves.toBeNull();
+
+                    // A fresh authority check reaches the Home even while the socket has a settled identity.
+                    currentnessFailure = 'forbidden';
+                    await expect(prepareCollectionOperation(undefined, lifetime, undefined, 'fresh-authority'))
+                        .resolves.toEqual(unavailable);
+                    const refused = await readFailure(kv.set('selected', 'one', { expectedVersion: 'absent' }));
+                    expect(refused).toMatchObject(unavailableCode);
+                    expect(refused).not.toHaveProperty('retryable', true);
+                    expect(home.requests.some(request => request.path === kvPath && request.method !== 'GET')).toBe(false);
+
+                    currentnessFailure = undefined;
+                    enabled = false;
+                    const revoked = await readFailure(get());
+                    expect(revoked).toMatchObject(unavailableCode);
+                    expect(revoked).not.toHaveProperty('retryable', true);
+                    enabled = true;
+
+                    await home.switchAccount('home', 'bob');
+                    await expect(prepareCollectionOperation(undefined, lifetime)).resolves.toEqual({
+                        status: 'unavailable', reason: 'account-scope-changed',
+                    });
+                    const retired = await readFailure(get());
+                    expect(retired).toMatchObject(unavailableCode);
+                    expect(retired).not.toHaveProperty('retryable', true);
+
+                    expect({ lostKv, reconnectingKv }).toMatchObject({
+                        lostKv: { ...unavailableCode, retryable: true },
+                        reconnectingKv: { ...unavailableCode, retryable: true },
+                    });
+                    expect(lost).toMatchObject({ currentnessReadRetryable: true });
+                    for (const failure of [lostKv, reconnectingKv]) {
+                        if (!isPluginError(failure)) throw new Error('Expected the typed storage failure');
+                        const { details } = readPluginActionFailureAuthorPayload(failure.data);
+                        expect(presentActionExecutionFailure({ ok: false, errorCode: failure.code, message: failure.message, details }).reason)
+                            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+                    }
+                } finally {
+                    removeOverlay();
+                }
+            }, () => createPlainAccountEncryptionCurrentnessFixture());
+        } finally {
+            installDisconnectedServerSocketBoundary();
+        }
+    });
+
     it('delivers keyed external changes without reads, coalesces a batch, and releases native and hosted observers', async () => {
         await withRowReadClient(() => undefined, async () => {
             const lifetime = captureActiveServerAccountScopeLifetime();

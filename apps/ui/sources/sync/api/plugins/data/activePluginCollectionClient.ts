@@ -543,7 +543,10 @@ export async function prepareCollectionOperation(
         await release();
         if (controller.signal.aborted) return unavailable(callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed');
         if (error instanceof AccountEncryptionMaterialUnavailableError) return unavailable('account-encryption-material-unavailable');
-        const retryable = error instanceof HappyError ? error.canTryAgain : readHomeTransportFailure(error) !== null;
+        // The socket observation also marks temporary lack of currentness on its returned error.
+        const retryable = error instanceof HappyError
+            ? error.canTryAgain || ('retryable' in error && error.retryable === true)
+            : readHomeTransportFailure(error) !== null;
         return retryable
             ? { status: 'unavailable', reason: 'account-currentness-unavailable', currentnessReadRetryable: true }
             : unavailable('account-currentness-unavailable');
