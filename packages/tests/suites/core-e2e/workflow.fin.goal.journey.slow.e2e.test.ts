@@ -43,6 +43,7 @@ describe('FIN J9: native Goal handoff preserves an ordinary ready Session', () =
     harness = await startCodexAppServerRemoteHarness({
       testDir: run.testDir('J9-native-goal-cleanup-refused'), runId: run.runId,
       testName: 'J9-native-goal-cleanup-refused',
+      supportGoalThreadSettings: true,
       cliEnvOverrides: { ...process.env, NODE_OPTIONS: sourceOptions,
         HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
       serverRequestProxy: { rewriteResponseBody: {
