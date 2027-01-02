@@ -5667,6 +5667,577 @@ describe('Studio tools on a brand-new Work', () => {
         heading.dispatchEvent(new FocusEvent('blur'));
     });
 
+    const checkoutReceipts = (['picture', 'Undo', 'Redo'] as const).flatMap(receipt =>
+        (['same heading', 'another layer', 'no peer edit'] as const).flatMap(peer =>
+            (['Undo and Save draft', 'Save draft before Undo', 'type again'] as const)
+                .map(continuation => ({ receipt, peer, continuation })),
+        ),
+    );
+    const checkoutReceiptJourneys = [
+        ...checkoutReceipts,
+        { receipt: 'notice', peer: 'same heading', continuation: 'Undo and Redo' },
+        { receipt: 'leave', peer: 'no peer edit', continuation: 'Back' },
+        { receipt: 'two headings', peer: 'same heading', continuation: 'Undo and Save draft' },
+        { receipt: 'second Refresh', peer: 'heading and footer', continuation: 'Retry' },
+    ] as const;
+
+    async function checkCheckoutReceipt({ receipt, peer, continuation }: (typeof checkoutReceiptJourneys)[number]) {
+        const seed = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const picture = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        const { open, read, invoke, editFrameFile, frameId, siblingId, copies } = await checkoutStudioFixture(seed);
+        await editFrameFile(frameId, importDesignHtml(
+            '<h1 data-node-id="heading">Heading</h1><h2 data-node-id="footer">Footer</h2>'
+            + '<h3 data-node-id="earlier">Earlier</h3><h4 data-node-id="edited">Edited</h4>',
+        ));
+        const opened = await open();
+        const releaseRead = Promise.withResolvers<void>();
+        const releaseReceipt = Promise.withResolvers<void>();
+        onTestFinished(() => { releaseRead.resolve(); releaseReceipt.resolve(); });
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        const left = vi.fn();
+        const offline = new PluginError({ code: 'source_unavailable' });
+        let holdRead = false;
+        let failRead = false;
+        let holdReceipt = false;
+        let receiptOnDisk = false;
+        let refuseNextEdit = false;
+        let successfulReads = 0;
+        const studio = await mountBlank({ opened, onStatus: status, openWork: async () => {},
+            editorOptions: { onBack: left },
+            ...(receipt === 'leave' ? { appearanceSource: {
+                current: () => ({ phone: true, mode: 'light', theme: createSurfaceContextFixture().theme, sideChatDocked: false }),
+                subscribe: () => () => {},
+            } } : {}),
+            executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_ACTION_IDS.read && holdRead) {
+                    holdRead = false;
+                    await releaseRead.promise;
+                    if (receipt === 'second Refresh') throw offline;
+                }
+                if (id === DESIGN_ACTION_IDS.read && failRead) {
+                    failRead = false;
+                    throw offline;
+                }
+                if (id === DESIGN_ACTION_IDS.edit && holdReceipt) {
+                    holdReceipt = false;
+                    const result = await invoke(id, value);
+                    receiptOnDisk = true;
+                    await releaseReceipt.promise;
+                    return result;
+                }
+                if (id === DESIGN_ACTION_IDS.edit && refuseNextEdit) {
+                    refuseNextEdit = false;
+                    throw offline;
+                }
+                const result = await invoke(id, value);
+                if (id === DESIGN_ACTION_IDS.read) successfulReads++;
+                return result;
+            },
+        });
+
+        const tags = ['h1', 'h2', 'h3', 'h4'] as const;
+        const leaf = (work: typeof opened.work, tag: (typeof tags)[number]) => {
+            const nodes = work.frames[frameId]!.layerTree.nodes;
+            const parent = Object.values(nodes).find(node => node.kind === 'element' && node.tag === tag);
+            const child = parent?.kind === 'element' ? nodes[parent.children[0]!] : undefined;
+            if (child?.kind !== 'text') throw new Error(`Missing checkout text for ${tag}`);
+            return child;
+        };
+        const layer = (tag: string) => checkoutLayer(studio.host, frameId, `${tag}[data-sc-layer]`);
+        const canvas = () => ({
+            words: tags.map(tag => layer(tag)?.textContent),
+            picture: Boolean(layer('img')),
+        });
+        const snapshot = (work: typeof opened.work) => ({
+            words: tags.map(tag => leaf(work, tag).text),
+            picture: Object.values(work.frames[frameId]!.layerTree.nodes)
+                .some(node => node.kind === 'element' && node.tag === 'img' && node.assetId === picture.assetId),
+        });
+        const alert = () => studio.host.querySelector('.dce-repo-notice [role=alert]');
+        const click = async (label: string) => {
+            await vi.waitFor(() => expect(studio.button(label)?.disabled, label).toBe(false));
+            await act(async () => studio.button(label).click());
+        };
+        const type = (tag: (typeof tags)[number], text: string) => typeCheckoutHeading(layer(tag), text);
+        const savedText = async (tag: (typeof tags)[number], text: string) => {
+            await vi.waitFor(async () => expect(leaf((await read()).work, tag).text).toBe(text));
+            await vi.waitFor(() => expect(layer(tag)?.textContent).toBe(text));
+        };
+        const lastStatusAction = () => status.mock.lastCall?.[1];
+        const expectDisk = async (expected: ReturnType<typeof snapshot>, roots: typeof opened.work.roots) => {
+            const saved = await read();
+            expect.soft(snapshot(saved.work), 'text and picture in the checkout').toEqual(expected);
+            expect.soft(saved.work.roots, 'the page write remains saved').toEqual(roots);
+            if (expected.picture) expect.soft(saved.media?.assets).toContainEqual(expect.objectContaining({ assetId: picture.assetId }));
+        };
+
+        if (receipt === 'leave') {
+            refuseNextEdit = true;
+            await type('h1', 'Heading before leaving');
+            await vi.waitFor(() => expect(alert()).not.toBeNull());
+            expect(canvas().words[0]).toBe('Heading before leaving');
+            expect(lastStatusAction()?.label).not.toBe('Save draft');
+            await click('Back');
+            await vi.waitFor(() => expect(left).toHaveBeenCalledOnce());
+            expect(snapshot((await open()).work)).toEqual(snapshot(opened.work));
+            await expectDisk(snapshot(opened.work), opened.work.roots);
+            expect(copies.size).toBe(0);
+            return;
+        }
+
+        await type('h3', 'Earlier saved');
+        await savedText('h3', 'Earlier saved');
+        if (receipt === 'Undo' || receipt === 'Redo') {
+            await type('h4', 'Edited saved');
+            await savedText('h4', 'Edited saved');
+            if (receipt === 'Redo') {
+                await click('Undo');
+                await savedText('h4', 'Edited');
+            }
+        }
+
+        // A checkout-only picture on another frame makes the New page receipt read the scene.
+        const tree = (await read()).work.frames[siblingId]!.layerTree;
+        const seedTree = importDesignHtml('<img data-node-id="checkout-picture" alt="Checkout picture">');
+        const seedLayer = seedTree.nodes[seedTree.roots[0]!]!;
+        if (seedLayer.kind !== 'element') throw new Error('Expected checkout picture');
+        seedLayer.assetId = seed.assetId;
+        await editFrameFile(siblingId, { roots: [...tree.roots, ...seedTree.roots], nodes: { ...tree.nodes, ...seedTree.nodes } });
+        holdRead = true;
+        await click('New page');
+        await vi.waitFor(() => expect(holdRead, 'New page is waiting for its scene read').toBe(false));
+
+        const runRetry = async () => {
+            await vi.waitFor(() => expect(lastStatusAction()?.label).toBe('Retry'));
+            await act(async () => lastStatusAction()!.run());
+        };
+        const failFirstRefresh = async () => {
+            await vi.waitFor(() => expect(lastStatusAction()?.label).toBe('Retry'));
+            failRead = true;
+            await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
+            await click('Refresh checkout');
+            await vi.waitFor(() => expect(failRead, 'the first Refresh attempted a checkout read').toBe(false));
+            await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+        };
+        if (receipt === 'second Refresh') {
+            await type('h2', 'My footer');
+            await act(async () => releaseRead.resolve());
+            await failFirstRefresh();
+            const theirs = (await read()).work;
+            leaf(theirs, 'h1').text = 'Peer heading';
+            leaf(theirs, 'h2').text = 'Peer footer';
+            await editFrameFile(frameId, theirs.frames[frameId]!.layerTree);
+            const roots = theirs.roots;
+            expect(roots).toHaveLength(opened.work.roots.length + 1);
+            const previousReads = successfulReads;
+            await click('Refresh');
+            await vi.waitFor(() => expect(successfulReads).toBe(previousReads + 1));
+            await expectDisk(snapshot(theirs), roots);
+            await runRetry();
+            await vi.waitFor(() => expect(alert()).not.toBeNull());
+            await expectDisk(snapshot(theirs), roots);
+            expect(canvas().words).toEqual(['Heading', 'My footer', 'Earlier saved', 'Edited']);
+            await click('Refresh');
+            await vi.waitFor(() => expect(alert()).toBeNull());
+            expect(canvas()).toEqual(snapshot(theirs));
+            await click('Undo');
+            expect(canvas().words).toEqual(['Heading', 'My footer', 'Earlier saved', 'Edited']);
+            expect(lastStatusAction()?.label).toBe('Save draft');
+            await act(async () => lastStatusAction()!.run());
+            leaf(theirs, 'h2').text = 'My footer';
+            await expectDisk(snapshot(theirs), roots);
+            return;
+        }
+        holdReceipt = receipt !== 'notice';
+        if (receipt === 'picture') {
+            const panel = await openInsertPanel(studio.host, 'uploads');
+            const file = new File([checkoutPictures[1]!], 'saved.png', { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => picture.bytes.buffer });
+            const chooser = panel.querySelector<HTMLInputElement>('input[aria-label="Insert image"]')
+                ?? studio.host.querySelector<HTMLInputElement>('input[aria-label="Insert image"]')!;
+            Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
+            await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+            expect(canvas().picture).toBe(false);
+        } else if (receipt === 'Undo' || receipt === 'Redo') {
+            await click(receipt);
+        } else if (receipt === 'two headings') {
+            await type('h1', 'First heading');
+        }
+        await type('h1', 'Newest heading');
+
+        const peerEdit = async () => {
+            if (peer === 'no peer edit') return;
+            const work = (await read()).work;
+            if (peer === 'same heading') leaf(work, 'h1').text = 'Peer heading';
+            else leaf(work, 'h2').text = 'Peer footer';
+            await editFrameFile(frameId, work.frames[frameId]!.layerTree);
+        };
+        if (receipt === 'notice') await peerEdit();
+        await act(async () => releaseRead.resolve());
+        if (receipt !== 'notice') {
+            await vi.waitFor(() => expect(receiptOnDisk, 'the held write reached the checkout').toBe(true));
+            if (receipt === 'picture') {
+                expect(snapshot((await read()).work).picture).toBe(true);
+                expect(canvas().picture).toBe(false);
+            }
+            if (peer === 'no peer edit') refuseNextEdit = true;
+            else await peerEdit();
+            await act(async () => releaseReceipt.resolve());
+        }
+        await vi.waitFor(() => expect(alert()).not.toBeNull());
+
+        const expectedSaved = {
+            words: [peer === 'same heading' ? 'Peer heading' : 'Heading',
+                peer === 'another layer' ? 'Peer footer' : 'Footer', 'Earlier saved', receipt === 'Redo' ? 'Edited saved' : 'Edited'],
+            picture: receipt === 'picture',
+        };
+        const expectedDraft = { ...expectedSaved, words: ['Newest heading', 'Footer', ...expectedSaved.words.slice(2)] };
+        const roots = (await read()).work.roots;
+        expect(roots).toHaveLength(opened.work.roots.length + 1);
+        await expectDisk(expectedSaved, roots);
+        expect.soft(canvas(), 'the canvas keeps acknowledged changes and the newer draft').toEqual(expectedDraft);
+
+        if (receipt === 'notice') {
+            await click('Undo');
+            expect.soft(canvas(), 'the newest unsent text is undone first').toEqual({
+                ...expectedDraft, words: ['Heading', 'Footer', 'Earlier saved', 'Edited'],
+            });
+            await expectDisk(expectedSaved, roots);
+            await click('Redo');
+            expect.soft(canvas()).toEqual(expectedDraft);
+        }
+        await click('Save copy to Happier Home');
+        await vi.waitFor(() => expect(copies.size).toBe(1));
+        expect.soft(snapshot([...copies.values()][0]!.work), 'the copy contains the draft and acknowledged writes').toEqual(expectedDraft);
+        await click('Refresh');
+        await vi.waitFor(() => expect(alert()).toBeNull());
+        expect.soft(canvas()).toEqual(expectedSaved);
+        expect(studio.button('Redo').disabled).toBe(true);
+
+        if (continuation === 'Save draft before Undo') {
+            expect(lastStatusAction()?.label).not.toBe('Save draft');
+            expect(studio.button('Save draft')).toBeUndefined();
+            await expectDisk(expectedSaved, roots);
+        }
+        await click('Undo');
+        expect.soft(canvas(), 'Undo restores the draft with the acknowledged writes').toEqual(expectedDraft);
+        if (receipt === 'notice' || continuation === 'Save draft before Undo') {
+            await click('Redo');
+            expect.soft(canvas(), 'Redo loads the checkout without a write').toEqual(expectedSaved);
+            await expectDisk(expectedSaved, roots);
+            await click('Undo');
+        }
+
+        const expectedAfterSave = { ...expectedSaved, words: ['Newest heading', ...expectedSaved.words.slice(1)] };
+        if (continuation === 'type again') {
+            await type('h3', 'Typed after Undo');
+            expectedAfterSave.words[2] = 'Typed after Undo';
+            await savedText('h3', 'Typed after Undo');
+        } else {
+            const saveDraft = lastStatusAction();
+            expect(saveDraft?.label).toBe('Save draft');
+            await act(async () => saveDraft!.run());
+        }
+        await expectDisk(expectedAfterSave, roots);
+        expect.soft(canvas()).toEqual(expectedAfterSave);
+        expect.soft(alert()).toBeNull();
+    }
+
+    it.each(checkoutReceiptJourneys)('keeps checkout draft across a receipt ($receipt, $peer, $continuation)', checkCheckoutReceipt);
+
+    const checkoutArrivals = [
+        { arrival: 'Retry after a page read', timings: ['while waiting', 'while saving', 'queued footer', 'after failed Refresh'] },
+        { arrival: 'Refresh', timings: ['after the notice', 'while saving'] },
+        { arrival: 'Refresh after a failed Refresh', timings: ['after the notice', 'after failed Refresh', 'while saving'] },
+        { arrival: 'read after saving a frame', timings: ['while waiting', 'while saving', 'queued footer'] },
+        { arrival: 'read on Agent return', timings: ['while waiting', 'while saving', 'queued footer'] },
+    ] as const;
+    const checkoutPeerChanges = ['none', 'another layer', 'same layer', 'heading and footer', 'another frame'] as const;
+    const checkoutJourneys = checkoutArrivals.flatMap(({ arrival, timings }) =>
+        [...timings].flatMap(timing => checkoutPeerChanges.flatMap(peer => {
+            const notice = arrival.startsWith('Refresh') || timing === 'after failed Refresh'
+                || peer === 'same layer' || peer === 'heading and footer'
+                || (timing === 'queued footer' && peer === 'another layer');
+            return (notice ? ['Save draft', 'type again'] as const : ['automatic save'] as const)
+                .map(continuation => ({ arrival, timing, peer, notice, continuation }));
+        })),
+    );
+
+    async function checkCheckoutJourney({ arrival, timing, peer, notice, continuation }: (typeof checkoutJourneys)[number]) {
+        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const { ref, open, read, invoke, editFrameFile, frameId, siblingId, copies } = await checkoutStudioFixture(image);
+        const siblingMarkup = '<h1>Heading</h1><h2>Footer</h2><h3>Note</h3><h4>Earlier</h4><h5>Later</h5>';
+        await editFrameFile(siblingId, importDesignHtml(siblingMarkup));
+        await editFrameFile(frameId, importDesignHtml('<h1>Pricing</h1><p>Agent layer</p>'));
+        const opened = await open();
+        const keys = ['heading', 'footer', 'note', 'earlier', 'later', 'pricing', 'agent'] as const;
+        type Key = (typeof keys)[number];
+        const initial: Record<Key, string> = {
+            heading: 'Heading', footer: 'Footer', note: 'Note', earlier: 'Earlier', later: 'Later', pricing: 'Pricing', agent: 'Agent layer',
+        };
+        type Work = typeof opened.work;
+        const places = {
+            heading: [siblingId, 'h1'], footer: [siblingId, 'h2'], note: [siblingId, 'h3'],
+            earlier: [siblingId, 'h4'], later: [siblingId, 'h5'], pricing: [frameId, 'h1'], agent: [frameId, 'p'],
+        } as const;
+        const content = (work: Work, key: Key) => {
+            const [frame, tag] = places[key];
+            const nodes = work.frames[frame]!.layerTree.nodes;
+            const node = Object.values(nodes).find(item => item.kind === 'element' && item.tag === tag);
+            if (node?.kind !== 'element') throw new Error(`Missing checkout layer ${key}`);
+            return nodes[node.children[0]!]!;
+        };
+        const texts = (work: Work) => Object.fromEntries(keys.map(key => {
+            const node = content(work, key);
+            return [key, node.kind === 'text' ? node.text : undefined];
+        }));
+        const pageRetry = arrival === 'Retry after a page read';
+        const explicitRefresh = arrival.startsWith('Refresh');
+        const agentReturn = arrival === 'read on Agent return';
+        const queuedFooter = timing === 'queued footer';
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        const releaseRead = Promise.withResolvers<void>();
+        const releaseFooter = Promise.withResolvers<void>();
+        onTestFinished(() => { releaseRead.resolve(); releaseFooter.resolve(); });
+        const offline = new PluginError({ code: 'source_unavailable' });
+        let holdRead = false;
+        let holdFooter = false;
+        let footerOnDisk = false;
+        let failEdit = false;
+        let failRead = false;
+        let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+        const studio = await mountBlank({ opened, openWork: async () => {}, onStatus: status, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read && holdRead) {
+                holdRead = false;
+                await releaseRead.promise;
+                if (pageRetry) throw offline;
+            }
+            if (id === DESIGN_ACTION_IDS.read && failRead) {
+                failRead = false;
+                throw offline;
+            }
+            if (id === DESIGN_ACTION_IDS.edit && failEdit) {
+                failEdit = false;
+                throw offline;
+            }
+            if (id === DESIGN_ACTION_IDS.edit && holdFooter) {
+                holdFooter = false;
+                const receipt = await invoke(id, value);
+                footerOnDisk = true;
+                await releaseFooter.promise;
+                return receipt;
+            }
+            return invoke(id, value);
+        }, hostApi: { publishCurrentUiContext() {}, openSideChat: async () => {},
+            watchCurrentUiAction: async listener => { receive = listener; return { dispose() {} }; },
+        } });
+        const layer = (key: Key) => checkoutLayer(studio.host, places[key][0], `${places[key][1]}[data-sc-layer]`);
+        const canvas = () => Object.fromEntries(keys.map(key => [key, layer(key)?.textContent]));
+        const alert = () => studio.host.querySelector('.dce-repo-notice [role=alert]');
+        const click = async (label: string) => {
+            await vi.waitFor(() => expect(studio.button(label)?.disabled, label).toBe(false));
+            await act(async () => studio.button(label).click());
+        };
+        const run = async (label: string) => {
+            const action = status.mock.lastCall?.[1];
+            expect(action?.label).toBe(label);
+            await act(async () => action!.run());
+        };
+        const savedText = async (key: Key, text: string) => {
+            await vi.waitFor(async () => expect(texts((await read()).work)[key]).toBe(text));
+        };
+        const mine: Partial<Record<Key, string>> = { earlier: 'Earlier twice' };
+        const saved: Partial<Record<Key, string>> = { earlier: mine.earlier };
+        const theirs: Partial<Record<Key, string>> = {};
+        const typeText = async (key: Key, text: string) => {
+            await typeCheckoutHeading(layer(key), text);
+            mine[key] = text;
+        };
+        const peerEdits = async (afterFooter = false) => {
+            const changes: Partial<Record<Key, string>> = {};
+            if ((peer === 'another layer' || peer === 'heading and footer') && afterFooter === queuedFooter) {
+                changes.footer = 'Peer footer';
+            }
+            if (!afterFooter && (peer === 'same layer' || peer === 'heading and footer')) changes.heading = 'Peer heading';
+            if (!afterFooter && peer === 'another frame') changes.pricing = 'Peer pricing';
+            if (!Object.keys(changes).length) return;
+            Object.assign(theirs, changes);
+            const { work } = await read();
+            const frames = new Set<string>();
+            for (const [key, text] of Object.entries(changes)) {
+                const node = content(work, key as Key);
+                if (node.kind !== 'text') throw new Error(`Missing text for ${key}`);
+                node.text = text;
+                frames.add(places[key as Key][0]);
+            }
+            for (const frame of frames) await editFrameFile(frame, work.frames[frame]!.layerTree);
+        };
+        const refreshFromMenu = async () => {
+            await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
+            await click('Refresh checkout');
+        };
+        const startRead = async () => {
+            holdRead = true;
+            if (!agentReturn) {
+                // A checkout-only picture makes the write receipt perform a real scene read.
+                const tree = (await read()).work.frames[frameId]!.layerTree;
+                const pictureTree = importDesignHtml('<img alt="Checkout picture">');
+                const picture = pictureTree.nodes[pictureTree.roots[0]!]!;
+                if (picture.kind !== 'element') throw new Error('Expected the checkout picture');
+                picture.assetId = image.assetId;
+                await editFrameFile(frameId, { roots: [...tree.roots, ...pictureTree.roots], nodes: { ...tree.nodes, ...pictureTree.nodes } });
+            }
+            if (pageRetry) {
+                await click('New page');
+            } else if (agentReturn) {
+                const current = await open();
+                const frame = current.work.frames[frameId]!;
+                const node = Object.entries(frame.layerTree.nodes).find(([, item]) => item.kind === 'text' && item.text === initial.agent)!;
+                theirs.agent = 'Agent saved';
+                const input = { ref, frameId, repoSaveBasis: current.repoSaveBasis, expectedFrameRevision: frame.frameRevision,
+                    mutationId: 'agent-text', operations: [{ op: 'set_text', nodeId: node[0], text: theirs.agent }] };
+                const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
+                await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
+            } else {
+                await click('Frame');
+                await act(async () => studio.pressCanvas());
+            }
+        };
+
+        await typeText('earlier', 'Earlier once');
+        await savedText('earlier', 'Earlier once');
+        await typeText('earlier', saved.earlier!);
+        await savedText('earlier', saved.earlier!);
+        if (timing === 'while saving') {
+            holdFooter = true;
+            await typeText('footer', 'My saved footer');
+            await vi.waitFor(() => expect(footerOnDisk).toBe(true));
+            saved.footer = mine.footer;
+        }
+
+        if (explicitRefresh) {
+            failEdit = true;
+            await typeText('note', 'My draft note');
+            await act(async () => releaseFooter.resolve());
+            await vi.waitFor(() => expect(alert()).not.toBeNull());
+            if (arrival === 'Refresh after a failed Refresh' && timing === 'after failed Refresh') {
+                failRead = true;
+                await click('Refresh');
+                await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+            }
+            await typeText('heading', 'My heading');
+            await peerEdits();
+            if (arrival === 'Refresh after a failed Refresh' && timing !== 'after failed Refresh') {
+                failRead = true;
+                await click('Refresh');
+                await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+            }
+        } else {
+            await startRead();
+            if (timing === 'while saving') {
+                await typeText('heading', 'My heading');
+                // The footer is on disk, but its receipt is still on the way.
+                await act(async () => releaseFooter.resolve());
+            }
+            await vi.waitFor(() => expect(holdRead, 'the write or Agent receipt started its read').toBe(false));
+            if (queuedFooter) {
+                holdFooter = true;
+                await typeText('footer', 'My saved footer');
+                saved.footer = mine.footer;
+            }
+            if (timing === 'while waiting' || queuedFooter) await typeText('heading', 'My heading');
+            await peerEdits();
+            await act(async () => releaseRead.resolve());
+            if (pageRetry) {
+                await vi.waitFor(() => expect(status.mock.lastCall?.[1]?.label).toBe('Retry'));
+                if (timing === 'after failed Refresh') {
+                    failRead = true;
+                    await refreshFromMenu();
+                    await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+                    await typeText('heading', 'My heading');
+                }
+                if (queuedFooter) {
+                    const retry = status.mock.lastCall?.[1];
+                    expect(retry?.label).toBe('Retry');
+                    // Its action settles after the queued footer's receipt returns.
+                    await act(async () => { void retry!.run(); });
+                } else await run('Retry');
+            }
+            if (queuedFooter) {
+                await vi.waitFor(() => expect(footerOnDisk).toBe(true));
+                await peerEdits(true);
+                await act(async () => releaseFooter.resolve());
+            }
+        }
+
+        const expectedDisk = { ...initial, ...saved, ...theirs };
+        const structural = (work: Work) => ({ roots: work.roots, frames: Object.keys(work.frames).sort() });
+        const beforeRecovery = structural((await read()).work);
+        expect(beforeRecovery.roots).toHaveLength(opened.work.roots.length + Number(pageRetry));
+        expect(beforeRecovery.frames).toHaveLength(Object.keys(opened.work.frames).length + Number(arrival === 'read after saving a frame'));
+        if (!notice) {
+            await savedText('heading', mine.heading!);
+            expect(alert()).toBeNull();
+            expect(texts((await read()).work)).toEqual({ ...expectedDisk, heading: mine.heading });
+            await click('Undo');
+            await savedText('heading', expectedDisk.heading);
+            return;
+        }
+
+        await vi.waitFor(() => expect(Boolean(alert()) || status.mock.lastCall?.[1]?.label === 'Save draft').toBe(true));
+        expect.soft(texts((await read()).work), 'Retry and the waiting queue preserve disk before consent').toEqual(expectedDisk);
+        expect.soft(alert(), 'the recovery notice stays until Refresh').not.toBeNull();
+        if (!alert()) return;
+        if (!explicitRefresh) await typeText('note', 'My draft note');
+        const expectedDraft = { ...initial, ...mine };
+        expect.soft(canvas(), 'the draft remains on the canvas').toEqual(expectedDraft);
+        expect.soft(alert()?.textContent).toContain('Your draft is still here.');
+        expect.soft(alert()?.textContent).toContain('Use Undo afterward');
+        await click('Save copy to Happier Home');
+        await vi.waitFor(() => expect(copies.size).toBe(1));
+        expect.soft(texts([...copies.values()][0]!.work), 'the copy contains the visible draft').toEqual(canvas());
+        await click('Refresh');
+        await vi.waitFor(() => expect(alert()).toBeNull());
+        expect.soft(canvas(), 'Refresh loads the disk version').toEqual(expectedDisk);
+        await click('Undo');
+        expect.soft(canvas(), 'one Undo restores the whole draft').toEqual(expectedDraft);
+        const unsaved = Object.fromEntries(Object.entries(mine).filter(([key]) => !Object.hasOwn(saved, key)));
+        const afterSave = { ...expectedDisk, ...unsaved };
+        if (continuation === 'Save draft') {
+            await run('Save draft');
+        } else {
+            await typeText('later', 'One more edit');
+            afterSave.later = mine.later!;
+            await savedText('later', afterSave.later);
+        }
+        expect.soft(texts((await read()).work), 'save only unsaved changes').toEqual(afterSave);
+        expect.soft(structural((await read()).work), 'keep already saved pages and frames').toEqual(beforeRecovery);
+        if (continuation === 'type again') {
+            await click('Undo');
+            await savedText('later', expectedDisk.later);
+            afterSave.later = expectedDisk.later;
+        }
+        const undoSave = async (key: 'footer' | 'agent') => {
+            await click('Undo');
+            await savedText(key, initial[key]);
+            afterSave[key] = initial[key];
+        };
+        // A footer queued during the read saves after the Agent receipt.
+        if (saved.footer && !theirs.footer && queuedFooter) await undoSave('footer');
+        if (agentReturn) await undoSave('agent');
+        if (saved.footer && !theirs.footer && !queuedFooter) await undoSave('footer');
+        for (const earlier of ['Earlier once', initial.earlier]) {
+            await click('Undo');
+            await savedText('earlier', earlier);
+            expect(texts((await read()).work), 'each earlier step is undone once').toEqual({ ...afterSave, earlier });
+        }
+        expect(studio.button('Undo').disabled).toBe(true);
+    }
+
+    it.each(checkoutJourneys)('keeps checkout draft and saved edits ($arrival, $timing, $peer, $continuation)', checkCheckoutJourney);
+
     it.each(['same frame', 'open text', 'changed sibling', 'unchanged sibling'] as const)('keeps waiting checkout text safe after adopting an Agent edit (%s)', async target => {
         const { ref, opened, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture();
         const reading = Promise.withResolvers<void>();
@@ -5729,8 +6300,9 @@ describe('Studio tools on a brand-new Work', () => {
         await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
         expect(headingElement().textContent).toBe('Local checkout');
         await act(async () => studio.button('Refresh').click());
+        await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeNull());
         expect(await stored(editedId)).toMatchObject({ text: peerText });
-        await vi.waitFor(() => expect(headingElement().textContent).toBe(peerText));
+        expect(headingElement().textContent).toBe(peerText);
         await act(async () => studio.button('Undo').click());
         expect(headingElement().textContent).toBe('Local checkout');
         expect(await stored(editedId)).toMatchObject({ text: peerText });
@@ -5738,6 +6310,93 @@ describe('Studio tools on a brand-new Work', () => {
         expect(save?.label).toBe('Save draft');
         await act(async () => save!.run());
         expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' });
+    });
+
+    it('copies the waiting draft to Home after a checkout conflict', async () => {
+        const { ref, opened, invoke, editFrameFile, frameId, siblingId, copies } = await checkoutStudioFixture();
+        const reading = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        onTestFinished(() => release.resolve());
+        let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+        let held = false;
+        const studio = await mountBlank({ opened, openWork: async () => {}, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read && !held) { held = true; reading.resolve(); await release.promise; }
+            return invoke(id, value);
+        }, hostApi: { publishCurrentUiContext() {}, openSideChat: async () => {},
+            watchCurrentUiAction: async listener => { receive = listener; return { dispose() {} }; },
+        } });
+        const frame = opened.work.frames[frameId]!;
+        const heading = frame.layerTree.nodes[frame.layerTree.roots[0]!];
+        if (heading?.kind !== 'element') throw new Error('Expected the checkout layer.');
+        const input = { ref, frameId, repoSaveBasis: opened.repoSaveBasis, expectedFrameRevision: frame.frameRevision,
+            mutationId: 'agent-pricing', operations: [{ op: 'set_text', nodeId: heading.children[0]!, text: 'Agent pricing' }] };
+        const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
+        await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
+        await reading.promise;
+        await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Local checkout');
+        const peer = structuredClone(opened.work.frames[siblingId]!.layerTree);
+        Object.values(peer.nodes).find(node => node.kind === 'text')!.text = 'Peer checkout';
+        await editFrameFile(siblingId, peer);
+        await act(async () => release.resolve());
+        await studio.settle();
+        await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(copies.size).toBe(1));
+        const texts = Object.values([...copies.values()][0]!.work.frames[siblingId]!.layerTree.nodes).flatMap(n => n.kind === 'text' ? [n.text] : []);
+        expect(texts).toContain('Local checkout');
+        expect(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]')?.textContent).toBe('Local checkout');
+        expect(studio.host.querySelector('.dce-repo-notice')?.textContent).toContain('Your draft is still here.');
+    });
+
+    it('keeps a saved checkout footer when saving the rest of the draft', async () => {
+        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const { open, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture(image);
+        await editFrameFile(siblingId, importDesignHtml('<h1 data-node-id="t">Checkout</h1><h2 data-node-id="f">Footer</h2><h3 data-node-id="n">Note</h3>'));
+        const opened = await open();
+        const tree = importDesignHtml('<img alt="Collaborator picture">');
+        const picture = tree.nodes[tree.roots[0]!]!;
+        if (picture.kind !== 'element') throw new Error('Expected the checkout layer.');
+        picture.assetId = image.assetId;
+        const reading = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+        const saving = Promise.withResolvers<void>(), releaseSave = Promise.withResolvers<void>();
+        onTestFinished(() => { release.resolve(); releaseSave.resolve(); });
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        let page = false, readHeld = false, saveHeld = false;
+        const studio = await mountBlank({ opened, onStatus, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.pages) page = true;
+            if (id === DESIGN_ACTION_IDS.read && page && !readHeld) { readHeld = true; reading.resolve(); await release.promise; }
+            if (id === DESIGN_ACTION_IDS.edit && !saveHeld) { saveHeld = true; saving.resolve(); await releaseSave.promise; }
+            return invoke(id, value);
+        } });
+        const layer = (tag: string) => checkoutLayer(studio.host, siblingId, `${tag}[data-sc-layer]`);
+        const stored = async () => Object.values((await read()).work.frames[siblingId]!.layerTree.nodes).flatMap(n => n.kind === 'text' ? [n.text] : []);
+        await editFrameFile(frameId, tree);
+        await act(async () => studio.button('New page').click());
+        await reading.promise;
+        await typeCheckoutHeading(layer('h2'), 'My footer');
+        await typeCheckoutHeading(layer('h1'), 'My heading');
+        const peer = structuredClone(opened.work.frames[siblingId]!.layerTree);
+        for (const n of Object.values(peer.nodes)) if (n.kind === 'text' && n.text === 'Checkout') n.text = 'Peer checkout';
+        await editFrameFile(siblingId, peer);
+        await act(async () => release.resolve());
+        await act(async () => { await saving.promise; });
+        await typeCheckoutHeading(layer('h3'), 'My note');
+        await act(async () => releaseSave.resolve());
+        await studio.settle();
+        await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+        expect(await stored()).toEqual(expect.arrayContaining(['Peer checkout', 'My footer']));
+        await act(async () => studio.button('Refresh').click());
+        await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeNull());
+        await act(async () => studio.button('Undo').click());
+        const saveDraft = onStatus.mock.lastCall?.[1];
+        expect(saveDraft?.label).toBe('Save draft');
+        await act(async () => saveDraft?.run());
+        await studio.settle();
+        const texts = await stored();
+        expect(texts).toContain('My footer');
+        expect(texts).toEqual(expect.arrayContaining(['My heading', 'My note']));
     });
 
     it.each([true, false])('keeps already read checkout uploads in an offline recovery copy (%s)', async openUploads => {
@@ -6276,8 +6935,15 @@ describe('Studio tools on a brand-new Work', () => {
         expect(edits).toBe(2);
     });
 
-    it.each(['direct Retry', 'Refresh after a peer changes the heading', 'Refresh after a peer changes the footer'] as const)(
-        'recovers the waiting checkout edit after a failed New page read (%s)', async recovery => {
+    it.each([
+        { recovery: 'direct Retry', peer: undefined, refreshFails: false },
+        { recovery: 'Refresh after a peer changes the heading', peer: 'heading', refreshFails: false },
+        { recovery: 'Refresh after a peer changes the footer', peer: 'footer', refreshFails: false },
+        { recovery: 'Refresh notice after a peer changes the heading', peer: 'heading', refreshFails: true },
+        { recovery: 'Refresh notice after a peer changes the footer', peer: 'footer', refreshFails: true },
+        { recovery: 'Retry after typing on the failure notice', peer: undefined, refreshFails: true, typeAfterRefresh: true },
+    ])(
+        'recovers the waiting checkout edit after a failed New page read ($recovery)', async ({ peer, refreshFails, typeAfterRefresh }) => {
         const { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
         const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
         const { open, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture(image);
@@ -6315,6 +6981,7 @@ describe('Studio tools on a brand-new Work', () => {
                     await failRead.promise;
                     throw refusal;
                 }
+                if (refreshFails && sceneReads === 2) throw new PluginError({ code: 'source_unavailable' });
                 const result = await invoke(id, value);
                 recoveryBasis = DesignRepoWorkReadResultSchema.parse(result).repoSaveBasis;
                 return result;
@@ -6328,20 +6995,24 @@ describe('Studio tools on a brand-new Work', () => {
         await vi.waitFor(() => expect(pageBasis).toBeDefined());
         await reading.promise;
         const sibling = () => checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]');
-        await typeCheckoutHeading(sibling(), 'Waiting sibling edit');
+        if (!typeAfterRefresh) await typeCheckoutHeading(sibling(), 'Waiting sibling edit');
         expect(siblingWrites).toHaveLength(0);
         await act(async () => failRead.resolve());
         await studio.settle();
         expect(siblingWrites).toHaveLength(0);
-        const overlaps = recovery === 'Refresh after a peer changes the heading';
+        const overlaps = peer === 'heading';
         const storedSibling = async () => Object.values((await read()).work.frames[siblingId]!.layerTree.nodes);
-        if (recovery !== 'direct Retry') {
+        if (peer) {
             const peerTree = structuredClone(opened.work.frames[siblingId]!.layerTree);
-            const node = Object.values(peerTree.nodes).find(node => node.kind === 'text' && node.text === (overlaps ? 'Checkout' : 'Footer'));
-            if (node?.kind !== 'text') throw new Error('Expected the peer’s text layer.');
-            node.text = overlaps ? 'Peer checkout' : 'Peer footer';
+            for (const node of Object.values(peerTree.nodes)) {
+                if (node.kind !== 'text') continue;
+                if (node.text === 'Footer') node.text = 'Peer footer';
+                if (overlaps && node.text === 'Checkout') node.text = 'Peer checkout';
+            }
             await editFrameFile(siblingId, peerTree);
-            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: node.text }));
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer footer' }));
+        }
+        if (peer || typeAfterRefresh) {
             await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
             const refresh = studio.button('Refresh checkout');
             expect(refresh.disabled).toBe(false);
@@ -6349,30 +7020,61 @@ describe('Studio tools on a brand-new Work', () => {
             await act(async () => refresh.click());
             await act(async () => vi.waitFor(() => expect(onStatus.mock.calls.length).toBeGreaterThan(priorStatus)));
             expect(siblingWrites).toHaveLength(0);
+            if (refreshFails) {
+                await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+                if (typeAfterRefresh) {
+                    await typeCheckoutHeading(sibling(), 'Typed while checkout was offline');
+                    expect(sibling().textContent).toBe('Typed while checkout was offline');
+                } else {
+                    await act(async () => studio.button('Refresh').click());
+                    await vi.waitFor(() => expect(recoveryBasis).toBeDefined());
+                    await studio.settle();
+                }
+            }
         }
         const retry = onStatus.mock.lastCall?.[1];
         expect(retry?.label).toBe('Retry');
         await act(async () => retry!.run());
 
         expect(pageWrites).toHaveLength(1);
+        if (typeAfterRefresh) {
+            expect(siblingWrites).toHaveLength(0);
+            expect(sibling().textContent).toBe('Typed while checkout was offline');
+            await act(async () => studio.button('Refresh').click());
+            await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeNull());
+            expect(sibling().textContent).toBe('Checkout');
+            await act(async () => studio.button('Undo').click());
+            expect(sibling().textContent).toBe('Typed while checkout was offline');
+            const save = onStatus.mock.lastCall?.[1];
+            expect(save?.label).toBe('Save draft');
+            await act(async () => save!.run());
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Typed while checkout was offline' }));
+            expect((await read()).work.roots).toHaveLength(opened.work.roots.length + 1);
+            return;
+        }
         if (overlaps) {
             expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer checkout' }));
             expect(siblingWrites).toHaveLength(0);
             await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
             await act(async () => studio.button('Refresh').click());
-            await vi.waitFor(() => expect(sibling().textContent).toBe('Peer checkout'));
+            await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeNull());
+            expect(sibling().textContent).toBe('Peer checkout');
             await act(async () => studio.button('Undo').click());
             expect(sibling().textContent).toBe('Waiting sibling edit');
             expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer checkout' }));
             const save = onStatus.mock.lastCall?.[1];
             expect(save?.label).toBe('Save draft');
             await act(async () => save!.run());
-            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Waiting sibling edit' }));
+            expect(await storedSibling()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ text: 'Waiting sibling edit' }),
+                expect.objectContaining({ text: 'Peer footer' }),
+            ]));
+            expect((await read()).work.roots).toHaveLength(opened.work.roots.length + 1);
             return;
         }
-        expect(sceneReads).toBe(recovery === 'direct Retry' ? 2 : 3);
+        expect(sceneReads).toBe(refreshFails ? 4 : peer ? 3 : 2);
         expect(siblingWrites).toEqual([expect.objectContaining({ frameId: siblingId, repoSaveBasis: recoveryBasis })]);
-        if (recovery === 'direct Retry') expect(recoveryBasis).toMatchObject(pageBasis!);
+        if (!peer) expect(recoveryBasis).toMatchObject(pageBasis!);
         else expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer footer' }));
         const saved = await read();
         expect(saved.work.roots).toHaveLength(opened.work.roots.length + 1);

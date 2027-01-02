@@ -156,7 +156,12 @@ export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, 
     if (current && (id === editedFrameId || !sameDesignLayerTree(layerTree, draft.frames[id]?.layerTree))
       && !placesHold(layerTree, current)) checkoutDraftOverlap();
   }
-  const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));
+  return applyCheckoutDraftChanges(previous, draft, refreshed);
+}
+
+/** Apply draft changes when the recipient is already known to use the same layer identities. */
+export function applyCheckoutDraftChanges(previous: DesignWorkV1, draft: DesignWorkV1, target: DesignWorkV1): DesignWorkV1 {
+  const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, target));
   if (!merged.success) checkoutDraftOverlap();
   return merged.data;
 }
