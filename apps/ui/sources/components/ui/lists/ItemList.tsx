@@ -48,6 +48,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         ...(Platform.OS === 'web' ? { minHeight: 0 } : {}),
     },
+    // A card can be as tall as its content (`scrollHost: 'bounded'`). On native, `flex: 1` starts from no height, so the
+    // list would vanish there; its own height shrinks to the card's bound and still fills a card of a fixed height.
+    containedContainer: {
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 'auto',
+    },
     contentContainer: {
         paddingBottom: Platform.select({ ios: 34, default: 16 }),
         paddingTop: 0,
@@ -140,7 +147,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
 
     const scrollProps = {
         ref: setRefs,
-        style: [styles.container, ...page.style],
+        style: [!isWeb && page.contained ? styles.containedContainer : styles.container, ...page.style],
         contentContainerStyle: [
             styles.contentContainer,
             presentation === 'page' ? { paddingBottom: 0 } : null,

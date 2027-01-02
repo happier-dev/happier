@@ -15,7 +15,6 @@ const popovers = vi.hoisted(() => ({
       matchAnchorWidth: unknown;
       phonePresentation: unknown;
       placement: unknown;
-      flip?: unknown;
     }>
   >,
 }));
@@ -46,7 +45,6 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
           anchorRef: props.anchorRef,
           phonePresentation: props.phonePresentation,
           placement: props.placement,
-          flip: props.flip,
           matchAnchorWidth:
             props.portal && typeof props.portal === 'object'
               ? props.portal.matchAnchorWidth
@@ -91,8 +89,7 @@ it('hangs a page field select below its field box at the box width on a phone', 
     anchorRef: box.props.boxRef,
     matchAnchorWidth: true,
     phonePresentation: undefined,
-    placement: 'bottom',
-    flip: false,
+    placement: 'auto-vertical',
   });
 });
 
@@ -119,5 +116,5 @@ it('hangs a caller-drawn field trigger\'s choices from its field box the same wa
     </ListPresentationProvider>,
   );
   await vi.waitFor(() => expect(popovers.opened.length).toBeGreaterThan(0));
-  expect(popovers.opened.at(-1)).toMatchObject({ anchorRef: box, phonePresentation: undefined, placement: 'bottom', flip: false });
+  expect(popovers.opened.at(-1)).toMatchObject({ anchorRef: box, phonePresentation: undefined, placement: 'auto-vertical' });
 });

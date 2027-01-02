@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+import Yoga from 'yoga-layout';
 
 import { renderScreen } from '@/dev/testkit';
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
@@ -23,6 +24,7 @@ installPopoverCommonModuleMocks({
 });
 
 const { ModalCardFrame } = await import('./ModalCardFrame');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
 
 function flattenStyle(style: unknown): Record<string, unknown> {
   if (!style) return {};
@@ -116,6 +118,46 @@ describe('ModalCardFrame body on native', () => {
     });
     // At its bound the card hands its content exactly the body it has, as before.
     expect(flattenStyle(screen.findHostByTestId('modal-card-body')!.props.style).maxHeight).toBe(300 + frameMax - 420);
+  });
+
+  // Android walk, 2 Jan: "Customize rows" opened with its title and buttons only, its list had no height.
+  it.each([
+    { scrollHost: 'bounded', contentHeight: 300, listHeight: 300 },
+    { scrollHost: 'bounded', contentHeight: 2000, listHeight: 500 },
+    { scrollHost: 'body', contentHeight: 300, listHeight: 500 },
+  ] as const)('gives a list of $contentHeight in a $scrollHost sheet with 500 of room $listHeight', async ({ scrollHost, contentHeight, listHeight }) => {
+    const screen = await renderScreen(
+      <ModalCardFrame presentation="sheet" scrollHost={scrollHost} title="Customize rows" dimensions={{ size: 'lg' }}>
+        <ItemList testID="list">{React.createElement('Rows')}</ItemList>
+      </ModalCardFrame>,
+    );
+    // Yoga, the engine phones lay out with, places the real styles of the body, its content and the list.
+    const config = Yoga.Config.create();
+    config.setUseWebDefaults(false);
+    const room = Yoga.Node.createWithConfig(config);
+    if (scrollHost === 'body') room.setHeight(500);
+    else room.setMaxHeight(500);
+    let parent = room;
+    let list = room;
+    for (const testId of ['modal-card-body-viewport', 'modal-card-body', 'list']) {
+      const style = flattenStyle(screen.findHostByTestId(testId)!.props.style);
+      const node = Yoga.Node.createWithConfig(config);
+      if (typeof style.flex === 'number') node.setFlex(style.flex);
+      if (typeof style.flexGrow === 'number') node.setFlexGrow(style.flexGrow);
+      if (typeof style.flexShrink === 'number') node.setFlexShrink(style.flexShrink);
+      if (testId === 'list') node.setOverflow(Yoga.OVERFLOW_SCROLL);
+      parent.insertChild(node, 0);
+      parent = node;
+      list = node;
+    }
+    const content = Yoga.Node.createWithConfig(config);
+    content.setHeight(contentHeight);
+    list.insertChild(content, 0);
+    room.calculateLayout(390, undefined, Yoga.DIRECTION_LTR);
+    const height = list.getComputedHeight();
+    room.freeRecursive();
+    config.free();
+    expect(height).toBe(listHeight);
   });
 
   it('leaves a scrolling body unbounded: there the body is the one scroller', async () => {

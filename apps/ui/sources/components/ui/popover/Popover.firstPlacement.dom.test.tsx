@@ -101,7 +101,12 @@ describe('Popover first placement of a field picker', () => {
   });
 });
 
-it('opens a phone sheet field above its anchor when the choices cannot fit below', async () => {
+// A page field at the lower screen edge showed a strip of about 15 px, its choices out of reach (Android walk, 2 Jan).
+it.each([
+  { where: 'sheet', fieldTop: 745, side: 'above' },
+  { where: 'page', fieldTop: 745, side: 'above' },
+  { where: 'page', fieldTop: 600, side: 'below' },
+] as const)('opens a phone $where field at $fieldTop $side its anchor, where all its choices fit', async ({ where, fieldTop, side }) => {
   const { DropdownMenu } = await import('../forms/dropdown/DropdownMenu');
   const { PhoneSheetPushContext, createPhoneSheetPushStack } = await import('./phoneSheetPush');
   const { ListPresentationProvider } = await import('../lists/listPresentation');
@@ -111,7 +116,6 @@ it('opens a phone sheet field above its anchor when the choices cannot fit below
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
-  const fieldTop = 745;
   const fieldHeight = 32;
   const choicePanelHeight = 144;
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
@@ -126,8 +130,8 @@ it('opens a phone sheet field above its anchor when the choices cannot fit below
   function ScheduleField() {
     const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
     return (
-      <PhoneSheetPushContext.Provider value={stack}>
-        <ListPresentationProvider value="page" pageInsets="contained">
+      <PhoneSheetPushContext.Provider value={where === 'sheet' ? stack : null}>
+        <ListPresentationProvider value="page" {...(where === 'sheet' ? { pageInsets: 'contained' } : {})}>
           <View ref={anchor} testID="schedule-field" />
           <DropdownMenu open onOpenChange={() => {}} onSelect={selected} fieldAnchorRef={anchor}
             itemTrigger={{ title: 'When it runs' }} selectedId="read"
@@ -147,7 +151,8 @@ it('opens a phone sheet field above its anchor when the choices cannot fit below
     const panelBottom = panelStyle.bottom
       ? viewport.height - Number.parseFloat(panelStyle.bottom)
       : Number.parseFloat(panelStyle.top) + choicePanelHeight;
-    expect(panelBottom).toBeLessThanOrEqual(fieldTop);
+    if (side === 'above') expect(panelBottom).toBeLessThanOrEqual(fieldTop);
+    else expect(panelBottom - choicePanelHeight).toBeGreaterThanOrEqual(fieldTop + fieldHeight);
     await act(async () => { option!.click(); await vi.advanceTimersByTimeAsync(200); });
     expect(selected).toHaveBeenCalledWith('alert', expect.anything());
   } finally {
