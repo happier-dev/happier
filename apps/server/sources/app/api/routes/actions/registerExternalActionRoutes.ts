@@ -216,6 +216,15 @@ async function readMovedSession(accountId: string, sessionId: string, to: Readon
         ? { sessionId, fromMachineId: placement.machineId, fromInstallationId: placement.installationId, atSeq: session.seq } : null;
 }
 
+/** Project birth data from the installed Session admission returned by the Home. */
+export function projectAdmittedSessionBirthLead(
+    admittedSource: AdmittedHttpSessionSource,
+    origin: NonNullable<ExternalActionExecutionAuthorizationBindingV1['sessionActionOrigin']>,
+) {
+    const workDepth = origin.agentStartAdmission?.workDepth;
+    return workDepth === undefined ? undefined : { sessionId: admittedSource.sourceSessionId, workDepth };
+}
+
 /** Both public dispatch and proof issuance consume the same installed Session provenance. */
 async function readInstalledSessionRequestPrincipal(
     app: Fastify,
@@ -1786,7 +1795,11 @@ export function registerExternalActionRoutes(
                     ...(reviewNewRound ? { reviewNewRound } : {}),
                     serverIdentityId: homeId,
                     ...provenance,
-                    ...(scopedSessionOriginStart ? { sessionActionOrigin: undefined } : {}),
+                    ...(scopedSessionOriginStart ? {
+                        sessionActionOrigin: undefined,
+                        sessionBirthLead: admittedSource && 'sessionActionOrigin' in principal && principal.sessionActionOrigin
+                            ? projectAdmittedSessionBirthLead(admittedSource, principal.sessionActionOrigin) : undefined,
+                    } : {}),
                     machineId: receivingMachineId,
                     ...(requesterOperationRead ? { requesterOperationRead }
                         : 'role' in admission ? { admittedMachineRole: admission.role } : {}),

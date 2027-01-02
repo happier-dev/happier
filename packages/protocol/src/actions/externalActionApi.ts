@@ -1,3 +1,4 @@
+import { SessionWorkDepthV1Schema } from '../sessions/creation/sessionWorkDepthV1.js';
 import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { REVIEW_APPLY_ACTION_ID_V1 } from './actionIds.js';
 import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
@@ -2238,6 +2239,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
       requestId: ExternalActionRequestIdV1Schema,
       requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     })),
+    /** The checked source of a scoped Agent start, without the full origin or its authority. */
+    sessionBirthLead: z.optional(z.strictObject({ sessionId: ExternalActionTargetIdV1Schema, workDepth: SessionWorkDepthV1Schema })),
     sessionActionOrigin: z.optional(SessionActionRpcOriginV1Schema),
     sessionActionSource: z.optional(ExternalActionSessionSourceV1Schema),
     workflowActionOrigin: z.optional(ExternalActionWorkflowOriginV1Schema),

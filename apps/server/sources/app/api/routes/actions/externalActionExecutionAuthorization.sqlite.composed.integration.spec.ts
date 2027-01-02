@@ -6424,6 +6424,7 @@ describe("external Action execution authorization", () => {
             const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
             let machineSide: ((request: ExternalActionDaemonDispatchRequest, machineAdmission: unknown) => Promise<unknown>) | undefined;
             const publication: { route: string; status: number }[] = [];
+            const birthRefusals: { status: number; cause: unknown }[] = [];
             let replay: { url: string; bearer: string; body: Record<string, unknown> } | undefined;
             let issuedSpawnProof: string | undefined;
             const daemonTransport = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
@@ -6432,6 +6433,13 @@ describe("external Action execution authorization", () => {
                     return { ok: true, result: await machineSide(callParams as ExternalActionDaemonDispatchRequest, machineAdmission) as never };
                 } });
             const shared = await sharedFullMachine(ownCli ? 'post-quantum E2EE' : 'plain', ownCli ? 'account' : 'team', 'view', { daemonTransport, configure: routes => {
+                routes.addHook('onSend', async (request, reply, payload) => {
+                    if (request.method === 'POST' && request.routeOptions.url === '/v1/sessions'
+                        && reply.statusCode === 403 && typeof payload === 'string') {
+                        birthRefusals.push({ status: reply.statusCode, cause: JSON.parse(payload).error });
+                    }
+                    return payload;
+                });
                 routes.addHook('onResponse', async (request, reply) => {
                     const route = request.routeOptions.url;
                     if (request.method === 'POST' && (route === '/v1/access-keys/:sessionId/:machineId'
@@ -6492,7 +6500,7 @@ describe("external Action execution authorization", () => {
                 // This persistence fixture enters at the daemon's birth writer. The CLI
                 // scoped-start suite exercises the installed Action executor and launch preflight.
                 const birthExecutor: Parameters<typeof executeExternalAction>[0]['executor'] = {
-                    execute: async (_actionId, _input, context) => {
+                    execute: async (_actionId, input, context) => {
                         const authorization = context?.externalActionExecutionAuthorization;
                         if (!authorization) throw new Error('The destination did not receive an admitted start');
                         expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
@@ -6500,11 +6508,11 @@ describe("external Action execution authorization", () => {
                         expect(authorization.binding.provenance?.sessionActionOrigin).toBeUndefined();
                         const authority = readRestrictedSessionHttpAuthority(authorization, token);
                         if (!authority) throw new Error('The destination has no requester HTTP projection');
-                        let status: number | undefined;
                         const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
                             metadata: { path: '/workspace', host: 'receiving-machine' },
-                            onHttpRefusal: value => { status = value; } });
-                        if (!birth) throw new Error(`The admitted Session birth failed: ${status}`);
+                            manager: (input as { manager?: { sessionId: string } }).manager,
+                        });
+                        if (!birth) return { ok: false, errorCode: 'spawn_failed', error: 'Session birth was refused' };
                         if (birth.created) births.push(birth.sessionId);
                         issuedSpawnProof = authorization.token;
                         if (ownCli) return { ok: true, result: { type: 'pending', retryWithSameCreationKey: true,
@@ -6528,7 +6536,7 @@ describe("external Action execution authorization", () => {
                     return createExternalActionDaemonDispatchResponse(result.prepared);
                 };
 
-                const prepare = async (person: typeof requester, source: typeof requesterFixture, sessionId: string) => {
+                const prepare = async (person: typeof requester, source: typeof requesterFixture, sessionId: string, managerSessionId: string | null = sessionId, admitsLead = true) => {
                     const requestId = crypto.randomUUID();
                     let bearer;
                     if (ownCli) {
@@ -6541,9 +6549,11 @@ describe("external Action execution authorization", () => {
                             { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
                     }
                     const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, callerPermissionMode: 'default',
-                        sourceTurnId: 'original-agent-turn', caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
+                        sourceTurnId: 'original-agent-turn', caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                        ...(admitsLead ? { agentStartAdmission: { workDepth: 1 } } : {}) });
                     const executionTarget = { serverId: homeId, machineId };
-                    const input = { ...shared.spawnInput, executionTarget, creationKey: requestId, permissionMode: 'default' as const,
+                    const input = { ...shared.spawnInput, ...(managerSessionId ? { manager: { sessionId: managerSessionId } } : {}),
+                        executionTarget, creationKey: requestId, permissionMode: 'default' as const,
                         sessionPlacement: { kind: 'machine' as const, target: executionTarget },
                         connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
                     return { input, origin, send: () => dispatchOriginalAccountAction({ actionId: spawnAction, requestId,
@@ -6570,6 +6580,7 @@ describe("external Action execution authorization", () => {
 
                 const allowed = await prepare(requester, source, sourceSessionId);
                 const started = await allowed.send();
+                expect(birthRefusals).toEqual([]);
                 expect(births).toHaveLength(1);
                 if (ownCli) {
                     expect(publication).toEqual([
@@ -6612,6 +6623,31 @@ describe("external Action execution authorization", () => {
                 const unshared = await (await prepare(outsider, outsiderSource, outsiderSessionId)).send();
                 expect(unshared, JSON.stringify(unshared)).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
                 expect(await sessions()).toEqual(oneBirth);
+                expect(await db.sessionFollowEdge.findFirst({
+                    where: { relation: 'manager', sourceSessionId: births[0], destinationSessionId: sourceSessionId },
+                })).not.toBeNull();
+
+                const siblingId = await shared.startAgentSession(source, requester.accountId, crypto.randomUUID());
+                const otherHost = originKind === 'own CLI' ? 'shared Machine' : 'own Machine';
+                const elsewhereId = await shared.startAgentSession(otherHost, requester.accountId, crypto.randomUUID());
+                const before = await db.session.count({ where: { accountId: requester.accountId } });
+                for (const [managerId, admitsLead] of [
+                    [siblingId, true], [outsiderSessionId, true], [elsewhereId, true], [sourceSessionId, false],
+                ] as const) {
+                    const refused = await (await prepare(requester, source, sourceSessionId, managerId, admitsLead)).send();
+                    expect(refused).toMatchObject({ ok: false });
+                    expect(birthRefusals.shift()).toEqual({ status: 403, cause: 'credential_scope_denied' });
+                    expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(before);
+                }
+                expect(birthRefusals).toEqual([]);
+
+                // Older callers omit the manager but still carry the signed helper admission.
+                const withoutManager = await prepare(requester, source, sourceSessionId, null);
+                expect(await withoutManager.send()).toMatchObject({ ok: true });
+                expect(births).toHaveLength(2);
+                expect(await db.session.findUnique({ where: { id: births[1] },
+                    select: { accountId: true, workDepth: true } })).toEqual({ accountId: requester.accountId, workDepth: 1 });
+                expect(await db.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: births[1] } })).toBeNull();
             } finally {
                 try { await app.close(); } finally {
                     restoreEnv(envBefore);

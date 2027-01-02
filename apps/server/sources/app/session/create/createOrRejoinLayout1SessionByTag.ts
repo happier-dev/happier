@@ -1,3 +1,4 @@
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -45,6 +46,19 @@ import { readLayout1SessionCreatePublicationAudienceInTx, readNewbornSessionCrea
  * rewrites stored content, placement or mode; its ordinary lifecycle restores
  * archived rows and refreshes recency for a stopped Session.
  */
+
+function readSignedSessionBirthPlacement(
+    prepared: PreparedLayout1SessionCreate,
+    authorization: SessionCreationExecutionAuthorization | undefined,
+): PreparedLayout1SessionCreate | null {
+    if (!prepared.restrictedSpawnBirth || !authorization || 'binding' in authorization
+        || authorization.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
+        || authorization.accountId === authorization.custodianAccountId || authorization.enrolledWorkflowRunStep) return prepared;
+
+    const lead = authorization.sessionBirthLead;
+    if (prepared.manager && prepared.manager.sessionId !== lead?.sessionId) return null;
+    return lead ? { ...prepared, workDepth: lead.workDepth } : prepared;
+}
 
 function isExistingSessionStorageCompatibleWithCreateRequest(params: Readonly<{
     requestedStorageState: "machine_only" | undefined;
@@ -373,11 +387,13 @@ async function rejoinAdmittedLayout1SessionByTagInTx(
  * unique-insert losers rejoin its winner through the same preparation.
  */
 export async function createOrRejoinLayout1SessionByTag(
-    prepared: PreparedLayout1SessionCreate,
+    requested: PreparedLayout1SessionCreate,
     authentication: SessionAccessAuthentication,
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
     poolTransport?: SessionLifecyclePoolTransport,
 ): Promise<Layout1SessionCreateOutcome> {
+    const prepared = readSignedSessionBirthPlacement(requested, sessionCreationAuthorization);
+    if (!prepared) return { kind: 'rejected', rejection: { reason: 'credential_scope_denied' } };
     const accountLocal = hasOnlyAccountLocalCreationAdmission(prepared, authentication, sessionCreationAuthorization);
     const audience = poolTransport && !accountLocal ? await inReadSnapshot(tx =>
         readLayout1SessionCreatePublicationAudienceInTx(tx, { ...prepared, sessionCreationAuthorization })) : undefined;

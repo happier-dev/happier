@@ -152,7 +152,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 }
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
-async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json', workspaceDir?: string,
+async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json' | 'session-mcp-tool', workspaceDir?: string,
   guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; inferenceUrl?: string; captureReviewSignIn?: true; ownerClaudeKey?: string }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
@@ -1569,8 +1569,8 @@ it.each(['own', 'restricted'] as const)('uses the one-start Collect interval on 
 
 it.runIf(process.platform === 'linux').each(['plain', 'e2ee'] as const)(
   'enforces the receiver quiet interval and refuses a conflicting choice in a %s guest birth', async mode => {
-    const shared = await shareComputer('echo-user-text', undefined, { mode, receiverQuietPolicy: true });
-    const { fixture, owner, guest, machine } = shared;
+    const shared = await shareComputer('session-mcp-tool', undefined, { mode, receiverQuietPolicy: true });
+    const { fixture, owner, guest, machine, agent } = shared;
     const { policy } = HomeGovernanceProjectionV1Schema.parse(await accept(owner, 'home.governance.get', {}));
     await accept(owner, 'home.policy.set', { expectedRevision: policy.revision,
       sessionDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } });
@@ -1578,9 +1578,14 @@ it.runIf(process.platform === 'linux').each(['plain', 'e2ee'] as const)(
       status: 'loaded', policy: { organization: 'Receiver policy', sessionDefaults: { locked: true } },
     });
 
-    await guest.withPersonActionClient(async (execute, _composed, openSession) => {
-      const { act, start, submit } = guestCalls(execute, shared);
-      const crew = mode === 'e2ee' ? CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(
+    // Encrypted fresh Session starts on a shared computer use the signed road
+    // from another computer. Work placed beside the encrypted lead uses Runs.
+    const leadMachine = mode === 'e2ee' ? await fixture.enrollDaemon(guest, {
+      env: { HAPPIER_CLAUDE_PATH: agent.executablePath },
+    }) : machine;
+    await guest.withPersonActionClient(async execute => {
+      const { act, start } = guestCalls(execute, { ...shared, machine: leadMachine });
+      const crew = CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(
         await act(CREW_CREATE_ACTION_ID_V1, { crew: {
           name: 'Quiet interval Crew',
           lead: { rowId: 'lead', as: 'session', roleId: 'builder', label: 'Lead', job: 'Coordinate the checks.',
@@ -1588,16 +1593,55 @@ it.runIf(process.platform === 'linux').each(['plain', 'e2ee'] as const)(
           members: [{ rowId: 'helper', as: 'session', roleId: 'assistant', job: 'Run the check.',
             setup: { kind: 'custom', setup: { preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget) } } }],
         } }),
-      ) : undefined;
-      const leadId = await start(crew ? { crewId: crew.crewId } : {});
-      await openSession(leadId);
-      const helperStart = { manager: { sessionId: leadId }, ...(crew ? { crewRowId: 'helper' } : {}) };
+      );
+      const leadId = await start({ crewId: crew.crewId, permissionMode: 'yolo' });
+      const readLead = () => fetchSessionV2(fixture.server.baseUrl, guest.auth.token, leadId);
+      const warmup = await execute('session.message.send', { sessionId: leadId, message: 'Confirm the lead is ready.', reply: 'none' });
+      expect(warmup).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      await waitFor(async () => (await readLead()).latestTurnStatus === 'completed',
+        { context: 'the lead finishes its first turn' });
+      const submit = async (input: Record<string, unknown> = {}) => {
+        const previous = await readLead();
+        const requestId = randomUUID();
+        const sent = SessionMessageSendResultV1Schema.parse(await act('session.message.send', {
+          sessionId: leadId, reply: 'none', message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({
+            requestId, actionId: 'session.spawn_new', input: {
+              crewRowId: 'helper', ...input,
+              ...(mode === 'e2ee' ? { manager: { sessionId: leadId }, executionTarget: machine.target,
+                directory: { kind: 'path', path: machine.workspaceDir },
+                connectedServices: shared.connectedServices } : {}),
+            },
+          })}`,
+        }));
+        expect(['accepted', 'alreadyAccepted'], JSON.stringify(sent)).toContain(sent.status);
+        let outcome: unknown;
+        await waitFor(async () => {
+          const answer = (await readFakeClaudeLogEvents(agent.logPath)).find(event =>
+            event.type === 'session_mcp_action_result' && event.requestId === requestId);
+          outcome = answer?.result;
+          return answer !== undefined;
+        }, { timeoutMs: 120_000, intervalMs: 1_000, context: 'the lead receives its helper-start result' });
+        const result = ActionExecuteResultSchema.parse(outcome);
+        const joined = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, result);
+        await waitFor(async () => {
+          const current = await readLead();
+          return current.latestTurnId !== previous.latestTurnId && current.latestTurnStatus === 'completed';
+        }, { context: 'the lead finishes the helper-start turn' });
+        return joined;
+      };
+      const startHelper = async (input?: Record<string, unknown>) => {
+        const result = await submit(input);
+        if (!result.ok) throw new Error(`Helper start: ${JSON.stringify(result)}`);
+        const created = SessionSpawnNewActionResultV1Schema.parse(result.result);
+        if (created.type !== 'success') throw new Error(`Helper did not start: ${created.type}`);
+        return created.sessionId;
+      };
       const listIds = async () => (await fetchSessionsV2(fixture.server.baseUrl, guest.auth.token)).sessions.map(session => session.id).sort();
       const before = await listIds();
-      expect(await submit({ ...helperStart, startSettings: { coordinationHelperQuietReport: { afterMinutes: 3 } } })).toMatchObject({
+      expect(await submit({ startSettings: { coordinationHelperQuietReport: { afterMinutes: 3 } } })).toMatchObject({
         ok: false, errorCode: 'organization_policy_locked', effectAttempted: false,
       });
-      expect(await submit({ ...helperStart, startSettings: { sessionMessageCollect: { afterMinutes: 5 } } })).toMatchObject({
+      expect(await submit({ startSettings: { sessionMessageCollect: { afterMinutes: 5 } } })).toMatchObject({
         ok: false, errorCode: 'organization_policy_locked', effectAttempted: false,
         error: expect.stringContaining('sessionDefaults.settings.sessionMessageCollect'),
       });
@@ -1608,13 +1652,16 @@ it.runIf(process.platform === 'linux').each(['plain', 'e2ee'] as const)(
         expect(birth.sessionBefore.encryptionMode).toBe(mode);
         if (mode === 'e2ee') {
           await waitFor(async () => (await readRunner(machine.homeDir, sessionId))?.quietInterval === 480_000,
-            { context: 'the receiving daemon persists the effective quiet interval for the encrypted Session' });
+            { context: 'the receiving daemon persists the effective quiet interval for the encrypted Session' }).catch(async error => {
+            const runner = await readRunner(machine.homeDir, sessionId);
+            throw new Error(`The guest birth ran: ${runner !== null}. Effective quiet interval: ${runner?.quietInterval}.`, { cause: error });
+          });
         } else {
           expect(birth.metadata.tellLeadWhenQuietAfterMs).toBe(480_000);
         }
         return birth.metadata;
       };
-      const inherited = await assertInterval(await start(helperStart));
+      const inherited = await assertInterval(await startHelper());
       if (mode === 'plain') {
         expect(inherited.work).toMatchObject({
           sessionStartSettingsV1: { coordinationHelperQuietReport: { value: { afterMinutes: 8 }, source: 'policy', fixed: true } },
@@ -1623,7 +1670,7 @@ it.runIf(process.platform === 'linux').each(['plain', 'e2ee'] as const)(
         expect(inherited).not.toHaveProperty('work.sessionStartSettingsV1.coordinationHelperQuietReport');
       }
       const value = { afterMinutes: 8 };
-      const chosen = await assertInterval(await start({ ...helperStart, startSettings: { coordinationHelperQuietReport: value } }));
+      const chosen = await assertInterval(await startHelper({ startSettings: { coordinationHelperQuietReport: value } }));
       expect(chosen.work).toMatchObject({ sessionStartSettingsV1: { coordinationHelperQuietReport: { value } } });
     });
   }, 900_000);
@@ -1836,6 +1883,18 @@ it.each([
     db.close();
   }
 }, 900_000);
+
+it('starts a Session under the lead a plain guest names on a Full computer', async () => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode: 'plain' });
+  const { fixture, guest } = shared;
+  await guest.withPersonActionClient(async execute => {
+    const { start } = guestCalls(execute, shared);
+    const leadId = await start();
+    const childId = await start({ manager: { sessionId: leadId } });
+    expect(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, childId))
+      .toMatchObject({ encryptionMode: 'plain', manager: { sessionId: leadId } });
+  });
+}, 300_000);
 
 it('shows a plain guest the exact ordinary Send refusal after Full returns', async () => {
   const shared = await shareComputer('echo-user-text', undefined, { mode: 'plain' });

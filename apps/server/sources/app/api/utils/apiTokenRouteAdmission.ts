@@ -212,7 +212,8 @@ export async function admitRestrictedMachineActionRoute(
         }
         if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
             || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field) || stepRunId !== undefined
-                    && (field === "originRunId" || field === "ownerRecipientContentPublicKeyFingerprint" || field === "manager")
+                    && (field === "originRunId" || field === "ownerRecipientContentPublicKeyFingerprint")
+                || field === "manager" && (stepRunId !== undefined || binding.accountId !== binding.custodianAccountId)
                 // The person's device names an encrypted Session: it seals the owner record to that id.
                 || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee"
                 || answersInDiscussion && discussionBirthFields.has(field))
