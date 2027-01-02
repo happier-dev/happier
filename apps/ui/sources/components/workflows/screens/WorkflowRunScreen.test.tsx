@@ -2500,6 +2500,26 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.stepEdits?.get('ask-nora')).toContain('workflows.run.stepsEdit.added');
     });
 
+    it('shows the words a step has now once it was changed while the Run went on, also after it ended', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
+        await renderRunScreen({ run });
+        const key = workflowRunStoreKey(run.id);
+        await vi.waitFor(() => expect(readContentProps()?.definition).toBeDefined());
+        const opened = getStorage().getState().workflowRunDetailsById[key]!;
+        const words = () => readContentProps()?.definition?.blocks.map(block => block.kind === 'step' ? block.document.text : null);
+        const before = words()!;
+        const revisedDefinition = { ...opened.definition, blocks: opened.definition.blocks.map((block, index) => index === 0 && block.kind === 'step'
+            ? { ...block, document: { ...block.document, text: 'Third sign. In green.' } } : block) };
+        const changed = { ...opened, revisedDefinition, definitionRevisionHistory: [{ revision: 1, blockIds: [opened.definition.blocks[0]!.id],
+            attribution: { editorAccountId: 'account-a', editedAtMs: 1_790_000_000_000 } }] };
+        await act(async () => getStorage().getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run), detail: changed }]));
+        expect(words()).toEqual(['Third sign. In green.', ...before.slice(1)]);
+        const ended = createWorkflowRunSummaryFixture({ state: 'succeeded', origin: { kind: 'direct' }, revision: run.revision + 1 });
+        await act(async () => getStorage().getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(ended),
+            detail: { ...changed, run: ended, editor: { kind: 'unavailable', reason: 'ineligible_state' } } }]));
+        expect(words()).toEqual(['Third sign. In green.', ...before.slice(1)]);
+    });
+
     it('offers no change of steps, and says nothing of one, when the change history of a Run could not be read', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
         await renderRunScreen({ run });

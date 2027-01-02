@@ -464,6 +464,9 @@ export function createWorkflowRunRevisionHistoryV1(
     readStructures(revision: number): readonly WorkflowRunSequenceRevisionV1[] {
       return records(revision).flatMap(record => record.structure ?? []);
     },
+    hasChangedSettings(throughRevision: number): boolean {
+      return records(throughRevision).some(record => record.settings.length > 0);
+    },
     hasReorderedStructure(throughRevision: number, definition: WorkflowDefinitionV1): boolean {
       const previous = new Map<string, readonly string[]>();
       rewriteWorkflowBlocks(definition, block => block, (list, key) => {

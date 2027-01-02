@@ -4888,7 +4888,10 @@ describe("workflowRunService (integration)", () => {
                             expect(controller.signal.aborted).toBe(true);
                         } else {
                             const detail = await editable;
-                            expect(detail).toStrictEqual(ordinary);
+                            // Without its history the Run opens with the steps it was started with.
+                            expect(ordinary).toHaveProperty("revisedDefinition");
+                            expect(detail).toStrictEqual(Object.fromEntries(Object.entries(ordinary as object)
+                                .filter(([field]) => field !== "revisedDefinition" && field !== "insertedStepLeaves")));
                             expect(detail).not.toHaveProperty("definitionRevisionHistory");
                             expect(detail).not.toHaveProperty("editor");
                         }

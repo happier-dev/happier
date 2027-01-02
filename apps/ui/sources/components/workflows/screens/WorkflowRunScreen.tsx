@@ -200,7 +200,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { readWorkflowRunShownSteps, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
+import { readWorkflowRunPieceLeaves, readWorkflowRunShownLeaves, readWorkflowRunShownSteps, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
 import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, createWorkflowRunStepsRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewOverviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
@@ -1327,10 +1327,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const visibleStepRevisions = contentBelongsToActiveScope ? detail?.definitionRevisionHistory : undefined;
-    // A Run starts again from `visibleDefinition`; its page also shows the steps added while it went on.
+    // A Run starts again from `visibleDefinition`; its page shows what changed and was added while it went on.
     const runDefinition = React.useMemo(() => visibleDefinition === null ? null
-        : readWorkflowRunShownSteps({ definition: visibleDefinition, editor: detail?.editor, revisedDefinition: detail?.revisedDefinition }),
-    [detail?.editor, detail?.revisedDefinition, visibleDefinition]);
+        : readWorkflowRunShownSteps({ definition: visibleDefinition, authoredDefinition: detail?.authoredDefinition ?? visibleDefinition,
+            editor: detail?.editor, revisedDefinition: detail?.revisedDefinition }),
+    [detail?.authoredDefinition, detail?.editor, detail?.revisedDefinition, visibleDefinition]);
     const readStepEdits = React.useMemo(() => readWorkflowStepEdits(visibleStepRevisions, visibleDefinition ?? undefined), [visibleDefinition, visibleStepRevisions]);
     const stepEdits = useWorkflowStepEditLabels(readStepEdits, accountLifetime);
     const leftOutSteps = React.useMemo(() => new Set([...readStepEdits].flatMap(([blockId, { leftOut }]) => leftOut ? [blockId] : [])), [readStepEdits]);
@@ -1403,8 +1404,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const acceptedChildren = visibleAcceptedContext?.frozenChildren;
     const acceptedLeaves = visibleAcceptedContext?.materializedLeaves;
     const insertedStepLeaves = contentBelongsToActiveScope ? detail?.insertedStepLeaves : undefined;
-    const shownLeaves = React.useMemo(() => insertedStepLeaves?.length
-        ? [...(acceptedLeaves ?? []), ...insertedStepLeaves] : acceptedLeaves, [acceptedLeaves, insertedStepLeaves]);
+    const shownLeaves = React.useMemo(() => readWorkflowRunShownLeaves(acceptedLeaves, insertedStepLeaves), [acceptedLeaves, insertedStepLeaves]);
     const acceptedInputs = visibleAcceptedContext?.inputs;
     const { acceptedDestinations, hasOtherDestination } = React.useMemo(() => {
         const acceptedDestinations = visibleDefinition === null || acceptedInputs === undefined ? []
@@ -2224,6 +2224,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const selectedProgress = selectedInvocationId === null
         ? null
         : visibleProgressByInvocationId.get(selectedInvocationId) ?? null;
+    const selectedLifecycle = selectedInvocation?.lifecycle;
+    const selectedPieceLeaves = React.useMemo(() => readWorkflowRunPieceLeaves({ started: acceptedLeaves, shown: shownLeaves,
+        history: visibleStepRevisions, progress: selectedProgress, lifecycle: selectedLifecycle }),
+    [acceptedLeaves, selectedLifecycle, selectedProgress, shownLeaves, visibleStepRevisions]);
     const selectedExecution = selectedProgress?.execution;
     const startingSessionId = activelyViewed && !historyOnly && summary?.state === 'running'
         && selectedInvocation?.lifecycle === 'admitting' && selectedProgress?.blockKind === 'action'
@@ -3470,6 +3474,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 suiteResults={suiteResults}
                 testBasis={testBasis}
                 materializedLeaves={shownLeaves}
+                selectedPieceLeaves={selectedPieceLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
                 stepEdits={stepEdits}
                 leftOutSteps={leftOutSteps}

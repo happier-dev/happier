@@ -935,7 +935,7 @@ function qualifyAcceptedRunSubject(accepted: WorkflowRunAcceptedContentV1, runOw
   return qualifyRunSubject(subject, requester?.accountId ?? runOwnerAccountId);
 }
 
-/** An inserted step's recorded engine for Run presentation. */
+/** The recorded engine of an inserted or changed step for Run presentation. */
 function projectInsertedStepLeaf(leaf: WorkflowMaterializedLeafV1): WorkflowMaterializedLeafV1 {
   const { sourceKey, blockId, kind, authoredWorkspace, executionTarget, role, participant, engineBindings, participantBindings,
     sessionBindings } = leaf;
@@ -7016,10 +7016,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
       const revisedDefinition = history && (history.readStructures(revision).some(sequence => sequence.inserted?.length)
-        || history.hasReorderedStructure(revision, accepted.authoredDefinition))
+        || history.hasReorderedStructure(revision, accepted.authoredDefinition) || history.hasChangedSettings(revision))
         ? history.projectDefinition(revision, accepted.definition) : undefined;
+      const readEditedLeaf = (leaf: WorkflowMaterializedLeafV1) => {
+        const edit = history?.readChanges(revision, leaf.sourceKey, leaf.blockId).leaf;
+        return edit && projectWorkflowRunEditedLeafV1(leaf, edit);
+      };
       const insertedStepLeaves = revisedDefinition && history
-        ? [...history.readInsertedLeaves(revision)].filter(leaf => leaf.kind === 'step').map(projectInsertedStepLeaf)
+        ? [...accepted.materializedLeaves.flatMap(leaf => readEditedLeaf(leaf) ?? []),
+          ...[...history.readInsertedLeaves(revision)].map(leaf => readEditedLeaf(leaf) ?? leaf)]
+          .filter(leaf => leaf.kind === 'step').map(projectInsertedStepLeaf)
         : [];
       let result: unknown;
       let finalProducer: ReturnType<typeof projectWorkflowFinalResultProducerV1> | undefined;

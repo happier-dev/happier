@@ -344,6 +344,52 @@ it('shows a completed inserted Agent in Workflow Run details for owners and view
   expect.soft(viewerDetail).toMatchObject({ insertedStepLeaves: [insertedLeaf] });
 });
 
+it.each(['words', 'model'] as const)('shows everybody the %s a step has now, while the Workflow Run goes on and after it ended', async change => {
+  const { readWorkflowRunShownLeaves, readWorkflowRunShownSteps } = await import('../../../../../apps/ui/sources/sync/domains/workflows/workflowRunStepEdits');
+  const modelSelection = { v: 1 as const, updatedAt: 1, ref: {
+    agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: 'held-model' } };
+  const held = holdOmissionTurn('source', { source: { kind: 'final_text', text: 'Prepared' } });
+  const source = step('source', { execution: { modelSelection } });
+  const tail = step('tail');
+  const definition = omissionDefinition([source, tail, step('last')]);
+  const accounts = { starter: 'starting-member', editor: 'editing-member' };
+  const run = change === 'model'
+    ? await startRunForOmissionRepair(definition, { sessionInput: held.input }, undefined, undefined, undefined, accounts)
+    : await startRunForOmissionRepair(definition, { sessionInput: held.input });
+  const running = run.coordinate(0);
+  void running.then(() => held.started.reject(new Error('Source turn was never observed')), held.started.reject);
+  const read = async () => {
+    const result = WorkflowRunGetResultV1Schema.parse(await run.owner.execute({ actionId: 'workflow.run.get', input: { runId: run.runId }, context: run.context }));
+    const shown = readWorkflowRunShownSteps(result).blocks.map(block => block.kind === 'step' ? { id: block.id, text: block.document.text, execution: block.execution } : null);
+    const model = readWorkflowRunShownLeaves(result.acceptedContext.materializedLeaves, result.insertedStepLeaves)
+      ?.find(leaf => leaf.blockId === 'tail')?.selection.modelSelection;
+    return { result, shown, model };
+  };
+  const now = change === 'words' ? step('tail', { document: { text: 'tail in green', references: [], attachments: [] } })
+    : step('tail', { execution: { modelSelection } });
+  let before: Awaited<ReturnType<typeof read>>;
+  try {
+    await held.started.promise;
+    before = await read();
+    expect(before.result).not.toHaveProperty('revisedDefinition');
+    await expect(run.edit(0, omissionDefinition([source, now, step('last')])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 1 } });
+    await expect(run.edit(1, omissionDefinition([source, now])))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'accepted', revision: 2 } });
+    const changed = before.shown.map(block => block?.id !== 'tail' ? block : change === 'words'
+      ? { ...block, text: 'tail in green' } : { ...block, execution: expect.objectContaining({ modelSelection }) });
+    const during = await read();
+    expect(during.shown).toEqual(changed);
+    expect(during.model?.ref).toEqual(change === 'words' ? undefined : modelSelection.ref);
+    expect(during.result.definition).toEqual(before.result.definition);
+    held.release.resolve();
+    await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+    const ended = await read();
+    expect(ended.shown).toEqual(changed);
+    expect(ended.model).toEqual(during.model);
+  } finally { held.release.resolve(); await running; }
+});
+
 it('queues an inserted Agent until a piece with its real preceding result has room to start', async () => {
   const sourcesReady = Promise.withResolvers<void>();
   const letSourcesFinish = Promise.withResolvers<void>();

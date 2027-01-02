@@ -317,6 +317,8 @@ export type WorkflowRunContentProps = Readonly<{
     testBasis?: WorkflowSuiteBasis;
     /** Accepted execution identities, never today's role or engine defaults. */
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
+    /** The same for the opened piece, which keeps the Agent it began with when its step was given another one. */
+    selectedPieceLeaves?: readonly WorkflowMaterializedLeafV1[];
     /** Frozen accepted-context fact, prepared by the Run read owner. */
     rolesChangedForRun?: boolean;
     /** Who changed which step while this Run went on, in words. */
@@ -2443,6 +2445,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         </View>
     );
 
+    const selectedPieceLeaves = props.selectedPieceLeaves ?? props.materializedLeaves;
     /**
      * The one selected detail, built once and handed to whichever presentation
      * the layout selects. A different attempt is a different review — the
@@ -2465,7 +2468,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             definition = props.frozenChildren?.[sourceKey] ?? null;
         }
         const leaf = definition === null || entry === undefined ? undefined
-            : props.materializedLeaves?.find((candidate) => candidate.sourceKey === sourceKey && candidate.blockId === entry.blockId);
+            : selectedPieceLeaves?.find((candidate) => candidate.sourceKey === sourceKey && candidate.blockId === entry.blockId);
         const block = definition === null || entry === undefined ? undefined
             : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find((candidate) => candidate.id === entry.blockId);
         // Every accepted leaf carries the resolved default Agent; only an Agent step runs it.
@@ -2497,7 +2500,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 && (block.metricReaction !== undefined || (definition?.homeViewCheck !== undefined && block.id === CHECK_LOOK_STEP_ID)),
         };
     }, [attentionWaitsForYou, derivedStructure, formatOccurrence, presentEngine, props.definition, props.frozenChildren, setupMachine, viewerCanAct,
-        props.materializedLeaves, props.selectedInvocationId, props.selectedInvocationProgress?.attempt,
+        selectedPieceLeaves, props.selectedInvocationId, props.selectedInvocationProgress?.attempt,
         props.selectedInvocationProgress?.blockKind, props.selectedInvocationProgress?.timing, selectedInvocation, recordedStatuses]);
     const selectedDetailSubtitle = selectedDetail.subtitle;
     // A step with no recovery choice still has a way forward on this page: the action the Run itself offers

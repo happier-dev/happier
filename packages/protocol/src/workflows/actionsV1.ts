@@ -1125,9 +1125,9 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
   editor: z.optional(WorkflowRunEditorV1Schema),
   definitionRevisionHistory: z.optional(z.array(WorkflowRunRevisionHistoryEntryV1Schema)),
   definition: WorkflowDefinitionV1Schema,
-  /** Current Run structure and settings when a revision has inserted a step. */
+  /** Current Run structure and settings when a revision has inserted, moved or changed a step. */
   revisedDefinition: zMini.optional(WorkflowDefinitionV1Schema),
-  /** Recorded Agent choices for inserted steps, projected from retained revisions. */
+  /** Recorded Agent choices that hold now for inserted steps and for steps given another Agent, projected from retained revisions. */
   insertedStepLeaves: z.optional(z.array(WorkflowMaterializedLeafV1Schema)),
   acceptedContext: WorkflowRunAcceptedContextV1Schema,
   /** Exact qualified values selected by the accepted definition. */

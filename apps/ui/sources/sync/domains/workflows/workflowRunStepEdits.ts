@@ -2,6 +2,8 @@ import type { WorkflowRunEditorV1, WorkflowRunGetResultV1 } from '@happier-dev/p
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { createWorkflowLeafBlock, findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, rewriteWorkflowBlocks, walkWorkflowBlocks, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { compareWorkflowRunDefinitionRevisionV1, projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readWorkflowInvocationDefinitionPinV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowRunEditedEngineV1, WorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunStepSettingsV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
@@ -16,6 +18,9 @@ export function withoutWorkflowRunSteps(definition: WorkflowDefinitionV1, leftOu
     return leftOut.size === 0 ? definition : rewriteWorkflowBlocks(definition, block => block,
         list => list.some(({ id }) => leftOut.has(id)) ? list.filter(({ id }) => !leftOut.has(id)) : list);
 }
+
+const blocksByIdOf = (definition: WorkflowDefinitionV1): ReadonlyMap<string, WorkflowBlock> =>
+    new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(block => [block.id, block]));
 
 const blockIdsOf = (definition: WorkflowDefinitionV1): ReadonlySet<string> =>
     new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(({ id }) => id));
@@ -44,9 +49,68 @@ function withAddedWorkflowRunSteps(started: WorkflowDefinitionV1, current: Workf
     return [...blockIdsOf(current)].every(id => known.has(id)) ? started : withStepsFrom(started, current, id => !known.has(id));
 }
 
-/** The steps a Run's page shows: what it was started with, and the ones added to it since, also after it ended. */
-export function readWorkflowRunShownSteps({ definition, editor, revisedDefinition }: Pick<WorkflowRunGetResultV1, 'definition' | 'editor' | 'revisedDefinition'>): WorkflowDefinitionV1 {
-    return withAddedWorkflowRunSteps(definition, revisedDefinition ?? (editor?.kind === 'available' ? editor.definition : definition));
+/** The steps a Run was started with, each with the words and settings that hold in `current`. */
+function withCurrentWorkflowRunSettings(started: WorkflowDefinitionV1, current: WorkflowDefinitionV1, authored: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+    const currentById = blocksByIdOf(current);
+    const authoredById = blocksByIdOf(authored);
+    let changed = false;
+    const shown = rewriteWorkflowBlocks(started, (block): WorkflowBlock => {
+        const now = currentById.get(block.id);
+        const before = readWorkflowRunStepSettingsV1(block);
+        const settings = now?.kind === block.kind ? readWorkflowRunStepSettingsV1(now, block) : undefined;
+        if (before === undefined || settings === undefined) return block;
+        const asked = authoredById.get(block.id);
+        const first = asked === undefined ? undefined : readWorkflowRunStepSettingsV1(asked);
+        // A change is written against the engine as it was authored. Where that is still the same, the step keeps what the start made of it.
+        const held = settings.kind === 'step' && before.kind === 'step' && first?.kind === 'step' && sameValue(settings.engine, first.engine)
+            ? { ...settings, engine: before.engine } : settings;
+        if (sameValue(before, held)) return block;
+        changed = true;
+        return projectWorkflowRunStepSettingsV1(block, held);
+    });
+    return changed ? shown : started;
+}
+
+/**
+ * The steps a Run's page shows, also after it ended: what it was started with, with the words and settings that hold now,
+ * and the steps added to it since. A step left out of it keeps the words it had.
+ */
+export function readWorkflowRunShownSteps({ definition, authoredDefinition, editor, revisedDefinition }: Pick<WorkflowRunGetResultV1, 'definition' | 'authoredDefinition' | 'editor' | 'revisedDefinition'>): WorkflowDefinitionV1 {
+    const shown = revisedDefinition === undefined ? definition : withCurrentWorkflowRunSettings(definition, revisedDefinition, authoredDefinition);
+    return withAddedWorkflowRunSteps(shown, revisedDefinition ?? (editor?.kind === 'available' ? editor.definition : definition));
+}
+
+type WorkflowRunLeaves = readonly WorkflowMaterializedLeafV1[];
+const isSameLeaf = (left: WorkflowMaterializedLeafV1, right: WorkflowMaterializedLeafV1): boolean =>
+    left.sourceKey === right.sourceKey && left.blockId === right.blockId;
+
+/** Which Agent each step of a Run has now: the one it was started with, the one it was given since, and those of the added steps. */
+export function readWorkflowRunShownLeaves(started: WorkflowRunLeaves | undefined, recorded: WorkflowRunLeaves | undefined): WorkflowRunLeaves | undefined {
+    if (!recorded?.length) return started;
+    return [...(started ?? []).map(leaf => recorded.find(now => isSameLeaf(now, leaf)) ?? leaf),
+        ...recorded.filter(now => !started?.some(leaf => isSameLeaf(now, leaf)))];
+}
+
+/**
+ * The same for one piece that was already worked on: it keeps the Agent it began with. Between two changes of a step
+ * nothing recorded says which one that was, so then none is named.
+ */
+export function readWorkflowRunPieceLeaves({ started, shown, history, progress, lifecycle }: Readonly<{
+    started: WorkflowRunLeaves | undefined;
+    shown: WorkflowRunLeaves | undefined;
+    history: WorkflowRunGetResultV1['definitionRevisionHistory'];
+    progress: WorkflowProgressEnvelopeV1 | null | undefined;
+    lifecycle: WorkflowInvocationLifecycleV1 | undefined;
+}>): WorkflowRunLeaves | undefined {
+    if (!progress || lifecycle === undefined || !history?.length || shown === started) return shown;
+    const { blockId, scope } = progress.invocationPath;
+    const isStep = (leaf: WorkflowMaterializedLeafV1) => leaf.sourceKey === '$root' && leaf.blockId === blockId;
+    const first = started?.find(isStep);
+    if (first === undefined || scope.some(({ kind }) => kind === 'workflow') || shown?.find(isStep) === first) return shown;
+    const begun = readWorkflowInvocationDefinitionPinV1(progress, lifecycle);
+    const changes = history.filter(({ blockIds }) => blockIds.includes(blockId)).map(({ revision }) => revision);
+    if (begun === undefined || changes.every(revision => revision <= begun)) return shown;
+    return changes.some(revision => revision <= begun) ? shown?.filter(leaf => !isStep(leaf)) : shown?.map(leaf => isStep(leaf) ? first : leaf);
 }
 
 /**
@@ -62,10 +126,8 @@ export function projectWorkflowRunStepEdits(
     onto: WorkflowDefinitionV1 = base,
     leftOut: ReadonlySet<string> = NOTHING_LEFT_OUT,
 ): Readonly<{ definition: WorkflowDefinitionV1; blockIds: readonly string[]; added: readonly string[] }> {
-    const blocksById = (definition: WorkflowDefinitionV1) =>
-        new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(block => [block.id, block]));
-    const baseById = blocksById(base);
-    const editedById = blocksById(edited);
+    const baseById = blocksByIdOf(base);
+    const editedById = blocksByIdOf(edited);
     const blockIds: string[] = [];
     const definition = rewriteWorkflowBlocks(onto, (current): WorkflowBlock => {
         const prior = baseById.get(current.id);
