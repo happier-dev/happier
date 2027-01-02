@@ -1,7 +1,7 @@
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CapabilitiesInvokeRequest } from '../types';
 
