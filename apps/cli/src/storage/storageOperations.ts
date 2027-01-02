@@ -71,9 +71,16 @@ export function isListedStorageItem(
 
 function publicWorktreeItem(item: SizedStorageCategoryItem, actor: StorageOperationActor): StorageItemV1 {
     if (!item.runningWorktreeSessions) return publicStorageItem(item);
-    const runningAgentIds = [...new Set(item.runningWorktreeSessions.filter(session => isStorageItemVisible(session, actor))
-        .map(session => session.agentId))].sort();
-    return publicStorageItem(runningAgentIds.length > 0 ? { ...item, reason: { ...item.reason, runningAgentIds } } : item);
+    const runningSessions = item.runningWorktreeSessions.filter(session => isStorageItemVisible(session, actor));
+    const runningAgentIds = [...new Set(runningSessions.map(session => session.agentId))].sort();
+    if (runningAgentIds.length === 0) return publicStorageItem(item);
+    const sessionIds = [...new Set(runningSessions.map(session => session.sessionId))];
+    const sessionId = item.reason.code === 'in_use' && sessionIds.length === 1 ? sessionIds[0] : undefined;
+    return publicStorageItem({
+        ...item,
+        reason: { ...item.reason, runningAgentIds,
+            ...(sessionId ? { detail: { ...item.reason.detail, sessionId } } : {}) },
+    });
 }
 
 function assertStorageItemVisible(item: StorageCleanupItem, actor: StorageOperationActor): void {

@@ -2594,7 +2594,18 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(reason('other-only')).toEqual({ code: 'in_use' });
             expect(JSON.stringify(page)).not.toContain('requesterAccountId');
             const other = await service.worktreesList(request, { actor: { ...actor, accountId: 'other' } });
-            expect(other.items.find(row => row.title === 'active')?.reason).toEqual({ code: 'in_use', runningAgentIds: ['gemini'] });
+            expect(other.items.find(row => row.title === 'active')?.reason).toEqual({
+                code: 'in_use', runningAgentIds: ['gemini'], detail: { sessionId: 'other' },
+            });
+            expect(other.items.find(row => row.title === 'other-only')?.reason).toEqual({
+                code: 'in_use', runningAgentIds: ['gemini'], detail: { sessionId: 'elsewhere' },
+            });
+            const agent = await service.worktreesList(request, {
+                actor: { ...actor, kind: 'agent', accountId: 'other' },
+            });
+            expect(agent.items.find(row => row.title === 'active')?.reason).toEqual({
+                code: 'in_use', runningAgentIds: ['gemini'], detail: { sessionId: 'other' },
+            });
         } finally { service.dispose(); }
     });
 

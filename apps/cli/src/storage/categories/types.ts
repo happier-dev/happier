@@ -45,7 +45,7 @@ export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
 }>;
 export type StorageCategoryItem = StorageCleanupItem & Readonly<{ categoryId: HappierStorageCategoryIdV1;
     /** Private running Session attribution for the viewer-specific Worktrees row. */
-    runningWorktreeSessions?: readonly Readonly<{ requesterAccountId: string; agentId: string }>[];
+    runningWorktreeSessions?: readonly Readonly<{ requesterAccountId: string; sessionId: string; agentId: string }>[];
     /** Category lifecycle presentation, stripped from the public item DTO. */
     categoryGroup?: Omit<StorageCategoryGroupV1, 'itemIds'>;
 }>;

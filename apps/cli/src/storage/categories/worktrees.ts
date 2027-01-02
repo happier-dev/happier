@@ -134,8 +134,8 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             const runningSessions = sessions.filter(session => session.running);
             const inUse = context.inUse.paths.some(live => contains(path, live))
                 || (context.inUse.cwdPaths ?? []).some(cwd => contains(path, cwd)) || runningSessions.length > 0;
-            const runningWorktreeSessions = runningSessions.flatMap(({ requesterAccountId, agentId }) =>
-                requesterAccountId && agentId ? [{ requesterAccountId, agentId }] : []);
+            const runningWorktreeSessions = runningSessions.flatMap(({ requesterAccountId, sessionId, agentId }) =>
+                requesterAccountId && agentId ? [{ requesterAccountId, sessionId, agentId }] : []);
             const verdict = worktreeVerdict({ isMain: worktree.isMain, isOrphan: worktree.retentionKind === 'orphan',
                 inUse: context.inUse.reliable ? inUse : 'unknown',
                 scm: worktree.facts, draft, pullRequest: worktree.pullRequestState, pullRequestNumber: worktree.pullRequestNumber });
