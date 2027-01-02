@@ -408,7 +408,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
         let decisionStatus: number | undefined;
         let decisionReply: unknown;
         let resumedResponse: PlaywrightResponse | undefined;
-        const authorizeEndpoint = (url: URL) => url.origin === authorize.origin && url.pathname === authorize.pathname;
+        const authorizeEndpoint = (url: URL) => isHomeUrl(url, homeOrigin) && url.pathname === authorize.pathname;
         const observeResume = (response: PlaywrightResponse) => {
             const url = new URL(response.url());
             if (authorizeEndpoint(url) && url.searchParams.get('resume') === '1' && response.request().method() === 'GET') {
