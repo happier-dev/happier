@@ -91,11 +91,15 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
 }
 
 /** Saving a composed Review authors a fresh Review start. Run recovery uses the accepted graph. */
-export function buildWorkflowSaveFromRunSeed(params: Parameters<typeof buildWorkflowReviewedRunSeed>[0]): WorkflowReviewedRunSeed {
+export function buildWorkflowSaveFromRunSeed(
+    params: Parameters<typeof buildWorkflowReviewedRunSeed>[0],
+    options?: Readonly<{ setupOnly: true }>,
+): WorkflowReviewedRunSeed {
     const { captureProvenance: _capture, sessionCaptureProvenance: _session, ...seed } = buildWorkflowReviewedRunSeed(params);
     const copy = (content: Pick<WorkflowReviewedRunSeed, 'definition' | 'inputs'>): WorkflowReviewedRunSeed => ({
-        ...seed, ...projectPrivateWorkflowCopyV1({ content, acceptedContext: params.acceptedContext }),
+        ...seed, ...projectPrivateWorkflowCopyV1({ content, acceptedContext: params.acceptedContext, setupOnly: options?.setupOnly }),
     });
+    if (options?.setupOnly) return copy(seed);
     const prepare = seed.definition.blocks[0];
     if (prepare?.kind !== 'action' || prepare.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) return copy(seed);
     const reviewInput = prepare.input.reviewInput;

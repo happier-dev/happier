@@ -102,7 +102,7 @@ export function ModalCardFooterActions(props: Readonly<{
   const leadOnRow = Boolean(props.lead) && phoneSheet && props.leadBeside === true && actions.length === 1 && !status;
   // A failure is fitted the same way: beside long buttons its sentence would be squeezed into a narrow column.
   const wideLead = phoneSheet ? null : props.lead || (props.statusTone === 'danger' ? status : null);
-  const leadFit = useWideLeadFit(wideLead !== null);
+  const leadFit = useWideLeadFit(wideLead === null ? null : props.lead ? 'lead' : props.status ?? null);
   if (leadOnRow) return <HappierModalCardFooterActions phoneSheet={false} gap={theme.space.s8} note={props.lead}>
     {actions}
   </HappierModalCardFooterActions>;
@@ -143,8 +143,15 @@ function FooterActionHeight(props: Readonly<{ children: React.ReactNode }>): Rea
  * Whether a wide footer's lead sits beside the actions or above them: its natural width (measured while beside) against
  * the room the row leaves it (measured in either place), so it returns beside them once the footer widens again.
  */
-function useWideLeadFit(active: boolean) {
+function useWideLeadFit(subject: string | null) {
+  const active = subject !== null;
   const [stacked, setStacked] = React.useState(false);
+  // What took the line before was measured, not this: a failure's sentence never decides for the short lead after it.
+  const [fitted, setFitted] = React.useState(subject);
+  if (fitted !== subject) {
+    setFitted(subject);
+    setStacked(false);
+  }
   const sizes = React.useRef({ natural: 0, room: 0 });
   const roomRef = React.useRef<View>(null);
   const naturalRef = React.useRef<View>(null);

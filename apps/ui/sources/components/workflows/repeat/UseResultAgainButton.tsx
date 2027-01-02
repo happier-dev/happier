@@ -24,7 +24,9 @@ import { t } from '@/text';
 import { describeRepeatSchedule } from './RepeatResultButton';
 import { pickRepeatResultSchedule, showRepeatResultSheet, useRepeatResultSchedules, useRepeatSessionReader } from './RepeatResultSheet';
 import { showResultMonthSheet } from './ResultMonthSheet';
+import { readRepeatResultEventName, showRepeatResultEventSheet, useRepeatResultEventOptions } from './RepeatResultEventSheet';
 import { readRepeatResultForm } from './repeatResult';
+import { readRepeatResultEvent } from './repeatResultEvent';
 import { useRepeatExactly } from './useRepeatExactly';
 import { readRepeatResultRunId } from './useRepeatResultOrigin';
 import { useRepeatResultRow } from './useRepeatResultRow';
@@ -35,7 +37,7 @@ const MENU_MIN_WIDTH = 320;
 /** The row it stands in decides: its size, and only the mark where a phone's line has no room for a third worded button. */
 type ButtonLook = Readonly<{ size: 'small' | 'normal'; iconOnly: boolean }>;
 
-/** What a finished result is good for besides itself: another month of it, one every month, its conversation as a Bot, its setup, or exactly the same once more. */
+/** What a finished result is good for besides itself: another month of it, one every month, one whenever something happens, its conversation as a Bot, its setup, or exactly the same once more. */
 export function UseResultAgainButton(props: ButtonLook & Readonly<{ artifact: DecryptedArtifact; bodyVersion: number | undefined; serverId: string | null }>) {
     const { artifact, bodyVersion, serverId, size, iconOnly } = props;
     const found = useRepeatResultRow(artifact, bodyVersion, serverId);
@@ -48,7 +50,7 @@ function UseAgain(props: ButtonLook & Readonly<{ row: ReturnedResultRow; session
     const phone = useViewportClass() === 'compact';
     const [open, setOpen] = React.useState(false);
     // The schedules are read when somebody opens the menu, not with every result that is looked at.
-    const { schedules } = useRepeatResultSchedules(open ? sessionId : null);
+    const { schedules, sets } = useRepeatResultSchedules(open ? sessionId : null);
     const schedule = pickRepeatResultSchedule(schedules);
     // The editor that saves the setup stays beside the menu, and needs its conversation as long.
     const [setupOpened, setSetupOpened] = React.useState(false);
@@ -58,6 +60,14 @@ function UseAgain(props: ButtonLook & Readonly<{ row: ReturnedResultRow; session
     const runId = React.useMemo(() => usedSessionId ? readRepeatResultRunId(row, readSession()) : null, [readSession, row, usedSessionId]);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const accountLifetime = activeLifetime && areServerProfileIdentifiersEquivalent(activeLifetime.scope.serverId, row.serverId) ? activeLifetime : null;
+    const event = React.useMemo(() => {
+        const saved = readRepeatResultEvent(sets, sessionId);
+        return saved?.on ? saved : null;
+    }, [sessionId, sets]);
+    // One that is on is called as its plugin calls it; nothing is read for a menu that has none.
+    const { events, machineId } = useRepeatResultEventOptions(row.serverId, usedSessionId, accountLifetime, open && event !== null);
+    const eventName = event ? readRepeatResultEventName(event, events, { machineId, serverId: row.serverId }) : null;
+    const canFollow = accountLifetime !== null;
     const { detail } = useWorkflowRunDetailRead(runId, accountLifetime, open);
     const setup = useResultSetup({ row, sessionId, session, detail, accountLifetime, iconColor: theme.colors.text.secondary });
     const repeat = useRepeatExactly(detail, accountLifetime);
@@ -78,6 +88,8 @@ function UseAgain(props: ButtonLook & Readonly<{ row: ReturnedResultRow; session
             ...(canMakeMonth ? [{ id: 'month', category: t('repeatResult.again'), testID: 'use-again.month', icon: icon('arrows-clockwise'), title: t('repeatResult.anotherMonth'), subtitle: t('repeatResult.anotherMonthBody') }] : []),
             { id: 'every', category: t('repeatResult.again'), testID: 'use-again.every', icon: icon('calendar'), title: on ? t(`repeatResult.every.${on.word}`) : t('repeatResult.everyMore.month'),
                 subtitle: on ? t('repeatResult.on', { next: on.next ? t('repeatResult.nextLine', { date: on.next.fullDate, month: null }) : '' }).trim() : t('repeatResult.comesByItself') },
+            ...(canFollow ? [{ id: 'event', category: t('repeatResult.again'), testID: 'use-again.event', icon: icon('lightning'), title: t('repeatResult.event.menu'),
+                subtitle: eventName ? t('repeatResult.event.onLine', { event: eventName }) : t('repeatResult.event.menuBody') }] : []),
             ...(botTarget ? [{ id: 'bot', category: t('repeatResult.again'), testID: 'use-again.bot', icon: icon(BOTS_GLYPH), title: t('repeatResult.keepAsBot'), subtitle: t('repeatResult.keepAsBotBody') }]
                 : botName ? [{ id: 'bot-chat', category: t('repeatResult.again'), testID: 'use-again.bot-chat', icon: icon(BOTS_GLYPH), title: botName, subtitle: t('repeatResult.botChatBody') }] : []),
             // A group of its own without a heading: a line stands above it.
@@ -85,14 +97,16 @@ function UseAgain(props: ButtonLook & Readonly<{ row: ReturnedResultRow; session
             ...(repeatFiles !== undefined ? [{ id: 'exact', category: '', testID: 'use-again.exact', icon: icon('copy'), title: t('repeatResult.repeatExactly'),
                 subtitle: t(repeatFiles ? 'repeatResult.sameStepsAndFiles' : 'repeatResult.sameSteps') }] : []),
         ];
-    }, [botName, botTarget, repeatFiles, schedule, setup.offered, theme]);
+    }, [botName, botTarget, canFollow, eventName, repeatFiles, schedule, setup.offered, theme]);
     // It opens over the result's own page, which may be white in a dark App: glass would swallow its words.
     return <><DropdownMenu testID="use-again-menu" solidOverlay open={open} onOpenChange={setOpen} items={items} matchTriggerWidth={false} minWidth={MENU_MIN_WIDTH} showCategoryTitles={phone} separateCategories
         popoverAccessibilityLabel={t('repeatResult.again')}
         onSelect={(id, selection) => {
             setOpen(false);
             if (id === 'month') showResultMonthSheet({ row, sessionId, schedule });
-            else if (id === 'bot') {
+            else if (id === 'event') {
+                if (accountLifetime) showRepeatResultEventSheet({ row, sessionId, lifetime: accountLifetime });
+            } else if (id === 'bot') {
                 if (botTarget) fireAndForget(executeSessionAction({ actionId: SESSION_ACTION_MAKE_BOT_ID, target: botTarget }), { tag: 'UseResultAgainButton.keepAsBot' });
             } else if (id === 'bot-chat') void navigateToSession(sessionId, { serverId: row.serverId });
             else if (id === 'setup') {

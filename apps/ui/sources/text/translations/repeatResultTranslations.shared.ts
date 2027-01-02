@@ -59,6 +59,21 @@ export type RepeatResultCopy = Readonly<{
     repeatExactly: string;
     sameSteps: string;
     sameStepsAndFiles: string;
+    /** One like this result whenever something happens, in the menu and in its own window. */
+    event: Readonly<{
+        menu: string;
+        menuBody: string;
+        onLine: (params: Readonly<{ event: string }>) => string;
+        ask: string;
+        askBody: string;
+        /** The same where its own history shows on which days one came. */
+        cameBody: string;
+        choices: string;
+        today: string;
+        onTitle: (params: Readonly<{ event: string }>) => string;
+        onBody: string;
+        turnedOff: string;
+    }>;
     /** "Save the setup": what the result is kept as, before the editor of that kind opens. */
     setup: Readonly<{
         title: string;

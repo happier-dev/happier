@@ -74,6 +74,7 @@ const PERIOD_INPUT = {
     name: 'period', valueType: 'json', required: true, defaultFrom: { kind: 'previous_calendar_month' },
 } as const satisfies WorkflowInputDefinition;
 const PERIOD_BINDING = { kind: 'input', name: PERIOD_INPUT.name } as const;
+const EVENT_INPUT = { name: 'payload', valueType: 'json', required: true } as const satisfies WorkflowInputDefinition;
 
 function isCalendarPeriod(input: WorkflowInputDefinition): boolean {
     return input.name === PERIOD_INPUT.name && input.valueType === PERIOD_INPUT.valueType
@@ -192,15 +193,20 @@ export function createRepeatResultForm(input: Readonly<{
     };
 }
 
-function buildRepeatPromptDefinition(prompt: string, monthly: boolean): WorkflowDefinitionV1 {
+export function buildRepeatEventPromptDefinition(prompt: string): WorkflowDefinitionV1 {
+    return buildRepeatPromptDefinition(prompt, false, EVENT_INPUT);
+}
+
+function buildRepeatPromptDefinition(prompt: string, monthly: boolean, eventInput?: typeof EVENT_INPUT): WorkflowDefinitionV1 {
+    const input = monthly ? PERIOD_INPUT : eventInput;
     return {
         version: 1,
         defaults: { conversation: { kind: 'origin_session' } },
-        inputs: monthly ? [PERIOD_INPUT] : [],
+        inputs: input ? [input] : [],
         finalOutput: { kind: 'result', producer: { blockId: REPEAT_STEP_ID, scope: { kind: 'current' } }, path: [] },
         blocks: [{
             kind: 'step', id: REPEAT_STEP_ID, document: { text: prompt, references: [], attachments: [] },
-            input: monthly ? [PERIOD_BINDING] : [], result: { kind: 'text' },
+            input: input ? [{ kind: 'input', name: input.name }] : [], result: { kind: 'text' },
         }],
     };
 }

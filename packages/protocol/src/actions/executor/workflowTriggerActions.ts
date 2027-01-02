@@ -2884,7 +2884,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         && isAccountSessionLifecycleTriggerV1(input.trigger) ? 'source_session' : undefined;
       const kindRefusal = readRepositoryWorkflowTriggerKindRefusalV1(target.kind === 'workflow' ? target.ref : null, input.trigger);
       if (kindRefusal) refuseInput(kindRefusal);
-      if (input.repeatResult && (!scope || input.trigger.kind !== 'schedule')) refuseInput('session_trigger_scope_required');
+      if (input.repeatResult && (!scope || (input.trigger.kind !== 'schedule'
+        && !(input.trigger.kind === 'pluginEvent' && input.trigger.enabled)))) refuseInput('session_trigger_scope_required');
       if ((input.trigger.kind === 'prComment' || input.trigger.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
       const declaredEvents = await requireStrangerChoice(input.trigger);
       if (input.trigger.kind === 'runLifecycle') {
@@ -3380,7 +3381,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
       }
       const pickedSession = nextTarget === undefined && (enabled !== true || nextProject === undefined)
-        ? undefined : await readPickedRepeatSession(target, scope, current.context.repeatResult === true, caller);
+        ? undefined : await readPickedRepeatSession(target, scope,
+          current.context.repeatResult === true && nextTrigger?.kind !== 'pluginEvent', caller);
       if (scope && pickedSession) scope = { ...scope, selectedSession: pickedSession };
       // Cloud Growth schedules retain no Machine assignment. A disable-only
       // update does not need a project; the Automation owner preserves its

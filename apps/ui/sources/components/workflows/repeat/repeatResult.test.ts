@@ -8,6 +8,7 @@ import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/wor
 
 import type { ReturnedResultRow } from '../../results/useReturnedResults';
 
+import { buildRepeatResultEventWrite, readRepeatResultEvent, readRepeatResultEventChoices } from './repeatResultEvent';
 import { buildTriggerDefinition, buildTriggerTarget } from '../triggers/sessionTriggerForm';
 import {
     buildRepeatResultRunRequest, buildRepeatResultWrite, createRepeatResultForm, findRepeatResultSchedules,
@@ -57,6 +58,45 @@ function readSavedSet(automationId: string, scopeSessionId: string | null, retai
             triggerDefinitionEnvelope: null, kind: 'schedule', enabled: true,
             schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1#1', everyMs: null, timezone }, nextRunAt: 100 }] });
 }
+
+describe('repeating a result on an Event', () => {
+    const eventRef = { pluginId: 'com.acme.shop', localId: 'order-completed' };
+    const catalog = [
+        { eventRef: { pluginId: 'com.acme.files', localId: 'file-arrived' }, title: 'File arrived', pluginName: 'Files' },
+        { eventRef, title: 'Order completed', pluginName: 'Shop' },
+    ];
+
+    it('puts events from the result sources first, and has no choices without a Session', () => {
+        const sources = [{ name: 'Orders', icon: 'tag', pluginId: eventRef.pluginId }];
+        expect(readRepeatResultEventChoices(null, catalog, sources)).toEqual([]);
+        expect(readRepeatResultEventChoices(sessionId, catalog, sources)).toMatchObject([
+            { title: 'Order completed', fromResult: true, sourceIcon: 'tag', when: { kind: 'pluginEvent', eventRef, value: null } },
+            { title: 'File arrived', fromResult: false },
+        ]);
+    });
+
+    it('writes the original Session and an occurrence input through an ordinary Event trigger', () => {
+        const [choice] = readRepeatResultEventChoices(sessionId, catalog.slice(1), []);
+        const when = { ...choice!.when, value: {
+            kind: 'pluginEvent' as const, enabled: true, eventRef, sourceInstanceId: 'shop', sourceContractVersion: 1,
+            sourceConfig: {}, displayLabel: 'Order completed', filter: null, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull' as const,
+                watcherMaterializationRef: { machineId: 'machine', pluginId: eventRef.pluginId, materializationId: 'observer' } },
+        } };
+        expect(buildRepeatResultEventWrite({ sessionId: null, result: row, when, prompt })).toBeNull();
+        expect(buildRepeatResultEventWrite({ sessionId, result: row, when, prompt })).toMatchObject({
+            kind: 'add',
+            request: { lifetimeSession: { sessionId }, repeatResult: true, executionTarget: { kind: 'session' },
+                trigger: { kind: 'pluginEvent', eventRef, enabled: true },
+                target: { kind: 'inline', definition: { defaults: { conversation: { kind: 'origin_session' } },
+                    inputs: [{ name: 'payload', valueType: 'json', required: true }],
+                    blocks: [{ document: { text: prompt }, input: [{ kind: 'input', name: 'payload' }] }],
+                } },
+            },
+        });
+        expect(readRepeatResultEvent([readSavedSet('monthly', sessionId, { kind: 'workflow', ref: 'builtin:keep-going' })], sessionId)).toBeNull();
+    });
+});
 
 describe('repeating a returned result', () => {
     it.each(['runWorkflow', 'doAction', 'notifyMe', 'session', 'backgroundRun'] as const)(

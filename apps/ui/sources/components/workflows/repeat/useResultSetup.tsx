@@ -6,6 +6,7 @@ import { useSessionUseAgain, type SessionSetupKind } from '@/components/sessions
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useSaveRunAsSkill } from '@/components/workflows/run/useSaveRunAsSkill';
+import { useSaveResultRunAsWorkflow } from '@/components/workflows/run/useSaveRunAsWorkflow';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -15,6 +16,8 @@ import { showSaveSetupSheet } from './SaveSetupSheet';
 /** The kinds in the order the window shows them. */
 const KINDS: readonly SessionSetupKind[] = ['template', 'workflow', 'skill'];
 const openNothing = () => {};
+/** The Account that reads it says itself when it is no longer signed in. */
+const always = () => true;
 
 /**
  * "Save the setup…" of a result: what its conversation or its Run can be kept as, the window that takes the name and the kind,
@@ -42,11 +45,15 @@ export function useResultSetup(input: Readonly<{
         runId: detail?.run.id ?? null, finished: detail?.run.state === 'succeeded', ownerAccountId: detail?.run.ownerAccountId, title: name ?? '',
         definition: detail ? detail.authoredDefinition ?? detail.definition : null, acceptedContext: detail?.acceptedContext ?? null, accountLifetime,
     });
-    const runSetup = ofRun.readResultSetup(row);
-    const offered: readonly SessionSetupKind[] = runSetup ? [runSetup.kind] : ofSession.readSetupKinds(row);
+    const ofRunWorkflow = useSaveResultRunAsWorkflow({ accountLifetime, isCurrent: always });
+    const runSkill = ofRun.readResultSetup(row);
+    const runWorkflow = ofRunWorkflow.readResultSetup(row, detail ?? null);
+    const offered: readonly SessionSetupKind[] = runSkill || runWorkflow
+        ? [...(runWorkflow ? [runWorkflow.kind] : []), ...(runSkill ? [runSkill.kind] : [])] : ofSession.readSetupKinds(row);
     const kinds = KINDS.filter(kind => offered.includes(kind));
     const proceed = useEventCallback((kind: SessionSetupKind, chosenName: string | null, anchor?: PopoverAnchor): boolean =>
-        kind === runSetup?.kind ? runSetup.open(anchor, chosenName ?? undefined) : ofSession.openSetup(row, kind, anchor, chosenName ?? undefined));
+        kind === runWorkflow?.kind ? runWorkflow.open(chosenName ?? undefined)
+            : kind === runSkill?.kind ? runSkill.open(anchor, chosenName ?? undefined) : ofSession.openSetup(row, kind, anchor, chosenName ?? undefined));
     return {
         offered: kinds.length > 0,
         open: (anchor) => {

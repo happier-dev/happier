@@ -2881,15 +2881,61 @@ describe('inline Event reference authoring', () => {
   const target = (path: string[], referencedEvent = event) => ({ kind: 'inline' as const,
     definition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [{ ...definition.blocks[0],
       input: [{ kind: 'trigger_event', event: referencedEvent, path }] }] }) });
-  function inlineFixture(unavailable = false) {
+  function inlineFixture(unavailable = false, sessionScoped = false, strangers = false) {
     const f = fixture();
     let declarationReads = 0;
-    const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations,
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      ...(sessionScoped ? { resolveSession: async () => ({ project, nativeGoalOwner: false }) } : {}),
+      automations: { ...f.deps.automations,
       readTriggerEventDeclarations: async () => { declarationReads += 1;
-        return { triggerEvents: [{ event, payloadSchema: unavailable ? null : payloadSchema }] }; },
+        return { triggerEvents: [{ event, payloadSchema: unavailable ? null : payloadSchema, ...(strangers ? { strangersCanWrite: true as const } : {}) }] }; },
     } });
     return { ...f, actions, declarationReads: () => declarationReads };
   }
+
+  it('saves and changes a Session repeat Event beside its schedule', async () => {
+    const f = inlineFixture(false, true);
+    const lifetimeSession = { sessionId: 'session-one' };
+    const repeated = { lifetimeSession, repeatResult: true } as const;
+    const schedule = await f.actions.add({ ...repeated, target: { kind: 'inline', definition }, trigger });
+    const eventDefinition = WorkflowDefinitionV1Schema.parse({ ...definition,
+      inputs: [{ name: 'payload', valueType: 'json', required: true }],
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } },
+      blocks: [{ ...definition.blocks[0], input: [{ kind: 'input', name: 'payload' }] }],
+    });
+    const eventRequest = { ...repeated, target: { kind: 'inline' as const, definition: eventDefinition }, trigger: eventTrigger };
+    await expect(f.actions.add(eventRequest, { surface: 'mcp', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'unrelated-session', starterDepth: 0, turnDepth: 0 },
+    })).rejects.toMatchObject({ code: 'target_unavailable' });
+    const outsideInput = inlineFixture(false, true, true);
+    await expect(outsideInput.actions.add(eventRequest)).rejects.toMatchObject({
+      code: 'invalid_input', details: { code: 'trigger_stranger_choice_required' },
+    });
+    expect(outsideInput.rows.size).toBe(0);
+    const saved = await f.actions.add(eventRequest);
+    const reopen = async () => (await f.actions.list({ lifetimeSession })).sets.find(set => set.automationId === saved.set.automationId)!;
+    expect(await reopen()).toMatchObject({ scopeSessionId: lifetimeSession.sessionId,
+      context: { repeatResult: true }, triggers: [{ kind: 'pluginEvent', enabled: true }] });
+    const { enabled: _enabled, ...changed } = { ...eventTrigger, displayLabel: 'Updated pull requests' };
+    await f.actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
+      expectedRevision: (await reopen()).revision, patch: { trigger: changed } });
+    const stored = f.rows.get(saved.set.automationId)?.triggers[0];
+    if (stored?.kind !== 'pluginEvent' || !stored.triggerDefinitionEnvelope) throw new Error('Missing saved Event');
+    expect(openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: {
+      v: 1, automationId: saved.set.automationId, triggerId: stored.id, triggerRevision: stored.revision,
+      triggerKind: 'pluginEvent', eventRef: stored.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(stored.sourceSelectorId),
+    }, envelope: JSON.parse(stored.triggerDefinitionEnvelope) })).toMatchObject({
+      kind: 'available', definition: { displayLabel: changed.displayLabel },
+    });
+    await f.actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
+      expectedRevision: (await reopen()).revision, patch: { enabled: false } });
+    expect((await reopen()).triggers[0]).toMatchObject({ enabled: false });
+    await f.actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
+      expectedRevision: (await reopen()).revision, patch: { enabled: true } });
+    expect((await reopen()).triggers[0]).toMatchObject({ enabled: true });
+    expect((await f.actions.list({ lifetimeSession })).sets.find(set => set.automationId === schedule.set.automationId))
+      .toMatchObject({ triggers: [{ kind: 'schedule', enabled: true }] });
+  });
 
   it('keeps a pull request review starter without a Triage setup from being enabled', async () => {
     const f = inlineFixture(true);

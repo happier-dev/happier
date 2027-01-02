@@ -9,6 +9,7 @@ import { readWorkflowDefinitionDraftSeed, storeWorkflowDefinitionDraftSeed } fro
 
 import {
     buildWorkflowReviewedRunSeed,
+    buildWorkflowSaveFromRunSeed,
     readWorkflowReviewedRunSeed,
     storeWorkflowReviewedRunSeed,
 } from './workflowReviewedRunSeed';
@@ -52,6 +53,25 @@ describe('workflow reviewed-run seed', () => {
         storage.setState(previousState);
         publishAppliedActiveServerSnapshot(previousSnapshot, previousAvailable);
     });
+    it('asks for Run inputs again when saving a Workflow from a result', () => {
+        const original = createWorkflowDefinitionFixture();
+        const definition = { ...original, inputs: [
+            { name: 'topic', valueType: 'string' as const, required: true, default: 'previous topic' },
+            { name: 'details', valueType: 'json' as const, required: false, default: { last: true } },
+        ] };
+        const params = {
+            run: createWorkflowRunSummaryFixture(), definition,
+            acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { topic: 'release', details: { private: true } } },
+        };
+        expect(buildWorkflowSaveFromRunSeed(params).inputs).toEqual({ topic: 'release', details: { private: true } });
+        const setup = buildWorkflowSaveFromRunSeed(params, { setupOnly: true });
+        expect(setup.inputs).toEqual({});
+        expect(setup.definition.inputs).toEqual([
+            { name: 'topic', valueType: 'string', required: true },
+            { name: 'details', valueType: 'json', required: false },
+        ]);
+    });
+
     it('keeps accepted library metadata when opening a run as an unsaved workflow', () => {
         const captureProvenance = { discussion: { serverId: 'server-a', discussionId: 'discussion-a' }, messages: [] };
         const seed = buildWorkflowReviewedRunSeed({

@@ -218,5 +218,23 @@ describe('ModalCardFooterActions', () => {
     expect(screen.findByTestId('modal-card-footer:lead-line')).not.toBeNull();
     await screen.unmount();
   });
-
+  it('puts a short lead back beside the actions once the failure that needed its own line is gone', async () => {
+    const { Text, View } = await import('react-native');
+    const { act } = await import('react');
+    let failed = true;
+    const footer = () => <ModalCardFooterActions {...(failed ? { status: 'The change may have been applied. Try again.', statusTone: 'danger' as const }
+      : { lead: <Text testID="lead">Only you get it</Text> })}>
+      <View testID="primary" />
+    </ModalCardFooterActions>;
+    const screen = await renderScreen(footer(), { createNodeMock: element => ({
+      // Browser element geometry is the platform boundary.
+      getBoundingClientRect: () => ({ width: element.props.testID === 'modal-card-footer:lead-room' ? 300 : failed ? 600 : 110 }),
+    }) });
+    expect(screen.findByTestId('modal-card-footer:lead-line')).not.toBeNull();
+    failed = false;
+    await act(async () => { screen.update(footer()); });
+    expect(screen.findByTestId('modal-card-footer:lead-line')).toBeNull();
+    expect(screen.findByTestId('lead')).not.toBeNull();
+    await screen.unmount();
+  });
 });

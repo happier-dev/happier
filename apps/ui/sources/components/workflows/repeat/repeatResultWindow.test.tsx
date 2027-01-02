@@ -6,16 +6,20 @@ import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/wor
 import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { AutomationTriggerDispositionEntryV1Schema } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { createMachineFixture, createSessionAccessFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
@@ -53,6 +57,8 @@ vi.mock('@/sync/api/automations/apiAutomations', async (importOriginal) => ({
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+const rpc = createProviderSettingsHarness({ machines: [] });
+installProviderSettingsRpcBoundary(rpc);
 await import('@/sync/syncEngine');
 const { router } = await import('expo-router');
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -66,10 +72,13 @@ const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowA
 const { showRepeatResultSheet } = await import('./RepeatResultSheet');
 const { RepeatResultView } = await import('./RepeatResultView');
 const { UseResultAgainButton } = await import('./UseResultAgainButton');
+const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
+const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { AnswerResults } = await import('@/components/sessions/transcript/markers/AnswerResultsRow');
 const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
 const { RepeatResultLine } = await import('./RepeatResultButton');
 const { buildRepeatResultWrite, createRepeatResultForm, followRepeatResultSchedule } = await import('./repeatResult');
+const { readWorkflowReviewedRunSeed } = await import('@/sync/domains/workflows/workflowReviewedRunSeed');
 const { buildTriggerTarget } = await import('../triggers/sessionTriggerForm');
 
 let homeId = '';
@@ -620,16 +629,33 @@ describe('the ways into it', () => {
         expect(screen.findByTestId('use-again.exact')).toBeNull();
     });
 
-    it('saves what a Run did as a Skill without asking for a kind, and keeps its steps there after the menu closed', async () => {
+    it('saves what a Run did as a Skill or a Workflow, and keeps the Skill\'s steps there after the menu closed', async () => {
         const screen = await openRunResult();
         await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.setup')).toBeTruthy());
         await screen.pressByTestIdAsync('use-again.setup');
         await waitForHomeGovernance(() => expect(screen.findByTestId('save-setup.name')).toBeTruthy());
         expect(screen.findByTestId('save-setup.name')?.props.value).toBe('Marketing numbers');
-        expect(['template', 'workflow', 'skill'].filter(kind => kindShown(screen, kind))).toEqual([]);
+        expect(['template', 'workflow', 'skill'].filter(kind => kindShown(screen, kind))).toEqual(['workflow', 'skill']);
+        await screen.pressByTestIdAsync('save-setup.as:skill');
         await screen.pressByTestIdAsync('save-setup.continue');
         await waitForHomeGovernance(() => expect(screen.findByTestId('discussion-pattern-capture')).toBeTruthy());
         expect(screen.findByTestId('use-again.setup')).toBeNull();
+    });
+
+    it('opens the Workflow editor with the Run\'s steps under the name somebody gave it, and saves nothing itself', async () => {
+        const screen = await openRunResult();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.setup')).toBeTruthy());
+        await screen.pressByTestIdAsync('use-again.setup');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('save-setup.name')).toBeTruthy());
+        await act(async () => { screen.findByTestId('save-setup.name')?.props.onChangeText('Numbers every time'); });
+        vi.mocked(router.push).mockClear();
+        await screen.pressByTestIdAsync('save-setup.continue');
+        const opened = vi.mocked(router.push).mock.calls.map(([href]) => href).find(href => typeof href === 'object' && href.pathname === '/workflows/new');
+        const seedId = typeof opened === 'object' ? opened.params?.reviewedRunSeedId : undefined;
+        expect(readWorkflowReviewedRunSeed(String(seedId), getStorage().getState().profileScope)).toMatchObject({ name: 'Numbers every time', definition: { blocks: [{}] } });
+        expect(written().filter(call => call.actionId.startsWith('workflow.definition'))).toEqual([]);
+        // The window leaves with its own closing motion; gone is its end.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('save-setup.name')).toBeNull());
     });
 
     it('uses one Run read for the opened result and made-month choices', async () => {
@@ -749,5 +775,205 @@ describe('the ways into it', () => {
         const header = { v: 1, title: 'Notes', mimeType: 'text/plain' };
         const screen = await renderScreen(<UseResultAgainButton size="small" iconOnly={false} artifact={{ ...ARTIFACT, header, rawHeader: header, provenance: undefined }} bodyVersion={1} serverId={serverId} />);
         expect(screen.findByTestId('artifact:use-again')).toBeNull();
+    });
+    it('offers nothing for what a Run without a conversation gave back: no chat could get the next report', async () => {
+        const artifact: DecryptedArtifact = { ...ARTIFACT, provenance: { returned: { v: 1, at: 25, by: { kind: 'workflow_run', id: 'run-without-a-chat' } } } };
+        const screen = await renderScreen(<UseResultAgainButton size="small" iconOnly={false} artifact={artifact} bodyVersion={1} serverId={serverId} />);
+        expect(screen.findByTestId('artifact:use-again')).toBeNull();
+    });
+});
+
+describe('When something happens…', () => {
+    const MAIL = { pluginId: 'example.mail', localId: 'message-arrived' };
+    const SHOP = { pluginId: 'example.shop', localId: 'sale-ended' };
+    const eligible = ({ pluginId, localId }: typeof MAIL, title: string) => DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({ event: {
+        id: `${pluginId}/${localId}`, identity: { pluginId, localId }, occurrenceId: `capture-${pluginId}`, sourceCustody: { kind: 'development', registeredRootId: 'root' },
+        title, description: null, payloadSchema: { type: 'object', additionalProperties: false },
+        automation: { v: 1, eligible: true, source: { sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
+            sourceConfigSchema: { type: 'object', additionalProperties: false }, setupActionRef: { pluginId, localId: 'setup' } } },
+    }, setupAction: { id: `${pluginId}/setup`, identity: { pluginId, localId: 'setup' }, occurrenceId: `capture-${pluginId}`, title: 'Set up', description: null,
+        inputSchema: { type: 'object', additionalProperties: false }, inputHints: null } });
+    /** What the plugin's own setup gives back. */
+    const sourceOf = (eventRef: typeof MAIL, displayLabel: string) => ({ kind: 'pluginEvent' as const, enabled: true, eventRef, sourceInstanceId: 'orders', sourceContractVersion: 1,
+        sourceConfig: { folder: displayLabel }, displayLabel, filter: null, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: { machineId: 'laptop', pluginId: eventRef.pluginId, materializationId: 'mail-1' } } });
+    /** The saved one as a Home lists it: which source it follows stays in its private setup. */
+    const eventSet = (eventRef: typeof MAIL, enabled = true, revision = 1): WorkflowTriggerSetV1 => WorkflowTriggerSetV1Schema.parse({ ...savedSet(true, readTarget()), automationId: 'event', revision, enabled,
+        triggers: [{ id: 'arrives', revision: 1, createdAt: 1, updatedAt: 1, kind: 'pluginEvent', enabled, eventRef, sourceSelectorId: 'b0c6a7b8-6f43-4a5e-9d3c-2f1e0d9c8b7a',
+            sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: 'sealed' }] });
+    const catalog = { failed: false, events: [] as readonly ReturnType<typeof eligible>[], reads: 0 };
+    let dispositions: readonly unknown[] = [];
+
+    beforeEach(() => {
+        rpc.reset();
+        catalog.failed = false;
+        catalog.events = [eligible(MAIL, 'A message arrives'), eligible(SHOP, 'A sale ends')];
+        catalog.reads = 0;
+        dispositions = [];
+        rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => {
+            catalog.reads += 1;
+            if (catalog.failed) throw new Error('the computer is off');
+            return { protocolVersion: 1, projection: { v: 2, generation: 1, installedPackagesById: Object.fromEntries([['example.mail', 'Mail'], ['example.shop', 'Shop']].map(([id, displayName]) =>
+                [id, { id, displayName, version: '1.0.0', enabled: true, source: { kind: 'path', locator: `/plugins/${id}` } }])), familiesById: {} }, automationEligibleEvents: [...catalog.events] } as never;
+        });
+        const held = getStorage().getState().sessions[SESSION]!;
+        getStorage().setState({ sessions: { [SESSION]: { ...held, metadata: { ...held.metadata!, machineId: 'laptop' } } } });
+        // The Home's own row of that computer: no question reaches a computer its Home doesn't know.
+        const machine = createPlainMachineRowFixture({ id: 'laptop', accountId: 'nora' });
+        home.answer(serverId, '/v1/machines/laptop', { body: { machine } });
+        getStorage().getState().applyMachines([createAnsweredMachineFixture({ id: 'laptop', activeAt: Date.now(), storageMode: 'plain', access: machine.access })], true, { sourceServerId: serverId, sourceAccountId: 'nora' });
+        getStorage().getState().markMachineListSettled(serverId);
+        server.answer = ({ actionId, input }) => {
+            if (actionId === 'workflow.trigger.list') return { sets: saved };
+            if (actionId === 'workflow.run.list') return { runs: [], metadataByRunId: {}, triggerDispositions: dispositions };
+            const at = saved.findIndex(({ automationId }) => automationId === (input.automationId ?? 'event'));
+            const previous = saved[at];
+            const patch = input.patch as { enabled?: boolean; trigger?: { eventRef?: typeof MAIL } } | undefined;
+            const trigger = (input.trigger ?? patch?.trigger) as { eventRef: typeof MAIL } | undefined;
+            if (actionId === 'workflow.trigger.update' && previous && previous.revision !== input.expectedRevision) throw new WorkflowActionError({ message: 'revision_conflict', rawCode: 'revision_conflict' });
+            const enabled = patch?.enabled !== false;
+            const revision = (previous?.revision ?? 0) + 1;
+            const set = previous && previous.automationId !== 'event' ? { ...previous, revision, enabled, triggers: previous.triggers.map(each => ({ ...each, enabled })) }
+                : eventSet(trigger?.eventRef ?? (previous!.triggers[0] as unknown as { eventRef: typeof MAIL }).eventRef, enabled, revision);
+            saved = at < 0 ? [...saved, set] : saved.map((each, index) => index === at ? set : each);
+            return { set, triggerId: set.triggers[0]!.id };
+        };
+    });
+
+    const openMenu = async () => {
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
+            artifact={ARTIFACT} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.event')).toBeTruthy());
+        return screen;
+    };
+    type Screen = Awaited<ReturnType<typeof openMenu>>;
+    const reopenMenu = async (screen: Screen) => {
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.event')).toBeTruthy());
+    };
+    const openEventWindow = async (screen: Screen, ready: string) => {
+        await screen.pressByTestIdAsync('use-again.event');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(ready)).toBeTruthy());
+    };
+    const says = (screen: Screen, testID: string) => screen.findByTestId(testID)?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join(' | ') ?? '';
+    const choice = (eventRef: typeof MAIL) => `repeat-event.choice:event:${eventRef.pluginId}/${eventRef.localId}`;
+    /** Presses through the setup as its plugin's own form would answer. */
+    const setUp = async (screen: Screen, source: ReturnType<typeof sourceOf>) => {
+        await waitForHomeGovernance(() => expect(screen.root.findAllByType(PluginEventAutomationEditor)).toHaveLength(1));
+        await act(async () => { screen.root.findByType(PluginEventAutomationEditor).props.onComplete(source); });
+    };
+
+    it('says what the row is for, and reads no computer before somebody looks', async () => {
+        const screen = await openMenu();
+        expect(says(screen, 'use-again.event')).toContain('repeatResult.event.menuBody');
+        expect(catalog.reads).toBe(0);
+    });
+
+    it('sets up where it comes from, turns it on with the words that asked for the result, and shows it on', async () => {
+        const screen = await openMenu();
+        await openEventWindow(screen, choice(MAIL));
+        expect(screen.findByTestId('repeat-event.save')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync(choice(MAIL));
+        // Nothing is written for an event that nobody said the source of.
+        expect(screen.findByTestId('repeat-event.save')).toBeNull();
+        await screen.pressByTestIdAsync('repeat-event.set-up');
+        await setUp(screen, sourceOf(MAIL, 'Orders inbox'));
+        expect(says(screen, 'repeat-event.edit-source')).toContain('Orders inbox');
+        await screen.pressByTestIdAsync('repeat-event.save');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-event.done')).toBeTruthy());
+        expect(written().filter(call => call.actionId === 'workflow.trigger.add')).toMatchObject([{ input: { lifetimeSession: { sessionId: SESSION }, repeatResult: true,
+            trigger: { kind: 'pluginEvent', eventRef: MAIL, sourceInstanceId: 'orders' }, target: { kind: 'inline', definition: { blocks: [{ document: { text: expect.stringContaining(PROMPT) } }] } } } }]);
+        expect(screen.findByTestId(choice(MAIL))).toBeNull();
+        await screen.pressByTestIdAsync('repeat-event.done');
+        await reopenMenu(screen);
+        await waitForHomeGovernance(() => expect(says(screen, 'use-again.event')).toContain('repeatResult.event.onLine'));
+        await openEventWindow(screen, 'repeat-event.turn-off');
+        expect(screen.findByTestId(choice(MAIL))?.props.accessibilityState ?? screen.findByTestId(choice(MAIL))?.props).toMatchObject({ checked: true });
+    });
+
+    it('changes the event of the one that is on, and keeps the one', async () => {
+        saved = [eventSet(MAIL)];
+        const screen = await openMenu();
+        await openEventWindow(screen, choice(SHOP));
+        await screen.pressByTestIdAsync(choice(SHOP));
+        await screen.pressByTestIdAsync('repeat-event.set-up');
+        await setUp(screen, sourceOf(SHOP, 'Spring sale'));
+        await screen.pressByTestIdAsync('repeat-event.save');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-event.done')).toBeTruthy());
+        expect(written().filter(call => call.actionId.startsWith('workflow.trigger.'))).toMatchObject([{ actionId: 'workflow.trigger.update',
+            input: { automationId: 'event', triggerId: 'arrives', expectedRevision: 1, patch: { enabled: true, trigger: { eventRef: SHOP } } } }]);
+        expect(saved).toHaveLength(1);
+        await screen.pressByTestIdAsync('repeat-event.change');
+        expect(screen.findByTestId('repeat-event.turn-off')).toBeTruthy();
+    });
+
+    it('turns it off, and Undo turns the same one on again', async () => {
+        saved = [eventSet(MAIL)];
+        const screen = await openMenu();
+        await openEventWindow(screen, 'repeat-event.turn-off');
+        await screen.pressByTestIdAsync('repeat-event.turn-off');
+        await waitForHomeGovernance(() => expect(saved[0]?.enabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-event.strip')).toBeNull());
+        const notice = readPresentationNotice();
+        expect(notice?.message).toBe('repeatResult.event.turnedOff');
+        await act(async () => { notice?.undo?.run(); });
+        await waitForHomeGovernance(() => expect(saved).toMatchObject([{ automationId: 'event', enabled: true, triggers: [{ id: 'arrives', enabled: true }] }]));
+    });
+
+    it('leaves the monthly one on when the event is turned off, and the other way round', async () => {
+        saved = [savedSet(true, readTarget()), eventSet(MAIL)];
+        const screen = await openMenu();
+        await waitForHomeGovernance(() => {
+            expect(says(screen, 'use-again.every')).toContain('repeatResult.on');
+            expect(says(screen, 'use-again.event')).toContain('repeatResult.event.onLine');
+        });
+        await openEventWindow(screen, 'repeat-event.turn-off');
+        await screen.pressByTestIdAsync('repeat-event.turn-off');
+        await waitForHomeGovernance(() => expect(saved.map(({ automationId, enabled }) => [automationId, enabled])).toEqual([['repeat', true], ['event', false]]));
+        saved = [savedSet(true, readTarget()), eventSet(MAIL)];
+        await reopenMenu(screen);
+        await screen.pressByTestIdAsync('use-again.every');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.turn-off')).toBeTruthy());
+        await screen.pressByTestIdAsync('repeat-result.turn-off');
+        await waitForHomeGovernance(() => expect(saved.map(({ automationId, enabled }) => [automationId, enabled])).toEqual([['repeat', false], ['event', true]]));
+    });
+
+    it('draws a day only where one really came', async () => {
+        saved = [eventSet(MAIL)];
+        const at = Date.now();
+        dispositions = (['admitted_ran', 'filter_rejected'] as const).map((disposition, index) => AutomationTriggerDispositionEntryV1Schema.parse({
+            v: 1, id: disposition, triggerId: 'arrives', automationId: 'event', disposition, observedAt: at - index, contentLocked: false }));
+        const screen = await openMenu();
+        await openEventWindow(screen, 'repeat-event.turn-off');
+        const papers = () => screen.root.findAll(node => typeof node.type === 'string' && String(node.props.testID).startsWith('repeat-event.strip:came-'));
+        await waitForHomeGovernance(() => expect(papers()).toHaveLength(1));
+    });
+
+    it('offers to read again what the computer could not tell, and says when it tells of nothing', async () => {
+        catalog.failed = true;
+        const screen = await openMenu();
+        await openEventWindow(screen, 'repeat-event.failed');
+        expect(catalog.reads).toBeGreaterThan(0);
+        catalog.failed = false;
+        catalog.events = [];
+        await screen.pressByTestIdAsync('repeat-event.retry');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-event.empty')).toBeTruthy());
+        expect(screen.findByTestId('repeat-event.save')?.props.disabled).toBe(true);
+    });
+
+    it('finds one of many by its name or its plugin', async () => {
+        catalog.events = [eligible(SHOP, 'A sale ends'), ...Array.from({ length: 9 }, (_, index) => eligible({ pluginId: 'example.mail', localId: `event-${index}` }, `Message ${index}`))];
+        const screen = await openMenu();
+        await openEventWindow(screen, 'repeat-event.search');
+        const all = catalog.events.map(({ event }) => choice(event.identity));
+        const shown = () => all.filter(testID => screen.findByTestId(testID) !== null);
+        const search = (text: string) => act(async () => { screen.findByTestId('repeat-event.search')?.props.onChangeText(text); });
+        expect(shown()).toEqual(all);
+        await search('sale');
+        expect(shown()).toEqual([choice(SHOP)]);
+        // No event is called "mail": only its plugin is.
+        await search('mail');
+        expect(shown()).toEqual(all.slice(1));
     });
 });

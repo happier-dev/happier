@@ -122,13 +122,14 @@ type PreparedPrivateDefinition =
 function projectPrivateWorkflowDefinition(
     definition: WorkflowDefinitionV1,
     tools: ReadonlyMap<string, string>,
+    setupOnly = false,
 ): WorkflowDefinitionV1 {
     const { pullRequests: _publication, ...authored } = definition;
     const projected = {
         ...authored,
         defaults: privateSelection(authored.defaults, tools),
         inputs: authored.inputs.map(input => {
-            if (!input.inputType) return input;
+            if (!setupOnly && !input.inputType) return input;
             const { default: _default, defaultFrom: _origin, ...field } = input;
             return field;
         }),
@@ -172,8 +173,10 @@ type PrivateWorkflowCopyV1 = Readonly<{
 export function projectPrivateWorkflowCopyV1(params: Readonly<{
     content: PrivateWorkflowCopyV1;
     acceptedContext: WorkflowRunAcceptedContextV1;
+    /** Keep the declared fields so an editor can ask for fresh values. */
+    setupOnly?: true;
 }>): PrivateWorkflowCopyV1 {
-    const { content, acceptedContext } = params;
+    const { content, acceptedContext, setupOnly } = params;
     const repeated = new Set(projectWorkflowRepeatedEffectsV1({ definition: content.definition, acceptedContext })
         .filter(effect => effect.sourceKey === '$root').map(effect => effect.blockId));
     const isImplicit = (block: WorkflowLeafV1) => block.kind === 'action'
@@ -186,8 +189,8 @@ export function projectPrivateWorkflowCopyV1(params: Readonly<{
             definition = removeWorkflowBlock(definition, block.id).draft;
         }
     }
-    definition = projectPrivateWorkflowDefinition(definition, new Map(listActionSpecMcpToolBindings()));
-    return { definition, inputs: retainPrivateWorkflowInputs(definition, content.inputs) };
+    definition = projectPrivateWorkflowDefinition(definition, new Map(listActionSpecMcpToolBindings()), setupOnly);
+    return { definition, inputs: setupOnly ? {} : retainPrivateWorkflowInputs(definition, content.inputs) };
 }
 
 function preparePrivateDefinition(
