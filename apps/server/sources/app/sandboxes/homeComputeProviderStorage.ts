@@ -18,7 +18,7 @@ type ProviderLease = Readonly<{ provider: string; teamId: string | null }>;
 
 export const BROKER_RENTAL_LEASE_KIND = 'broker-rental';
 export const HostedComputeRenewalRefusalSchema = z.strictObject({
-    code: z.enum(['insufficient_credits', 'spend_limit_reached']),
+    code: z.enum(['insufficient_credits', 'spend_limit_reached', 'plan_lapsed']),
     heldUntil: z.int().check(z.nonnegative()),
 });
 

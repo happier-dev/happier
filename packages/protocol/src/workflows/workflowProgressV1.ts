@@ -334,7 +334,7 @@ export const WORKFLOW_RUN_MACHINE_HOURS_USED_V1 = 'workflow_machine_hours_used';
 /** Its cloud computer ended because it had existed as long as the person allowed. */
 export const WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 = 'workflow_machine_time_limit';
 export type WorkflowRunMachineEndCodeV1 = typeof WORKFLOW_RUN_MACHINE_ENDED_V1
-  | typeof WORKFLOW_RUN_MACHINE_HOURS_USED_V1 | typeof WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 | 'spend_limit_reached';
+  | typeof WORKFLOW_RUN_MACHINE_HOURS_USED_V1 | typeof WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 | 'spend_limit_reached' | 'plan_lapsed';
 
 export const WorkflowRunAssignmentLinkV1Schema = lazyZodSchema(() => z.strictObject({
   entry: asProtocolZod(TriageEntryRefV1Schema),

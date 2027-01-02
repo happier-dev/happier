@@ -1430,6 +1430,18 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent()).toContain('workflows.run.machineEnded');
   });
 
+  it.each([
+    { state: 'cancelled', width: 390 },
+    { state: 'outcome_uncertain', width: 1440 },
+  ] as const)('shows the plan-lapse reason once for a $state Run', async ({ state, width }) => {
+    viewport.window = { width, height: 900 };
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state, workflowCustodyState: 'settled', errorCode: 'plan_lapsed' }),
+      machineName: 'Build box',
+    });
+    expect(screen.getTextContent().match(/session\.startFailure\.cause\.plan_lapsed/g)).toHaveLength(1);
+  });
+
   it('says a live Run lost its Machine once, not as a reconnect line and a lost-contact line (FIN-DESIGN-ACCEPT-4 G)', async () => {
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',

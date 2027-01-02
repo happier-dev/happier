@@ -39,6 +39,8 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '@happier-dev/protocol/testing/accountScopedCipherFixtures';
 import { MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationV3RunDetailSchema, HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { resolveWorkSpendingLimitPeriodV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
@@ -301,7 +303,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'event-overlap' | 'event-moved' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-signer-restored' | 'manual-signer-cut' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-delete-absent' | 'manual-delete-absent-lost-reply' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-recovered-start-gone' | 'manual-two-paid-wakes' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-late-wake-confirmation' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-delete-lost-wake-usable' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-recovered-start-absent' | 'manual-repeat-wake-cut' | 'manual-repeat-wake-delivered' | 'manual-repeat-wake-absent' | 'manual-wake-provider-reply-lost' | 'manual-wake-provider-unapplied' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' | 'schedule-hours-absent' | 'schedule-hours-absent-after-lost-pause' | 'schedule-spend-absent' | 'schedule-absent-first' | 'schedule-absent-after-failure' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'event-overlap' | 'event-moved' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-signer-restored' | 'manual-signer-cut' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-delete-absent' | 'manual-delete-absent-lost-reply' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-recovered-start-gone' | 'manual-two-paid-wakes' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-late-wake-confirmation' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-delete-lost-wake-usable' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-recovered-start-absent' | 'manual-repeat-wake-cut' | 'manual-repeat-wake-delivered' | 'manual-repeat-wake-absent' | 'manual-wake-provider-reply-lost' | 'manual-wake-provider-unapplied' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' | 'schedule-plan-lapsed' | 'schedule-hours-absent' | 'schedule-hours-absent-after-lost-pause' | 'schedule-spend-absent' | 'schedule-absent-first' | 'schedule-absent-after-failure' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -328,7 +330,8 @@ describe('a Broker-made computer\'s first start', () => {
             const absenceAfterLostPause = mode === 'schedule-hours-absent-after-lost-pause';
             const finiteAbsence = absenceAfterLostPause || mode === 'schedule-hours-absent' || mode === 'schedule-spend-absent'
                 || mode === 'schedule-absent-first' || mode === 'schedule-absent-after-failure';
-            const finiteFundingStop = mode === 'schedule-hours' || mode === 'schedule-spend' || finiteAbsence;
+            const planLapsed = mode === 'schedule-plan-lapsed';
+            const finiteFundingStop = mode === 'schedule-hours' || mode === 'schedule-spend' || planLapsed || finiteAbsence;
             const scheduled = mode === 'schedule' || mode === 'schedule-delete' || spendingSkip || finiteFundingStop;
             const manual = mode.startsWith('manual');
             const signerChangePending = mode === 'manual-signer-restored' || mode === 'manual-signer-cut';
@@ -3650,6 +3653,11 @@ describe('a Broker-made computer\'s first start', () => {
                     expect(admitted).toMatchObject({ kind: 'admitted', run: { id: runId } });
                 };
                 if (scheduled) {
+                    if (planLapsed) {
+                        await db.account.update({ where: { id: accountId }, data: {
+                            plan: 'pro', planSource: 'polar', planEndsAt: new Date(scheduledAt + 10 * 60_000), planRenews: false,
+                        } });
+                    }
                     await admitDueRun(scheduledAt);
                 } else {
                     await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, automationId,
@@ -3812,7 +3820,7 @@ describe('a Broker-made computer\'s first start', () => {
                                         const hoursExhausted = absenceAfterLostPause || mode === 'schedule-hours' || mode === 'schedule-hours-absent'
                                             || mode === 'schedule-absent-after-failure';
                                         const absenceFirst = mode === 'schedule-absent-first';
-                                        const refusalCode = hoursExhausted ? 'insufficient_credits' : 'spend_limit_reached';
+                                        const refusalCode = planLapsed ? 'plan_lapsed' : hoursExhausted ? 'insufficient_credits' : 'spend_limit_reached';
                                         const expectedRunCode = absenceFirst ? WORKFLOW_RUN_MACHINE_ENDED_V1
                                             : hoursExhausted ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : refusalCode;
                                         if (!absenceFirst) {
@@ -3822,12 +3830,19 @@ describe('a Broker-made computer\'s first start', () => {
                                                 await inTx(tx => recordSandboxCreditEntryInTx(tx, {
                                                     accountId, kind: 'refund', credits: -10_000, key: 'broker-scheduled-funding-refund',
                                                 }));
+                                            } else if (planLapsed) {
+                                                await expect(inTx(tx => extendHostedSandboxLeaseInTx(tx, {
+                                                    managedMachineId: managedId, now: new Date(),
+                                                }))).rejects.toMatchObject({ code: refusalCode });
                                             } else {
                                                 vi.stubEnv('HAPPIER_COMPUTE_DAILY_SPEND_USD', '0');
                                             }
                                             await sweepRental();
-                                            expect(await readHold()).toMatchObject({ status: 'running', expiresAt: first.expiresAt,
-                                                resource: { renewalRefusal: { code: refusalCode, heldUntil: fundedUntil } } });
+                                            const renewing = await readHold();
+                                            expect(renewing).toMatchObject({ status: 'running', expiresAt: first.expiresAt });
+                                            if (!planLapsed) {
+                                                expect(renewing.resource).toMatchObject({ renewalRefusal: { code: refusalCode, heldUntil: fundedUntil } });
+                                            }
                                             expect(readNativeState(managedId)).toBe('ready');
                                         }
                                         if (mode === 'schedule-absent-after-failure') {
@@ -3902,6 +3917,15 @@ describe('a Broker-made computer\'s first start', () => {
                                         await sweepRental();
                                         expect(['archiving', 'archived']).toContain(readNativeState(managedId));
                                         expect(await readHold()).toMatchObject({ status: 'hibernated' });
+                                        if (planLapsed) {
+                                            const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                                            const view = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                                                headers: { authorization: `Bearer ${token}` },
+                                                payload: { operation: 'summaries', request: { runIds: [runId] },
+                                                    pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
+                                            expect(view.statusCode, view.body).toBe(200);
+                                            expect(view.json()).toMatchObject({ runs: [{ id: runId, errorCode: expectedRunCode }] });
+                                        }
                                         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
                                             errorCode: expectedRunCode,
                                         });
@@ -4098,6 +4122,10 @@ describe('a Broker-made computer\'s first start', () => {
             await onBrokerGuest(async guest => { await guest.run(); }, [], mode);
         }, 120_000,
     );
+
+    it('reports plan lapse on the Run after the paid rental stops', async () => {
+        await onBrokerGuest(async guest => { await guest.run(); }, [], 'schedule-plan-lapsed');
+    }, 120_000);
 
     it.each(['schedule-hours-absent', 'schedule-hours-absent-after-lost-pause', 'schedule-spend-absent', 'schedule-absent-first', 'schedule-absent-after-failure'] as const)(
         'settles a provider-confirmed absence with the right Run reason (%s)', async mode => {

@@ -10,7 +10,7 @@ import { reportManagedStoppedObservationInTx, updateManagedHostedLifecycleInTx }
 import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
 import { readManagedAdmissionState, readManagedBrokerRental, recordManagedBrokerRentalAnswer, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
-import { BROKER_RENTAL_LEASE_KIND, readBrokerRentalLeaseResource } from '@/app/sandboxes/homeComputeProviderStorage';
+import { BROKER_RENTAL_LEASE_KIND, HostedComputeRenewalRefusalSchema, readBrokerRentalLeaseResource } from '@/app/sandboxes/homeComputeProviderStorage';
 import { beginHostedSandboxLeaseInTx, extendHostedSandboxLeaseInTx, sandboxReserveTx, SandboxCreditError } from '@/app/sandboxes/sandboxLedger';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { decideHostedMachineLifecycle, observedRunningAt, readHostedMachineActivity } from '@/app/workers/hostedMachineLifecycleDecision';
@@ -187,11 +187,11 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                             });
                         } catch (error) {
                             if (!(error instanceof SandboxCreditError)) throw error;
-                            if (resource
-                                && (error.code === 'insufficient_credits' || error.code === 'spend_limit_reached')
-                                && (resource.renewalRefusal?.code !== error.code || resource.renewalRefusal.heldUntil !== heldUntil)) {
+                            const refusalCode = HostedComputeRenewalRefusalSchema.shape.code.safeParse(error.code).data;
+                            if (resource && refusalCode
+                                && (resource.renewalRefusal?.code !== refusalCode || resource.renewalRefusal.heldUntil !== heldUntil)) {
                                 await tx.hostedSandboxLease.updateMany({ where: { id: lease.id, status: 'running', expiresAt: lease.expiresAt },
-                                    data: { resource: { ...resource, renewalRefusal: { code: error.code, heldUntil } } } });
+                                    data: { resource: { ...resource, renewalRefusal: { code: refusalCode, heldUntil } } } });
                             }
                             return error;
                         }
