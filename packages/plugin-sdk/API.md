@@ -4109,6 +4109,7 @@
 | `./scm` | `gitlabRepositoryEventSourceInstanceId` | value | any |
 | `./scm` | `hasForbiddenGitRefName` | value | any |
 | `./scm` | `isScmPatchBoundToPath` | value | any |
+| `./scm` | `matchScmHostingPullRequestWebUrl` | value | any |
 | `./scm` | `normalizeScmBranchSourceRef` | value | any |
 | `./scm` | `normalizeScmHostingRepositoryIdentity` | value | any |
 | `./scm` | `normalizeScmOperationOutcome` | value | any |
