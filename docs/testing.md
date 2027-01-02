@@ -8,19 +8,21 @@ Work in the shared checkout `0.3`, together with everybody else.
 apps/stack/bin/hstack-exec --cwd=apps/cli -- pnpm exec vitest run src/utils/fs/writeJsonAtomic.test.ts src/utils/fs/moveFileWithCrossDeviceFallback.test.ts
 ```
 
-- For a focused unit check of the files already in this checkout, use the command above with your own paths. Let the launcher choose placement. Use `--base=<commit>` for another revision and add `--patch=<file>` for private edits. A checkout run cannot verify a separate patch.
+- For a focused unit check of the files already in this checkout, use the command above with your own paths. Let the launcher choose placement. It runs here at once, without waiting in line, for up to three named test files. Use `--base=<commit>` only for another revision, and `--patch=<file>` only for work that can't lie in the checkout yet, such as an open database step: those runs wait for a worker. A checkout run cannot verify a separate patch.
 - Put related files with the same package, config and options in **one Vitest invocation**. Keep distinct selectors separate when combining them would hide an unmatched case. Write the test first, see it fail, repair the code, see it pass.
-- **Everything you ask about one state of the code goes into one run**, tests first, types last. Each part prints its result at once, and a red one doesn't stop the next. Separate runs each wait in line:
+- The types of the files you changed, also here and in about a second: `apps/stack/bin/hstack-exec -- node apps/cli/scripts/typesOfFiles.mjs <files>`.
+- A worker takes the files as they are when the run **starts**, not when you ask for it. Don't edit them while it waits.
+- **When a worker is needed, everything you ask about one state of the code goes into one run**, tests first, types last. Each part prints its result at once, and a red one doesn't stop the next. Separate runs each wait in line:
 
   ```sh
-  apps/stack/bin/hstack-exec --worker --base=<commit> --patch=<file> -- sh -c '
+  apps/stack/bin/hstack-exec --worker -- sh -c '
     pnpm --dir apps/cli exec vitest run src/session/actions/repositoryWorkflowDefinitions.test.ts; a=$?
     pnpm --dir apps/ui exec vitest run sources/utils/assets/readBundledAssetBytes.test.ts; b=$?
     node apps/cli/scripts/typesOfFiles.mjs apps/cli/src/session/actions/repositoryWorkflowDefinitions.ts apps/ui/sources/utils/assets/readBundledAssetBytes.ts
     exit $((a | b | $?))'
   ```
 
-- Name as many files as belong to the change; the run stays a small one. Only slow journeys (`*.slow.e2e.test.ts`) go one file per run: several together need a large place. The launcher chooses the computer; `--local` keeps a run here. Different states, such as with and without your repair, are separate runs: start them together. Keep the handle of a queued run instead of submitting it again.
+- Name as many files as belong to the change; the run stays a small one. Only slow journeys (`*.slow.e2e.test.ts`) go one file per run: several together need a large place. The launcher chooses the computer; `--local` keeps a run here. With and without your repair are two states: see the red one before you edit. Keep the handle of a queued run instead of submitting it again.
 - CLI integration tests need `--config vitest.integration.config.ts`. They run from source; what a few of them read built is listed in `apps/cli/src/test-setup.integration.ts`.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `NOT RUN: <file>` or `NOT RUN: no test has a name that matches -t <text>`: the run is red, because Vitest left out something you named. The line says with which `--config` the file runs, where that is known.
@@ -66,7 +68,7 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
   `export GIT_INDEX_FILE=<new file in your own folder>; git read-tree <commit>; git apply --cached --3way <patch>; git diff --cached <commit>; rm "$GIT_INDEX_FILE"` prints the moved patch.
   Run it in a shell of its own, so that the variable doesn't reach other Git commands. Read another commit with `git show <commit>:<path>` and `git grep <word> <commit>`.
 - `--repo=<folder>` runs a command in another worktree of this repository. One without `node_modules` uses the packages of the main checkout.
-- To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. `packages/tests` needs `--worker`. The types of files you changed in `apps/cli`, `apps/ui` or `apps/server`, tests too, in about half a minute: `apps/stack/bin/hstack-exec --worker --base=<commit> --patch=<file> -- node apps/cli/scripts/typesOfFiles.mjs <files>`. It looks at the named files only, so name those that use a changed type too. Don't check these three whole: that happens after each landing and is what counts, read `LANDED-types.txt` in `.project/tmp/P03-ASSESS-1223`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`. `scripts/workspaces/resolveTypeScriptCliInvocation.mjs` alone chooses the compiler; a compiler failure never falls back to another one. Type checks use the pinned `tsrs` where it is supported; builds stay on Microsoft TypeScript 7.1.0-beta, whose verdict is final. A bare `tsc` can pick the TypeScript 5 package that is kept only for its programming interface.
+- To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. `packages/tests` needs `--worker`. The types of files you changed in `apps/cli`, `apps/ui` or `apps/server`, tests too, at once: `apps/stack/bin/hstack-exec -- node apps/cli/scripts/typesOfFiles.mjs <files>`. It looks at the named files only, so name those that use a changed type too. Don't check these three whole: that happens after each landing and is what counts, read `LANDED-types.txt` in `.project/tmp/P03-ASSESS-1223`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`. `scripts/workspaces/resolveTypeScriptCliInvocation.mjs` alone chooses the compiler; a compiler failure never falls back to another one. Type checks use the pinned `tsrs` where it is supported; builds stay on Microsoft TypeScript 7.1.0-beta, whose verdict is final. A bare `tsc` can pick the TypeScript 5 package that is kept only for its programming interface.
 
 ## Dependencies
 
