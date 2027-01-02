@@ -79,6 +79,12 @@ if (args[0] === 'api') {
     const { name } = assets().find((asset) => asset.id === id);
     process.stdout.write(fs.readFileSync(path.join(remote, name)));
   } else if (args[1] === '-X' && args[2] === 'PATCH' && args[3].endsWith('/releases/55')) {
+    if (process.env.PUBLISH_PATCH_EMPTY && !state.emptyPublishResponse) {
+      save({ ...state, emptyPublishResponse: true, draft: process.env.PUBLISH_PATCH_EMPTY !== 'applied',
+        replaced: process.env.PUBLISH_PATCH_EMPTY === 'changed-assets' ? 10 : state.replaced });
+      console.error('unexpected end of JSON input');
+      process.exit(1);
+    }
     save({ ...state, draft: false });
   } else throw new Error('Unexpected gh api call: ' + args.join(' '));
 } else if (args[1] === 'view') {
@@ -141,6 +147,36 @@ function args(local) {
     '--clobber', 'false',
     '--prune-assets', 'false',
   ];
+}
+
+for (const [response, calls, status] of [
+  ['missing', 2, 0],
+  ['applied', 1, 0],
+  ['changed-assets', 1, 1],
+]) {
+  test('immutable release reconciles publication PATCH with ' + response + ' response', () => {
+    const f = fixture();
+    try {
+      writeFileSync(join(f.remote, 'archive.tar.gz'), 'authorized bytes\n');
+      const result = spawnSync(process.execPath, args(f.local), {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          GH_REPO: 'test/test',
+          PATH: f.bin + ':' + (process.env.PATH ?? ''),
+          PUBLISH_PATCH_EMPTY: response,
+          HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_RETRY_DELAY_MS: '0',
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal((readFileSync(f.log, 'utf8').match(publishPatch) ?? []).length, calls);
+      assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).draft, status !== 0);
+      if (response === 'changed-assets') assert.match(result.stderr, /changed while its assets were being audited/);
+    } finally {
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  });
 }
 
 test('immutable tag conflict prints the conflicting tag and SHA before refusing publication', () => {

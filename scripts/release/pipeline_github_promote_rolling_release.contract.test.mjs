@@ -105,6 +105,7 @@ function fixture({ missingRolling = false, product = 'server', version = '1.2.3-
   const release1Name = join(root, 'release-1-name');
   const release77Tag = join(root, 'release-77-tag');
   const rollingReadFailureMarker = join(root, 'rolling-read-failure-marker');
+  const publishPatchMarker = join(root, 'publish-patch-marker');
   const sourceAssetReadCounter = join(root, 'source-asset-read-counter');
   const downloadFailureCounter = join(root, 'download-failure-counter');
   const deleteConfirmFailureMarker = join(root, 'delete-confirm-failure-marker');
@@ -198,21 +199,24 @@ if [ "$1" = "api" ]; then
   fi
   case "$*" in
     *uploads.github.com*releases/77/assets*)
-      while ! mkdir ${JSON.stringify(uploadCounter + '.lock')} 2>/dev/null; do sleep 0.01; done
-      count="$(cat ${JSON.stringify(uploadCounter)})"
-      count=$((count + 1))
-      printf '%s' "$count" > ${JSON.stringify(uploadCounter)}
-      rmdir ${JSON.stringify(uploadCounter + '.lock')}
-      if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-0}" = "$count" ]; then
+      count=0
+      if [ -n "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-}\${HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER:-}\${HAPPIER_TEST_TRANSIENT_UPLOADS:-}" ]; then
+        while ! mkdir ${JSON.stringify(uploadCounter + '.lock')} 2>/dev/null; do sleep 0.01; done
+        count="$(cat ${JSON.stringify(uploadCounter)})"
+        count=$((count + 1))
+        printf '%s' "$count" > ${JSON.stringify(uploadCounter)}
+        rmdir ${JSON.stringify(uploadCounter + '.lock')}
+      fi
+      if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-}" = "$count" ]; then
         echo "injected upload failure" >&2
         exit 1
       fi
-      if [ "\${HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER:-0}" = "$count" ]; then
+      if [ "\${HAPPIER_TEST_TRANSIENT_UPLOAD_NUMBER:-}" = "$count" ]; then
         echo "\${HAPPIER_TEST_TRANSIENT_UPLOAD_ERROR:-error connecting to api.uploads.github.com}" >&2
         echo "check your internet connection or https://githubstatus.com" >&2
         exit 1
       fi
-      if [ "$count" -le "\${HAPPIER_TEST_TRANSIENT_UPLOADS:-0}" ]; then
+      if [ "$count" -gt 0 ] && [ "$count" -le "\${HAPPIER_TEST_TRANSIENT_UPLOADS:-0}" ]; then
         echo "error connecting to api.uploads.github.com" >&2
         echo "check your internet connection or https://githubstatus.com" >&2
         exit 1
@@ -347,9 +351,35 @@ if [ "$1" = "api" ]; then
           esac
           shift
         done
+        response="\${HAPPIER_TEST_PUBLISH_PATCH_RESPONSE:-}"
+        if [ "$draft_value" = "false" ]; then
+          case "$response" in
+            missing-once)
+              if [ ! -f ${JSON.stringify(publishPatchMarker)} ]; then
+                : > ${JSON.stringify(publishPatchMarker)}
+                echo "unexpected end of JSON input" >&2
+                exit 1
+              fi
+              ;;
+            missing)
+              echo "unexpected end of JSON input" >&2
+              exit 1
+              ;;
+            rejected)
+              printf '%s\\n' '{"message":"Validation Failed"}'
+              echo "gh: Validation Failed (HTTP 422)" >&2
+              echo "unexpected end of JSON input" >&2
+              exit 1
+              ;;
+          esac
+        fi
         [ -n "$tag_name" ] && printf '%s' "$tag_name" > ${JSON.stringify(release77Tag)}
         if [ "$draft_value" = "false" ]; then : > ${JSON.stringify(publishedState)}; rm -f ${JSON.stringify(draftState)}; fi
         if [ "$draft_value" = "true" ]; then : > ${JSON.stringify(draftState)}; fi
+        if [ "$draft_value" = "false" ] && [ "$response" = "applied" ]; then
+          echo "unexpected end of JSON input" >&2
+          exit 1
+        fi
       else
         printf '{"id":77,"tag_name":"%s","name":"staging","body":"","prerelease":true,"draft":%s,"assets":[' "$(cat ${JSON.stringify(release77Tag)})" "$([ -f ${JSON.stringify(draftState)} ] && echo true || echo false)"
         separator=""
@@ -769,6 +799,49 @@ test('rolling promotion settles the audited draft identity without downloading p
     rmSync(testFixture.root, { recursive: true, force: true });
   }
 });
+
+for (const [response, calls, status] of [
+  ['missing-once', 2, 0],
+  ['applied', 1, 0],
+  ['missing', 2, 1],
+  ['rejected', 1, 1],
+]) {
+  test('rolling promotion reconciles publication PATCH with ' + response + ' response', () => {
+    const f = fixture();
+    try {
+      const result = spawnSync(process.execPath, args(), {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          PATH: f.bin + ':' + (process.env.PATH ?? ''),
+          HAPPIER_TEST_PUBLISH_PATCH_RESPONSE: response,
+          HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_ATTEMPTS: '2',
+          HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_RETRY_DELAY_MS: '0',
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, status, result.stderr);
+      const log = readFileSync(f.log, 'utf8').split('\n');
+      const publication = log.filter((line) => /-X PATCH .*releases\/77 .*draft=false/.test(line));
+      assert.equal(publication.length, calls);
+      assert.ok(publication.every((line) => line === publication[0]));
+      assert.equal(readFileSync(f.channelRef, 'utf8'), status === 0 ? targetSha : oldSha);
+      assert.equal(existsSync(f.draftState), status !== 0);
+      if (calls === 2) {
+        const between = log.slice(log.indexOf(publication[0]) + 1, log.lastIndexOf(publication[0]));
+        assert.ok(between.includes('gh api repos/test/test/releases/77'));
+      }
+      if (response === 'rejected') {
+        assert.match(result.stderr, /HTTP 422/);
+        const afterRefusal = log.slice(log.indexOf(publication[0]) + 1);
+        assert.equal(afterRefusal[0], 'gh api repos/test/test/releases/77');
+        assert.equal(afterRefusal[1], 'gh api repos/test/test/git/ref/tags/server-preview --jq .object.sha');
+      }
+    } finally {
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  });
+}
 
 test('rolling promotion refuses a changed publication identity and restores the predecessor', () => {
   const testFixture = fixture();

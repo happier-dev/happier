@@ -13,8 +13,9 @@ function makeExecutable(filePath, content) {
   fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o755 });
 }
 
-test('pipeline GitHub rolling release updates the tag ref via gh api (not git push)', async () => {
+test('pipeline GitHub rolling release reconciles PATCH for the exact tag and release target', (t) => {
   const tmp = fs.mkdtempSync(resolve(os.tmpdir(), 'happier-publish-release-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const binDir = resolve(tmp, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
 
@@ -79,9 +80,25 @@ if [ "$1" = "api" ]; then
     printf '%s' '{"assets":[{"id":91,"name":"old.apk"},{"id":92,"name":"native-fingerprint-ios-publicdev.json"}]}' | jq -r "$4"
     exit 0
   fi
-  # Return a deterministic old sha for the tag ref probe.
+  if [ "$2" = "-X" ] && [ "$3" = "PATCH" ]; then
+    case "$4" in
+      */git/refs/tags/dev-test) marker="${ghLog}.tag-updated" ;;
+      */releases/123) marker="${ghLog}.target-updated" ;;
+    esac
+    if [ ! -f "$marker" ]; then
+      : > "$marker"
+      echo "unexpected end of JSON input" >&2
+      exit 1
+    fi
+    : > "$marker.landed"
+    exit 0
+  fi
   if echo "$*" | grep -q "repos/test/test/git/ref/tags/dev-test"; then
-    echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    if [ -f "${ghLog}.tag-updated.landed" ]; then
+      echo "0123456789abcdef0123456789abcdef01234567"
+    else
+      echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    fi
     exit 0
   fi
   if echo "$*" | grep -q "repos/test/test/releases/tags/dev-test --jq .id"; then
@@ -89,7 +106,11 @@ if [ "$1" = "api" ]; then
     exit 0
   fi
   if echo "$*" | grep -q "repos/test/test/releases/123 --jq .target_commitish"; then
-    echo "0123456789abcdef0123456789abcdef01234567"
+    if [ -f "${ghLog}.target-updated.landed" ]; then
+      echo "0123456789abcdef0123456789abcdef01234567"
+    else
+      echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    fi
     exit 0
   fi
   exit 0
@@ -104,6 +125,7 @@ exit 0
     GH_REPO: 'test/test',
     GH_TOKEN: 'dummy',
     GITHUB_REPOSITORY: '',
+    HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_RETRY_DELAY_MS: '0',
     PATH: `${binDir}:${process.env.PATH ?? ''}`,
   };
 
@@ -155,6 +177,8 @@ exit 0
     'the rolling GitHub Release object must bind the same exact SHA as its tag ref',
   );
   assert.match(log, /gh api repos\/test\/test\/releases\/123 --jq \.target_commitish/);
+  assert.equal((log.match(/PATCH .*git\/refs\/tags\/dev-test/g) ?? []).length, 2);
+  assert.equal((log.match(/PATCH .*releases\/123/g) ?? []).length, 2);
   assert.match(log, /gh release edit dev-test --latest=false --title Dev Test --notes Approved exact candidate notes\./);
   assert.doesNotMatch(log, /--generate-notes/);
   assert.doesNotMatch(log, /Rolling dev build\.|Full diff:|### Commits/);

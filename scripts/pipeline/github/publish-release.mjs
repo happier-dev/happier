@@ -7,7 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { assertReleaseSnapshotCurrent, buildRollingReleaseEditArgs, readReleaseSnapshotById } from './lib/gh-release-commands.mjs';
+import {
+  assertReleaseSnapshotCurrent, buildRollingReleaseEditArgs, readReleaseSnapshotById, runMutationAndConfirm,
+} from './lib/gh-release-commands.mjs';
 import {
   downloadReleaseAssetById,
   fileSha256,
@@ -176,7 +178,7 @@ function readImmutableSnapshot(runOptions, localByName) {
  * Resolve the current tag ref target SHA via the GitHub API.
  * Returns empty string when the ref is missing or cannot be read.
  *
- * @param {{ repo: string; tag: string; env: Record<string, string>; dryRun: boolean }} params
+ * @param {{ repo: string; tag: string; env: Record<string, string>; dryRun: boolean; allowFailure?: boolean }} params
  */
 function readTagShaViaGithubApi(params) {
   const repo = String(params.repo ?? '').trim();
@@ -185,7 +187,7 @@ function readTagShaViaGithubApi(params) {
   return run('gh', ['api', `repos/${repo}/git/ref/tags/${tag}`, '--jq', '.object.sha'], {
     env: params.env,
     dryRun: params.dryRun,
-    allowFailure: true,
+    allowFailure: params.allowFailure ?? true,
   }).trim();
 }
 
@@ -239,12 +241,16 @@ function updateRollingTagViaGithubApi(params) {
 
   // PATCH existing ref, otherwise POST a new ref.
   if (oldSha) {
-    run(
-      'gh',
+    runMutationAndConfirm(run, {
       // `force` must be a JSON boolean; GitHub rejects `-f force=true` with HTTP 422.
-      ['api', '-X', 'PATCH', `repos/${repo}/git/refs/tags/${tag}`, '-f', `sha=${sha}`, '-F', 'force=true'],
-      { env: params.env, dryRun: params.dryRun },
-    );
+      args: ['api', '-X', 'PATCH', `repos/${repo}/git/refs/tags/${tag}`, '-f', `sha=${sha}`, '-F', 'force=true'],
+      env: params.env,
+      dryRun: params.dryRun,
+      retryOnEmptyResponse: true,
+      confirmOnSuccess: false,
+      confirm: () => readTagShaViaGithubApi({ repo, tag, env: params.env, dryRun: false, allowFailure: false }) === sha,
+      failureMessage: `GitHub did not move tag ${tag} to ${sha}.`,
+    });
     return true;
   }
 
@@ -310,27 +316,20 @@ function updateRollingReleaseTargetViaGithubApi(params) {
   }
 
   const targetReleaseId = releaseId || '{release-id}';
-  /** @type {unknown} */
-  let mutationError;
-  try {
-    run(
-      'gh',
-      ['api', '-X', 'PATCH', `repos/${params.repo}/releases/${targetReleaseId}`, '-f', `target_commitish=${params.sha}`],
-      { env: params.env, dryRun: params.dryRun },
-    );
-  } catch (error) {
-    mutationError = error;
-  }
-
-  if (params.dryRun) return;
-  const actualTarget = run(
-    'gh',
-    ['api', `repos/${params.repo}/releases/${targetReleaseId}`, '--jq', '.target_commitish'],
-    { env: params.env },
-  ).trim();
-  if (actualTarget === params.sha) return;
-  if (mutationError) throw mutationError;
-  fail(`GitHub Release ${params.tag} targets ${actualTarget || '<empty>'}, expected ${params.sha}.`);
+  let actualTarget = '';
+  runMutationAndConfirm(run, {
+    args: ['api', '-X', 'PATCH', `repos/${params.repo}/releases/${targetReleaseId}`, '-f', `target_commitish=${params.sha}`],
+    env: params.env,
+    dryRun: params.dryRun,
+    retryOnEmptyResponse: true,
+    confirm: () => {
+      actualTarget = run('gh', ['api', `repos/${params.repo}/releases/${targetReleaseId}`, '--jq', '.target_commitish'], {
+        env: params.env,
+      }).trim();
+      return actualTarget === params.sha;
+    },
+    failureMessage: () => `GitHub Release ${params.tag} targets ${actualTarget || '<empty>'}, expected ${params.sha}.`,
+  });
 }
 
 /**
@@ -668,9 +667,26 @@ async function main() {
       }
       assertReleaseSnapshotCurrent(run, { repo, snapshot, expectedTag: tag, expectedDraft: true, env: ghEnv });
     }
-    if (dryRun || snapshot?.release.draft) {
-      run('gh', ['api', '-X', 'PATCH', `repos/${repo}/releases/${releaseId || '<release-id>'}`,
-        '-F', 'draft=false', '-f', 'make_latest=false'], { env: ghEnv, dryRun });
+    const auditedDraft = snapshot;
+    if (dryRun || auditedDraft?.release.draft) {
+      runMutationAndConfirm(run, {
+        args: ['api', '-X', 'PATCH', `repos/${repo}/releases/${releaseId || '<release-id>'}`,
+          '-F', 'draft=false', '-f', 'make_latest=false'],
+        env: ghEnv,
+        dryRun,
+        retryOnEmptyResponse: true,
+        confirmOnSuccess: false,
+        confirm: () => {
+          if (!auditedDraft || readTagShaViaGithubApi({ repo, tag, env: ghEnv, dryRun, allowFailure: false }) !== sha) {
+            throw new Error(`Immutable tag refs/tags/${tag} no longer points at the authorized SHA ${sha}.`);
+          }
+          const current = assertReleaseSnapshotCurrent(run, {
+            repo, snapshot: auditedDraft, expectedTag: tag, expectedDraft: undefined, env: ghEnv,
+          });
+          return !current.release.draft;
+        },
+        failureMessage: `GitHub did not publish audited draft release ${releaseId}.`,
+      });
     }
     return;
   }

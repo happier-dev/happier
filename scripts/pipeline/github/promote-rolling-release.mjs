@@ -11,7 +11,9 @@ import {
   inspectImmutableReleaseCandidate,
   resolveImmutableCandidateIdentity,
 } from '../release/lib/immutable-release-candidate.mjs';
-import { assertReleaseSnapshotCurrent, parseRelease, readReleaseSnapshotById } from './lib/gh-release-commands.mjs';
+import {
+  assertReleaseSnapshotCurrent, parseRelease, readReleaseSnapshotById, runMutationAndConfirm,
+} from './lib/gh-release-commands.mjs';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
 import {
   downloadReleaseAssetById, fileSha256, isTransientReleaseTransportError, runReleaseAssetUpload, transferReleaseAssets,
@@ -22,9 +24,6 @@ const FULL_SHA = /^[a-f0-9]{40}$/;
 const DEFAULT_UPLOAD_ATTEMPTS = 8;
 const DEFAULT_UPLOAD_RETRY_DELAY_MS = 5_000;
 const DEFAULT_UPLOAD_MAX_RETRY_DELAY_MS = 60_000;
-const DEFAULT_MUTATION_CONFIRM_ATTEMPTS = 8;
-const DEFAULT_MUTATION_CONFIRM_RETRY_DELAY_MS = 1_000;
-const DEFAULT_MUTATION_CONFIRM_MAX_RETRY_DELAY_MS = 5_000;
 const TRANSIENT_UPLOAD_CONNECTIVITY_EXHAUSTED_EXIT_CODE = 75;
 
 class TransientUploadConnectivityExhaustedError extends Error {
@@ -103,11 +102,6 @@ function commandFailureOutput(error) {
   return [commandError.message, commandError.stdout, commandError.stderr]
     .map((value) => Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? ''))
     .join('\n');
-}
-
-function sleepSync(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.trunc(ms));
 }
 
 async function assertAssetPlanEqual(expectedDir, actualDir, assetPlan) {
@@ -267,50 +261,17 @@ async function uploadReleaseAssetWithRetry({
   fail(`GitHub asset upload retry loop exhausted unexpectedly for ${name}.`);
 }
 
-function runMutationAndConfirm({ args, env, dryRun, confirm, failureMessage }) {
-  if (dryRun) {
-    run('gh', args, { env, dryRun: true });
-    return;
-  }
-  let mutationError = null;
-  try {
-    run('gh', args, { env });
-  } catch (error) {
-    mutationError = error;
-  }
-  if (confirm()) return;
-  if (mutationError) throw mutationError;
-  const attempts = readPositiveIntegerEnv(
-    'HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_ATTEMPTS',
-    DEFAULT_MUTATION_CONFIRM_ATTEMPTS,
-  );
-  const retryDelayMs = readNonNegativeIntegerEnv(
-    'HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_RETRY_DELAY_MS',
-    DEFAULT_MUTATION_CONFIRM_RETRY_DELAY_MS,
-  );
-  const maxRetryDelayMs = readNonNegativeIntegerEnv(
-    'HAPPIER_PIPELINE_GH_MUTATION_CONFIRM_MAX_RETRY_DELAY_MS',
-    DEFAULT_MUTATION_CONFIRM_MAX_RETRY_DELAY_MS,
-  );
-  for (let attempt = 2; attempt <= attempts; attempt += 1) {
-    const delayMs = Math.min(retryDelayMs * (2 ** (attempt - 2)), maxRetryDelayMs);
-    console.warn(`[pipeline] GitHub mutation is not visible yet; retrying confirmation (${attempt}/${attempts})`);
-    sleepSync(delayMs);
-    if (confirm()) return;
-  }
-  fail(failureMessage);
-}
-
 function ensureRefAtSha({ repo, tag, sha, env, dryRun }) {
   const current = readTagSha({ repo, tag, env, dryRun });
   if (!dryRun && current === sha) return;
   const args = current
     ? ['api', '-X', 'PATCH', `repos/${repo}/git/refs/tags/${tag}`, '-f', `sha=${sha}`, '-F', 'force=true']
     : ['api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/tags/${tag}`, '-f', `sha=${sha}`];
-  runMutationAndConfirm({
+  runMutationAndConfirm(run, {
     args,
     env,
     dryRun,
+    retryOnEmptyResponse: Boolean(current),
     confirm: () => readTagSha({ repo, tag, env, dryRun: false }) === sha,
     failureMessage: `GitHub did not move tag ${tag} to ${sha}.`,
   });
@@ -319,7 +280,7 @@ function ensureRefAtSha({ repo, tag, sha, env, dryRun }) {
 function deleteRefIfPresent({ repo, tag, env, dryRun }) {
   const current = readTagSha({ repo, tag, env, dryRun });
   if (!current && !dryRun) return;
-  runMutationAndConfirm({
+  runMutationAndConfirm(run, {
     args: ['api', '-X', 'DELETE', `repos/${repo}/git/refs/tags/${tag}`],
     env,
     dryRun,
@@ -333,12 +294,12 @@ function patchReleaseAndConfirm({ repo, releaseId, fields, env, dryRun, confirm,
   for (const [name, value] of Object.entries(fields)) {
     args.push(typeof value === 'boolean' ? '-F' : '-f', `${name}=${value}`);
   }
-  runMutationAndConfirm({ args, env, dryRun, confirm, failureMessage });
+  runMutationAndConfirm(run, { args, env, dryRun, confirm, failureMessage, retryOnEmptyResponse: true });
 }
 
 function deleteReleaseIfPresent({ repo, releaseId, env, dryRun }) {
   if (!releaseId) return;
-  runMutationAndConfirm({
+  runMutationAndConfirm(run, {
     args: ['api', '-X', 'DELETE', `repos/${repo}/releases/${releaseId}`],
     env,
     dryRun,
@@ -624,7 +585,7 @@ async function main() {
     if (dryRun) draftReleaseId = '<staging-release-id>';
 
     for (const asset of readReleaseAssetRows({ repo, releaseId: draftReleaseId, env: ghEnv, dryRun })) {
-      runMutationAndConfirm({
+      runMutationAndConfirm(run, {
         args: ['api', '-X', 'DELETE', `repos/${repo}/releases/assets/${asset.id}`],
         env: ghEnv,
         dryRun,
