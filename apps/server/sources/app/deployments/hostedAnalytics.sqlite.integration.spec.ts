@@ -2735,10 +2735,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             targetKind: 'ownServer', state: 'configured',
             machines: { create: [{ machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' }] } } });
         await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: { runtimeTargetLinkId: link.id } });
-        // The receipt row stands in for the admitted removal; the signed controller transition below is the real entry point.
+        // Admission records an empty transfer list when the removed Environment has only its runtime link.
         const receipt = await db.deployment.create({ data: { ...reference, environmentId: f.environmentId, targetLinkId: link.id,
             state: 'running', operation: 'teardown', requestKey: randomUUID(), actionOperationId: randomUUID(),
-            requestedByAccountId: f.ownerId, startedAt: new Date(), teardownProof: { removeEnvironment: true },
+            requestedByAccountId: f.ownerId, startedAt: new Date(), teardownProof: { removeEnvironment: true, transferredLinkIds: [] },
             ...deploymentAcceptedExecutionColumns(createDeploymentAcceptedExecution({
                 controller: { machineId: machine.id, installationId: machine.installationId! } })) } });
         const body: Omit<DeploymentTransitionInputV1, 'proof'> = { serverId, environmentId: f.environmentId,
