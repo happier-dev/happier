@@ -780,7 +780,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Review the findings and choose the fixes',
-                detail: 'Open the review. Each finding shows where it is, how it was verified and which reviewers agree. Choose Fix it, Leave it or Later for each one, or go through them one by one, then implement only the fixes you chose.',
+                detail: 'Open the review. Each finding shows where it is, which reviewers agree and, with a Double-check, how it was checked. Choose Fix it, Leave it or Later for each one, or go through them one by one, then implement only the fixes you chose.',
                 featureSlug: '/features/reviews',
                 featureLabel: 'Code reviews',
                 shot: {

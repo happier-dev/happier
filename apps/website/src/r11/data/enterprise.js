@@ -827,7 +827,7 @@ export default {
         { icon: 'factory', title: 'Software factory', text: 'Issues, alerts and tickets become reviewed pull requests, and people decide what merges.', href: '/features/software-factory' },
         { icon: 'workflow', title: 'Workflows & Bots', text: 'Repeatable multi-agent jobs on demand, on a schedule or on an event, with approval steps.', href: '/features/workflows' },
         { icon: 'chat', title: 'Discussions & Channels', text: 'People, Bots and agents in one room, linked to Slack, Discord, Telegram, GitHub and email.', href: '/features/channels' },
-        { icon: 'review', title: 'Reviews', text: 'Agents, Bots, teammates and engines such as CodeRabbit review a turn, branch or pull request; a double-check step verifies findings, and round two shows what was fixed.', href: '/features/reviews' },
+        { icon: 'review', title: 'Reviews', text: 'Agents, Bots, teammates and engines such as CodeRabbit review a turn, branch or pull request; add a Double-check to have the findings looked at again, and round two shows what was fixed.', href: '/features/reviews' },
         { icon: 'rocket', title: 'Deployments and servers', text: 'From repository to production with previews, on servers Happier hardens and updates for you, or platforms you choose.', href: '/features/deployments' },
         { icon: 'database', title: 'Databases', text: 'Browse, tune and back up databases, with editing and agent access set per Environment.', href: '/features/databases' },
         { icon: 'pulse', title: 'Monitoring', text: 'Health checks and traces; a failing check becomes a session with the evidence attached.', href: '/features/monitoring' },

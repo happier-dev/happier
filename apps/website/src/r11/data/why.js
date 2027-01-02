@@ -152,7 +152,7 @@ export default {
 
     reason('reviews', 'Five look at it.<br>You say what gets&nbsp;fixed.', 'Ask Claude Code, Codex, Antigravity, CodeRabbit and a teammate to review one diff before it reaches a pull request. Everybody sees something else.',
       `${date.html}${facts([
-        ['Any mix of reviewers', 'Coding agents, specialist engines, Bots and people, on the same diff. Findings are verified and grouped.'],
+        ['Any mix of reviewers', 'Coding agents, specialist engines, Bots and people, on the same diff. Findings that say the same are grouped, and you can have any of them checked.'],
         ['Teammates review in Happier', 'Line comments and a verdict, next to the agents’ findings.'],
         ['Fix what you approve', 'You question the ones you doubt. Approved findings go back to the session that can fix them.'],
         ['Round two keeps history', 'See what was fixed, what is still there and what is new.'],
