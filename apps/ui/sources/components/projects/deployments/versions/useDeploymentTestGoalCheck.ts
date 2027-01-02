@@ -17,7 +17,9 @@ import { readDeploymentEventProductViews } from './readDeploymentEventProductVie
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
 
 /** The check on what a decided test looked for. Null while it isn't known, and when a chart can't count the same thing. */
-export function useDeploymentTestGoalCheck(lifetime: ServerAccountScopeLifetime, version: DeploymentVersionView, goalTitle: string | null, visible: boolean): GoalCheck | null {
+export function useDeploymentTestGoalCheck(lifetime: ServerAccountScopeLifetime, version: DeploymentVersionView, goalTitle: string | null, visible: boolean,
+    /** Reads what a new check begins with, once somebody opens it. */
+    readBegin?: () => Promise<Parameters<typeof openDeploymentTestCheck>[3]>): GoalCheck | null {
     const { environmentId, mainGoal, mayChange } = version;
     const goal = React.useMemo(() => mainGoal && mayChange ? deploymentTestCheckGoal(mainGoal, {
         serverId: getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId, environmentId, title: goalTitle, nowMs: Date.now(),
@@ -33,12 +35,12 @@ export function useDeploymentTestGoalCheck(lifetime: ServerAccountScopeLifetime,
     }, [attempt, goal, lifetime, visible]);
     const onOpen = React.useCallback(() => {
         if (goal === null) return;
-        fireAndForget(openDeploymentTestCheck(lifetime, version, goal).then((result) => {
+        fireAndForget(Promise.resolve(readBegin?.()).then((begin) => openDeploymentTestCheck(lifetime, version, goal, begin)).then((result) => {
             if (result.status === 'refused') Modal.alert(t('visitorVersions.tellMe'), t('visitorVersions.unavailable'));
             // The first opening saves the chart that the check reads.
             else setAttempt((current) => current + 1);
         }));
-    }, [goal, lifetime, version]);
+    }, [goal, lifetime, readBegin, version]);
     return React.useMemo(() => {
         if (goal === null || views === null || status !== 'ready') return null;
         const on = readDeploymentTestGoalChecks(views, sets, goal, environmentId).find((check) => check.enabled) ?? null;

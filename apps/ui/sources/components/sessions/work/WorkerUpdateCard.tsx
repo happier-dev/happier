@@ -39,6 +39,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionListRowSelector, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -58,7 +59,10 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
-import { ExperimentRunSummary } from '@/components/experiments/ExperimentRunSummary';
+import { ExperimentSummary } from '@/components/experiments/ExperimentRunSummary';
+import { ExperimentConversationTellMe } from '@/components/experiments/ExperimentTellMe';
+import { isExperimentVersionKept } from '@/components/experiments/experimentView';
+import { useExperimentRunView } from '@/components/experiments/useExperimentRunView';
 import { WorkflowRunReview } from '@/components/workflows/run/WorkflowRunReview';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -327,11 +331,30 @@ function WorkerUpdateMuteAction(props: Readonly<{ receiverSessionId: string; ser
 }
 
 
+type WorkerExperimentEndProps = Readonly<{
+    run: Parameters<typeof useExperimentRunView>[0]['run'];
+    title: string;
+    /** Whether a check on what was kept is offered here. */
+    canTellMe: boolean;
+    /** The notice, around what it says. */
+    card: (summary: React.ReactNode) => React.ReactNode;
+}>;
+
 /** How an experiment ended, in its own words; its result is a record for the Agent that asked. */
-function WorkerExperimentEnd(props: Readonly<{ run: React.ComponentProps<typeof ExperimentRunSummary>['run']; title: string }>) {
+function WorkerExperimentEnd(props: WorkerExperimentEndProps) {
     const accountLifetime = useActiveServerAccountScopeLifetime();
-    return accountLifetime === null ? null
-        : <ExperimentRunSummary run={props.run} accountLifetime={accountLifetime} title={props.title} fallback={null} />;
+    return accountLifetime === null ? <>{props.card(null)}</> : <ReadWorkerExperimentEnd {...props} accountLifetime={accountLifetime} />;
+}
+
+function ReadWorkerExperimentEnd({ run, title, canTellMe, card, accountLifetime }: WorkerExperimentEndProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
+    const { view, experiment } = useExperimentRunView({ run, accountLifetime, title, maxTries: null });
+    const notice = card(<ExperimentSummary view={view} experiment={experiment} accountLifetime={accountLifetime} fallback={null} />);
+    // What the App says about what was kept stands under the notice, not in it.
+    return <View style={styles.experimentEnd}>
+        {notice}
+        {canTellMe && view !== null && isExperimentVersionKept(view)
+            ? <ExperimentConversationTellMe run={run} view={view} experiment={experiment} accountLifetime={accountLifetime} /> : null}
+    </View>;
 }
 
 const FOLLOW_STATUS_KEY = {
@@ -518,7 +541,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         ? <WorkflowRunReview runId={update.workerId} reviewId={content.reviewId} scope={activeScope} enabled workflowTranscript testID="worker-update-review" />
         : null;
     const resultBody = props.children === undefined
-        ? experiment !== null && !content.issue ? <WorkerExperimentEnd run={experiment} title={title} /> : (content.result || content.quietResult || review ? <>
+        ? (content.result || content.quietResult || review ? <>
             {review}
             {content.quietResult ? <StructuredFindText blockId="structured-worker-quietResult" testID="worker-update-result"
                 selectable style={styles.result} text={content.quietResult} /> : null}
@@ -527,7 +550,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
                 findBlockId="structured-worker-result" /> : null}
         </> : null)
         : props.children;
-    const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
+    const experimentEnd = props.children === undefined && !content.issue ? experiment : null;
+    const describe = (resultBody: React.ReactNode) => resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
         {resultBody}
         <WorkerReportNotes deviations={content.deviations} nextStep={content.nextStep} fileLinks={fileLinks} />
         {content.issue ? <StructuredFindText blockId="structured-worker-issue" testID="worker-update-issue"
@@ -569,7 +593,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
             title={experiment === null ? decorate('inspect', content.inspect) : t('experiments.openOne')} onPress={inspect} />
     );
 
-    return (
+    const card = (resultBody: React.ReactNode) => (
         <HappierWorkUpdateCard
             testID={`worker-update:${update.workerId}`}
             slotTestIDPrefix="worker-update"
@@ -587,13 +611,16 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
                 {muteScope && serverId ? <WorkerUpdateMuteAction receiverSessionId={transcriptSource.sessionId} serverId={serverId} scope={muteScope} /> : null}
             </> : undefined}
             actions={actions}
-        >{body}</HappierWorkUpdateCard>
+        >{describe(resultBody)}</HappierWorkUpdateCard>
     );
+    return experimentEnd === null ? card(resultBody) : <WorkerExperimentEnd run={experimentEnd} title={title} card={card}
+        canTellMe={transcriptSource.kind === 'app' && props.navigationEnabled !== false && !run?.callerAccess?.historyOnly && !isEmbedWindowContext()} />;
 });
 
 // The head's text is the shared card's own steps (`HAPPIER_WORK_TEXT`), drawn by the transcript's
 // find-aware text so a match in a worker's name or state is marked and revealed.
 const styles = StyleSheet.create((theme) => ({
+    experimentEnd: { gap: theme.space.s16 },
     title: {
         ...workTextStyle('cardTitle'),
         color: theme.colors.text.primary,

@@ -15,7 +15,7 @@ import { formatCheckNumber, sayWithComputer } from './checkFormat';
 import { readMonitoringMetricCheckPage } from './monitoringMetricChecks';
 import { readScriptCheck, scriptCheckDraft, scriptCheckSource, type ScriptCheckSource } from './scriptCheck';
 import type { CheckPreviewRead } from './useCheckPreview';
-import type { CheckPeriod } from './viewCheck';
+import type { CheckPeriod, CheckStart } from './viewCheck';
 import { CheckForm, VIEW_CHECK_SHEET } from './ViewCheckSheet';
 
 const n = 'projects.deployments.monitoring.metric' as const;
@@ -29,6 +29,7 @@ type ScriptCheckSheetProps = Readonly<{
     once: ScriptCheckReading | null;
     existing?: ExistingScriptCheck;
     lifetime: ServerAccountScopeLifetime;
+    start?: CheckStart;
 }>;
 
 /** Tell me when a number a project's script reports passes a limit: the window of every other number, over that script. */

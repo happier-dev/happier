@@ -14,7 +14,7 @@ export type GoalCheck = Readonly<{
     /** Whom it counts: everybody who does it, or every time it happens. */
     counts: 'people' | 'events';
     /** The check that is on; null when none is. */
-    on: Readonly<{ side: 'above' | 'below'; limit: number }> | null;
+    on: Readonly<{ automationId: string; side: 'above' | 'below'; limit: number }> | null;
     onOpen: () => void;
 }>;
 

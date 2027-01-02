@@ -3,6 +3,7 @@ import { WorkflowVisitorComparisonV1Schema } from '@happier-dev/protocol/workflo
 import type { WorkflowVisitorAddressV1 } from '@happier-dev/protocol/workflows/workflowVisitorRoundsV1';
 import { WorkflowGoalConditionV1Schema, type WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import { WorkflowResolvedInputsV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { z } from 'zod/mini';
 
@@ -152,13 +153,20 @@ export function readExperimentRunMovedFrom(inputs: unknown): string | null {
     return before && (before.continuation?.replacementComputer ?? before.replacement != null) ? before.runId : null;
 }
 
-/** What the experiment improves and the command that measures it, as the start said them. */
-export function readExperimentMeasurement(inputs: unknown) {
+/** The number an experiment is about, as its readings name it. */
+export function readExperimentAskedNumber(inputs: unknown) {
     const { data } = inputsSchema.safeParse(inputs);
     const goal = [data?.goodEnough, ...data?.conditions ?? []].find((condition): condition is Measured => condition?.kind === 'measure' && !condition.mustStay);
-    if (goal?.measure === undefined || goal.subject === undefined || !data?.measurement) return null;
+    if (goal?.measure === undefined || goal.subject === undefined) return null;
     const { measure, subject, unit } = goal;
-    return { command: data.measurement, asked: { measure, subject, unit } };
+    return { measure, subject, unit };
+}
+
+/** What the experiment improves and the command that measures it, as the start said them. */
+export function readExperimentMeasurement(inputs: unknown) {
+    const command = inputsSchema.safeParse(inputs).data?.measurement;
+    const asked = readExperimentAskedNumber(inputs);
+    return asked === null || !command ? null : { command, asked };
 }
 
 /** The good-enough number, with as many decimals as were typed. */
@@ -236,4 +244,22 @@ export function writeExperimentStartInputs(
         maxElapsedMs: draft.way !== 'keep_trying' || draft.when === 'schedule' || draft.endsAtMs === undefined ? draft.hours * HOUR_MS : draft.endsAtMs - nowMs,
         note: draft.note.trim(),
     };
+}
+
+/** The inputs of an experiment that a check starts on its own: it goes on by itself, and a person decides what is kept. */
+export function writeCheckExperimentInputs(subject: ExperimentStartSubject, draft: ExperimentStartDraft, original?: Inputs, visitorBinding?: ExperimentVisitorBinding) {
+    return WorkflowResolvedInputsV1Schema.safeParse(writeExperimentStartInputs(subject, {
+        ...draft, way: 'keep_trying', afterRound: 'ask_me',
+        ...(draft.visitors ? { visitors: { ...draft.visitors, winner: 'person' } } : {}),
+    }, original, undefined, 'crossing', visitorBinding));
+}
+
+/** What one experiment was about alone, and not what the next one is about: its versions, what it kept, and what started it. */
+const ONE_EXPERIMENT_INPUTS: ReadonlySet<string> = new Set(['versions', 'keepVersion', 'crossing', 'now', WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]);
+
+/** The next experiment with the goal and limits of an earlier one. Null where those can't be shown whole. */
+export function writeNextExperimentInputs(inputs: Inputs, visitorBinding?: ExperimentVisitorBinding) {
+    const original = Object.fromEntries(Object.entries(inputs).filter(([key]) => !ONE_EXPERIMENT_INPUTS.has(key)));
+    const before = readExperimentStart(original);
+    return before === null ? null : writeCheckExperimentInputs(before.subject, before.draft, original, visitorBinding).data ?? null;
 }

@@ -21,8 +21,8 @@ import { readHomeLookSource, type HomeCheckLook, type HomeCheckLookEdit } from '
 import type { CheckThen } from './CheckLookInto';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
-import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readCheckImproveInvestigation, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
-    type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type CheckPeriod, type CheckSide, type HomeCheckTelegramDelivery, type ViewCheckInvestigation, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readCheckSourceUnit, readCheckImproveInvestigation, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
+    type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type CheckPeriod, type CheckSide, type CheckStart, type HomeCheckTelegramDelivery, type ViewCheckInvestigation, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 /** The one further place the Home writes to itself. */
 export const HOME_CHANNEL = buildQualifiedPluginContributionKey(HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1);
@@ -92,6 +92,8 @@ export function useCheckEdit(props: Readonly<{
     periods: readonly CheckPeriod[] | null;
     /** The side of a new check whose numbers only begin with it, so none can suggest one. */
     startSide?: CheckSide;
+    /** What a new check begins with instead, where its number has the same unit. */
+    start?: CheckStart;
     /** What looks into a check of the Home, null for none; left out where that can't be shown, and then it stays as it is. */
     homeLook?: HomeCheckLook | null;
     /** What the Home does needs an approval that only the desktop and phone apps can give. */
@@ -110,9 +112,9 @@ export function useCheckEdit(props: Readonly<{
     const [ownWorkflow, setOwnWorkflow] = React.useState<CheckOwnWorkflow | null>(storedOwn);
     const [savedResponse, setSavedResponse] = React.useState<CheckSavedResponse | null>(
         storedLook && 'savedResponse' in storedLook ? storedLook.savedResponse : null);
-    const [then, setThen] = React.useState<CheckThen>(storedOwn || savedResponse ? 'run_own'
-        : storedWorkflow || homeLook?.improve ? 'improve' : storedLook ? 'look' : 'tell');
-    const keepsExperiment = then === 'improve';
+    // null: nobody chose yet, so a new check begins with what the opening place knows.
+    const [chosenThen, setThen] = React.useState<CheckThen | null>(storedOwn || savedResponse ? 'run_own'
+        : storedWorkflow || homeLook?.improve ? 'improve' : storedLook ? 'look' : record ? 'tell' : null);
     const configureImprove = React.useCallback((setup: HomeCheckImprove) => {
         setImprovement(setup);
         setThen('improve');
@@ -121,10 +123,13 @@ export function useCheckEdit(props: Readonly<{
     // Who looks decides what the words can hold, so what was written for one isn't used for the other.
     const [written, setWritten] = React.useState<Readonly<{ home: boolean; step: CheckLookStep }> | null>(null);
     const [chosenSide, setSide] = React.useState<CheckSide | undefined>(stored?.side ?? startSide);
-    const side = React.useMemo(() => chosenSide ?? suggestCheckSide(periods ?? []), [chosenSide, periods]);
+    const { source } = read;
+    const unit = source ? readCheckSourceUnit(source) : undefined;
+    const start = record === null && props.start && (props.start.rule?.unit === undefined || props.start.rule.unit === unit) ? props.start : null;
+    const side = React.useMemo(() => chosenSide ?? start?.rule?.side ?? suggestCheckSide(periods ?? []), [chosenSide, start, periods]);
     // undefined: nobody chose a limit yet, so the window suggests one from the numbers.
     const [chosenLimit, setLimit] = React.useState<number | null | undefined>(stored?.limit);
-    const suggested = React.useMemo(() => periods ? suggestCheckLimit(periods, side) : null, [periods, side]);
+    const suggested = React.useMemo(() => start?.rule?.side === side ? start.rule.limit : periods ? suggestCheckLimit(periods, side) : null, [start, periods, side]);
     const limit = chosenLimit === undefined ? suggested : chosenLimit;
     const texts = React.useMemo(() => defaultCheckTexts(name, side, limit), [name, side, limit]);
     const [own, setOwn] = React.useState<ReturnType<typeof readOwnTexts>>(() => record?.looker === 'computer' ? readOwnTexts(name, record.value) : { title: null, words: null, kept: null });
@@ -146,7 +151,6 @@ export function useCheckEdit(props: Readonly<{
     }, [homeDestination]);
     const [care, setCare] = React.useState(stored?.care ?? AT_ONCE);
     const [chosenWhen, setWhen] = React.useState(stored?.when ?? null);
-    const { source } = read;
     const granularity = source ? readCheckGranularity(source) : 'day';
     const defaultWhen = React.useMemo(() => defaultCheckSchedule(granularity), [granularity]);
     // The computer that reads the numbers. A View the Home keeps itself has none.
@@ -157,21 +161,22 @@ export function useCheckEdit(props: Readonly<{
     const home = record ? record.looker === 'home' : homeCanLook && !(computerInstead && machineId !== null);
     // What follows a check of the Home, and what it can't send itself, one computer of the person does. It only works, and never looks instead.
     const [chosenComputer, setChosenComputer] = React.useState<string | null>(null);
-    const keptComputer = chosenComputer ?? homeLook?.machineId ?? null;
+    const keptComputer = chosenComputer ?? homeLook?.machineId ?? start?.improve?.project.machineId ?? null;
     const { target: usualPlace } = useDiscussionWorkflowProject(accountLifetime ?? lifetime, home && homeLook !== undefined && keptComputer === null && machineId === null);
     const workMachineId = home ? keptComputer ?? machineId ?? usualPlace?.machineId ?? null : machineId;
     // An Agent needs a computer, whoever looks at the number, and reads the numbers of a saved View.
     const homeSource = React.useMemo(() => home && source && 'viewRef' in source ? readHomeLookSource(source) : null, [home, source]);
-    const unit = source ? ('viewRef' in source ? source.unit : 'kind' in source ? source.binding.unit : undefined) : undefined;
     const improveSetup = React.useMemo(() => readHomeCheckImproveSetup({ name, side, limit, unit }), [name, side, limit, unit]);
-    const savedImprove = homeLook?.improve ?? (storedWorkflow?.project ? { project: storedWorkflow.project, inputs: storedWorkflow.inputs } : undefined);
+    const canLookInto = workMachineId !== null && (home ? homeLook !== undefined && homeSource !== null : source !== null && 'viewRef' in source);
+    const then: CheckThen = chosenThen ?? (start?.improve && canLookInto ? 'improve' : 'tell');
+    const keepsExperiment = then === 'improve';
+    const savedImprove = homeLook?.improve ?? (storedWorkflow?.project ? { project: storedWorkflow.project, inputs: storedWorkflow.inputs } : start?.improve);
     const selectedImprove = keepsExperiment ? improvement ?? savedImprove : undefined;
     const readImproveForEdit = async () => {
         const owner = accountLifetime ?? lifetime;
         if (improvement || !selectedImprove || !storedWorkflow || !owner) return selectedImprove;
         return readCheckImproveCompanion(selectedImprove, storedWorkflow.workflowRef, owner);
     };
-    const canLookInto = workMachineId !== null && (home ? homeLook !== undefined && homeSource !== null : source !== null && 'viewRef' in source);
     const canSendFurther = !home || canLookInto;
     const computerSendTo = React.useMemo(() => home ? sendTo.filter(({ channelId }) =>
         channelId !== HOME_CHANNEL && channelId !== BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID && channelId !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID)
@@ -206,7 +211,7 @@ export function useCheckEdit(props: Readonly<{
         if (keepsExperiment) return home ? undefined : storedWorkflow;
         return { name: storedLookName ?? name, step: lookStep };
     }, [then, canLookInto, ownWorkflow, savedResponse, keepsExperiment, home, storedWorkflow, storedLookName, name, lookStep]);
-    const ownWhen = chosenWhen ?? defaultWhen;
+    const ownWhen = chosenWhen ?? start?.when ?? defaultWhen;
     const when = React.useMemo(() => home ? homeCheckSchedule(ownWhen) : ownWhen, [home, ownWhen]);
     const [enabled, setEnabled] = React.useState(() => record === null
         || (record.looker === 'home' && record.rearm !== undefined) || isCheckOn(record.set));

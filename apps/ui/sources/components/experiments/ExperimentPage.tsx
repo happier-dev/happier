@@ -30,7 +30,7 @@ import type { ExperimentReviewByTry, ExperimentReviewHref } from './useExperimen
 import type { ExperimentGoBack } from './experimentVisitorView';
 import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
 import type { ExperimentTryEvidenceContext } from './useExperimentTryDetail';
-import { isExperimentStartUnmeasured, listExperimentOpenIds, readExperimentBestValue, readExperimentIdeaBoard, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
+import { isExperimentStartUnmeasured, isExperimentVersionKept, listExperimentOpenIds, readExperimentBestValue, readExperimentIdeaBoard, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
 
 /** A phone's page has its own bar: the route's bar above it would be a second Back. */
 const OWN_BAR = Object.freeze({ headerShown: false });
@@ -71,6 +71,8 @@ export function ExperimentPage(props: Readonly<{
     /** Offered at the end: measure the best one again and keep it, or let somebody read it. */
     onKeep?: () => void;
     onReview?: () => void;
+    /** Under what was kept, where no conversation offers it: a check that tells when it gets worse again. */
+    tellMe?: React.ReactNode;
     reviewByTry?: ExperimentReviewByTry;
     onOpenReviewHref?: (href: ExperimentReviewHref, tryId: string) => void;
     /** Offered where a limit came before it was good enough: another round with the same agreement. */
@@ -189,6 +191,7 @@ export function ExperimentPage(props: Readonly<{
             {more ? <RoundButton testID="experiment-more" size="normal" style={grow} display="secondary" title={t('experiments.rounds.more', { count: more.tries })} onPress={more.onStart} /> : null}
         </View>
     );
+    const tellMe = props.tellMe && isExperimentVersionKept(view) ? <View style={beside ? styles.tellMe : null}>{props.tellMe}</View> : null;
     const limit = more ? (
         <View style={beside ? styles.limit : [styles.limit, styles.limitNear]}>
             <Icon name="clock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
@@ -221,6 +224,7 @@ export function ExperimentPage(props: Readonly<{
             <Headline view={view} openingConcurrency={props.openingConcurrency} phone />
             {props.note}
             {asking && !props.approval ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} approval={props.approval} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} openChat={props.openChat} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
+            {tellMe}
             <View style={[styles.phoneTools, tabs ? null : styles.toolsAtEnd]}>{tabs}{controls}</View>
         </>;
         const askedAfter = asking ? view.tries.find((item) => item.id === view.asksAfterId) : undefined;
@@ -264,6 +268,7 @@ export function ExperimentPage(props: Readonly<{
                     {view.end === null && !wideNow && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
                 </View>}
                 {limit}
+                {tellMe}
                 {view.end === null && !wideNow ? null : props.messageField}
             </View>
             </View>
@@ -327,5 +332,6 @@ const styles = StyleSheet.create((theme) => ({
     toolsAtEnd: { justifyContent: 'flex-end' },
     phoneTold: { alignItems: 'center', paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },
     phoneField: { paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },
+    tellMe: { paddingTop: theme.space.s8 },
     nowCard: { padding: theme.space.s12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default },
 }));

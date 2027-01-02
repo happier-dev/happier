@@ -14,12 +14,12 @@ import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
 import { describeWorkflowReviewUpdateRefusal } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkspaceRefs } from '@/sync/domains/state/storage';
 import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
 import { readExperimentGoodEnough, withExperimentTarget } from '@/sync/domains/workflows/experimentUpdates';
 import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -31,6 +31,7 @@ import { readExperimentMeasurement, readExperimentRunMovedFrom } from './experim
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
+import { ExperimentTellMe } from './ExperimentTellMe';
 import { isExperimentTryBroken, listExperimentOpenTries, readExperimentNextOrder, readExperimentNotHeld, withNextExperimentTarget } from './experimentView';
 import { useExperimentAnswer } from './useExperimentAnswer';
 import { useExperimentGoBack, withServedVersion } from './useExperimentGoBack';
@@ -230,6 +231,10 @@ export function ExperimentRunPage(props: Readonly<{
             first: view!.measure.format(fell.first), again: view!.measure.format(fell.again) }));
     };
 
+    // Its conversation offers a check on what was kept; one without a conversation offers it here. The window belongs to the Home that is open.
+    const activeScope = useActiveServerAccountScopeLifetime()?.scope ?? null;
+    const offersCheck = sessionId === undefined && activeScope !== null && areServerAccountScopesEqual(activeScope, accountLifetime.scope);
+
     // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
     if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{steps}</>;
     const bestId = view.bestId;
@@ -239,6 +244,7 @@ export function ExperimentRunPage(props: Readonly<{
     return (
         <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} resumeInSteps={canResumeSteps === true && resumesInSteps} steps={(lead, asks) => <NavigationTitleChromeProvider showsTitle>{stepsUnderTitle(lead, asks)}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
+            tellMe={offersCheck ? <ExperimentTellMe run={run} view={view} experiment={experiment} accountLifetime={accountLifetime} site={goingBack} inputs={inputs} /> : undefined}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             openChat={run.availability.inspectExecution ? (builder) => builder.kind === 'session' ? () => onOpenSession(builder.sessionId) : onOpenExecutionRun && (() => onOpenExecutionRun(builder.runId)) : undefined}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}

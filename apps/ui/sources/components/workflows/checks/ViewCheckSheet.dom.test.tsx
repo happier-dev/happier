@@ -27,6 +27,7 @@ import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happi
 import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
+import { WorkflowResolvedInputsV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -41,6 +42,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createSharedChartCheckHttpBoundary } from '@/dev/testkit/harness/sharedChartCheckHttpBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import type { DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
+import { createVisitorVersion } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { WindowCheckRecord } from './useCheckEdit';
 
@@ -774,6 +777,206 @@ it('sets a check from the one number a script reported, and opens that same chec
     await app.type('view-check.limit-field', '30');
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+});
+
+it.each([['°C', 'above 22', '22'], ['°F', null, null]] as const)('begins a check with the limit it was handed only for a number in the same unit: %s', async (unit, words, limit) => {
+    await restoreOrders([]);
+    const app = await openApp();
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const reading = { kind: 'value' as const, measure: 'Kiln temperature', unit: '°C', subject: 'kiln', period: { from: 1, to: 2 }, value: 20, coverage: 'complete' as const };
+    const source = { workspace: { serverId: lifetime.scope.serverId, workspaceId: 'shop', machineId: MACHINE, rootPath: '/shop' }, name: 'kiln',
+        expectedReading: { measure: reading.measure, unit: reading.unit, subject: reading.subject } };
+    await act(async () => showScriptCheckSheet({ source, once: { reading, at: Date.now() }, lifetime, start: { rule: { side: 'above', limit: 22, unit } } }));
+    await app.until(() => app.find('view-check.script'));
+    const field = app.find('view-check.limit-field') as HTMLInputElement;
+    if (limit === null) { expect(field.value).not.toBe('22'); return; }
+    expect(field.value).toBe(limit);
+    expect(app.find('view-check.message')?.textContent).toContain(words);
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1);
+    expect(JSON.stringify(automations.creates[0])).toContain('22');
+});
+
+/** The accepted start of an experiment about orders, as the Home keeps it, and what stands under what it kept. */
+async function openKeptOrders(extra: Readonly<Record<string, unknown>> = {}, shown: Readonly<{ visitors?: DeploymentVersionView; onBack?: () => void; waits?: boolean }> = {}) {
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+    const { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } = await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
+    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const { ExperimentTellMe } = await import('@/components/experiments/ExperimentTellMe');
+    const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+    const { accountId, serverId } = lifetime.scope;
+    const directory = '/work/orders';
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'orders', serverId, machineId: MACHINE, rootPath: directory, createdAtMs: 1 }] });
+    const inputs = WorkflowResolvedInputsV1Schema.parse({ objective: 'Orders', measurement: './measure-orders', mode: 'keep_trying', maxTries: 6, maxElapsedMs: 3_600_000,
+        conditions: [{ kind: 'qualitative', id: 'pay', name: 'Paying works', words: 'Paying works', mustStay: true, proof: 'independent' }],
+        goodEnough: { kind: 'measure', id: 'goal', name: 'Orders', mustStay: false, proof: 'self', measure: 'Orders', subject: 'Orders', unit: 'count', comparator: 'gt', target: '40', precision: 1 }, ...extra });
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({ roleOverrides: ['builder', 'second_opinion'].map(roleId => ({ roleId, engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity }) } })),
+        definition: createWorkflowDefinitionFixture({ inputs: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1.inputs, blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check it', references: [], attachments: [] } }] }),
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+        context: { source: { kind: 'inline' }, inputs, machineId: MACHINE, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+            workspaceTarget: { project: { machineId: MACHINE, directory, checkoutRootPath: directory } }, authorization: { principal: { kind: 'host' } } } });
+    if (!materialized.ok) throw new Error(materialized.error.code);
+    const run = createWorkflowRunSummaryFixture({ id: 'kept-orders', ownerAccountId: accountId, machineId: MACHINE, origin: { kind: 'direct' }, state: 'succeeded',
+        where: { workspaceRefId: 'orders', machineId: MACHINE, directory } });
+    account.home.answer(serverId, `POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, { select: raw => {
+        const request = raw as { operation?: string };
+        if (request.operation !== 'get') return { body: WorkflowRunReadingsResultV1Schema.parse({ readingsByTriggerId: {} }) };
+        return { body: { run, checkpointEnvelope: null, resultEnvelope: null,
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run.id }, acceptedSnapshot: materialized.snapshot })),
+            keyCensus: { runId: run.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null,
+                recipients: [], ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } } };
+    } });
+    const ended = EXPERIMENT_SCENES.ended!;
+    const view = { ...ended, before: { ...ended.before, value: 30 }, tries: ended.tries.map(item => item.id === ended.bestId ? { ...item, value: 44 } : item),
+        measure: { ...ended.measure, lowerIsBetter: false, target: 40, formatSpelled: String } };
+    const visitors = { rounds: [], pictures: {}, now: { kind: 'kept', by: 'person', name: 'Calm', line: '', state: 'confirmed' } } as const;
+    const app = await openApp(<ExperimentTellMe run={run} view={shown.visitors || shown.onBack ? { ...view, visitors } : view} experiment={null}
+        accountLifetime={lifetime} inputs={inputs} waits={shown.waits} bringsBack={shown.onBack !== undefined}
+        site={{ servesOriginal: false, version: shown.visitors, ...(shown.onBack ? { goBack: { state: 'offered', onPress: shown.onBack } } : {}) }} />);
+    return { app, lifetime };
+}
+/** Stops the open check, which asks first because its row can't know whether it already looked. */
+async function stopOpenCheck(app: Awaited<ReturnType<typeof openApp>>) {
+    await app.press('view-check.stop');
+    const confirm = () => [...document.querySelectorAll<HTMLElement>('[role="button"], button')].filter(node => node.textContent === 'Stop checking' && node.dataset.testid !== 'view-check.stop').at(-1);
+    await app.until(confirm);
+    await act(async () => confirm()!.click());
+}
+/** The Account's own role settings, which a saved experiment reads. */
+function answerAccountRoles() {
+    const roles = createPromptLibraryCatalogBoundary();
+    for (const path of ['/v2/account/settings', '/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/role-overrides']) {
+        account.home.answer(captureActiveServerAccountScopeLifetime()!.scope.serverId, 'GET ' + path, { select: async (_body, request) => {
+            const response = await roles.handle(path, request.init);
+            return { status: response!.status, body: await response!.json() };
+        } });
+    }
+}
+const ORDERS_CROSSING = { crossing: { period: { from: 0, to: DAY }, value: 41, name: 'Orders', link: { kind: 'data_view', artifactId: ARTIFACT, revision: 1 }, limit: 50, readings: [] } };
+
+it('offers to look at what an experiment kept, shows that check with the next experiment, and offers it again once it is gone', async () => {
+    const orders = await restoreOrders([60, 62, 61]);
+    answerAccountRoles();
+    await restoreOrdersAgent(captureActiveServerAccountScopeLifetime()!);
+    const { app, lifetime } = await openKeptOrders(ORDERS_CROSSING);
+    await app.until(() => app.find('experiment-tell-me-start'));
+    expect(app.find('experiment-tell-me')?.textContent).toContain('This can get worse again over time. I can look every morning.');
+    expect(app.find('experiment-tell-me-start')?.textContent).toBe('Start checking');
+    expect(app.find('experiment-tell-me-check')).toBeNull();
+
+    // The window every check has, with what was good enough as its limit and the same experiment as what follows.
+    await app.press('experiment-tell-me-start');
+    await app.until(() => (app.find('view-check.limit-field') as HTMLInputElement | null)?.value === '40');
+    expect(app.find('view-check.message') === null || app.text().includes('below 40')).toBe(true);
+    await app.until(() => app.find('view-check.then:improve')?.getAttribute('aria-checked') === 'true');
+    expect(app.find('view-check.improve.enough')?.textContent).toContain('40');
+    expect(app.find('view-check.improve.stays')?.textContent).toContain('Paying works');
+    await app.until(() => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
+    await app.press('view-check.submit');
+    await app.until(() => !app.find('view-check.submit') || app.find('view-check.status'));
+    expect(app.find('view-check.status')?.textContent).toBeUndefined();
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const [set] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
+    const block = set?.target?.kind === 'inline' ? set.target.definition.blocks[2] : undefined;
+    expect(block).toMatchObject({ kind: 'workflow', input: { goodEnough: { value: { target: '40' } }, maxTries: { value: 6 } } });
+    expect(JSON.stringify(block)).not.toContain('"crossing":{"period"');
+
+    await app.until(() => app.find('experiment-tell-me-check'));
+    expect(app.find('experiment-tell-me-start')).toBeNull();
+    const row = app.find('experiment-tell-me-check')!.textContent!;
+    expect(row).toContain('Below 40');
+    expect(row).toContain('Then it starts the next experiment, at most 6 tries, and tells you.');
+    await app.press('experiment-tell-me-change');
+    await app.until(() => app.find('view-check.stop'));
+    expect((app.find('view-check.limit-field') as HTMLInputElement).value).toBe('40');
+    await stopOpenCheck(app);
+    await app.until(() => app.find('experiment-tell-me-start'));
+    expect(app.find('experiment-tell-me-check')).toBeNull();
+});
+
+it('only tells when that was chosen, and reads so from the check', async () => {
+    const orders = await restoreOrders([60, 62, 61]);
+    await restoreOrdersAgent(captureActiveServerAccountScopeLifetime()!);
+    const { app } = await openKeptOrders(ORDERS_CROSSING);
+    await app.press('experiment-tell-me-start');
+    await app.until(() => app.find('view-check.then:improve')?.getAttribute('aria-checked') === 'true');
+    await app.press('view-check.then:tell');
+    await app.press('view-check.submit');
+    await app.until(() => automations.rows.size === 1 && !app.find('view-check.submit'));
+    orders.answerSet([...automations.rows.keys()][0]!);
+    await app.until(() => app.find('experiment-tell-me-check'));
+    expect(app.find('experiment-tell-me-check')?.textContent).toContain('Then it tells you.');
+});
+
+it('asks which number to look at where the experiment began with none, and fills its limit in', async () => {
+    const orders = await restoreOrders([]);
+    const { serverId } = captureActiveServerAccountScopeLifetime()!.scope;
+    orders.saveChart('visitors', 'Visitors per day', { operation: 'trend', input: { serverId, environmentId: 'shop', since: 0, until: 7 * DAY, bucketMs: DAY } });
+    const { app } = await openKeptOrders();
+    await app.press('experiment-tell-me-start');
+    await app.press('check-number.pick.visitors');
+    await app.until(() => (app.find('view-check.limit-field') as HTMLInputElement | null)?.value === '40');
+    expect(app.text()).toContain('below');
+});
+
+it('offers nothing while the change waits to be merged, and shows a check that is there all the same', async () => {
+    const orders = await restoreOrders([60, 62, 61]);
+    const first = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await first.until(() => first.find('view-check.would'));
+    await first.type('view-check.limit-field', '40');
+    await first.press('view-check.submit');
+    await first.until(() => automations.rows.size === 1 && !first.find('view-check.submit'));
+    const id = [...automations.rows.keys()][0]!;
+    orders.answerSet(id);
+    await close?.();
+    const { app } = await openKeptOrders(ORDERS_CROSSING, { waits: true });
+    await app.until(() => app.find('experiment-tell-me-check'));
+    await app.press('experiment-tell-me-change');
+    await stopOpenCheck(app);
+    await app.until(() => !app.find('experiment-tell-me-check'));
+    expect(app.find('experiment-tell-me')).toBeNull();
+});
+
+it('offers to count what visitors do every week once the site serves the kept version, beside the way back', async () => {
+    const orders = await restoreOrders([]);
+    const query = { operation: 'trend' as const, input: { serverId: 'srv_orders', environmentId: 'shop', since: 0, until: 7 * DAY, bucketMs: 7 * DAY, event: 'signup' } };
+    orders.saveChart('signups', 'Signs up', query);
+    const onBack = vi.fn();
+    const before = await openKeptOrders({}, { onBack });
+    expect(before.app.find('experiment-tell-me')).toBeNull();
+    await close?.();
+    const visitors = createVisitorVersion({ environmentId: 'shop', mainGoal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 7 * DAY, step: { event: 'signup' } } });
+    const { app } = await openKeptOrders({}, { visitors, onBack });
+    await app.until(() => app.find('experiment-tell-me-start'));
+    expect(app.find('experiment-tell-me')?.textContent).toContain('People get used to a page. I can count every week.');
+    await app.press('experiment-tell-me-back');
+    expect(onBack).toHaveBeenCalledTimes(1);
+    await app.press('experiment-tell-me-start');
+    await app.until(() => app.find('view-check.when')?.textContent?.includes('Monday'));
+});
+
+it('shows the check the Home already keeps on what visitors do, instead of the offer', async () => {
+    const orders = await restoreOrders([]);
+    const query = { operation: 'trend' as const, input: { serverId: 'srv_orders', environmentId: 'shop', since: 0, until: 7 * DAY, bucketMs: 7 * DAY, event: 'signup' } };
+    orders.saveChart('signups', 'Signs up', query);
+    const visitors = createVisitorVersion({ environmentId: 'shop', mainGoal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 7 * DAY, step: { event: 'signup' } } });
+    const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'home-check', revision: 1, triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' });
+    automations.rows.set('home-check', AutomationDefinitionDetailSchema.parse({ ...definition, enabled: true, name: 'Signs up', assignments: [],
+        hostedDataViewArtifactId: 'signups', observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: {
+            condition: { kind: 'threshold', threshold: 10, direction: 'below', seasonality: 'none', cooldownMs: 900_000,
+                series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] } },
+            destination: { connectionId: '38ab58f5-3db7-4e56-8e55-741a57e2cc16', endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } } } }));
+    orders.answerSet('home-check');
+    const { app } = await openKeptOrders({}, { visitors });
+    await app.until(() => app.find('experiment-tell-me-check'));
+    expect(app.find('experiment-tell-me-check')?.textContent).toContain('Below 10');
+    expect(app.find('experiment-tell-me-start')).toBeNull();
 });
 
 it('tells about new questions in a chosen Discussion, and opens that same check again', async () => {

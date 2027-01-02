@@ -59,7 +59,7 @@ import { checkMessageWith, defaultCheckTexts, HOME_CHANNEL, useCheckEdit, withHo
 import { useHomeCheckLook, type HomeCheckLook } from './homeCheckLook';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { CHECK_LOOK_STEP_ID, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
-    suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type QualifiedCheckSource, type ViewCheckRecord } from './viewCheck';
+    suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type CheckStart, type QualifiedCheckSource, type ViewCheckRecord } from './viewCheck';
 
 type ViewCheckSelection = Readonly<MetricCheckIdentity & { accountLifetime: ServerAccountScopeLifetime }>;
 export type ExistingViewCheckSheetEntry = Readonly<ViewCheckSelection & { artifactId: string; name?: string }>;
@@ -70,6 +70,7 @@ type ViewCheckSheetProps = Readonly<{
     name?: string;
     existing?: ViewCheckSelection;
     visitorSubject?: CheckVisitorSubject;
+    start?: CheckStart;
 }>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
@@ -83,7 +84,7 @@ export const VIEW_CHECK_SHEET = {
 } as const satisfies Pick<CustomModalConfig, 'webPlacement' | 'chrome'>;
 
 /** The bell of a saved Data View: a new check, or the ones it already has. */
-export function showViewCheckSheet(props: Pick<ViewCheckSheetProps, 'artifactId' | 'visitorSubject'> & Readonly<{ name: string }>): void {
+export function showViewCheckSheet(props: Pick<ViewCheckSheetProps, 'artifactId' | 'visitorSubject' | 'start'> & Readonly<{ name: string }>): void {
     openViewCheckSheet(props);
 }
 
@@ -218,7 +219,7 @@ function CheckBellGlyph() {
     return <Icon name="bell" size={18} color={theme.colors.text.secondary} />;
 }
 
-type CheckWindowProps = Pick<ViewCheckSheetProps, 'existing' | 'visitorSubject'> & CustomModalInjectedProps & (Readonly<{
+type CheckWindowProps = Pick<ViewCheckSheetProps, 'existing' | 'visitorSubject' | 'start'> & CustomModalInjectedProps & (Readonly<{
     artifactId: string;
     source?: undefined;
 }> | Readonly<{
@@ -266,7 +267,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const periods = read.kind === 'ready' ? read.preview.series.periods : null;
     const accountLifetime = props.existing?.accountLifetime ?? (props.source ? lifetime ?? undefined : undefined);
     const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, workMachineId, enabled, setEnabled, value, byComputer, built,
-        asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove,
+        asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, start: props.start, homeLook, canApprove,
         startSide: props.source && 'kind' in props.source && 'previousSampleInput' in props.source.binding ? 'above' : undefined });
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
     const improveMachine = useServerScopedMachineLabel(lifetime?.scope.serverId, edit.selectedImprove?.project.machineId ?? workMachineId) ?? t('viewChecks.thisComputer');

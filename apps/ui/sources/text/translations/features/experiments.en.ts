@@ -310,6 +310,14 @@ export const experiments = {
   /** The agent's own number, from before the experiment; the Run measures today again itself. */
   proposalNow: "today, by the agent’s own measurement",
   askAgent: "Ask an agent",
+  /** Under what an experiment kept: why it goes on being looked at, and the check that does. */
+  tellMe: {
+    slower: "This can get slower again over time. I can look every morning.",
+    worse: "This can get worse again over time. I can look every morning.",
+    visitors: "People get used to a page. I can count every week.",
+    tells: "Then it tells you.",
+    next: ({ tries }: Readonly<{ tries: number | null }>) => `Then it starts the next experiment${tries === null ? "" : `, at most ${tries === 1 ? "1 try" : `${tries} tries`}`}, and tells you.`,
+  },
   /** Between two tries, after the last one, and when a next experiment starts. */
   rounds: {
     afterTitle: "Who picks",

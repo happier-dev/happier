@@ -293,6 +293,20 @@ describe('the page of one experiment', () => {
         expect(await asking(third!.id)).toBe(2);
     });
 
+    it('has a place for what goes on with what was kept, and none while nothing is', async () => {
+        const { ExperimentPage } = await import('./ExperimentPage');
+        const { View } = await import('react-native');
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const page = (scene: string, onReview?: () => void) => renderScreen(<AppPaneProvider><ExperimentPage view={EXPERIMENT_SCENES[scene]!} steps={() => null} onBack={() => {}} onReview={onReview}
+            tellMe={<View testID="tell-me" />} /></AppPaneProvider>);
+        expect((await page('ended', () => {})).findByTestId('tell-me')).not.toBeNull();
+        expect((await page('ended')).findByTestId('tell-me')).not.toBeNull();
+        // Nothing is kept while it runs, after it fell, and while nobody knows whether it holds.
+        for (const scene of ['running', 'fell', 'unanswered', 'limit']) {
+            if (EXPERIMENT_SCENES[scene]!.confirmed !== 'held') expect((await page(scene)).findByTestId('tell-me'), scene).toBeNull();
+        }
+    });
+
     it('offers another round where a limit came first, and none where it is good enough', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const text = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>)).getTextContent();

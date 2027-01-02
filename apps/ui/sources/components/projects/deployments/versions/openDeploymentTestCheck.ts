@@ -5,7 +5,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 
 import { resolveDeploymentVersionTestRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { CheckVisitorSubject } from '@/components/workflows/checks/CheckLookInto';
-import { showViewCheckSheet } from '@/components/workflows/checks/ViewCheckSheet';
+import type { CheckStart } from '@/components/workflows/checks/viewCheck';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -54,6 +54,8 @@ export async function openDeploymentTestCheck(
     lifetime: ServerAccountScopeLifetime | null,
     version: Pick<DeploymentVersionView, 'environmentId' | 'mayChange'> & Partial<Pick<DeploymentVersionView, 'key' | 'mainGoal' | 'serving' | 'environmentName' | 'off' | 'test'>>,
     goal: DeploymentTestCheckGoal,
+    /** What the check begins with, once the site's own answer is known. */
+    begin?: (subject: CheckVisitorSubject | undefined) => CheckStart,
 ): Promise<DeploymentTestCheckResult> {
     const { environmentId, mayChange } = version;
     if (!mayChange) return { status: 'refused', code: 'deployment_access_denied' };
@@ -76,6 +78,8 @@ export async function openDeploymentTestCheck(
             }, { signal: request.signal });
             artifactId = ArtifactActionOutputSchemasV1['artifact.create'].parse(result).artifactId;
         }
+        // The window is loaded when it is opened, so a page that only offers it stays light.
+        const { showViewCheckSheet } = await import('@/components/workflows/checks/ViewCheckSheet');
         if (!isCheckScopeCurrent(lifetime)) return { status: 'refused', code: 'deployment_unavailable' };
         const rule = version.serving && resolveDeploymentVersionTestRuleV1(version.serving);
         const visitorSubject: CheckVisitorSubject | undefined = rule && version.key && version.mainGoal ? {
@@ -84,7 +88,7 @@ export async function openDeploymentTestCheck(
             site: { place: version.environmentName, unit: version.mainGoal.kind === 'rate' ? t('visitorVersions.ofHundredPlain') : version.mainGoal.unit,
                 ...(version.test?.endedAtMs === null ? { away: 'test_running' } : version.off ? { away: 'not_online' } : {}) },
         } : undefined;
-        showViewCheckSheet({ artifactId, name: saved?.title ?? goal.title, ...(visitorSubject ? { visitorSubject } : {}) });
+        showViewCheckSheet({ artifactId, name: saved?.title ?? goal.title, ...(visitorSubject ? { visitorSubject } : {}), ...(begin ? { start: begin(visitorSubject) } : {}) });
         return { status: 'opened' };
     } catch (error) {
         const code = error instanceof HappyError ? error.code : error instanceof PluginError ? error.data.code : undefined;

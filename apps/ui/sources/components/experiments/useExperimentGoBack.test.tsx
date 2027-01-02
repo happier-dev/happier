@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
 import { createVisitorChange, createVisitorVersion } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { DeploymentVersionActions, DeploymentVersionEffectResult } from '@/components/projects/deployments/versions/deploymentVersionViews';
@@ -23,7 +23,7 @@ const site = vi.hoisted(() => ({ served: 'calm' as string, asked: [] as unknown[
 vi.mock('@/components/projects/deployments/versions/useDeploymentVersions', () => ({
     useDeploymentChanges: (lifetime: unknown, scope: { projectSourceId: string | null }) => {
         site.asked.push(lifetime === null ? null : scope.projectSourceId);
-        const row = createVisitorVersion({ environmentId: 'site', revision: 7 });
+        const row = createVisitorVersion({ environmentId: 'site', revision: 7, mainGoal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 604_800_000, step: { event: 'signup' } } });
         const shop = { ...row, serving: { ...row.serving, originalVersionId: 'original', test: null, rules: [{ id: 'ordinary', kind: 'everyone' as const, off: false, versionId: site.served }] } };
         return { items: lifetime === null ? [] : [createVisitorChange({ key: 'signup', environments: [{ ...shop, environmentId: 'other' }, shop] })] };
     },
@@ -83,6 +83,16 @@ describe('going back after an experiment kept a version', () => {
         expect((await renderScreen(<Page visitors={record} end="reached" canChange={false} />)).findByTestId(BUTTON)).toBeNull();
         site.served = 'later';
         expect((await renderScreen(<Page visitors={record} end="reached" />)).findByTestId(BUTTON)).toBeNull();
+    });
+
+    it('knows the kept version only while the site still serves it and the person may change it', async () => {
+        const offer = async (canChange = true) => (await renderHook(() => useExperimentGoBack({ runId: 'run', visitors: record, ended: true, accountLifetime: lifetime, canChange }))).getCurrent().version;
+        expect(await offer()).toMatchObject({ environmentId: 'site', revision: 7 });
+        expect(await offer(false)).toBeUndefined();
+        for (const served of ['later', 'original']) {
+            site.served = served;
+            expect(await offer(), served).toBeUndefined();
+        }
     });
 
     it('reads what a stopped experiment left at its site, and asks nothing while one runs', async () => {

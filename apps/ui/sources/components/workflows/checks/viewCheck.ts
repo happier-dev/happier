@@ -26,6 +26,7 @@ import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema,
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
+import type { HomeCheckImprove } from './homeCheckLook';
 import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
 import { bindWorkflowValueToken } from '../editor/workflowPromptSuggestions';
@@ -77,6 +78,7 @@ export type ViewCheckSource = Readonly<{
 /** A number that isn't a saved View's: its own module writes the check, in the same window. */
 export type WrittenCheckSource = Readonly<{
     granularity: CheckGranularity;
+    unit?: string;
     write: (value: ViewCheckValue, machineId: string | null, cooldownMs?: number) => ViewCheckWrite;
 }>;
 /** An unsaved selection carries its Action and operands, even if its producer is currently unavailable. */
@@ -87,6 +89,19 @@ export type QualifiedCheckSource = Readonly<{
 }>;
 export type NumericCheckSource = ViewCheckSource | QualifiedCheckSource;
 export type CheckSource = NumericCheckSource | WrittenCheckSource;
+
+/** What a new check begins with, where the opening place knows it. */
+export type CheckStart = Readonly<{
+    /** With a unit it only fits a number in the same one; without, the opening place names the very number. */
+    rule?: Readonly<{ side: CheckSide; limit: number; unit?: string }>;
+    when?: CheckSchedule;
+    /** The experiment that begins when the limit is crossed. */
+    improve?: HomeCheckImprove;
+}>;
+
+export function readCheckSourceUnit(source: CheckSource): string | undefined {
+    return 'kind' in source ? source.binding.unit : source.unit;
+}
 
 export function readCheckGranularity(source: CheckSource): CheckGranularity {
     return 'kind' in source ? source.binding.granularity : source.granularity;

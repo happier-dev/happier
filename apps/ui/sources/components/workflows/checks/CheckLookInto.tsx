@@ -3,12 +3,11 @@ import { View } from 'react-native';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { WorkflowResolvedInputsV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { ExperimentStartWindow } from '@/components/experiments/ExperimentStartWindow';
-import { readExperimentStart, writeExperimentStartInputs, type ExperimentVisitorBinding } from '@/components/experiments/experimentStartInputs';
+import { readExperimentStart, writeCheckExperimentInputs, type ExperimentVisitorBinding } from '@/components/experiments/experimentStartInputs';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { describeExperimentRequest } from '@/components/experiments/experimentCopy';
 import { answerExperimentFrom, type ExperimentAnswerSource, type ExperimentStartDraft, type ExperimentStartSeed, type ExperimentStartSubject } from '@/components/experiments/experimentStartDraft';
@@ -128,10 +127,7 @@ function CheckImproveFields(props: CheckImproveStartProps & CustomModalInjectedP
             setProblem(t('pluginRuntime.actionUnavailable'));
             return false;
         }
-        const inputs = WorkflowResolvedInputsV1Schema.safeParse(writeExperimentStartInputs(subject, {
-            ...choice, way: 'keep_trying', afterRound: 'ask_me',
-            ...(choice.visitors ? { visitors: { ...choice.visitors, winner: 'person' } } : {}),
-        }, saved?.inputs, undefined, 'crossing', visitor));
+        const inputs = writeCheckExperimentInputs(subject, choice, saved?.inputs, visitor);
         if (!inputs.success) {
             setProblem(t('pluginRuntime.actionUnavailable'));
             return false;

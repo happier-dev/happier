@@ -26,7 +26,14 @@ export const ExperimentRunSummary = React.memo(function ExperimentRunSummary(pro
     /** Whether the person may answer the question between two tries here. */
     canAnswer?: boolean;
 }>) {
-    const { view, experiment } = useExperimentRunView({ run: props.run, accountLifetime: props.accountLifetime, title: props.title, maxTries: null });
+    const read = useExperimentRunView({ run: props.run, accountLifetime: props.accountLifetime, title: props.title, maxTries: null });
+    return <ExperimentSummary {...read} accountLifetime={props.accountLifetime} fallback={props.fallback} onOpen={props.onOpen} canAnswer={props.canAnswer} />;
+});
+
+/** The same, for a place that reads the experiment itself because it draws more of it. */
+export function ExperimentSummary(props: Pick<ReturnType<typeof useExperimentRunView>, 'view' | 'experiment'>
+    & Pick<React.ComponentProps<typeof ExperimentRunSummary>, 'accountLifetime' | 'fallback' | 'onOpen' | 'canAnswer'>) {
+    const { view, experiment } = props;
     const question = useExperimentAnswer({ experiment, accountLifetime: props.accountLifetime, canAnswer: props.canAnswer === true });
     if (view === null) return <>{props.fallback}</>;
     return (
@@ -35,7 +42,7 @@ export const ExperimentRunSummary = React.memo(function ExperimentRunSummary(pro
             <ExperimentNow view={view} question={question} />
         </View>
     );
-});
+}
 
 const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s16, paddingTop: theme.space.s4 },

@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import type { DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
 import { useDeploymentPresentationDemand } from '@/components/projects/deployments/useDeploymentPresentationDemand';
 import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
 import { useVersionEffect } from '@/components/projects/deployments/versions/useVersionEffect';
@@ -17,7 +18,7 @@ import type { ExperimentGoBack } from './experimentVisitorView';
 
 /**
  * After an experiment with visitors: what its site serves now, and the way back from a kept version. The Run is over, so
- * both come from the site's own versions; going back is the same change as on the page of the test.
+ * both come from the site's own versions; going back, and a check on what was kept, are the same as on the page of the test.
  */
 export function useExperimentGoBack(input: Readonly<{
     runId: string;
@@ -25,7 +26,7 @@ export function useExperimentGoBack(input: Readonly<{
     ended: boolean;
     accountLifetime: ServerAccountScopeLifetime;
     canChange: boolean;
-}>): Readonly<{ goBack?: ExperimentGoBack; servesOriginal: boolean }> {
+}>): Readonly<{ goBack?: ExperimentGoBack; servesOriginal: boolean; /** The site's own row, while everybody sees the kept version and the person may change it. */ version?: DeploymentVersionView }> {
     const { runId, visitors, accountLifetime, canChange } = input;
     const kept = visitors?.keep?.state === 'confirmed' && visitors.restore === undefined ? visitors.keep.versionId : undefined;
     const split = findLast(visitors?.rounds ?? [], (round) => round.split !== undefined)?.split;
@@ -46,7 +47,7 @@ export function useExperimentGoBack(input: Readonly<{
     if (servesOriginal) return { servesOriginal, goBack: { state: 'gone' } };
     if (busy === runId) return { servesOriginal, goBack: { state: 'going', ...(visitors?.place === undefined ? {} : { place: visitors.place }) } };
     if (served !== kept || !canChange || !row.mayChange) return { servesOriginal };
-    return { servesOriginal, goBack: {
+    return { servesOriginal, version: row, goBack: {
         state: 'offered',
         ...(note?.tone === 'waits' ? {} : { onPress: () => { void run(runId, () => actions.turnOff({ environmentId: row.environmentId, key: split!.key, expectedRevision: row.revision })); } }),
         ...(note ? { note: <VersionEffectLine note={note} onOpenApproval={openApproval} /> } : {}),

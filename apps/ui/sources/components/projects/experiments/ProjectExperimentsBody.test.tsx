@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
+import { ScmHostingProviderRefSchema, ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListResultV1Schema } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -41,6 +41,8 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { t } = await import('@/text');
 const { DeploymentInsights } = await import('../deployments/DeploymentInsights');
 const { ProjectExperimentsBody } = await import('./ProjectExperimentsBody');
+
+const GITHUB = ScmHostingProviderRefSchema.parse({ id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com', repositoryWebUrl: 'https://github.com/shop/shop', nameWithOwner: 'shop/shop' });
 
 afterEach(async () => {
     standardCleanup();
@@ -305,9 +307,9 @@ it.each([
     const { ExperimentRunPage } = await import('@/components/experiments/ExperimentRunPage');
     const { createExperimentRoute } = await import('@/components/experiments/experimentRoute');
     const accountId = 'checkout-owner';
-    const serverIdentityId = `srv_${(offline ? '1' : '2').repeat(32)}`;
+    const serverIdentityId = `srv_${(offline ? '1' : recheck === null ? '2' : '3').repeat(32)}`;
     const serverId = await homes.addHome({
-        serverIdentityId, currentAccount: true, name: 'Checkout Home', serverUrl: `https://checkout-versions-${offline}.test`,
+        serverIdentityId, currentAccount: true, name: 'Checkout Home', serverUrl: `https://checkout-versions-${offline}-${recheck === null}.test`,
         accountId, accountEncryptionMode: 'plain', hostedEscrowEnabled: false,
     });
     const revisions = Array.from({ length: 50 }, (_, index) => (index + 16).toString(16).repeat(20));
@@ -405,20 +407,85 @@ it.each([
             await screen.pressByTestIdAsync(`experiments-entry-${run.id}`);
             expect(push).toHaveBeenLastCalledWith(createExperimentRoute(run.id, serverIdentityId));
             const noOp = () => {};
-            const page = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}>
-                <AppPaneProvider><ExperimentRunPage run={run} accountLifetime={account.accountLifetime} title="Checkout latency"
+            const pageOf = (shown: typeof run) => renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}>
+                <AppPaneProvider><ExperimentRunPage run={shown} accountLifetime={account.accountLifetime} title="Checkout latency"
                     definition={definition} maxTries={null} steps={null} stepsUnderTitle={() => null} inputs={{ mode: 'compare' }}
                     canAnswer={false} onOpenSession={noOp} onOpenCommit={noOp} onOpenReviewHref={noOp} onBack={noOp}
                     onOpenExperiments={noOp} /></AppPaneProvider>
             </InjectedAuthProvider>);
+            const page = await pageOf(run);
             try {
                 await waitForHomeGovernance(() => {
                     expect(page.getTextContent()).toContain(heldHeadline);
                     expect(page.getTextContent()).toContain(t('experiments.endHeldOwnCheck'));
                 });
+                // A check belongs to the Home that is open, and this one isn't yet.
+                expect(page.findByTestId('experiment-tell-me')).toBeNull();
+                const { getActiveServerSnapshot, setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+                const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+                await act(async () => {
+                    await setActiveServer({ serverId, scope: 'device' });
+                    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+                });
+                await waitForHomeGovernance(() => expect(page.findByTestId('experiment-tell-me')).not.toBeNull());
+                // What was kept goes on being looked at: the App says so itself, and the person says which number, in the window every check starts with.
+                expect(page.getTextContent(page.findByTestId('experiment-tell-me')!)).toContain(t('experiments.tellMe.slower'));
+                expect(page.findByTestId('experiment-tell-me-check')).toBeNull();
+                await page.pressByTestIdAsync('experiment-tell-me-start');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('check-number.back')).not.toBeNull());
+                await screen.pressByTestIdAsync('check-number.back');
             } finally {
                 await page.unmount();
             }
+
+            // One that belongs to a conversation offers it there, under the notice of its end, and not on its page.
+            const ofSession = await pageOf({ ...run, origin: { kind: 'direct', originSessionId: 'lead' } });
+            await waitForHomeGovernance(() => expect(ofSession.getTextContent()).toContain(t('experiments.endHeldOwnCheck')));
+            expect(ofSession.findByTestId('experiment-tell-me')).toBeNull();
+            await ofSession.unmount();
+            const { WorkerUpdateCard } = await import('@/components/sessions/work/WorkerUpdateCard');
+            const { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } = await import('@/dev/testkit');
+            const notice = (runId: string, kind: 'app' | 'readOnly') => renderWithSessionTranscriptSource(<InjectedAuthProvider credentials={null}>
+                <WorkerUpdateCard serverId={serverId} update={{ v: 1, workerKind: 'workflow_run', workerId: runId, ownerState: 'succeeded', wake: 'finished', headline: 'Workflow succeeded', canInspect: true }} />
+            </InjectedAuthProvider>, { ...createTestSessionTranscriptSource({ sessionId: 'lead', serverId }), kind });
+            for (const [runId, kind, offered] of [[run.id, 'app', true], [run.id, 'readOnly', false], [rejectedRun.id, 'app', false]] as const) {
+                const card = await notice(runId, kind);
+                await waitForHomeGovernance(() => expect(card.findByTestId('experiment-summary')).not.toBeNull());
+                if (offered) await waitForHomeGovernance(() => expect(card.findByTestId('experiment-tell-me-start')).not.toBeNull());
+                expect(card.findByTestId('experiment-tell-me') !== null, `${runId} ${kind}`).toBe(offered);
+                if (offered) {
+                    // Under the card of the result, and not in it.
+                    const inCard = card.findByTestId(`worker-update:${runId}`)!;
+                    expect(inCard.findAll((node) => node.props.testID === 'experiment-summary').length).toBeGreaterThan(0);
+                    expect(inCard.findAll((node) => node.props.testID === 'experiment-tell-me')).toHaveLength(0);
+                    await card.pressByTestIdAsync('experiment-tell-me-start');
+                    await waitForHomeGovernance(() => expect(screen.findByTestId('check-number.back')).not.toBeNull());
+                    await screen.pressByTestIdAsync('check-number.back');
+                }
+                await card.unmount();
+            }
+            // The conversation's Project knows its pull request: open, the change isn't in use yet; merged, it is.
+            const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { createScmCapabilities } = await import('@happier-dev/protocol/scm');
+            storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, metadata: { machineId: 'local', path: '/repo', host: 'local' } })]);
+            const publish = (state: 'open' | 'merged') => act(async () => { storage.getState().updateSessionProjectScmSnapshot('lead', {
+                projectKey: 'local:/repo', fetchedAt: Date.now(), repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git', remotes: [], worktrees: [] },
+                capabilities: createScmCapabilities({ readStatus: true }), branch: { head: 'faster', upstream: null, ahead: 0, behind: 0, detached: false }, stashCount: 0, hasConflicts: false, entries: [],
+                totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+                pullRequestStatus: { provider: GITHUB, headBranch: 'faster', baseBranch: 'main', authState: 'authenticated', checkedAt: Date.now(),
+                    openPullRequest: { provider: GITHUB, number: 7, title: 'Faster checkout', url: 'https://github.com/shop/shop/pull/7', baseBranch: 'main', headBranch: 'faster', state } },
+            }, serverId); });
+            const { ExperimentConversationTellMe } = await import('@/components/experiments/ExperimentTellMe');
+            const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+            await publish('open');
+            const waiting = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}>
+                <ExperimentConversationTellMe run={{ ...run, origin: { kind: 'direct', originSessionId: 'lead' } }} view={EXPERIMENT_SCENES.ended!} experiment={null} accountLifetime={account.accountLifetime} />
+            </InjectedAuthProvider>);
+            await flushHookEffects({ cycles: 3 });
+            expect(waiting.findByTestId('experiment-tell-me')).toBeNull();
+            await publish('merged');
+            await waitForHomeGovernance(() => expect(waiting.findByTestId('experiment-tell-me-start')).not.toBeNull());
+            await waiting.unmount();
         }
         expect(logCalls()).toHaveLength(0);
         const historyReadsBeforeNew = historyReads().length;

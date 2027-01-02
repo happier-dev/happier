@@ -215,6 +215,19 @@ export function readExperimentBestValue(view: ExperimentView): number | null {
     return view.tries.find((item) => item.id === view.bestId)?.value ?? view.before.value;
 }
 
+/** A version is kept: it held when it was measured again, or its site was asked to go on with it. */
+export function isExperimentVersionKept(view: ExperimentView): boolean {
+    return view.end !== null && (view.visitors !== undefined || (view.confirmed === 'held' && view.bestId !== null));
+}
+
+/** From which number on what was kept is worse again: what was good enough where it reached that, else the kept number itself. */
+export function readExperimentWorseLimit(view: ExperimentView): number | null {
+    const { lowerIsBetter, target } = view.measure;
+    const kept = readExperimentBestValue(view);
+    if (kept === null || target === null) return kept;
+    return kept !== target && (kept < target) === lowerIsBetter ? target : kept;
+}
+
 export function readExperimentBaseValue(view: ExperimentView, baseId: string | null): number | null {
     return baseId === null ? view.before.value : view.tries.find((item) => item.id === baseId)?.value ?? null;
 }

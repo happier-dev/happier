@@ -297,6 +297,13 @@ export const experiments: ExperimentsCopy = {
   proposalNow: "avui, segons la mesura de l’agent",
   askAgent: "Pregunta a un agent",
   /** Between two tries, after the last one, and when a next experiment starts. */
+  tellMe: {
+    slower: "Amb el temps pot tornar a ser més lent. Puc mirar-ho cada matí.",
+    worse: "Amb el temps pot tornar a empitjorar. Puc mirar-ho cada matí.",
+    visitors: "La gent s’acostuma a una pàgina. Puc comptar-ho cada setmana.",
+    tells: "Després t’avisa.",
+    next: ({ tries }) => `Després comença l’experiment següent${tries === null ? "" : `, amb ${intents(tries)} com a màxim`}, i t’avisa.`,
+  },
   rounds: {
     afterTitle: "Qui tria",
     after: {

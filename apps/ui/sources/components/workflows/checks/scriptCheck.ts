@@ -33,7 +33,7 @@ function rewriteMessage(message: ViewCheckValue['message'], build: (write: (valu
 
 /** A script's number for the window that writes checks. */
 export function scriptCheckSource(source: ScriptCheckSource): WrittenCheckSource {
-    return { granularity: 'reading', write: (value, machineId, cooldownMs) => {
+    return { granularity: 'reading', unit: source.expectedReading.unit, write: (value, machineId, cooldownMs) => {
         const built = buildScriptCheckWrite(source, { ...value, message: rewriteMessage(value.message, buildScriptCheckMessage) }, machineId, cooldownMs);
         // What a script reported just now is always a source; anything else it refuses is its schedule.
         return built.ready || built.missing !== 'source' ? built : { ready: false, missing: 'schedule' };

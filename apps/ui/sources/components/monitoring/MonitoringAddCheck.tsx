@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { CollectionAddMenu } from '@/components/ui/lists/collection/CollectionAddMenu';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { addNumberCheck } from '@/components/workflows/checks/addNumberCheck';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -16,21 +17,6 @@ const NIGHTLY_JOB = Object.freeze({ kind: 'heartbeat' });
 export function showAddressCheckSheet(lifetime: ServerAccountScopeLifetime, initialDraft?: unknown): void {
   fireAndForget(import('@/components/projects/deployments/HomeCheckSheet')
     .then(({ showHomeCheckSheet }) => showHomeCheckSheet({ lifetime, ...(initialDraft ? { initialDraft } : {}) })));
-}
-
-async function addNumberCheck(lifetime: ServerAccountScopeLifetime): Promise<void> {
-  const [{ showCheckNumberPickSheet }, { showQualifiedCheckSheet, showViewCheckSheet }] = await Promise.all([
-    import('@/components/workflows/checks/CheckNumberPickSheet'),
-    import('@/components/workflows/checks/ViewCheckSheet'),
-  ]);
-  showCheckNumberPickSheet({ lifetime, onPick: ({ artifactId, title }) => showViewCheckSheet({ artifactId, name: title }),
-    onPickPluginReading: choice => showQualifiedCheckSheet({ ...choice, lifetime }),
-    onPickScript: (source, once) => fireAndForget(import('@/components/workflows/checks/ScriptCheckSheet')
-      .then(({ showScriptCheckSheet }) => showScriptCheckSheet({ source, once, lifetime }))),
-    onPickDiscussion: (discussion) => fireAndForget(import('@/components/workflows/checks/DiscussionCheckSheet')
-      .then(({ showDiscussionCheckSheet }) => showDiscussionCheckSheet({ discussion, lifetime }))),
-    onPickEvent: (event) => fireAndForget(import('@/components/workflows/checks/EventCheckSheet')
-      .then(({ showEventCheckSheet }) => showEventCheckSheet({ event, lifetime }))) });
 }
 
 /** "Add check": what kind it is, each with what it tells. An address or a job needs a Home that can check. */
