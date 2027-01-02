@@ -206,6 +206,8 @@ import type { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendR
 import { initializeBackendRunSession, type InitializeBackendRunSessionOptions } from '@/agent/runtime/initializeBackendRunSession';
 import { withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock';
 import type { Metadata } from '@/api/types';
+import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import type { HostSessionTerminalRemoteModeLoop } from './terminalRemoteModeRuntime';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -18035,6 +18037,50 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
     expect(harness.session.getMetadataSnapshot()?.summary?.text).toBe(expected);
+  });
+
+  it('opens the scoped Session with launch option choices and newer retained clears', async () => {
+    const harness = createHarness();
+    const initialize = harness.deps.initializeBackendRunSessionFn!;
+    harness.deps.initializeBackendRunSessionFn = async (params: InitializeBackendRunSessionOptions) => ({
+      ...await initialize(params), attachedToExistingSession: true,
+    });
+    harness.config.runtimeAuthority = {
+      scope: 'session', sessionCredentials: { token: '', encryption: null }, accountCredentials: null,
+    };
+    harness.opts.accountSettingsContext = undefined;
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    await harness.session.updateMetadata((metadata: Metadata) => applyAcpConfigOptionIntentSessionMetadata(metadata, {
+      v: 1, configId: 'reasoning_effort', value: null, updatedAt: 16,
+    }));
+    vi.stubEnv('HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON', JSON.stringify({
+      v: 1, updatedAt: 15,
+      overrides: {
+        reasoning_effort: { value: 'low', updatedAt: 13 },
+        service_tier: { value: 'fast', updatedAt: 14 },
+        ultracode: { value: false, updatedAt: 15 },
+      },
+    }));
+    onTestFinished(() => vi.unstubAllEnvs());
+
+    const originalFactory = harness.config.createSessionRuntime!;
+    const open = vi.fn((params: HostSessionRuntimeFactoryParams) => originalFactory(params));
+    setSessionRuntimeFactory(harness.config, open);
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+
+    expect(open).toHaveBeenCalledTimes(1);
+    const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
+      metadata: open.mock.calls[0]![0].metadata,
+      mode: { value: null, updatedAtMs: 1 },
+      model: { value: 'fixture-model', updatedAtMs: 1 },
+      permissionIntent: { value: 'read-only', updatedAtMs: 1 },
+    });
+    expect(configuration.options).toEqual({
+      reasoning_effort: { value: null, updatedAtMs: 16 },
+      service_tier: { value: 'fast', updatedAtMs: 14 },
+      ultracode: { value: false, updatedAtMs: 15 },
+    });
   });
 
   it('passes the scoped Session credential reader to native Agent services without the ambient Account reader', async () => {

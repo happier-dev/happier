@@ -126,6 +126,7 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import {
+  applySessionConfigOptionOverridesToMetadata,
   captureSessionLaunchControlMetadata,
   createSessionMetadata,
   type CreateSessionMetadataOptions,
@@ -4117,7 +4118,10 @@ async function runHostedSessionRuntime(
       deferNativeStartupFailureAttestation: (report, afterPending) => { nativeStartupFailure = { report, afterPending }; },
     } : {}),
     directory: runtimeDirectory,
-    metadata: runtimeMetadata,
+    // A scoped runner's attach snapshot can omit the requester's startup choices.
+    metadata: applySessionConfigOptionOverridesToMetadata(
+      runtimeMetadata, runtimeOpts.launchControlMetadata.sessionConfigOptionOverrides,
+    ),
     ...(runtimeOpts.terminalRuntime ? {
       currentTerminalMetadata: {
         terminal: buildTerminalMetadataFromRuntimeFlags(runtimeOpts.terminalRuntime),

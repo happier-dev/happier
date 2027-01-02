@@ -12,6 +12,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -28,6 +29,7 @@ import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabe
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectProviderConnectionBrokerApplication } from '../../../../apps/cli/src/providers/broker/providerConnectionBrokerApplication';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred';
+import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, type FakeClaudeInvocation } from '../../src/testkit/fakeClaude';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
@@ -66,6 +68,10 @@ it.each([
   { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'personal', exercise: 'reopen' },
   { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'switch' },
   { deliveryMode: 'direct', accessClass: 'full', loan: 'Team', exercise: 'switch' },
+  { deliveryMode: 'direct', accessClass: 'restricted', loan: 'personal', exercise: 'claude-effort' },
+  { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'claude-effort' },
+  { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'personal', exercise: 'claude-effort' },
+  { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'Team', exercise: 'claude-effort' },
 ] as const)("runs an encrypted member's $deliveryMode $loan model on a $accessClass computer of somebody outside the Team ($exercise)", async ({ deliveryMode, accessClass, loan, exercise }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
@@ -73,9 +79,15 @@ it.each([
   const testDir = run.testDir(`${deliveryMode}-${accessClass}-${loan}-${exercise}`);
   // A key that goes to the member's device needs a declared Provider. OpenAI's is offered over Chat, which OpenCode speaks.
   const direct = deliveryMode === 'direct';
-  const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[direct ? 'opencode' : 'codex'] } as const;
+  const claudeEffort = exercise === 'claude-effort';
+  const claude = claudeEffort ? await createIsolatedFakeClaudeControlShim({
+    testDir, captureEnvironmentKeys: [], logFullStdin: false, keepLaunchConfigDir: true,
+  }) : null;
+  const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[
+    claudeEffort ? 'claude' : direct ? 'opencode' : 'codex'
+  ] } as const;
   const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
-  const modelId = 'gpt-5.4';
+  const modelId = claudeEffort ? 'claude-opus-5-5' : 'gpt-5.4';
   const providerKey = `synthetic-team-provider-key-${randomUUID()}`;
   const replacementModelId = 'gpt-5.4-mini';
   const replacementKey = `synthetic-team-provider-key-${randomUUID()}`;
@@ -83,6 +95,17 @@ it.each([
   const releaseFirstAnswer = createDeferred<void>();
   const misdirected: string[] = [];
   const upstream = createServer(async (request, response) => {
+    if (claudeEffort && request.method === 'GET' && request.url === '/v1/models?limit=1000') {
+      if (request.headers['x-api-key'] !== providerKey) {
+        misdirected.push('unexpected credential for model discovery');
+        response.writeHead(401).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        data: [{ id: modelId, capabilities: { effort: { supported: true, low: { supported: true }, high: { supported: true } } } }],
+      }));
+      return;
+    }
     // OpenCode speaks both forms, and its own order decides which one a start takes.
     if (exercise === 'reopen' && request.method === 'GET' && request.url === '/v1/models') {
       if (request.headers.authorization !== `Bearer ${providerKey}`) {
@@ -166,8 +189,9 @@ it.each([
 
   const executable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'native-requests.jsonl'),
     answerFromConfiguredResponses: true });
-  if (direct) await writeOpenCodeResponsesBoundary(testDir, { keepConversations: true });
-  const native = { env: direct ? { HAPPIER_OPENCODE_BACKEND_MODE: 'server', PATH: testDir + delimiter + (process.env.PATH ?? '') }
+  if (direct && !claude) await writeOpenCodeResponsesBoundary(testDir, { keepConversations: true });
+  const native = { env: claude ? { HAPPIER_CLAUDE_PATH: claude.executablePath, HAPPIER_CLAUDE_CONFIG_DIR: claude.configDir }
+    : direct ? { HAPPIER_OPENCODE_BACKEND_MODE: 'server', PATH: testDir + delimiter + (process.env.PATH ?? '') }
     : { HAPPIER_CODEX_PATH: executable, HAPPIER_CODEX_APP_SERVER_BIN: executable, HAPPIER_CODEX_BACKEND_MODE: 'appServer' } };
   const source = await fixture.enrollDaemon(custodian, native);
   const machine = await fixture.enrollDaemon(host, native);
@@ -183,10 +207,12 @@ it.each([
     expect(result.result, `${actionId} must settle before sharing`).toMatchObject({ status: 'success' });
   };
   const registry = readCurrentContributionRegistry();
-  const openAi = registry.providersByContributionKey.get('happier.provider.openai/openai');
-  const application = !direct ? projectProviderConnectionBrokerApplication({ registry, agentTargetKey, protocol: 'openai-responses' })
-    : openAi && projectApplicationEndpoint({ agentTargetKey, implementationIdentity: openAi.identity,
-      endpointTemplates: openAi.definition.endpointTemplates, protocol: 'openai-chat' });
+  const contributionKey = claude ? 'happier.agent.claude/anthropic' : 'happier.provider.openai/openai';
+  const provider = registry.providersByContributionKey.get(contributionKey);
+  const application = !direct ? projectProviderConnectionBrokerApplication({ registry, agentTargetKey,
+    protocol: claude ? 'anthropic' : 'openai-responses' })
+    : provider && projectApplicationEndpoint({ agentTargetKey, implementationIdentity: provider.identity,
+      endpointTemplates: provider.definition.endpointTemplates, protocol: claude ? 'anthropic' : 'openai-chat' });
   if (!application) throw new Error('Missing qualified Team Provider application');
   const shareModel = async (connectionKey: string, modelId: string, providerKey: string) => {
     const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await action(custodian, 'secrets.create', {
@@ -200,15 +226,15 @@ it.each([
       if (!connection) throw new Error('Missing custodian Provider connection');
       return connection;
     };
-    const upstreamUrl = `http://127.0.0.1:${address.port}/v1`;
-    if (direct) {
+    const upstreamUrl = `http://127.0.0.1:${address.port}${claude ? '' : '/v1'}`;
+    if (direct || claude) {
       await configureProvider('providers.connections.create_contribution', { action: 'createContribution', ...onSource, enable: false,
-        contributionKey: 'happier.provider.openai/openai', displayName: 'Team OpenAI fixture', savedSecretId: secretId });
-      for (const endpointTemplateId of ['openai-chat', 'openai-responses']) {
+        contributionKey, displayName: claude ? 'Lender Anthropic fixture' : 'Team OpenAI fixture', savedSecretId: secretId });
+      for (const endpointTemplateId of claude ? ['anthropic'] : ['openai-chat', 'openai-responses']) {
         await configureProvider('providers.connections.endpoint.set', { action: 'setEndpointOverride', connectionId,
           expectedRevision: (await describe()).revision, scope: 'account', endpointTemplateId, baseUrl: upstreamUrl });
       }
-      await configureProvider('providers.models.manual.add', { action: 'manualAdd', connectionId,
+      if (!claude) await configureProvider('providers.models.manual.add', { action: 'manualAdd', connectionId,
         expectedConnectionRevision: (await describe()).revision, models: [{ id: modelId }] });
     } else {
       await configureProvider('providers.connections.create_custom', { action: 'createCustom', ...onSource, savedSecretId: secretId, enable: true,
@@ -216,6 +242,7 @@ it.each([
           baseUrl: upstreamUrl, credentialStyle: 'bearer', catalog: 'manual' }), manualModels: [{ id: modelId }] });
     }
     await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, ...onSource });
+    if (claude) await configureProvider('providers.models.refresh', { ...onSource, forceRefresh: true });
     const offer = (await describe()).teamCredentialSourceOffer;
     if (!offer) throw new Error('Missing custodian Provider offer');
     const resourceId = randomUUID();
@@ -318,7 +345,8 @@ it.each([
     return { act, start, send, say, expectAnswer, openSession };
   };
 
-  if (accessClass === 'full') {
+  if (accessClass === 'full' || claude) {
+    const chosenAt = modelSelection.updatedAt + 1;
     const prompt = 'Answer with the directly shared Team model';
     const action = await submitUiSessionSpawnNew({
       serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: baseUrl,
@@ -326,7 +354,13 @@ it.each([
       userAttemptId: `new-session-attempt-${randomUUID()}`,
       input: { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget, permissionMode: 'read-only', approvalProfileId: null,
-        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' }, modelSelection, initialInput: { text: prompt } },
+        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' }, modelSelection, initialInput: { text: prompt },
+        ...(claude ? { agentModeId: 'plan', configuration: {
+          mode: { value: 'plan', updatedAtMs: chosenAt },
+          model: { value: modelId, updatedAtMs: modelSelection.updatedAt, selectionSource: 'explicit' },
+          permissionIntent: { value: 'read-only', updatedAtMs: chosenAt },
+          options: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'low', updatedAtMs: chosenAt } },
+        } } : {}) },
     });
     if (!action.ok) throw new Error(`New Session refused: ${action.errorCode}`);
     const started = SessionSpawnNewResultV1Schema.parse(action.result);
@@ -337,6 +371,36 @@ it.each([
     }
     if (started.type !== 'success') throw new Error(`New Session returned ${started.type}`);
     expect(started.initialInput?.status).toMatch(/^(accepted|alreadyAccepted)$/);
+    if (claude) {
+      const sessionId = started.sessionId;
+      const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+      const invocations = async () => (await readFakeClaudeLogEvents(claude.logPath))
+        .filter((event): event is FakeClaudeInvocation => event.type === 'invocation' && event.mode === 'sdk'
+          && Array.isArray(event.argv) && event.argv.includes('--model'));
+      await waitFor(async () => (await invocations()).length >= 1 && (await readSession()).latestTurnStatus === 'completed',
+        { timeoutMs: 60_000, context: 'the first Claude turn completed' });
+      const first = (await invocations())[0];
+      expect(first?.argv).toEqual(expect.arrayContaining(['--model', modelId, '--permission-mode', 'plan']));
+      expect(first?.argv).not.toContain('--resume');
+      await asGuest(async ({ act, openSession, send }) => {
+        await openSession(sessionId);
+        await act('session.stop', { sessionId, stopIntent: 'explicit_stop' });
+        await waitFor(async () => !(await readSession()).active,
+          { timeoutMs: 60_000, context: 'the first Claude runtime stopped' });
+        await act('session.config_option.set', { sessionId, configId: PROVIDER_REASONING_EFFORT_OPTION_ID, valueId: 'high' });
+        await send(sessionId);
+      });
+      await waitFor(async () => (await invocations()).some(event => event.argv.includes('--resume')),
+        { timeoutMs: 60_000, context: 'Claude resumed the same Session' });
+      const resumed = (await invocations()).find(event => event.argv.includes('--resume'));
+      const launchOption = (event: FakeClaudeInvocation | undefined, flag: string) => {
+        const index = event?.argv.indexOf(flag) ?? -1;
+        return index < 0 ? null : event?.argv[index + 1];
+      };
+      expect({ first: launchOption(first, '--effort'), resumed: launchOption(resumed, '--effort') })
+        .toEqual({ first: 'low', resumed: 'high' });
+      return;
+    }
     await asGuest(async ({ act, expectAnswer }) => {
       await expectAnswer(started.sessionId, 0, modelId);
       await act('session.stop', { sessionId: started.sessionId });
