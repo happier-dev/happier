@@ -4,6 +4,12 @@ import { PluginError } from '../errors.js';
 import { createPluginUiActionControlBinding, type PluginUiActionControlExecution } from './actionControl.js';
 import { invokePluginUiActionBinding } from './actionBinding.js';
 
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(complete => { resolve = complete; });
+    return { promise, resolve };
+}
+
 describe('mounted Action preparation refusals', () => {
     it.each(['direct', 'framed'] as const)('preserves the typed refusal in %s delivery without submitting an effect', async (delivery) => {
         const details = { phase: 'watch', requestId: 'original-1' };
@@ -52,7 +58,79 @@ describe('mounted Action preparation refusals', () => {
     });
 });
 
+describe('mounted Action settlement', () => {
+    it.each(['event', 'reply', 'withdrawal'] as const)('settles a delayed Action before retiring its preparation (%s)', async (delivery) => {
+        const execution = { ok: true as const, result: { status: 'composed' } };
+        const transitions: string[] = [];
+        const started = deferred<void>();
+        const reply = deferred<unknown>();
+        const settled = deferred<PluginUiActionControlExecution>();
+        let publish: (event: unknown) => void = () => { throw new Error('Control was not bound'); };
+        const control = await createPluginUiActionControlBinding({
+            lifetimeSignal: new AbortController().signal,
+            controller: {
+                prepare({ signal }) {
+                    signal.addEventListener('abort', () => transitions.push('preparation retired'), { once: true });
+                    return { input: { sessionId: 'sleeping-session' } };
+                },
+                onSettled(value) {
+                    transitions.push('done');
+                    settled.resolve(value);
+                },
+            },
+            async subscribe(listener) {
+                publish = event => listener(event, 'binding');
+                return { subscriptionId: 'binding', dispose() {} };
+            },
+            async request() {
+                started.resolve();
+                return reply.promise;
+            },
+        });
+        try {
+            publish({ kind: 'prepare', requestId: 'gesture-1' });
+            await started.promise;
+            if (delivery === 'withdrawal') await control.dispose();
+            expect(transitions).toEqual([]);
+            if (delivery === 'event') publish({ kind: 'settled', requestId: 'gesture-1', execution });
+            reply.resolve(execution);
+            expect(await settled.promise).toEqual(execution);
+            expect(transitions).toEqual(['done', 'preparation retired']);
+        } finally { await control.dispose(); }
+    });
+});
+
 describe('inline Action commit', () => {
+    it('waits for the admitted inline Action after its row is withdrawn', async () => {
+        const row = new AbortController();
+        const started = deferred<void>();
+        const reply = deferred<PluginUiActionControlExecution>();
+        const execution = { ok: true as const, result: { status: 'composed' } };
+        const transitions: string[] = [];
+        const pending = invokePluginUiActionBinding({
+            action: 'projects.compute.exec',
+            prepare(_value, { signal }) {
+                signal.addEventListener('abort', () => transitions.push('preparation retired'), { once: true });
+                return { input: { sessionId: 'sleeping-session' } };
+            },
+            onSettled() { transitions.push('done'); },
+        }, 'give', {
+            signal: new AbortController().signal,
+            preparationSignal: row.signal,
+            available: true,
+            isCurrent: () => true,
+            captureCurrentBinding: () => () => true,
+            execute: async () => { started.resolve(); return reply.promise; },
+        });
+        await started.promise;
+        row.abort();
+        const whileAdmitted = [...transitions];
+        reply.resolve(execution);
+        expect(await pending).toEqual(execution);
+        expect(whileAdmitted).toEqual([]);
+        expect(transitions).toEqual(['done']);
+    });
+
     it.each(['ready', 'later'] as const)('decides an input that is %s when the pressed row leaves the page', async (preparation) => {
         const row = new AbortController();
         const execution = { ok: true as const, result: null };

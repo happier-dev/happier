@@ -61,6 +61,7 @@ export async function invokePluginUiActionBinding<Value>(binding: PluginUiAction
             : typeof key === 'string' && Object.hasOwn(declaredActions, key) ? declaredActions[key] : undefined;
         if (action === undefined) return { ok: false, errorCode: 'invalid_action', error: 'invalid_action' };
         preparing = false;
+        preparationLifetime.dispose();
         return options.execute(action, preparation, executionSignal);
     };
     try {
@@ -71,7 +72,7 @@ export async function invokePluginUiActionBinding<Value>(binding: PluginUiAction
             : typeof code === 'string' ? code : preparing ? 'preparation_failed' : 'action_outcome_unknown';
         execution = { ok: false, errorCode, error: errorCode };
     } finally {
-        preparationLifetime.dispose();
+        if (preparing) preparationLifetime.dispose();
         executionLifetime.dispose();
     }
     return execution === null ? { status: 'refused', reason: 'cancelled' } : settle(execution);

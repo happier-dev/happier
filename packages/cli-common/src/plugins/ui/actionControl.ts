@@ -53,12 +53,16 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
 }>): Promise<PluginUiActionControl> {
     const lifetime = new AbortController();
     let subscription: (Disposable & Readonly<{ subscriptionId: string }>) | undefined;
-    let pending: { requestId: string; abort: AbortController; settled: boolean } | undefined;
+    let pending: {
+        requestId: string;
+        cancelPreparation?: () => void;
+        finish?: (execution: PluginUiActionControlExecution) => void;
+    } | undefined;
     const signals = [params.signal, params.withdrawalSignal, params.lifetimeSignal];
     const retire = () => {
         if (lifetime.signal.aborted) return;
         lifetime.abort();
-        pending?.abort.abort();
+        pending?.cancelPreparation?.();
         for (const signal of signals) signal?.removeEventListener('abort', dispose);
     };
     const dispose = () => {
@@ -92,34 +96,41 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
             }
             const event = parsed.data;
             if (event.kind === 'settled') {
-                if (!pending || pending.requestId !== event.requestId || pending.settled) return;
-                pending.settled = true;
-                pending.abort.abort();
-                settle(event.execution);
+                if (pending?.requestId === event.requestId) pending.finish?.(event.execution);
                 return;
             }
             if (pending?.requestId === event.requestId) return;
-            pending?.abort.abort();
-            const preparation = { requestId: event.requestId, abort: new AbortController(), settled: false };
+            pending?.cancelPreparation?.();
+            const abort = new AbortController();
+            const cancelPreparation = () => abort.abort();
+            const preparation: NonNullable<typeof pending> = {
+                requestId: event.requestId,
+                cancelPreparation,
+                finish(execution) {
+                    preparation.finish = undefined;
+                    preparation.cancelPreparation = undefined;
+                    settle(execution);
+                    abort.abort();
+                },
+            };
             pending = preparation;
-            const unsettled = () => pending === preparation && !preparation.settled;
-            const current = () => !lifetime.signal.aborted && unsettled();
+            const current = () => !lifetime.signal.aborted && pending === preparation && preparation.finish !== undefined;
             void (async () => {
                 let input: PluginUiActionControlPreparationV1 | null;
                 try {
                     // A ready input is submitted in this same turn: preparing may redraw the page
                     // without this control, and that must not take the press back.
-                    const preparing = params.controller.prepare({ signal: preparation.abort.signal });
+                    const preparing = params.controller.prepare({ signal: abort.signal });
                     const prepared = preparing && 'then' in preparing ? await preparing : preparing;
                     input = prepared === null ? null : PluginUiActionControlPreparationV1Schema.parse(prepared);
                 } catch (error) {
                     if (!current()) return;
-                    preparation.settled = true;
-                    preparation.abort.abort();
                     // Null relinquishes this exact host preparation. Its acknowledgement
                     // cannot turn local validation failure into an automatic retry.
+                    const finish = preparation.finish;
+                    preparation.finish = undefined;
                     void params.request({ kind: 'prepared', subscriptionId, requestId: event.requestId, preparation: null }, lifetime.signal).catch(() => undefined);
-                    settle(isPluginError(error) ? {
+                    finish?.(isPluginError(error) ? {
                         ok: false,
                         errorCode: error.code,
                         error: error.message,
@@ -140,24 +151,25 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
                     // Once submitted, the request owns settlement independently of
                     // the control subscription. Withdrawal removes the button but
                     // cannot discard the result of an already-admitted mutation.
+                    if (input !== null) preparation.cancelPreparation = undefined;
                     const result = await params.request({ kind: 'prepared', subscriptionId, requestId: event.requestId, preparation: input }, executionCancellation.signal ?? params.lifetimeSignal);
-                    if (!unsettled() || result === null || result === undefined) return;
-                    const execution = PluginUiActionControlExecutionV1Schema.parse(result);
-                    preparation.settled = true;
-                    preparation.abort.abort();
-                    settle(execution);
+                    if (!preparation.finish) return;
+                    if (result === null || result === undefined) {
+                        if (current()) preparation.cancelPreparation = cancelPreparation;
+                        else cancelPreparation();
+                        return;
+                    }
+                    preparation.finish(PluginUiActionControlExecutionV1Schema.parse(result));
                 } catch (error) {
-                    if (!unsettled()) return;
-                    preparation.settled = true;
-                    preparation.abort.abort();
+                    if (!preparation.finish) return;
                     if (input !== null && params.lifetimeSignal.aborted) {
                         // Mount retirement can lose the receipt after the submitted effect ran.
                         const { projectUnexpectedActionFailureV1 } = await loadActionExecutionResult();
-                        settle(PluginUiActionControlExecutionV1Schema.parse({ ...projectUnexpectedActionFailureV1(null), requestId: event.requestId }));
+                        preparation.finish?.(PluginUiActionControlExecutionV1Schema.parse({ ...projectUnexpectedActionFailureV1(null), requestId: event.requestId }));
                         return;
                     }
                     const aborted = executionCancellation.signal?.aborted === true;
-                    settle({ ok: false, errorCode: aborted ? 'aborted' : isPluginError(error) ? error.code : 'action_outcome_unknown',
+                    preparation.finish({ ok: false, errorCode: aborted ? 'aborted' : isPluginError(error) ? error.code : 'action_outcome_unknown',
                         error: aborted ? 'aborted' : error instanceof Error ? error.message || 'action_outcome_unknown' : 'action_outcome_unknown' });
                 } finally {
                     executionCancellation.dispose();
