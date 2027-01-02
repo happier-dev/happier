@@ -248,10 +248,12 @@ async function decryptBatch(params: Readonly<{
     encryption: SessionDataKeyHydrationEncryption;
     envelopes: readonly string[];
     scope: EncryptionScopeInput;
+    allowUnavailableRecoveryHistory?: boolean;
 }>): Promise<Array<Uint8Array | null>> {
     return params.encryption.decryptEncryptionKeys(params.envelopes, { ...params.scope, dataKeyPurpose: 'session',
         // An App linked without the content root can't open this Session; the others stay readable.
-        onUnavailable: (_index, error) => error instanceof PairingContentRelinkRequiredError });
+        onUnavailable: (_index, error, source) => error instanceof PairingContentRelinkRequiredError
+            || (params.allowUnavailableRecoveryHistory === true && source === 'recovery-history') });
 }
 
 export async function hydrateSessionDataKeys(params: Readonly<{
@@ -263,6 +265,7 @@ export async function hydrateSessionDataKeys(params: Readonly<{
     opened?: Readonly<{ keys: ReadonlyMap<string, Uint8Array>; envelopes: ReadonlyMap<string, string> }>;
     scope?: EncryptionScopeInput;
     isInteractiveSession?: (id: string) => boolean;
+    allowUnavailableRecoveryHistory?: boolean;
     capturedScope?: EncryptionGenerationScope | null;
     shouldContinue?: () => boolean;
 }>): Promise<SessionDataKeyHydrationResult> {
@@ -286,6 +289,7 @@ export async function hydrateSessionDataKeys(params: Readonly<{
             encryption: params.encryption,
             envelopes: entries.map(entry => entry.envelope!),
             scope: batchScope,
+            allowUnavailableRecoveryHistory: params.allowUnavailableRecoveryHistory,
         });
         entries.forEach((entry, index) => decryptedBySessionId.set(entry.sessionId, keys[index] ?? null));
     };

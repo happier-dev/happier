@@ -2,7 +2,7 @@ import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/acco
 import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
+import { borrowRecoveryHistoryReader, isTemporaryRecoveryHistoryReadFailure, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, deriveDataKeySelfWrappingKeyV1,
     deriveScopedWorkProofKeyV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
@@ -108,11 +108,18 @@ export type EncryptionScopeInput = Readonly<{
 }>;
 
 type DataKeyOpeningPurpose = ResourceDataKeyPurpose;
+
+/** Carries history provenance through shared openings until each waiter handles the original failure. */
+class DataKeyRecoveryHistoryUnavailableError extends Error {
+    constructor(cause: unknown) {
+        super('Account recovery history needed to open the data key is unavailable', { cause });
+    }
+}
 type DataKeyOpeningScope = EncryptionScopeInput & Readonly<{
     /** Undefined explicitly restricts the opener to predecessor envelopes. */
     dataKeyPurpose: DataKeyOpeningPurpose | undefined;
     /** A list reader can leave this row unavailable until its next refresh; `false` still fails the read. */
-    onUnavailable?: (index: number, error: unknown) => void | boolean;
+    onUnavailable?: (index: number, error: unknown, source?: 'recovery-history') => void | boolean;
 }>;
 
 type NonLibraryKeyOpening = Readonly<{ dataKeyPurpose: Exclude<DataKeyOpeningPurpose, 'library-item'> | undefined }>;
@@ -1289,19 +1296,27 @@ export class Encryption {
         const custodyScope = currentDataKeyOnly ? '\u0000current' : '';
         const scopeKey = `${getScopeKey(scope)}\u0000${scope.generation}\u0000${scopeInput.dataKeyPurpose ?? ''}${custodyScope}`;
         const readHomeTransportFailure = scopeInput.onUnavailable && (await import('@/sync/http/client')).readHomeTransportFailure;
-        return await this.dataKeyOpenings.open(encryptedValues, {
-            scopeKey, isScopeCurrent, signal: scopeInput.signal,
-            shouldContinue: scopeInput.shouldContinue, workClass: scopeInput.workClass,
-            onUnavailable: scopeInput.onUnavailable && ((error, index) => {
-                if (!(error instanceof AccountEncryptionMaterialUnavailableError || error instanceof PairingContentRelinkRequiredError)
-                    && !readHomeTransportFailure?.(error)) return false;
-                return scopeInput.onUnavailable?.(index, error) !== false;
-            }),
-            open: (values, signal, publish) => this.openDataKeyEnvelopes(values, {
-                ...scope, signal, shouldContinue: isScopeCurrent, workClass: scopeInput.workClass,
-                dataKeyPurpose: scopeInput.dataKeyPurpose, currentDataKeyOnly, recoveryHistory: scopeInput.recoveryHistory,
-            }, publish),
-        });
+        try {
+            return await this.dataKeyOpenings.open(encryptedValues, {
+                scopeKey, isScopeCurrent, signal: scopeInput.signal,
+                shouldContinue: scopeInput.shouldContinue, workClass: scopeInput.workClass,
+                onUnavailable: scopeInput.onUnavailable && ((error, index) => {
+                    if (error instanceof DataKeyRecoveryHistoryUnavailableError) {
+                        return scopeInput.onUnavailable?.(index, error.cause, 'recovery-history') !== false;
+                    }
+                    if (!(error instanceof AccountEncryptionMaterialUnavailableError || error instanceof PairingContentRelinkRequiredError)
+                        && !readHomeTransportFailure?.(error)) return false;
+                    return scopeInput.onUnavailable?.(index, error) !== false;
+                }),
+                open: (values, signal, publish) => this.openDataKeyEnvelopes(values, {
+                    ...scope, signal, shouldContinue: isScopeCurrent, workClass: scopeInput.workClass,
+                    dataKeyPurpose: scopeInput.dataKeyPurpose, currentDataKeyOnly, recoveryHistory: scopeInput.recoveryHistory,
+                }, publish),
+            });
+        } catch (error) {
+            if (error instanceof DataKeyRecoveryHistoryUnavailableError) throw error.cause;
+            throw error;
+        }
     }
 
     private async openDataKeyEnvelopes(
@@ -1364,7 +1379,10 @@ export class Encryption {
                 throw new DataKeyOpeningCancelledError();
             }
             const history = await borrowRecoveryHistoryReader(this.readRecoveryHistory, scopeInput.recoveryHistory, true)
-                .readContent(root, cancellation.signal);
+                .readContent(root, cancellation.signal).catch(async (error: unknown) => {
+                    if (!await isTemporaryRecoveryHistoryReadFailure(error)) throw error;
+                    throw new DataKeyRecoveryHistoryUnavailableError(error);
+                });
             try {
                 if (cancellation.signal.aborted || scopeInput.shouldContinue?.() === false) {
                     throw new DataKeyOpeningCancelledError();

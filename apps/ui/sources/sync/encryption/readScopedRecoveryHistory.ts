@@ -14,6 +14,16 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 
+class RecoveryHistoryResponseUnavailableError extends AccountEncryptionMaterialUnavailableError {}
+
+export async function isTemporaryRecoveryHistoryReadFailure(error: unknown): Promise<boolean> {
+    if (error instanceof RecoveryHistoryResponseUnavailableError) return true;
+    const { readHomeTransportFailure } = await import('@/sync/http/client');
+    const code = readHomeTransportFailure(error);
+    // An unavailable carrier can also mean the captured scope or authorized route is gone.
+    return code === 'server_unreachable' || code === 'read_timeout';
+}
+
 type RecoveryHistoryOpeners = Readonly<{
     readContent: (currentRoot: Uint8Array, signal?: AbortSignal) => Promise<ReturnType<typeof openAccountRecoveryHistoryV1>>;
     readSecretbox?: (signal: AbortSignal) => Promise<Uint8Array | null>;
@@ -57,7 +67,9 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
             body: JSON.stringify({ homeId: input.homeId, accountId: input.accountId, locator: input.recovery?.locator }),
         }, { retry: 'none' }, async response => {
             if (!input.isCurrent() || signal?.aborted) return null;
-            if (response.status >= 500 || response.status === 429) throw new AccountEncryptionMaterialUnavailableError('Account recovery history could not be read');
+            if (response.status >= 500 || response.status === 429) {
+                throw new RecoveryHistoryResponseUnavailableError('Account recovery history could not be read');
+            }
             if (!response.ok) return null;
             const parsed = AccountRecoveryHistoryReadResponseV1Schema.safeParse(await response.json());
             if (!parsed.success) return null;
@@ -106,29 +118,36 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
     });
     let accountSignal: AbortSignal | undefined;
     let pending: ReturnType<typeof readVerifiedCapsule> | undefined;
+    // Share only the verified ciphertext. Each opener owns and clears the keys it opens.
+    const acquireCapsule = () => pending ??= readVerifiedCapsule(accountSignal).then(capsule => {
+        if (!capsule) pending = undefined;
+        return capsule;
+    }, error => {
+        pending = undefined;
+        throw error;
+    });
+    const readCapsule = async (signal?: AbortSignal, acquire = acquireCapsule) => {
+        if (!input.isCurrent() || accountSignal?.aborted || signal?.aborted) return null;
+        const request = acquire();
+        const admitted = await (signal ? waitForAccountEncryptionObservation(request, signal) : request);
+        return input.isCurrent() && !accountSignal?.aborted && !signal?.aborted ? admitted : null;
+    };
     const owner: ScopedRecoveryHistoryReader = {
-        ...makeOpeners(async signal => {
-            if (!input.isCurrent() || accountSignal?.aborted || signal?.aborted) return null;
-            // Share only the verified ciphertext. Each opener owns and clears the keys it opens.
-            const request = pending ??= readVerifiedCapsule(accountSignal).then(capsule => {
-                if (!capsule) pending = undefined;
-                return capsule;
-            }, error => {
-                pending = undefined;
-                throw error;
-            });
-            const admitted = await (signal ? waitForAccountEncryptionObservation(request, signal) : request);
-            return input.isCurrent() && !accountSignal?.aborted && !signal?.aborted ? admitted : null;
-        }),
+        ...makeOpeners(readCapsule),
         bindAccountLifetime(signal) { accountSignal = signal; },
         beginSessionRead() {
             let disposed = false;
+            let request: ReturnType<typeof acquireCapsule> | undefined;
+            let openers: RecoveryHistoryOpeners | undefined;
+            // A finite read shares the outcome across its passes. The next read can acquire again.
+            const acquireForRead = () => request ??= acquireCapsule();
             return {
                 dispose() { disposed = true; },
                 [borrowHistory](reader, sharedOpening) {
+                    if (reader !== owner) return reader;
                     // A shared pure DEK opening can outlive the view that first queued it.
-                    if (reader === owner && disposed && !sharedOpening) throw new DataKeyOpeningCancelledError();
-                    return reader;
+                    if (disposed && !sharedOpening) throw new DataKeyOpeningCancelledError();
+                    return openers ??= makeOpeners(signal => readCapsule(signal, acquireForRead));
                 },
             };
         },

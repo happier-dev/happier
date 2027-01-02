@@ -98,6 +98,7 @@ import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState 
 import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
+import { isTemporaryRecoveryHistoryReadFailure } from '@/sync/encryption/readScopedRecoveryHistory';
 import { createSessionListOwnerContentReader, createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -1647,8 +1648,8 @@ async function fetchAndApplySessionsWithOwnerContent(
     let accountCurrentness: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity | undefined = params.accountCurrentness;
     ownerContentReader.setCurrentness(accountCurrentness);
     // Keep an unreadable owner row in the list. The next list read can retry history.
-    const onOwnerHistoryUnavailable = (error: unknown) => {
-        if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+    const onOwnerHistoryUnavailable = async (error: unknown) => {
+        if (!(error instanceof AccountEncryptionMaterialUnavailableError) && !await isTemporaryRecoveryHistoryReadFailure(error)) throw error;
         return null;
     };
     const prepareRetainedOwnerMetadata = async (rows: Iterable<SessionListRow>) => {
@@ -2449,6 +2450,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 ...(sessionDataKeyEnvelopes ? { opened: { keys: sessionDataKeys, envelopes: sessionDataKeyEnvelopes } } : {}),
                 scope: currentDataKeyOnly ? { ...dataKeyHydrationScope, currentDataKeyOnly } : dataKeyHydrationScope,
                 isInteractiveSession: hasInteractiveRowDemand,
+                allowUnavailableRecoveryHistory: true,
                 capturedScope: capturedEncryptionGeneration,
                 shouldContinue: isDataKeyHydrationCurrent,
             }),

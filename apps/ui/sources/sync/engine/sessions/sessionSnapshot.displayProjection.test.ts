@@ -23,7 +23,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { fetchAndApplySessions } from './sessionSnapshot';
 import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
@@ -38,6 +38,7 @@ import { SESSION_LIST_DOCUMENT_ADMISSION } from '@/sync/domains/session/sessionD
 import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
@@ -449,6 +450,167 @@ it('keeps current and retained Sessions listed during a recovery history failure
         expect(readRow('formerly-plain')?.metadataUnavailable).not.toBe(true);
         await expect(detail()).resolves.toMatchObject(retained.ownerMetadata);
     } finally { encryption.retireAccountMaterial(); }
+});
+
+
+it.each([
+    ['quick', '503'], ['ordinary', '503'], ['quick', 'disconnected'], ['ordinary', 'disconnected'],
+    ['quick', 'scope-unavailable'],
+] as const)('publishes readable Sessions on the %s page when predecessor key history is %s', async (page, outage) => {
+    const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+    const accountId = 'session-key-history-account';
+    const serverId = `session-key-history-${page}`;
+    const previousSecret = new Uint8Array(32).fill(91);
+    const currentSecret = new Uint8Array(32).fill(92);
+    const contentRoot = deriveAccountContentRootV2(currentSecret);
+    const rotated = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+    const credentials = { token: 'session-key-history-token', rotatedContent: {
+        contentRoot: encodeBase64(contentRoot), recoveryLocator: rotated.recoveryLocator,
+    } };
+    let historyAvailable = false;
+    const requests: string[] = [];
+    const scopeError = outage === 'scope-unavailable' ? new ServerScopedTransportUnavailableError() : undefined;
+    const encryption = Encryption.createForRotatedAccount({
+        contentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint,
+        readContentRoot: async () => contentRoot.slice(),
+        readHistory: createScopedRecoveryHistoryReader({
+            transport: { key: serverId, async read(path, _init, _options, consume) {
+                expect(path).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+                requests.push(path);
+                if (scopeError) throw scopeError;
+                if (!historyAvailable && outage === 'disconnected') throw new TypeError('Failed to fetch');
+                return consume(historyAvailable ? Response.json(rotated.historyResponse) : new Response(null, { status: 503 }));
+            } },
+            homeId, accountId, signingKeyFingerprint: rotated.currentness.signingKeyFingerprint,
+            rotatedContentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint,
+            isCurrent: () => true,
+        }),
+    });
+    const worker = createFakeCryptoWorker();
+    const openings = vi.spyOn(worker, 'decryptDataKeyEnvelopeV1');
+    encryption.configureNativeCryptoWorker({
+        worker, routing: { mode: 'auto', minBatchSize: 1, minPayloadBytes: 0 },
+        scope: { accountId, serverId, generation: 1 },
+    });
+    const encoder = await Encryption.create(previousSecret);
+    const ownKey = new Uint8Array(32).fill(93);
+    const sharedKey = new Uint8Array(32).fill(94);
+    const olderKey = new Uint8Array(32).fill(95);
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const material = { type: 'contentRoot' as const, contentRoot };
+    const envelope = (contents: Parameters<typeof sealEncryptedDataKeyEnvelopeV1>[0]) =>
+        encodeBase64(sealEncryptedDataKeyEnvelopeV1(contents));
+    const ownEnvelope = envelope({ purpose: 'session', suite: 'self', contentRoot, dataKey: ownKey, randomBytes: tweetnacl.randomBytes });
+    const sharedEnvelope = envelope({ purpose: 'session', suite: 'other', dataKey: sharedKey, randomBytes: tweetnacl.randomBytes,
+        recipientPublicKey: decodeBase64(rotated.historyResponse.binding.xWingDraft11Pk, 'base64url'), kem: xWingDraft11Kem });
+    const olderEnvelope = envelope({ purpose: 'session', suite: 'legacy', dataKey: olderKey, randomBytes: tweetnacl.randomBytes,
+        recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(decodeBase64(rotated.legacyContentKey, 'base64url')).publicKey });
+    const fixtures = [
+        { id: 'own', title: 'Current own title', key: ownKey, envelope: ownEnvelope },
+        { id: 'shared', title: 'Current shared title', key: sharedKey, envelope: sharedEnvelope },
+        { id: 'duplicate', title: 'Same key, different title', key: ownKey, envelope: ownEnvelope },
+        { id: 'older', title: 'Earlier title', key: olderKey, envelope: olderEnvelope },
+    ];
+    await encoder.initializeSessions(new Map(fixtures.map(row => [row.id, row.key])), { serverId });
+    const records = await Promise.all(fixtures.map(async row => {
+        const { id, title } = row;
+        const isOwner = id === 'own' || id === 'duplicate';
+        const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: title, updatedAt: 3 } });
+        const ownerMetadata = isOwner ? SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: id, path: '/workspace', host: 'host' } }) : undefined;
+        const sessionEncryption = encoder.getSessionEncryption(id)!;
+        const crypto = createSessionDisplayCrypto({ sessionMode: 'e2ee', accountMode: 'e2ee', credentials, sessionEncryption,
+            accountOwnerContent: { material, writePolicy } });
+        const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+        const { ownerMetadata: _owner, ...base } = createPlainSessionCurrentProjectionRecordFixture({
+            id, metadataVersion: 3, active: false,
+        });
+        return { ...base, encryptionMode: 'e2ee' as const, dataEncryptionKey: row.envelope,
+            viewer: isOwner ? createSessionOwnerViewerFixture(createSessionFixture({ id })) : createSessionViewerFixture(),
+            metadata: await sessionEncryption.encryptRaw(sharedMetadata), agentState: null,
+            ...(ownerMetadata ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy, material, ownerMetadata, randomBytes: tweetnacl.randomBytes,
+            }) } : {
+                effectiveAccess: { v: 1 as const, level: 'view' as const, sources: [],
+                    capabilities: createSessionAccessFixture('view').capabilities },
+                share: { accessLevel: 'view' as const, canApprovePermissions: false },
+            }),
+            displayProjectionV1: SessionDisplayProjectionV1Schema.parse({
+                v: 1, sourceMetadataVersion: 3, metadataLayoutVersion: 1, shared: await crypto.encodeSharedDisplay(display.shared),
+                ...(display.owner ? { owner: crypto.encodeOwnerDisplay(display.owner) } : {}),
+            }),
+        };
+    }));
+    const rows = records.map(createCompactSessionListRowFixture);
+    const ordinaryWire = V2SessionListResponseSchema.parse({ sessions: rows });
+    const queryWire = SessionListQueryResponseV1Schema.parse({
+        sessions: rows, nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    });
+    const sessionDataKeys = new Map<string, Uint8Array>();
+    const sessionDataKeyEnvelopes = new Map<string, string>();
+    const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+    const reload = () => fetchAndApplySessions({
+        serverId, credentials, encryption, accountCurrentness: rotated.currentness, sessionDataKeys, sessionDataKeyEnvelopes,
+        ...(page === 'quick' ? {
+            contentDemand: 'list-display', requiredHydrationSessionIds: 'all', awaitSessionListHydration: true,
+            source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'all_accessible',
+                attention: 'any', includeInactive: true, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
+        } : {}),
+        sessionListEagerHydrationCount: 0, sessionListBackgroundHydrationMaxRows: 0,
+        request: async (path, init) => {
+            const pathname = new URL(path, 'https://session-key-history.test').pathname;
+            requests.push(pathname);
+            if (pathname === '/v2/sessions') return Response.json(ordinaryWire);
+            if (pathname === '/v2/sessions/query') return Response.json(queryWire);
+            if (pathname === '/v2/sessions/read-batch') {
+                const { sessionIds } = JSON.parse(String(init.body)) as { sessionIds: string[] };
+                return Response.json(SessionReadBatchResponseV1Schema.parse({
+                    results: records.filter(record => sessionIds.includes(record.id))
+                        .map(session => ({ sessionId: session.id, detail: { status: 200, body: { session } } })),
+                }));
+            }
+            throw new Error('Unexpected Session page request ' + path);
+        },
+        getCurrentSessionListRenderable: readRow,
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows,
+            { source: page === 'quick' ? 'query' : 'ordinary', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
+    });
+    const envelopeIds = new Map([[ownEnvelope, 'own'], [sharedEnvelope, 'shared'], [olderEnvelope, 'older']]);
+    const openedEnvelopes = () => openings.mock.calls.flatMap(([request]) =>
+        request.items.map(item => envelopeIds.get(item.envelopeBase64) ?? 'unexpected')).sort();
+    const release = retainVisibleSessionListSurfaces(fixtures.map(({ id }) => ({ serverId, sessionId: id })));
+    try {
+        if (scopeError) {
+            await expect(reload()).rejects.toBe(scopeError);
+            expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+            return;
+        }
+        await expect(reload()).resolves.toMatchObject({ sessionIds: expect.arrayContaining(fixtures.map(({ id }) => id)) });
+        for (const { id, title } of fixtures.slice(0, 3)) {
+            expect(readRow(id)?.metadata?.summaryText).toBe(title);
+            expect(readRow(id)?.encryptedContentAvailability).toBe('ready');
+        }
+        expect(readRow('older')).toBeDefined();
+        expect(readRow('older')?.encryptedContentAvailability).not.toBe('ready');
+        expect(readRow('older')?.metadata?.summaryText).toBeUndefined();
+        expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+        expect(requests.filter(path => path === '/v2/sessions/read-batch')).toHaveLength(page === 'ordinary' ? 1 : 0);
+        expect(openedEnvelopes()).toEqual(['own', 'shared']);
+
+        historyAvailable = true;
+        await reload();
+        for (const { id, title } of fixtures) {
+            expect(readRow(id)?.metadata?.summaryText).toBe(title);
+            expect(readRow(id)?.encryptedContentAvailability).toBe('ready');
+        }
+        expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(2);
+        expect(openedEnvelopes()).toEqual(['older', 'own', 'shared']);
+    } finally {
+        release();
+        encryption.retireAccountMaterial();
+        encoder.retireAccountMaterial();
+    }
 });
 
 
