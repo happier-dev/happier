@@ -208,6 +208,60 @@ describe('app/_layout desktop windows', () => {
         expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(0);
     });
 
+    it.each([
+        { host: 'Windows', canSetNativeTitleBar: true },
+        { host: 'Linux', canSetNativeTitleBar: false },
+    ])('hands off the narrow $host custom window buttons after signing in on Welcome', async ({ canSetNativeTitleBar }) => {
+        options.mockedPathname = '/';
+        shellChromeState.isDesktopHost = true;
+        shellChromeState.isTablet = false;
+        desktopWindowBridgeState.getDesktopWindowChromePolicy.mockResolvedValue({
+            strategy: 'custom-controls',
+            ...(canSetNativeTitleBar ? { canSetNativeTitleBar, useNativeTitleBar: false } : {}),
+        });
+        await fixture.prepareRootFixture();
+        const { useAuth } = await import('@/auth/context/AuthContext');
+        const { createRenewableSignIn } = await import('@/dev/testkit/fixtures/accountToken');
+        const { WelcomeRoute } = await import('@/components/onboarding/preAuth/WelcomeHost');
+        const { moveHomeArrival, finishHomeArrival } = await import('@/components/hub/homeArrival');
+        let auth: ReturnType<typeof useAuth> | undefined;
+        options.shellRouteProbe = function WelcomeSignIn() {
+            auth = useAuth();
+            return auth.isAuthenticated ? null : <WelcomeRoute />;
+        };
+        const screen = await fixture.renderSettledRootLayout();
+        const controls = [
+            ['minimize', desktopWindowBridgeState.minimizeDesktopWindow],
+            ['toggle-maximize', desktopWindowBridgeState.toggleDesktopWindowMaximize],
+            ['close', desktopWindowBridgeState.closeDesktopWindow],
+        ] as const;
+        const expectControls = () => {
+            for (const [action] of controls) {
+                expect(screen.findAllHostsByTestId(`desktop-window-controls-${action}`)).toHaveLength(1);
+            }
+        };
+        await vi.waitFor(expectControls);
+        expect(screen.findAllHostsByTestId('welcome-host')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(0);
+
+        await React.act(async () => {
+            await auth!.loginWithCredentials(createRenewableSignIn('root-layout-account'));
+        });
+        // The route fixture has no Home planet. Complete the real arrival at the animation boundary.
+        await React.act(async () => { moveHomeArrival(null); finishHomeArrival(); });
+        await vi.waitFor(() => {
+            expect(screen.findAllHostsByTestId('welcome-host')).toHaveLength(0);
+            expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(1);
+            expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(1);
+            expectControls();
+        });
+        for (const [action, call] of controls) {
+            const button = screen.findHostByTestId(`desktop-window-controls-${action}`)!;
+            await React.act(async () => { button.props.onPress(); });
+            expect(call).toHaveBeenCalledOnce();
+        }
+    });
+
     it('renders an explicit narrow-desktop fallback host instead of folding it into focus-mode fallback', async () => {
         options.mockedPathname = '/';
         bootCredentialsState.authenticated = true;

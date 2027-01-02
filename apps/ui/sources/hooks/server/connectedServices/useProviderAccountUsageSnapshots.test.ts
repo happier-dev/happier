@@ -836,8 +836,7 @@ describe('useProviderAccountUsageSnapshots', () => {
         answerUsage();
         boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(projectQuota({ snapshot: connected, ref: quotaTestRef }))));
         await act(async () => { wake(); });
-        await flushHookEffects({ cycles: 16, turns: 16 });
-        expect(sessionUsage.getCurrent()).toMatchObject({ quotaReadFailed: false, gauge: { paceReading: native } });
+        await act(async () => { await vi.waitFor(() => expect(sessionUsage.getCurrent()).toMatchObject({ quotaReadFailed: false, gauge: { paceReading: native } })); });
         expect(screen.findByTestId('sidebar-usage-refresh-error')).toBeNull();
 
         const usageReads = (recordId: string) => boundary.usageRead.mock.calls.filter(([id]) => id === recordId).length;

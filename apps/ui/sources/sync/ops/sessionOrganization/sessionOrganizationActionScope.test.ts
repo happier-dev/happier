@@ -6,6 +6,7 @@ import {
     type SessionOrganizationFolder} from '@happier-dev/protocol/sessions/organization/folders';
 import { type SessionOrganizationTag } from '@happier-dev/protocol/sessions/organization/tags';
 import { SessionOrganizationBatchRequestV1Schema, type SessionOrganizationBatchOpV1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { makeToolCall, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSectionSnapshotResponseFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
@@ -637,6 +638,55 @@ describe('Session organization Action scope', () => {
         ]).toBeUndefined();
         account.dispose();
     });
+    it('reads a cold bulk move in scoped snapshots and returns every prior assignment for Undo', async () => {
+        const serverId = await home.addHome({ name: 'Folder Home', serverUrl: 'https://folder-home.example', accountId: 'account-a' });
+        const sessionIds = Array.from({ length: SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS + 1 },
+            (_, index) => `session-${index}`);
+        const firstSessionId = sessionIds[0]!;
+        const lastSessionId = sessionIds.at(-1)!;
+        const previousFolders = new Map([[firstSessionId, 'previous-first'], [lastSessionId, 'previous-last']]);
+        home.answer(serverId, 'GET /v2/session-organization', {
+            select: (_input, { url }) => {
+                const { searchParams } = new URL(url);
+                const scopedIds = searchParams.get('assignmentSessionIds')?.split(',') ?? [];
+                const { snapshot } = createSectionSnapshotResponseFixture({
+                    folderId: 'destination', name: 'Destination',
+                    folderAssignments: scopedIds.flatMap(sessionId => {
+                        const folderId = previousFolders.get(sessionId);
+                        return folderId ? [{ sessionId, folderId }] : [];
+                    }),
+                });
+                return { body: { snapshot: {
+                    ...snapshot, folders: searchParams.get('includeFolders') === 'true' ? snapshot.folders : [],
+                } } };
+            },
+        });
+        home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => ({
+            sessionId, folderId: SetSessionFolderAssignmentRequestSchema.parse(input).folderId,
+        }) }));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createSessionOrganizationResourceAction } = await import('./sessionOrganizationAction');
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const start = home.requests.length;
+            expect(await createSessionOrganizationResourceAction(account)({
+                actionId: 'session.folder.set', input: { sessionIds, folderId: 'destination' }, context: {},
+            })).toEqual({ results: sessionIds.map(sessionId => ({
+                sessionId, ok: true, folderId: 'destination', previousFolderId: previousFolders.get(sessionId) ?? null,
+            })) });
+            const calls = home.requests.slice(start).filter(row => row.path.startsWith('/v2/session-organization'))
+                .map(row => new URL(row.path, row.serverUrl));
+            expect(calls.map(url => [url.pathname, url.searchParams.get('includeFolders'),
+                url.searchParams.get('assignmentSessionIds')?.split(',').length])).toEqual([
+                ['/v2/session-organization', 'true', SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS],
+                ['/v2/session-organization', 'false', 1],
+                ['/v2/session-organization/batch', null, undefined],
+            ]);
+        } finally {
+            account.dispose();
+        }
+    });
+
     it('projects the folder acknowledgement and captured prior membership through the scoped writer', async () => {
         const serverId = await home.addHome({ name: 'Folder Home', serverUrl: 'https://folder-home.example', accountId: 'account-a' });
         const previousAssignment = { sessionId: 'session-a', folderId: 'previous' };
