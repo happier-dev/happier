@@ -259,6 +259,7 @@ async function renderSection(onCommit?: () => void, visibleIds?: ReadonlySet<str
         const sessionId = testID.startsWith(prefix) ? testID.slice(prefix.length).split('.')[0] : null;
         const top = sessionId && visibleIds && !visibleIds.has(sessionId) ? 10_000 : 0;
         return { getBoundingClientRect: () => ({ left: 0, top, width: 800, height: 48 }),
+          measureInWindow: (report: (x: number, y: number, width: number, height: number) => void) => report(0, top, 800, 48),
           getInnerViewRef: () => content };
       } },
     )
