@@ -74,6 +74,7 @@ import {
   DesignWorkV1Schema,
   collectDesignSceneAssetIds,
   designLayerInversePassesLock,
+  observeDesignParameterRenames,
   sameDesignFrameContent,
   setDesignWorkViewports,
   type DesignLayerEditV1,
@@ -456,6 +457,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let committed: DesignWorkV1 | undefined = input.opened.work;
   let work = input.opened.work;
   const fillDraft = createDesignFillDraft(() => work.parameters);
+  /** The saved Work the Fill draft last followed. */
+  let filledWork: DesignWorkV1 | undefined;
   let media: Pick<NonNullable<DesignArtifactEditorOpened['media']>, 'assets' | 'fontFaces'> | undefined = input.opened.media;
   let repoTokenModes = 'ref' in opened ? opened.repoTokenModes : undefined;
   let breakpointProjection = input.opened.breakpointProjection;
@@ -3566,7 +3569,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function render() {
     // An optimistic edit may still be refused. Snapshot-only changes retire orphaned keys.
-    if (!writes && work === committed) fillDraft.reconcile(work.parameters);
+    if (!writes && work === committed && work !== filledWork) {
+      fillDraft.reconcile(work.parameters, filledWork && observeDesignParameterRenames(filledWork, work));
+      filledWork = work;
+    }
     const proposing = isProposing();
     const undoEntry = layerHistory.peek('undo');
     const markupBasis = repo?.basis.files;

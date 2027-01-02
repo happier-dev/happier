@@ -431,6 +431,33 @@ export function remapDesignFrameParameter(frame: DesignFrameV1, from: string, to
         : frame;
 }
 
+/** Somebody else's save carries the new fields, not how they got there. A field whose layer now has a new one of the same kind was renamed. */
+export function observeDesignParameterRenames(previous: DesignWorkV1, next: DesignWorkV1): DesignLayerEditV1[] {
+    const before = new Set(previous.parameters?.map(parameter => parameter.key));
+    const added = new Map(next.parameters?.filter(parameter => !before.has(parameter.key)).map(parameter => [parameter.key, parameter]));
+    const kept = new Set(next.parameters?.map(parameter => parameter.key));
+    return (previous.parameters ?? []).flatMap(parameter => {
+        if (kept.has(parameter.key) || !added.size) return [];
+        const targets = new Set<string>();
+        for (const [frameId, frame] of Object.entries(previous.frames)) {
+            for (const [nodeId, layer] of Object.entries(frame.layerTree.nodes)) {
+                if (layer.kind !== 'element' || layer.attributes[designParameterAttribute] !== parameter.key) continue;
+                const current = next.frames[frameId]?.layerTree.nodes[nodeId];
+                const key = current?.kind === 'element' ? current.attributes[designParameterAttribute] : undefined;
+                if (key !== undefined && added.get(key)?.kind === parameter.kind) targets.add(key);
+            }
+        }
+        // Colours and ranges are bound in the styles, not on a layer: there the label says it.
+        if (!targets.size) for (const candidate of added.values()) {
+            if (candidate.kind === parameter.kind && candidate.label === parameter.label) targets.add(candidate.key);
+        }
+        const [to] = targets;
+        if (to === undefined || targets.size > 1) return [];
+        added.delete(to);
+        return [{ op: 'rename_parameter', from: parameter.key, to }];
+    });
+}
+
 function collectPlacementDescendantIds(tree: DesignLayerTreeV1, rootId: string): string[] {
     const result: string[] = [];
     const pending = [rootId];

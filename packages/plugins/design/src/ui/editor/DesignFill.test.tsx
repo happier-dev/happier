@@ -1893,6 +1893,9 @@ describe('Design Fill', () => {
     const rows = [...kit.host.querySelectorAll('button[aria-label^="Row "][aria-label$=" subhead"]')]
       .map(cell => cell.textContent);
     expect(rows).toEqual(kept ? ['Spring details', 'Summer details'] : ['Old details', 'Older details', 'Oldest details']);
+    const headlines = kept ? ['Spring', 'Summer'] : [];
+    // The accepted rows' own column follows the field to its new name.
+    if (kept) expect([1, 2].map(row => kit.host.querySelector(`button[aria-label="Row ${row} headline"]`)?.textContent)).toEqual(headlines);
     const problem = () => kit.host.querySelector('.dcf-src [role="alert"]')?.textContent?.trim();
     if (kept) expect(problem()).toContain('Choose the file again.');
     else expect(problem()).toBeUndefined();
@@ -1902,7 +1905,7 @@ describe('Design Fill', () => {
     const texts = (work: typeof latest) => Object.values(work.frames).flatMap(frame =>
       Object.values(frame.layerTree.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []));
     expect(created).toHaveLength(1);
-    expect(texts(created[0]!)).toEqual(expect.arrayContaining(kept || header !== 'headline' ? rows : ['Old', 'Older', 'Oldest', ...rows]));
+    expect(texts(created[0]!)).toEqual(expect.arrayContaining(kept ? [...headlines, ...rows] : header !== 'headline' ? rows : ['Old', 'Older', 'Oldest', ...rows]));
     const fresh = await chooseBulkFile(kit, 'fresh.csv');
     await act(async () => fresh.resolve(`${change.startsWith('a renamed') ? 'peerTitle' : 'headline'}\nChosen after reopening`));
     expect(problem()).toBeUndefined();
@@ -1911,7 +1914,7 @@ describe('Design Fill', () => {
     expect(texts(created[1]!)).toContain('Chosen after reopening');
   });
 
-  it('keeps Fill usable when a peer snapshot retires a typed key and drops a pending picture', async () => {
+  it('carries typed values to a field a peer renamed, and drops a pending picture whose field is gone', async () => {
     const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
     let notify: ((value: typeof revision) => void) | undefined;
     let latest = createFillTemplate();
@@ -1953,7 +1956,7 @@ describe('Design Fill', () => {
     Object.defineProperty(picker, 'files', { value: [file] });
     await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
     await act(async () => notify!(next));
-    expect(field('Headline').value).toBe('Acme v0.3 is here');
+    expect(field('Headline').value).toBe('Old key value');
     await kit.press('Create design');
     await act(async () => buffer.resolve(bytes.buffer));
     await kit.type(field('Headline'), 'Peer key value');
@@ -1961,9 +1964,9 @@ describe('Design Fill', () => {
     await kit.press('Bulk');
     await kit.press('Create 1 slide');
     expect(kit.applied).toEqual([
-      expect.objectContaining({ rows: [expect.objectContaining({ values: { subhead: 'Still here' } })] }),
+      expect.objectContaining({ rows: [expect.objectContaining({ values: { peerTitle: 'Old key value', subhead: 'Still here' } })] }),
       expect.objectContaining({ rows: [expect.objectContaining({ values: { peerTitle: 'Peer key value', subhead: 'Still here' } })] }),
-      expect.objectContaining({ rows: [expect.objectContaining({ values: { subhead: 'Keep the Bulk cell' } })] }),
+      expect.objectContaining({ rows: [expect.objectContaining({ values: { peerTitle: 'Old header', subhead: 'Keep the Bulk cell' } })] }),
     ]);
   });
 

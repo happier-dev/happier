@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertDesignFrameReplacementPreservesLocks, DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
+import { assertDesignFrameReplacementPreservesLocks, DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers, observeDesignParameterRenames } from './designWorkV1.js';
 
 function workWithImages() {
     const image = {
@@ -185,5 +185,26 @@ describe('Work parameters and brand locks', () => {
             .toThrow(expect.objectContaining({ code: 'design_layer_locked' }));
         const edited = editDesignWorkLayers(work, 'card', edits, 2, { allowLocked: true });
         expect(edited.work.frames.card!.layerTree.nodes.box).toBeUndefined();
+    });
+});
+
+describe('fields somebody else saved under another name', () => {
+    const text = (key: string, label: string) => ({ key, kind: 'text', label, required: false, defaultValue: '' });
+    const colour = (key: string, label: string) => ({ key, kind: 'color', label, required: false, token: `--param-${key}`, defaultValue: '#ff0000' });
+    const work = (parameters: unknown[], caption?: string) => {
+        const source = structuredClone(workWithImages()) as ReturnType<typeof workWithImages>;
+        const box = source.frames.card!.layerTree.nodes.box!;
+        if (caption && box.kind === 'element') box.attributes['data-design-param'] = caption;
+        return DesignWorkV1Schema.parse({ ...source, parameters });
+    };
+
+    it.each([
+        ['a text whose layer has the new field', work([text('title', 'Title')], 'title'), work([text('launch', 'Launch')], 'launch'), [['title', 'launch']]],
+        ['a colour, which no layer names, by its label', work([colour('ink', 'Ink')]), work([colour('accent', 'Ink')]), [['ink', 'accent']]],
+        ['a field replaced by one of another kind', work([text('title', 'Title')], 'title'), work([colour('title2', 'Title')], 'title2'), []],
+        ['a field removed beside an unrelated new one', work([text('title', 'Title')], 'title'), work([text('strapline', 'Strapline')]), []],
+        ['a layer moved to a field that was there before', work([text('title', 'Title'), text('caption', 'Caption')], 'title'), work([text('caption', 'Caption')], 'caption'), []],
+    ] as const)('follows or leaves %s', (_name, previous, next, expected) => {
+        expect(observeDesignParameterRenames(previous, next).map(edit => edit.op === 'rename_parameter' ? [edit.from, edit.to] : edit)).toEqual(expected);
     });
 });
