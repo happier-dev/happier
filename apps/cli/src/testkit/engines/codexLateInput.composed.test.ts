@@ -97,10 +97,13 @@ async function expectReadOnlyTurn(vendor: Vendor) {
     ]);
   }, { timeout: 5_000 });
   expect(vendor.steers).toEqual([]);
-  expect(vendor.stops).toBe(0);
 }
 
-it.each(['limited sender', 'present owner'] as const)('delivers an addition from a %s after the Session mode changes', sender =>
+it.each([
+  { sender: 'limited sender', outcome: 'completion' },
+  { sender: 'present owner', outcome: 'completion' },
+  { sender: 'limited sender', outcome: 'Stop' },
+] as const)('delivers a Session addition from a $sender with $outcome of the active turn', ({ sender, outcome }) =>
   withCodexEngine(async engine => {
     const { vendor } = engine;
     const home = await createProtectedFirstInputHomeHarness();
@@ -133,8 +136,12 @@ it.each(['limited sender', 'present owner'] as const)('delivers an addition from
               row.requestedAction !== null && typeof row.requestedAction === 'object'
                 && 'kind' in row.requestedAction && row.requestedAction.kind === 'enqueue'));
           }
-          await vendor.say(firstAnswer);
-          await vendor.finishTurn();
+          if (outcome === 'Stop') {
+            await session.stop();
+          } else {
+            await vendor.say(firstAnswer);
+            await vendor.finishTurn();
+          }
           if (sender === 'limited sender') {
             await expectReadOnlyTurn(vendor);
             await vendor.say(nextAnswer);
@@ -144,8 +151,12 @@ it.each(['limited sender', 'present owner'] as const)('delivers an addition from
             expect(await stored.readPending()).toEqual([]);
             const projection = await stored.client.readSessionTurnsProjection();
             expect(projection?.turns.map(turn => turn.status)).toEqual(
-              sender === 'limited sender' ? ['completed', 'completed'] : ['completed']);
+              sender === 'limited sender'
+                ? [outcome === 'Stop' ? 'cancelled' : 'completed', 'completed']
+                : ['completed']);
           }, { timeout: 5_000 });
+          expect(vendor.stops).toBe(outcome === 'Stop' ? 1 : 0);
+          expect(vendor.prompts).toHaveLength(sender === 'limited sender' ? 2 : 1);
         } finally {
           await session.dispose();
         }
@@ -156,6 +167,91 @@ it.each(['limited sender', 'present owner'] as const)('delivers an addition from
       await home.close();
     }
   }), 30_000);
+
+it('runs a limited addition after a Goal turn whose settings reply was lost', () => {
+  let dropSettingsReply = false;
+  const observePermission = vi.fn();
+  return withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const stored = await home.createSession(firstInput, { enqueueViaAccountHttp: true, metadata: {
+        path: engine.cwd, flavor: 'codex', permissionMode: 'read-only', permissionModeUpdatedAt: 1,
+      } });
+      try {
+        const session = await openSession({
+          ...engine, nativePendingPresentOwner: true,
+          env: { ...engine.env, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '500' },
+        }, null, undefined, undefined, stored, 'read-only');
+        try {
+          const latestTurn = async () => (await stored.client.readSessionTurnsProjection())?.turns.at(-1);
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.readOnlyWorkspace)).toEqual([true]));
+          await vi.waitFor(async () => expect((await latestTurn())?.status).toBe('in_progress'), { timeout: 5_000 });
+          await vendor.finishTurn();
+          await vi.waitFor(async () => expect((await latestTurn())?.status).toBe('completed'), { timeout: 5_000 });
+          expect(await session.setGoal('Continue the Goal.', { status: 'active' })).toMatchObject({ status: 'applied' });
+          expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+          expect(vendor.permissionRequests('thread/settings/update').at(-1)).toMatchObject({ sandboxPolicy: { type: 'readOnly' } });
+
+          dropSettingsReply = true;
+          expect(await session.updateConfiguration({ permissionMode: 'yolo' })).toMatchObject({
+            status: 'failed', diagnostic: { code: 'codex_configuration_update_failed' },
+          });
+          dropSettingsReply = false;
+          const goal = await vendor.startGoalTurn();
+          expect(goal.settings).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
+          await vi.waitFor(async () => expect(await latestTurn()).toMatchObject({
+            agentTurnId: goal.turnId, status: 'in_progress',
+          }), { timeout: 5_000 });
+
+          // Read-only settings now apply to future turns. The running Goal's settings are still unconfirmed.
+          observePermission.mockClear();
+          expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+          expect.soft(observePermission).not.toHaveBeenCalled();
+
+          const { token } = await auth.createApiToken({
+            accountId: stored.accountId,
+            tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(stored.accountId, 'Pending input'),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'] }),
+          });
+          expect(await stored.enqueueApiTokenInput(nextInput, token, addToAnswer)).toMatchObject({
+            actorAccountId: stored.accountId, callerInputConstraints: { permissionModes: ['read-only'] },
+          });
+          expect(await stored.readPending()).toHaveLength(1);
+          expect(vendor.steers).toEqual([]);
+          expect(vendor.prompts).toHaveLength(1);
+
+          await goal.finish();
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => [prompt.text, prompt.readOnlyWorkspace])).toEqual([
+            [expect.stringContaining(firstInput), true], [expect.stringContaining(nextInput), true],
+          ]), { timeout: 5_000 });
+          await vendor.say(nextAnswer);
+          await vendor.finishTurn();
+          await vi.waitFor(async () => {
+            expect(await stored.readPending()).toEqual([]);
+            const projection = await stored.client.readSessionTurnsProjection();
+            expect(projection?.turns.map(turn => turn.status)).toEqual(['completed', 'completed', 'completed']);
+          }, { timeout: 5_000 });
+          expect(vendor.steers).toEqual([]);
+          expect(vendor.prompts).toHaveLength(2);
+        } finally {
+          await session.dispose();
+        }
+      } finally {
+        await stored.close();
+      }
+    } finally {
+      await home.close();
+    }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    get dropSuccessfulThreadSettingsUpdateResponse() { return dropSettingsReply; },
+    observeSessionEvent(event) {
+      if (event.kind === 'turn-permission-observed') observePermission(event);
+    },
+  });
+}, 30_000);
 
 it.each([
   { kind: 'background Run', input: 'an unread addition' },
@@ -223,6 +319,7 @@ it.each([
           await vendor.say(answer(firstAnswer));
           await vendor.finishTurn();
           await expectReadOnlyTurn(vendor);
+          expect(vendor.stops).toBe(0);
         } else {
           await finishWhileSteerWaits(vendor, () => send(nextInput, 'steer_if_active', 'yolo'), answer(firstAnswer));
           await expectNextTurn(vendor);

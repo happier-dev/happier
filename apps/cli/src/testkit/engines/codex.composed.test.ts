@@ -532,6 +532,42 @@ it('switches the reviewer and publishes the running permission when the Codex Go
   });
 });
 
+it('shows the confirmed permission of a Goal turn after a settings update fails', () => {
+  let refuseSettings = false;
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      expect(await session.setGoal('Continue the Goal.', { status: 'active' })).toMatchObject({ status: 'applied' });
+
+      refuseSettings = true;
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({
+        status: 'failed', diagnostic: { code: 'codex_configuration_update_failed' },
+      });
+      const goal = await engine.vendor.startGoalTurn();
+      expect(goal.settings).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
+      await vi.waitFor(() => expect(session.working).toBe(true));
+
+      refuseSettings = false;
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      expect(session.readAppTranscriptSources().agentState.activeTurnPermissionV1)
+        .toMatchObject({ turnId: expect.any(String), permissionMode: 'yolo' });
+      await goal.finish();
+      const next = await engine.vendor.startGoalTurn();
+      expect(next.settings).toMatchObject({ sandboxPolicy: { type: 'readOnly' } });
+      await next.finish();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    get threadSettingsUpdateFailure() {
+      return refuseSettings ? { code: -32602, message: 'Thread settings update refused' } : undefined;
+    },
+  });
+});
+
 it('keeps Default untrusted when Codex managed policies exclude on-request', () => withCodexEngine(async engine => {
   const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Managed policy work.');
   try {

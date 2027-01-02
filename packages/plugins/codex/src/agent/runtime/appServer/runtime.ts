@@ -1070,6 +1070,8 @@ export function createCodexAppServerRuntime(
   let threadId: string | null = readExactCodexProviderSessionId(params.initialProviderSessionId);
   let goalObservationState: 'reading' | 'unobserved' | 'observed' = 'reading';
   let nativeGoalStatus: string | null = null;
+  let confirmedThreadPermission: Pick<PendingTurn,
+    'threadId' | 'nativeRunningPermissionMode' | 'nativeApprovalPolicyAtStart' | 'approvalsReviewer'> | null = null;
   const recordGoalStatus = (goal: CodexGoalPayload): Promise<void> | undefined => {
     if (goal.kind === 'malformed') return;
     const wasActive = nativeGoalStatus === 'active';
@@ -1346,19 +1348,43 @@ export function createCodexAppServerRuntime(
   ): Promise<void> => {
     let choice: ReturnType<typeof resolveCurrentPolicy>;
     let policy: typeof choice;
+    let selectedMode: AgentPermissionIntentV1;
     do {
       choice = resolveCurrentPolicy();
+      selectedMode = normalizeAcpPermissionIntent(currentPermissionMode);
       await ensureNativeWorkspaceAccess(goalClient, choice);
       policy = await resolveCodexAppServerApprovalReviewer(choice, goalClient);
       // The person can choose again while Codex reads its configuration.
     } while (!isDeepStrictEqual(choice, resolveCurrentPolicy()));
     if (!policy) return;
     // Codex starts Goal turns from the thread settings without a Happier prompt.
-    await goalClient.request('thread/settings/update', {
+    const previous = confirmedThreadPermission;
+    const next = {
       threadId: targetThreadId,
-      approvalsReviewer: 'user',
-      ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'turn', nativeWorkspaceAccess }),
-    }, { signal });
+      nativeRunningPermissionMode: policy.sandbox === 'read-only' ? 'read-only' as const : selectedMode,
+      nativeApprovalPolicyAtStart: trimStringValue(policy.approvalPolicy) ?? undefined,
+      approvalsReviewer: policy.approvalsReviewer ?? 'user' as const,
+    };
+    // Sending the same settings again leaves no doubt about what the thread runs.
+    if (threadId === targetThreadId && client === goalClient && !isDeepStrictEqual(previous, next)) {
+      confirmedThreadPermission = null;
+    }
+    try {
+      await goalClient.request('thread/settings/update', {
+        threadId: targetThreadId,
+        approvalsReviewer: 'user',
+        ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'turn', nativeWorkspaceAccess }),
+      }, { signal });
+    } catch (error) {
+      if (threadId === targetThreadId && client === goalClient && confirmedThreadPermission === null
+        && readJsonRpcApplicationRejection(error)?.method === 'thread/settings/update') {
+        confirmedThreadPermission = previous;
+      }
+      throw error;
+    }
+    if (threadId === targetThreadId && client === goalClient) {
+      confirmedThreadPermission = next;
+    }
   };
 
   const readHostOwnedAuthTokens = async () => appliedChatGptAccessTokens
@@ -2532,15 +2558,11 @@ export function createCodexAppServerRuntime(
     observePendingTurnAgentTurnId(providerTurn, agentTurnId);
     providerTurn.providerStartAcknowledged = true;
     providerTurn.agentTurnIdObservation.dispatched = true;
-    if (nativeGoalStatus === 'active') {
-      // Goal turns inherit the thread's permission policy. Keep this turn's
-      // baseline when a selection changes the settings for the next turn.
-      const policy = resolveCurrentPolicy();
-      providerTurn.nativeRunningPermissionMode = policy?.sandbox === 'read-only'
-        ? 'read-only'
-        : normalizeAcpPermissionIntent(currentPermissionMode);
-      providerTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
-      providerTurn.approvalsReviewer = policy?.approvalsReviewer;
+    if (nativeGoalStatus === 'active' && confirmedThreadPermission?.threadId === notificationThreadId) {
+      // Goal turns inherit the last confirmed thread settings when they start.
+      providerTurn.nativeRunningPermissionMode = confirmedThreadPermission.nativeRunningPermissionMode;
+      providerTurn.nativeApprovalPolicyAtStart = confirmedThreadPermission.nativeApprovalPolicyAtStart;
+      providerTurn.approvalsReviewer = confirmedThreadPermission.approvalsReviewer;
     }
     // An attached conversation can first see a provider-owned turn mid-execution.
     providerTurn.nativeStarted.resolve(agentTurnId);
@@ -4027,6 +4049,7 @@ export function createCodexAppServerRuntime(
       if (method === 'turn/start') observation.adoptedOperation = 'answer';
       observation.dispatched = true;
       onDispatch?.();
+      const approvalsReviewerAtDispatch = turn.approvalsReviewer;
       const responseWait = new AbortController();
       const response = appServerClient.request(method, request, { signal: responseWait.signal })
         .then(value => ({ value, agentTurnId: readTurnId(value) }));
@@ -4037,7 +4060,18 @@ export function createCodexAppServerRuntime(
           observation.promise.then(async agentTurnId => agentTurnId ? { agentTurnId } : await response),
         ]);
         if (!('value' in started)) responseWait.abort();
-        if (ownsNativeStart(turn, observation, !replacing && method === 'turn/start')) return { ...started, observation };
+        if (ownsNativeStart(turn, observation, !replacing && method === 'turn/start')) {
+          if (method === 'turn/start' && turn.threadId === threadId && appServerClient === client) {
+            // An acknowledged turn/start can update the defaults for later Goal turns.
+            confirmedThreadPermission = {
+              threadId: turn.threadId,
+              nativeRunningPermissionMode: turn.nativeRunningPermissionMode,
+              nativeApprovalPolicyAtStart: turn.nativeApprovalPolicyAtStart,
+              approvalsReviewer: approvalsReviewerAtDispatch ?? 'user',
+            };
+          }
+          return { ...started, observation };
+        }
       } finally {
         if (resetThread) await resetThread();
       }
@@ -4149,6 +4183,9 @@ export function createCodexAppServerRuntime(
             threadId: activeTurn.threadId, approvalPolicy: 'untrusted',
           });
           ownerDefaultThreadResetPrepared = true;
+          if (confirmedThreadPermission?.threadId === activeTurn.threadId && appServerClient === client) {
+            confirmedThreadPermission.nativeApprovalPolicyAtStart = 'untrusted';
+          }
         } catch {
           ownerDefaultThreadResetPrepared = false;
           ownerDefaultThreadResetUnavailable = true;
@@ -4668,6 +4705,7 @@ export function createCodexAppServerRuntime(
     publishedGeneratedMediaItemIds.clear();
     threadId = null;
     nativeGoalStatus = null;
+    confirmedThreadPermission = null;
     active = false;
     lastActivityAtMs = null;
     backgroundCompletion = null;

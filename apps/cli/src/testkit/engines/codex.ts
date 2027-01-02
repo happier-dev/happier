@@ -2,7 +2,7 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   AgentExecutionRunConversationRuntimeV1, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1,
-  AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
+  AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { WebSocket } from 'ws';
 import { vi } from 'vitest';
@@ -64,10 +64,14 @@ type CodexEngine = SimulatedEngine & {
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
-    'nativeVersion' | 'configRequirements' | 'initializeConfigWarning' | 'threadSettingsUpdateFailure' | 'nativeProcessResult' | 'threadStartFailure' | 'reviewerUpdateFailure' | 'observer'
+    'nativeVersion' | 'configRequirements' | 'initializeConfigWarning' | 'threadSettingsUpdateFailure' | 'dropSuccessfulThreadSettingsUpdateResponse' | 'nativeProcessResult' | 'threadStartFailure' | 'reviewerUpdateFailure' | 'observer'
     | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
     | 'reportResumedCollaborationMode' | 'threadOpenFailure' | 'beforeConfigReadResponse' | 'onBackgroundTerminalsClean' | 'turnStartFailure' | 'goalRead' | 'goalSetEcho' | 'beforeGoalSetResponse'>
-    & Readonly<{ personalMcp?: boolean; sessionBridge?: boolean }>) => {
+    & Readonly<{
+      personalMcp?: boolean;
+      sessionBridge?: boolean;
+      observeSessionEvent?: (event: AgentSessionRuntimeEvent) => void;
+    }>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let readThreadConfig: () => Record<string, unknown> | undefined = () => undefined;
   let calls = 0;
@@ -119,7 +123,17 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         }
       }
       if ('runId' in request && 'executionRun' in host && !connectedAccount) return codex.sessions.open(request, host);
-      if ('sessionId' in request && host.session && !connectedAccount) return codex.sessions.open(request, host);
+      if ('sessionId' in request && host.session && !connectedAccount) {
+        const opened = codex.sessions.open(request, host);
+        const observe = fixtureOptions?.observeSessionEvent;
+        return observe ? opened.then(session => ({
+          ...session,
+          watch: (listener: Parameters<AgentSessionRuntime['watch']>[0]) => session.watch(event => {
+            observe(event);
+            listener(event);
+          }),
+        })) : opened;
+      }
       if (request.providerBinding) throw new Error('Expected native sign-in without a Provider binding');
       if ('runId' in request && 'executionRun' in host) {
         return codex.sessions.open({ ...request, launchEnvironment: {
@@ -133,7 +147,9 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       }
       throw new Error('Unexpected Codex conversation scope');
     }
-    const runtime = connectedAccount || fixtureOptions?.sessionBridge ? { ...codex, sessions: { ...codex.sessions, open } } : codex;
+    const runtime = connectedAccount || fixtureOptions?.sessionBridge || fixtureOptions?.observeSessionEvent
+      ? { ...codex, sessions: { ...codex.sessions, open } }
+      : codex;
     const sent = (method: string) => requests.filter(request => request.method === method).map(request => request.params);
     readThreadConfig = () => sent('thread/start').at(-1)?.config as Record<string, unknown> | undefined;
     readTurnStarts = () => sent('turn/start');
@@ -359,6 +375,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
     ] },
     ...fixtureOptions,
+    get dropSuccessfulThreadSettingsUpdateResponse() { return fixtureOptions?.dropSuccessfulThreadSettingsUpdateResponse; },
     get threadSettingsUpdateFailure() { return fixtureOptions?.threadSettingsUpdateFailure; },
     get collaborationModeListFailure() { return fixtureOptions?.collaborationModeListFailure; },
     get threadStartFailure() {

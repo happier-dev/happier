@@ -144,6 +144,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   loginStartFailure?: Readonly<{ code: number; message: string }>;
   reviewerUpdateFailure?: 'targetUnavailable' | 'methodNotFound' | 'rejected' | 'lost';
   threadSettingsUpdateFailure?: Readonly<{ code: number; message: string }>;
+  dropSuccessfulThreadSettingsUpdateResponse?: boolean;
   threadStartFailure?: Readonly<{ code: number; message: string }>;
   threadOpenFailure?: (params: Readonly<Record<string, unknown>>) => Readonly<{ code: number; message: string }> | undefined;
   threadInjectFailure?: Readonly<{ code: number; message: string }>;
@@ -360,7 +361,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         error = options.threadInjectFailure;
       } else if (message.method === 'thread/settings/update') {
         error = options.threadSettingsUpdateFailure;
-        if (!error) storePermissionSettings(params);
+        if (!error) {
+          storePermissionSettings(params);
+          if (options.dropSuccessfulThreadSettingsUpdateResponse) return;
+        }
         result = {};
       } else if (message.method === 'turn/settings/update') {
         if (options.reviewerUpdateFailure === 'lost') return;
