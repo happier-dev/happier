@@ -406,7 +406,7 @@ describe('semantic database Action runtime', () => {
             const updated = await collection.get(connectionId);
             expect(updated?.value.savedSecretRef).toBe(sharedRef);
             expect(grant).toHaveBeenCalledExactlyOnceWith(connectionId, {
-                principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated?.revision,
+                principal: { kind: 'team', teamId }, accessLevel: 'view', preserveHigherAccess: true, expectedRevision: updated?.revision,
             }, expect.anything());
             // While a Team reads through its own login, handing over the owner's too would add nothing the Team is told about.
             const reading = await collection.put({ ...original!.value, teamReadSecretRef: 'team-read-login' }, { expectedRevision: updated!.revision });
