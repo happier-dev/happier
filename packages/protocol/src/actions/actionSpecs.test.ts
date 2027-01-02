@@ -2920,7 +2920,7 @@ describe('Action Spec Registry', () => {
     expect(waitForCompletion).toEqual({
       path: 'waitForCompletion',
       title: 'Wait for completion',
-      description: 'Return the terminal run disposition under wait instead of returning immediately after start.',
+      description: 'Wait for the Run to end or for a long-lived Run to finish its turn and be ready for the next message.',
       widget: 'boolean',
     });
     expect(waitTimeoutSeconds).toEqual({
