@@ -47,7 +47,7 @@ const controls = [
 ].join('');
 
 export const DESIGN_EDITOR_CSS = `
-.dce{${type('label')}${type('body')}${type('meta')}${type('micro')}${controls}
+.dce{--dce-sheet-medium:56;${type('label')}${type('body')}${type('meta')}${type('micro')}${controls}
 --dce-regular:${HAPPIER_TYPE_WEIGHT.regular};--dce-medium:${HAPPIER_TYPE_WEIGHT.medium};--dce-semi:${HAPPIER_TYPE_WEIGHT.semiBold};
 --dce-text:var(--happier-plugin-color-text,#1C1C1E);--dce-text2:var(--happier-plugin-color-secondary-text,#6C6C70);--dce-text3:var(--happier-plugin-color-muted-text,#99999D);
 --dce-base:var(--happier-plugin-color-surface,#fff);--dce-canvas:var(--happier-plugin-color-canvas,#F5F5F5);--dce-float:var(--dce-base);
@@ -364,11 +364,13 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-ver .x b{font-weight:var(--dce-medium);font-variant-numeric:tabular-nums}
 .dce-ver .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);overflow-wrap:anywhere}
 .dce-ver .dce-av{flex:none;width:20px;height:20px;border-radius:10px;font-size:8px;box-shadow:none;background:var(--dce-text2)}
-.dce-history-preview{position:absolute;inset:0;z-index:15;overflow:auto;background-color:var(--dce-canvas);background-image:radial-gradient(circle,var(--dce-dot) 1px,transparent 1.3px);background-size:20px 20px}
-.dce-history-frames{display:flex;align-items:flex-start;gap:38px;width:max-content;margin:0 auto;padding:76px 36px 36px}
+.dce-history-preview{position:absolute;inset:0;z-index:15;overflow:auto;container-type:size;background-color:var(--dce-canvas);background-image:radial-gradient(circle,var(--dce-dot) 1px,transparent 1.3px);background-size:20px 20px}
+/* Every picture fits the room the page gives: whole between the side paddings, and on a phone above the sheet. */
+.dce-history-frames{--pic-h:290px;display:flex;align-items:flex-start;gap:38px;width:max-content;margin:0 auto;padding:76px 36px 36px}
 .dce-history-frames figure{margin:0;display:flex;flex-direction:column;gap:6px}
-.dce-history-frames figcaption{display:flex;gap:6px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap}
-.dce-history-frames figcaption b{font-weight:var(--dce-semi);color:var(--dce-text)}
+.dce-history-frames .pic{--pic-w:min(var(--pic-h) * var(--ratio),100cqw - 72px);width:var(--pic-w);height:calc(var(--pic-w) / var(--ratio))}
+.dce-history-frames figcaption{display:flex;gap:6px;max-width:calc(100cqw - 72px);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap}
+.dce-history-frames figcaption b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:var(--dce-semi);color:var(--dce-text)}
 .dce-history-bar{left:50%;top:14px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;height:44px;max-width:calc(100% - 16px);padding:0 6px 0 16px;border-radius:22px;font-size:var(--dce-body-size);white-space:nowrap}
 .dce-history-bar b{font-weight:var(--dce-semi)}
 .dce-history-bar .by{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text2)}
@@ -376,7 +378,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-history-at{right:12px;top:var(--dce-touch-top,72px);display:flex;align-items:center;height:36px;padding:0 14px;border-radius:18px;font-size:var(--dce-body-size);font-weight:var(--dce-medium)}
 .dce-history-foot{position:sticky;bottom:0;z-index:2;padding:12px 0 calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float)}
 .dce-history-foot .dce-btn{width:100%;height:48px;justify-content:center;border-radius:24px}
-.dce-touch .dce-history-frames{padding-top:calc(var(--dce-touch-top,72px) + 48px)}
+.dce-touch .dce-history-frames{--top:calc(var(--dce-touch-top,72px) + 48px);--pic-h:clamp(96px,(100 - var(--dce-sheet-medium)) * 1cqh - var(--top) - 36px,250px);gap:16px;padding-top:var(--top)}
 .dce-tools{left:50%;bottom:16px;transform:translateX(-50%);height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 6px}
 .dce-tools .tb{position:relative;width:36px;height:36px;border-radius:18px;display:grid;place-items:center;color:var(--dce-text)}
 .dce-tools .tb:hover:not(.on){background:var(--dce-row-sel)}

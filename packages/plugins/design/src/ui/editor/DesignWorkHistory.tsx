@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
 import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
@@ -182,13 +182,12 @@ export function DesignWorkHistory({ actions, placements, modeId, previewHost, ph
                     {restoreButton}
                 </div>}
                 <div className="dce-history-frames">
-                    {placements?.map(({ frameId, title, viewport }) => {
-                        const height = phone ? 250 : 290;
-                        return <figure key={frameId} style={{ width: height * viewport.width / viewport.height }}>
-                            <figcaption><b>{title}</b><span>{`${viewport.width} × ${viewport.height}`}</span></figcaption>
-                            <DesignFramePreview {...selected.preview} frameId={frameId} modeId={modeId} height={height} />
-                        </figure>;
-                    })}
+                    {placements?.map(({ frameId, title, viewport }) => <figure key={frameId}>
+                        <figcaption><b>{title}</b><span>{`${viewport.width} × ${viewport.height}`}</span></figcaption>
+                        <div className="pic" style={{ '--ratio': viewport.width / viewport.height } as CSSProperties}>
+                            <DesignFramePreview {...selected.preview} frameId={frameId} modeId={modeId} height="100%" />
+                        </div>
+                    </figure>)}
                 </div>
             </section>, previewHost,
         ) : null}

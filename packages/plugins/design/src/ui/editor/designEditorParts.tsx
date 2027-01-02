@@ -1475,7 +1475,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tpill button.on span{font-weight:var(--dce-semi)}
 .dce-sheet{position:absolute;left:0;right:0;bottom:0;z-index:30;background:var(--dce-float);border-radius:18px 18px 0 0;box-shadow:0 -1px 0 color-mix(in srgb,var(--dce-text) 7%,transparent),0 -12px 40px rgba(0,0,0,.14);display:flex;flex-direction:column}
 .dce-sheet:focus{outline:none}
-.dce-sheet.medium{height:56%}.dce-sheet.large{height:74%}
+.dce-sheet.medium{height:calc(var(--dce-sheet-medium) * 1%)}.dce-sheet.large{height:74%}
 .dce-sheet.fit{max-height:74%}.dce-sheet.fit .sbody{flex:0 1 auto}
 .dce-sheet .grab{height:22px;display:grid;place-items:center;flex:none}
 .dce-sheet .grab i{width:36px;height:5px;border-radius:3px;background:color-mix(in srgb,var(--dce-text) 20%,transparent)}
