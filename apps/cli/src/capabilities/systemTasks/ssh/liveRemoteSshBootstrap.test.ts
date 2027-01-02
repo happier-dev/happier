@@ -62,7 +62,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
     ...actual,
-    spawn: (...args: Parameters<typeof actual.spawn>) => args[0] === 'ssh-keyscan' || (args[0] === 'ssh' && args[1]?.includes('-G'))
+    spawn: (...args: Parameters<typeof actual.spawn>) => args[0] === 'ssh-keyscan'
+      || (args[0] === 'ssh' && (args[1]?.includes('-G') || args[1]?.some(arg => arg.includes('--link-account'))))
       ? spawn(...args) : actual.spawn(...args),
     // macOS temp-directory ownership probes the real local process via ps.
     spawnSync: (...args: Parameters<typeof actual.spawnSync>) => args[0] === 'ps'
@@ -95,6 +96,9 @@ vi.mock('@happier-dev/cli-common/ssh', async (importOriginal) => {
       lastOpenSshParams.current = params as unknown as Record<string, unknown>;
       openSshParamsCalls.push(params as unknown as Record<string, unknown>);
       const remoteCommand = params.remoteCommand.join(' ');
+      if (guestCreateUsesSshProcess && remoteCommand.includes('--link-account')) {
+        return await actual.runOpenSshRemoteCommand(params);
+      }
       if (remoteCommand.includes('current_target##*/') && remoteCommand.includes('version_path##*/')) {
         return { status: 0, stdout: 'current=test-version\nprevious=\nversion=test-version\n', stderr: '' };
       }
@@ -212,6 +216,7 @@ const REMOTE_REQUEST_PAIRING = {
   expiresAtMs: 456,
 };
 let remoteEnrollmentCompleted = false;
+let guestCreateUsesSshProcess = false;
 
 	const TRUSTED_HOST_KEY = 'example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 	const MISMATCHED_TRUSTED_HOST_KEY = 'example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
@@ -230,7 +235,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
   const defaultSshConfig = new Map<string, { hostname: string; port: number }>();
   beforeAll(async () => { payloadFixture = await createCliPayloadFixture(); });
   afterAll(async () => { await payloadFixture?.cleanup(); });
-  afterEach(() => { vi.unstubAllEnvs(); vi.mocked(globalThis.fetch).mockRestore(); });
+  afterEach(() => { guestCreateUsesSshProcess = false; vi.unstubAllEnvs(); vi.mocked(globalThis.fetch).mockRestore(); });
 
   it.each(['scan', 'config'] as const)('keeps unrelated work responsive and cancels only the pending %s child', async phase => {
     const child = trustChild();
@@ -1013,6 +1018,103 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     expect(String(lastOpenSshParams.current?.remoteCommand)).toContain('pair-device');
     expect(String(lastOpenSshParams.current?.remoteCommand)).toContain('--system-task-stream');
     expect(String(lastOpenSshParams.current?.remoteCommand)).not.toContain('--copy-link');
+  });
+
+  it('forwards guest create progress before SSH exits without copying guest text or credentials', async () => {
+    const { handleHomeCommand } = await import('@/cli/commands/home');
+    const { captureStdout } = await import('@/testkit/logger/captureOutput');
+    const descriptor = {
+      v: 1 as const, homeServerIdentityId: 'srv_remote_home', canonicalServerUrl: 'http://127.0.0.1:43123', revision: 1,
+      endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+    };
+    const secret = 'fixture-setup-secret';
+    const guestEvent = {
+      protocolVersion: 1 as const, taskId: 'guest-install', tsMs: 1710000000123, type: 'progress',
+      stepId: 'relay.install.databaseUpgrade', message: `https://user:${secret}@example.test/?token=${secret}`,
+      data: { privateKey: secret, setupSecret: secret },
+    };
+    const createPersonalHome: NonNullable<import('@/cli/commands/home').HomeCommandDeps['createPersonalHome']> =
+      async (_runtime, options) => {
+        options?.onEvent?.(guestEvent);
+        return {
+          profileId: 'remote-home', homeServerIdentityId: descriptor.homeServerIdentityId,
+          canonicalServerUrl: descriptor.canonicalServerUrl, accountCreated: true, descriptor,
+        };
+      };
+    const guestOutput = captureStdout();
+    const previousExitCode = process.exitCode;
+    try {
+      vi.stubEnv('HAPPIER_HOME_CREATE_SYSTEM_TASK_STREAM', '1');
+      await handleHomeCommand(['create', '--yes', '--json', '--link-account', 'never', '--channel', 'preview', '--mode', 'system'], {
+        createPersonalHome,
+        reconcileCreatedHome: async () => {},
+        createRunner: () => { throw new Error('Unexpected guest task runner'); },
+        resolvePath: () => null, isInteractiveTerminal: () => false,
+        promptInput: async () => { throw new Error('Unexpected guest prompt'); },
+        sleep: async () => {}, resolveDefaultChannel: () => 'preview',
+      });
+    } finally {
+      vi.stubEnv('HAPPIER_HOME_CREATE_SYSTEM_TASK_STREAM', undefined);
+      process.exitCode = previousExitCode;
+      guestOutput.restore();
+    }
+
+    const knownOnWire = guestOutput.chunks.find(line => line.includes(guestEvent.stepId)) ?? '';
+    const finalLine = guestOutput.chunks.at(-1)!;
+    const secondGuestTimestamp = guestEvent.tsMs + 1;
+    const stdout = knownOnWire + JSON.stringify({
+      ...guestEvent, stepId: `unknown.${secret}`,
+    }) + '\r\n' + JSON.stringify({ ...guestEvent, tsMs: secondGuestTimestamp }) + '\n';
+    guestCreateUsesSshProcess = true;
+    const createStarted = Promise.withResolvers<ReturnType<typeof trustChild>>();
+    const defaultSpawn = spawn.getMockImplementation()!;
+    spawn.mockImplementation((command: string, args: readonly string[], options: unknown) => {
+      if (command === 'ssh' && String(args.at(-1)).includes('--link-account')) {
+        const child = trustChild();
+        createStarted.resolve(child);
+        return child;
+      }
+      return defaultSpawn(command, args, options);
+    });
+    const kind = 'remote.ssh.manageHost.v1';
+    const runner = createSystemTasksRunner({ kinds: { [kind]: createLiveRemoteSshManageHostTaskKind() } });
+    const taskId = 'calling-task';
+    await runner.start({ taskId, kind, params: {
+      action: 'personalHome.create', channel: 'preview', relayRuntime: { channel: 'preview', mode: 'system' },
+      ssh: { target: 'example.test', auth: 'agent', trustedHostKey: TRUSTED_HOST_KEY },
+    } });
+    const child = await Promise.race([
+      createStarted.promise,
+      runner.wait({ taskId }).then(result => { throw new Error(`The guest create process did not stream: ${JSON.stringify(result)}`); }),
+    ]);
+    try {
+      // The OpenSSH boundary discards login banners and emits chunks before close.
+      const invocation = spawn.mock.lastCall?.[1] as string[];
+      const marker = String(invocation.at(-1)).match(/echo ([^;]+);/u)?.[1];
+      child.stdout.write(`login-banner\n${marker}\n`);
+      child.stdout.write(stdout.slice(0, 40));
+      child.stdout.write(stdout.slice(40));
+      const snapshot = await runner.poll({ taskId, cursor: 0 });
+      expect(snapshot.result).toBeNull();
+      expect(snapshot.events.filter(event => event.stepId === guestEvent.stepId)).toEqual(
+        [guestEvent.tsMs, secondGuestTimestamp].map(tsMs => ({
+          protocolVersion: 1, taskId, tsMs, type: 'progress',
+          stepId: guestEvent.stepId, message: 'Preparing the Home database',
+        })),
+      );
+      expect(String(invocation.at(-1))).toContain('HAPPIER_HOME_CREATE_SYSTEM_TASK_STREAM=1');
+      expect(knownOnWire).toContain(guestEvent.stepId);
+      expect(knownOnWire).not.toContain(secret);
+      expect(JSON.stringify(snapshot.events)).not.toContain(secret);
+    } finally {
+      child.stdout.end(finalLine);
+      child.stderr.end();
+      child.emit('close', 0, null);
+      await runner.wait({ taskId });
+    }
+    await expect(runner.wait({ taskId })).resolves.toMatchObject({
+      ok: true, data: { personalHome: { status: 'complete', homeServerIdentityId: descriptor.homeServerIdentityId } },
+    });
   });
 
   it('preserves the typed failures from remote app sign-in over stdin', async () => {

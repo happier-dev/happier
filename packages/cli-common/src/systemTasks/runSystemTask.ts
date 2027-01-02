@@ -174,7 +174,7 @@ function buildEvent({
     ...rawEvent,
     protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
     taskId,
-    tsMs,
+    tsMs: 'tsMs' in rawEvent ? rawEvent.tsMs ?? tsMs : tsMs,
   };
   if (Object.prototype.hasOwnProperty.call(candidate, 'data') && typeof candidate.data !== 'undefined') {
     const parsedData = SystemTaskJsonValueSchema.safeParse(candidate.data);

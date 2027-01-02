@@ -12,6 +12,13 @@ import { SystemTaskExecutionError } from '../runSystemTask.js';
 
 import { createHappierJsonExecutorFromTextRunner, type HappierJsonExecutor, type HappierTextResult, type RunHappierOptions } from './happierJsonExecutorFromTextRunner.js';
 
+import {
+  createPersonalHomeCreateProgressReader,
+  filterPersonalHomeCreateStdout,
+  PERSONAL_HOME_CREATE_SYSTEM_TASK_STREAM_ENV,
+  type PersonalHomeCreateProgress,
+} from './personalHomeCreateProgress.js';
+
 function isSystemTaskJsonObject(value: unknown): value is SystemTaskJsonObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -51,6 +58,7 @@ export type OpenSshRunRemoteText = (params: Readonly<{
   timeoutMs?: number | null;
   onStdoutChunk?: (text: string) => void;
   includeStdoutInError?: boolean;
+  filterStdout?: (stdout: string) => string;
   input?: string;
 }>) => Promise<HappierTextResult>;
 
@@ -63,6 +71,7 @@ export function createOpenSshHappierJsonExecutor(params: Readonly<{
   installedBinaryPath?: string;
   happierCommand?: string;
   runRemoteText: OpenSshRunRemoteText;
+  onPersonalHomeCreateProgress?: (progress: PersonalHomeCreateProgress) => void;
 }>): HappierJsonExecutor {
   const channel = params.channel ?? 'stable';
   const dedicated = params.enrollmentIdentity?.kind === 'dedicatedDaemonUser';
@@ -74,8 +83,12 @@ export function createOpenSshHappierJsonExecutor(params: Readonly<{
   }));
 
   return createHappierJsonExecutorFromTextRunner(async (args, opts) => {
-      const remoteCommand = buildRemoteHappierInvocationCommand({ binaryPath: remoteHappier, args, channel });
-      return await params.runRemoteText({
+      const invocation = buildRemoteHappierInvocationCommand({ binaryPath: remoteHappier, args, channel });
+      const progress = params.onPersonalHomeCreateProgress
+        ? createPersonalHomeCreateProgressReader(params.onPersonalHomeCreateProgress)
+        : undefined;
+      const remoteCommand = progress ? `${PERSONAL_HOME_CREATE_SYSTEM_TASK_STREAM_ENV}=1 ${invocation}` : invocation;
+      const result = await params.runRemoteText({
         ssh: params.ssh,
         auth: params.auth,
         knownHostsMode: params.knownHostsMode,
@@ -83,10 +96,13 @@ export function createOpenSshHappierJsonExecutor(params: Readonly<{
         label: `happier ${args.slice(0, 2).join(' ') || '…'}`,
         signal: opts?.signal,
         timeoutMs: opts?.timeoutMs,
-        onStdoutChunk: opts?.onStdoutChunk,
+        onStdoutChunk: progress?.onChunk ?? opts?.onStdoutChunk,
+        ...(progress ? { filterStdout: filterPersonalHomeCreateStdout } : {}),
         includeStdoutInError: opts?.includeStdoutInError,
         input: opts?.input,
       });
+      progress?.finish();
+      return result;
   });
 }
 

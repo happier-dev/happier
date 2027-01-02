@@ -234,6 +234,7 @@ async function requirePlainEndpoint(
  */
 export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
     deps: PersonalHomeBootstrapSystemTaskDeps;
+    onClosingSignup?: () => void;
     /** Set only from an explicit existing-runtime decision action. */
     existingRuntimeDisposition?: PersonalHomeExistingRuntimeDisposition;
     /** Only a deliberate retry may recreate the explicitly erased Personal Home runtime. */
@@ -552,6 +553,7 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
                 // still admits sign-up. Skip reapplying only after observing the effective policy.
                 return;
             }
+            input.onClosingSignup?.();
             // An explicit erase or uninstall may win the incumbent mutation lock after account
             // work. Re-admit from authoritative status immediately before the next mutation so
             // that operation wins and bootstrap waits for a deliberate Retry.

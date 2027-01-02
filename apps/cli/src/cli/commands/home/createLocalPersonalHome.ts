@@ -8,7 +8,11 @@ import {
   getFirstPartyComponentCatalogEntry,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import type { PersonalHomeRuntimeTarget } from '@happier-dev/cli-common/systemTasks';
+import {
+  type PersonalHomeCreateProgressReporter,
+  type PersonalHomeRuntimeTarget,
+} from '@happier-dev/cli-common/systemTasks';
+import { DATABASE_UPGRADE_STEP_ID } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
 import { runPersonalHomeBootstrapFromSystemTasks } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/bootstrapSystemTasks';
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol/system/tasks/spec';
@@ -124,11 +128,26 @@ export async function createLocalPersonalHome(
   options: Readonly<{
     allowErasedRuntimeRecreate?: boolean;
     signal?: AbortSignal;
+    onEvent?: PersonalHomeCreateProgressReporter;
   }> = {},
 ) {
+  let lastStep: string | undefined;
+  const report: PersonalHomeCreateProgressReporter = event => {
+    if (event.stepId === lastStep) return;
+    lastStep = event.stepId;
+    options.onEvent?.(event);
+  };
+  const reportStart = (stepId: string) => report({ type: 'progress', stepId, tsMs: Date.now() });
   const prepared = await prepareFirstPartyComponentPayloadFromGitHubRelease({
     componentId: 'happier-server',
     channel: resolvePublicReleaseRingIdForLabel(runtime.channel),
+    ...(options.onEvent ? {
+      onProgress: ({ phase }) => {
+        if (phase === 'resolvingRelease' || phase === 'downloading') reportStart('personal_home.acquire');
+        if (phase === 'verifying') reportStart('personal_home.verify_payload');
+        if (phase === 'unpacking') reportStart('personal_home.unpack_payload');
+      },
+    } : {}),
   });
   try {
     // Seed custody is the first durable bootstrap write, so purpose admission
@@ -161,6 +180,7 @@ export async function createLocalPersonalHome(
       return await readStoredCredentialCustodyForServerId(serverIdentityId);
     };
     const result = await runPersonalHomeBootstrapFromSystemTasks({
+      ...(options.onEvent ? { onClosingSignup: () => reportStart('personal_home.close_signup') } : {}),
       deps: {
         runRelayTask: async (kind, { anonymousSignupEnabled, ...taskOptions }) => await runSystemTaskToCompletion({
           runner: runner as never,
@@ -177,6 +197,12 @@ export async function createLocalPersonalHome(
             },
           } as SystemTaskSpec,
           signal: options.signal,
+          ...(options.onEvent ? {
+            onEvent: event => {
+              if (lastStep === 'personal_home.close_signup' || event.type !== 'progress') return;
+              if (event.stepId === 'relay.install' || event.stepId === DATABASE_UPGRADE_STEP_ID || event.stepId === 'relay.start') report(event);
+            },
+          } : {}),
         }),
         probeEndpoint: async (endpoint, token) => {
           const snapshot = await probeEndpoint(endpoint, token);
@@ -299,6 +325,7 @@ export async function reconcileCreatedPersonalHome(
     useProfile?: typeof useServerProfile;
     reload?: typeof reloadConfiguration;
     runSetup?: typeof handleSetupCommand;
+    onEvent?: PersonalHomeCreateProgressReporter;
     quiet?: boolean;
     signal?: AbortSignal;
     replaceServices?: boolean;
@@ -317,6 +344,7 @@ export async function reconcileCreatedPersonalHome(
     {
       quiet: deps.quiet === true,
       invocation: 'authenticated-home-create-continuation',
+      ...(deps.onEvent ? { onHomeCreateProgress: deps.onEvent } : {}),
     },
     deps.signal,
   );

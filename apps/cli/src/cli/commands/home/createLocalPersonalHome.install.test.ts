@@ -89,9 +89,15 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'stop fail
       await writeFile(join(payloadRoot, 'happier-server'), 'server process fixture', { mode: 0o755 });
       await writePersonalHomeServerArtifactCapability(payloadRoot);
       const prepare = vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease);
-      prepare.mockResolvedValue({
-        componentId: 'happier-server', channel: alpha ? 'alpha' : 'publicdev',
-        payloadRoot, versionId, source: null, cleanup: async () => undefined,
+      prepare.mockImplementation(async ({ onProgress }) => {
+        onProgress?.({ phase: 'resolvingRelease' });
+        onProgress?.({ phase: 'downloading', receivedBytes: 64 });
+        onProgress?.({ phase: 'verifying' });
+        onProgress?.({ phase: 'unpacking' });
+        return {
+          componentId: 'happier-server', channel: alpha ? 'alpha' : 'publicdev',
+          payloadRoot, versionId, source: null, cleanup: async () => undefined,
+        };
       });
 
       let serviceRunning = false;
@@ -417,7 +423,15 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'stop fail
           expect(serviceRunning).toBe(false);
           return;
         }
-        const complete = await createLocalPersonalHome(runtime);
+        const progress: Array<{ stepId?: string; tsMs: number }> = [];
+        const complete = await createLocalPersonalHome(runtime, { onEvent: event => { progress.push(event); } });
+        if (scenario === 'fresh') {
+          expect(progress.map(event => event.stepId)).toEqual([
+            'personal_home.acquire', 'personal_home.verify_payload', 'personal_home.unpack_payload',
+            'relay.install', 'relay.install.databaseUpgrade', 'relay.start', 'personal_home.close_signup',
+          ]);
+          expect(progress.every(event => Number.isSafeInteger(event.tsMs) && event.tsMs > 0)).toBe(true);
+        }
         expect(complete).toMatchObject({ homeServerIdentityId: serverIdentityId, accountCreated: alpha || scenario === 'fresh' || scenario === 'interrupted' });
         const { getServerProfile } = await import('@/server/serverProfiles');
         await expect(getServerProfile(complete.profileId)).resolves.toMatchObject({

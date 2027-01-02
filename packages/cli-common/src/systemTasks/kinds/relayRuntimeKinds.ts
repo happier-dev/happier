@@ -1,3 +1,4 @@
+import type { RelayRuntimeInstallProgressPhase } from '../../firstPartyRuntime/relayRuntimeInstall.js';
 import { DATABASE_UPGRADE_STEP_ID } from '../../firstPartyRuntime/databaseUpgradeProgress.js';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { ManagedSshHostKeyEvidenceV1Schema, type ManagedSshHostKeyEvidenceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -57,6 +58,7 @@ export function readRelayRuntimeTaskChannel(raw: unknown): RelayRuntimeTaskChann
 export interface RelayRuntimeTaskParams {
   /** Internal reporter for the Home migrator’s progress. */
   onDatabaseUpgradeLine?: (line: string) => void;
+  onInstallProgress?: (phase: RelayRuntimeInstallProgressPhase) => void;
   target: Readonly<{ kind: 'local' }> | Readonly<{ kind: 'ssh'; ssh: SystemTaskSshConnectionConfig }>;
   channel?: RelayRuntimeTaskChannel;
   mode?: 'user' | 'system';
@@ -720,6 +722,11 @@ export function createRelayRuntimeInstallOrUpdateTaskKind(deps: Pick<RelayRuntim
           ...parsed,
           signal: ctx.signal,
           onDatabaseUpgradeLine: message => ctx.emit({ type: 'progress', stepId: DATABASE_UPGRADE_STEP_ID, message }),
+          ...(parsed.purpose?.kind === 'personal-home' ? {
+            onInstallProgress: phase => ctx.emit(phase === 'migrate'
+              ? { type: 'progress', stepId: DATABASE_UPGRADE_STEP_ID, message: 'Preparing the Home database' }
+              : { type: 'progress', stepId: 'relay.start', message: 'Starting the Home' }),
+          } : {}),
         });
       } catch (error) {
         translatePersonalHomeDomainError(error);

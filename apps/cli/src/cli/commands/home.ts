@@ -12,6 +12,7 @@ import type {
   parseRemotePersonalHomeApprovalInput,
   PersonalHomeRuntimeTarget,
   RelayRuntimeTaskChannel,
+  PersonalHomeCreateProgressReporter,
 } from '@happier-dev/cli-common/systemTasks';
 import type {
   cleanupPersonalHomeRelocationUpload,
@@ -106,6 +107,7 @@ export type HomeCommandDeps = Readonly<{
   createPersonalHome?: (runtime: PersonalHomeRuntimeTarget, options?: Readonly<{
     allowErasedRuntimeRecreate?: boolean;
     signal?: AbortSignal;
+    onEvent?: PersonalHomeCreateProgressReporter;
   }>) => Promise<Readonly<{
     profileId: string;
     homeServerIdentityId: string;
@@ -116,6 +118,7 @@ export type HomeCommandDeps = Readonly<{
   reconcileCreatedHome?: (profileId: string, options?: Readonly<{
     quiet: boolean;
     signal?: AbortSignal;
+    onEvent?: PersonalHomeCreateProgressReporter;
     replaceServices?: boolean;
     switchChannel?: boolean;
   }>) => Promise<void>;
@@ -1044,13 +1047,27 @@ export async function handleHomeCommand(
     if (!deps.createPersonalHome || !deps.reconcileCreatedHome) {
       throw Object.assign(new Error('Local Personal Home creation is unavailable in this build.'), { code: 'personal_home_create_unavailable' });
     }
+    let onEvent: PersonalHomeCreateProgressReporter | undefined;
+    if (json && yesFlag.present && linkAccountMode === 'never') {
+      const { buildPersonalHomeCreateProgressEvent, PERSONAL_HOME_CREATE_SYSTEM_TASK_STREAM_ENV } =
+        await import('@happier-dev/cli-common/systemTasks');
+      if (process.env[PERSONAL_HOME_CREATE_SYSTEM_TASK_STREAM_ENV] === '1') {
+        onEvent = event => {
+          const progress = buildPersonalHomeCreateProgressEvent(event);
+          // Keep the command's result authoritative if its progress receiver goes away.
+          if (progress) void writeJsonStdout(progress).catch(() => undefined);
+        };
+      }
+    }
     const created = await deps.createPersonalHome(createTarget, {
       allowErasedRuntimeRecreate: true,
       signal,
+      ...(onEvent ? { onEvent } : {}),
     });
     await deps.reconcileCreatedHome(created.profileId, {
       quiet: json,
       signal,
+      ...(onEvent ? { onEvent } : {}),
       ...(replaceServicesFlag.present ? { replaceServices: true } : {}),
       ...(switchChannelFlag.present ? { switchChannel: true } : {}),
     });

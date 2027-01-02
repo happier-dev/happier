@@ -1,3 +1,4 @@
+import type { PersonalHomeCreateProgress } from '../executors/personalHomeCreateProgress.js';
 import { HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -117,6 +118,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     args: readonly string[];
     input?: string;
     resultContract?: 'create' | 'json' | 'task' | 'approval';
+    onCreateProgress?: (event: PersonalHomeCreateProgress) => void;
     timeoutMs?: number | null;
     signal?: AbortSignal;
   }>) => Promise<SystemTaskJsonObject>;
@@ -623,6 +625,7 @@ export function createRemoteSshManageHostTaskKind(
               ...(switchChannel ? ['--switch-channel'] : []),
             ],
             resultContract: 'create',
+            onCreateProgress: ctx.emit,
             timeoutMs: null,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
@@ -657,6 +660,7 @@ export function createRemoteSshManageHostTaskKind(
               invokingClientEnrollment = { kind: 'failed' };
             } else {
               try {
+                ctx.emit({ type: 'progress', stepId: 'personal_home.connect', message: 'Connecting this computer to the Home' });
                 invokingClientEnrollment = await deps.enrollInvokingClient({
                   ssh: parsed.ssh,
                   auth,

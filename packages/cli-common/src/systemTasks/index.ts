@@ -1,4 +1,10 @@
 export {
+  buildPersonalHomeCreateProgressEvent,
+  PERSONAL_HOME_CREATE_SYSTEM_TASK_STREAM_ENV,
+  type PersonalHomeCreateProgressReporter,
+} from './executors/personalHomeCreateProgress.js';
+
+export {
   createExecutionRunnerFromKind,
 } from './createExecutionRunnerFromKind.js';
 export {

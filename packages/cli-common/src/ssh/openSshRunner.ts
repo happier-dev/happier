@@ -61,6 +61,7 @@ export async function runOpenSshCommand(params: Readonly<{
   onStdoutChunk?: (text: string) => void;
   onStderrChunk?: (text: string) => void;
   includeStdoutInError?: boolean;
+  filterStdout?: (stdout: string) => string;
   input?: string;
   maxInputBytes?: number;
   /** The command prints this line before its own output; what comes before it is left out. */
@@ -202,9 +203,10 @@ export async function runOpenSshCommand(params: Readonly<{
         return;
       }
       const status = code;
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const capturedStdout = Buffer.concat(stdoutChunks).toString('utf8');
       // The command never started, so what the login printed is all there is to report.
-      if (awaitingOutputStart && stdout) params.onStdoutChunk?.(stdout);
+      if (awaitingOutputStart && capturedStdout) params.onStdoutChunk?.(capturedStdout);
+      const stdout = params.filterStdout?.(capturedStdout) ?? capturedStdout;
       const stderr = Buffer.concat(stderrChunks).toString('utf8');
       if (status !== 0 && params.rejectOnNonZero !== false) {
         const detail = stderr.trim() || (params.includeStdoutInError === false ? '' : stdout.trim());
@@ -272,6 +274,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   onStdoutChunk?: (text: string) => void;
   onStderrChunk?: (text: string) => void;
   includeStdoutInError?: boolean;
+  filterStdout?: (stdout: string) => string;
   input?: string;
   maxInputBytes?: number;
 }>): Promise<OpenSshCommandResult> {
@@ -311,6 +314,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
     onStdoutChunk: params.onStdoutChunk,
     onStderrChunk: params.onStderrChunk,
     includeStdoutInError: params.includeStdoutInError,
+    filterStdout: params.filterStdout,
     input: params.input,
     maxInputBytes: params.maxInputBytes,
     ...(readsLoginProfile ? { outputStartLine: REMOTE_OUTPUT_START_LINE } : {}),

@@ -159,10 +159,14 @@ describe('remote Personal Home creation', () => {
       endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
     };
     const createCommands: string[] = [];
-    runRemoteTextSyncMock.mockImplementation(({ remoteCommand, input, rejectOnNonZero }: {
+    const streamed = decision === 'approve app sign-in';
+    const progress = { protocolVersion: 1, taskId: 'guest-task', tsMs: 1710000000123, type: 'progress', stepId: 'relay.start' };
+    runRemoteTextSyncMock.mockImplementation(({ remoteCommand, input, rejectOnNonZero, onStdoutChunk, filterStdout }: {
       remoteCommand: string;
       input?: string;
       rejectOnNonZero?: boolean;
+      onStdoutChunk?: (text: string) => void;
+      filterStdout?: (stdout: string) => string;
     }) => {
       if (remoteCommand.includes("'auth' 'approve'")) {
         expect(remoteCommand).toContain("'--server' 'remote-profile' '--no-persist' '--request-json-stdin'");
@@ -202,6 +206,12 @@ describe('remote Personal Home creation', () => {
       } else {
         throw new Error(`Unexpected SSH command: ${remoteCommand}`);
       }
+      if (streamed && remoteCommand.includes("'home' 'create'")) {
+        const line = JSON.stringify(progress) + '\n';
+        onStdoutChunk?.(line);
+        const stdout = line + JSON.stringify(output);
+        return { status: 0, stdout: filterStdout?.(stdout) ?? stdout, stderr: '' };
+      }
       return { status: 0, stdout: JSON.stringify(output), stderr: '' };
     });
 
@@ -214,6 +224,7 @@ describe('remote Personal Home creation', () => {
       runPersonalHomeCommand: runRemotePersonalHomeCommandDefault,
     });
     const prompts: string[] = [];
+    const emit = vi.fn();
     const result = kind.run({
       params: {
         action: 'personalHome.create',
@@ -222,7 +233,7 @@ describe('remote Personal Home creation', () => {
         relayRuntime: { channel: 'preview', mode: 'system' },
         ssh: { target: 'dev@example.test', auth: 'agent' },
       },
-      emit: () => undefined,
+      emit,
       prompt: async ({ kind }) => {
         prompts.push(kind);
         if (kind === PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND) return { link: appSignInLink };
@@ -247,6 +258,9 @@ describe('remote Personal Home creation', () => {
       ? ['daemon.replaceRemoteBackgroundServices', 'releaseChannel.switchDefaultForSetup']
       : [];
     if (appSignIn) expectedPrompts.push(PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND);
+    if (streamed) expect(emit).toHaveBeenCalledWith({
+      type: 'progress', stepId: 'relay.start', tsMs: progress.tsMs, message: 'Starting the Home',
+    });
     expect(prompts).toEqual(decision === 'decline services' ? expectedPrompts.slice(0, 1) : expectedPrompts);
   });
 });

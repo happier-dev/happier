@@ -2051,6 +2051,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       runServiceCommands: policy.runServiceCommands !== false,
       signal: parsed.signal,
       onDatabaseUpgradeLine: parsed.onDatabaseUpgradeLine,
+      onInstallProgress: parsed.onInstallProgress,
       skipHealthCheck: policy.skipHealthCheck === true,
       cleanupLegacyServiceBeforeInstall,
       ...(parsed.expectedPersonalHomeState ? {

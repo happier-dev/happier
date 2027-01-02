@@ -1163,16 +1163,20 @@ function createInterruptedUpdateError(
     ].join(' '), { cause });
 }
 
+export type RelayRuntimeInstallProgressPhase = 'migrate' | 'start';
+
 async function runInstalledRelayRuntimeMigrations(params: Readonly<{
     serverBinaryPath: string;
     installRoot: string;
     platform: NodeJS.Platform;
     env: Record<string, string>;
     onDatabaseUpgradeLine?: (line: string) => void;
+    onInstallProgress?: (phase: RelayRuntimeInstallProgressPhase) => void;
     runMigrationCommand?: (params: Readonly<{ command: string; args: readonly string[]; cwd: string; env: Record<string, string> }>) => Promise<void>;
 }>): Promise<void> {
     const plan = resolveSelfHostServerMigrationPlan(params);
     if (!plan) return;
+    params.onInstallProgress?.('migrate');
     if (params.runMigrationCommand) {
         await params.runMigrationCommand({ ...plan, cwd: params.installRoot, env: params.env });
         return;
@@ -1383,6 +1387,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
     }>) => Promise<PersonalHomeRestorePoint>;
     personalHomeRestoreHooks?: PersonalHomeRestoreHooks;
     onDatabaseUpgradeLine?: (line: string) => void;
+    onInstallProgress?: (phase: RelayRuntimeInstallProgressPhase) => void;
     runMigrationCommand?: (params: Readonly<{ command: string; args: readonly string[]; cwd: string; env: Record<string, string> }>) => Promise<void>;
     /** Put back the version and the data from before the update instead of finishing it. */
     goBack?: boolean;
@@ -1597,11 +1602,12 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         };
         await runInstalledRelayRuntimeMigrations({ serverBinaryPath, installRoot: params.installRoot,
             platform: params.layout.platform, env, runMigrationCommand: params.runMigrationCommand,
-            onDatabaseUpgradeLine: params.onDatabaseUpgradeLine });
+            onDatabaseUpgradeLine: params.onDatabaseUpgradeLine, onInstallProgress: params.onInstallProgress });
         await protectRelayRuntimeData(params.layout.dataDir, params.layout.platform);
         await rm(receiptPath, { force: true });
         const definition = buildServiceDefinition({ backend: params.backend, homeDir: params.homeDir,
             spec: { ...candidateSpec, env } });
+        params.onInstallProgress?.('start');
         await applyServicePlan(planServiceAction({ backend: params.backend, action: 'install',
             label: candidateSpec.label, definition,
             persistent: true }), { runCommands: true });
@@ -1666,6 +1672,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     skipHealthCheck?: boolean;
     purpose?: ManagedRelayPurpose;
     onDatabaseUpgradeLine?: (line: string) => void;
+    onInstallProgress?: (phase: RelayRuntimeInstallProgressPhase) => void;
     /** Ends an unfinished Personal Home update by putting back the version and data from before it. */
     goBackToPreviousVersion?: true;
     runMigrationCommand?: (params: Readonly<{
@@ -1809,6 +1816,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         openPersonalHomeRestorePoint: params.openPersonalHomeRestorePoint,
         personalHomeRestoreHooks: params.personalHomeRestoreHooks,
         onDatabaseUpgradeLine: params.onDatabaseUpgradeLine,
+        onInstallProgress: params.onInstallProgress,
         runMigrationCommand: params.runMigrationCommand,
     };
     if (interruptedUpdate && personalHomeUpdateLayout) {
@@ -2293,6 +2301,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             env: migrationEnv,
             platform,
             onDatabaseUpgradeLine: params.onDatabaseUpgradeLine,
+            onInstallProgress: params.onInstallProgress,
             runMigrationCommand: params.runMigrationCommand,
         });
 
@@ -2324,6 +2333,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             persistent: true,
         });
         candidateServiceActivationAttempted = params.runServiceCommands !== false;
+        if (candidateServiceActivationAttempted) params.onInstallProgress?.('start');
         await applyServicePlan(plan, {
             runCommands: params.runServiceCommands !== false,
         });

@@ -1,3 +1,4 @@
+import type { PersonalHomeCreateProgressReporter } from '@happier-dev/cli-common/systemTasks';
 import { AUTHENTICATION_DECLINED_EXIT_CODE } from './auth/exitCodes';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -383,6 +384,7 @@ type SetupCommandDeps = Readonly<{
     quiet?: boolean;
     /** Trusted composition after Home creation has atomically committed authenticated credentials. */
     invocation?: 'authenticated-home-create-continuation';
+    onHomeCreateProgress?: PersonalHomeCreateProgressReporter;
 }>;
 
 type SetupContinuationOutcome =
@@ -423,6 +425,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
     listInstalledAgentIdsFn: () => Promise<readonly string[]>;
     initialInstalledAgentIds?: readonly string[];
     onAuthCompleted?: () => Promise<void>;
+    onHomeCreateProgress?: PersonalHomeCreateProgressReporter;
     signal?: AbortSignal;
 }>): Promise<SetupContinuationOutcome> {
     const initialInstalledAgentIds = input.initialInstalledAgentIds
@@ -566,6 +569,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
 
     for (const step of plan.steps) {
         if (step.id === 'daemon_install') {
+            input.onHomeCreateProgress?.({ type: 'progress', stepId: step.id, tsMs: Date.now() });
             await applyAcceptedBackgroundServiceGuidance();
             for (const daemonStep of daemonSteps) {
                 const outcome = await runSetupStep(daemonStep);
@@ -1313,6 +1317,7 @@ export async function handleSetupCommand(
         yes: yesFlag,
     } = execution;
 
+    deps.onHomeCreateProgress?.({ type: 'progress', stepId: 'personal_home.register_computer', tsMs: Date.now() });
     const readSelectedHomeReadiness = async () => await resolveActiveServerAuthReadiness({
         readCredentialsFn,
         readMachineRegistrationFn: deps.readMachineRegistrationFn,
@@ -1481,6 +1486,7 @@ export async function handleSetupCommand(
         listInstalledAgentIdsFn,
         initialInstalledAgentIds,
         onAuthCompleted: focusPendingHome,
+        onHomeCreateProgress: deps.onHomeCreateProgress,
         ...(signal ? { signal } : {}),
     });
 }

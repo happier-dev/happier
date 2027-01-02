@@ -186,6 +186,7 @@ async function runSshCommand(params: Readonly<{
   timeoutMs?: number | null;
   onStdoutChunk?: (text: string) => void;
   includeStdoutInError?: boolean;
+  filterStdout?: (stdout: string) => string;
   input?: string;
 }>): Promise<string> {
   const result = await runSshCommandResult(params);
@@ -205,6 +206,7 @@ async function runSshCommandResult(params: Readonly<{
   timeoutMs?: number | null;
   onStdoutChunk?: (text: string) => void;
   includeStdoutInError?: boolean;
+  filterStdout?: (stdout: string) => string;
   input?: string;
   onStderrChunk?: (text: string) => void;
 }>): Promise<RemoteCommandResult> {
@@ -230,6 +232,7 @@ async function runSshCommandResult(params: Readonly<{
       onStdoutChunk: params.onStdoutChunk,
       onStderrChunk: params.onStderrChunk,
       includeStdoutInError: params.includeStdoutInError,
+      filterStdout: params.filterStdout,
       input: params.input,
       rejectOnNonZero: false,
     });
@@ -307,6 +310,7 @@ async function runSshPosixText(params: Readonly<{
   timeoutMs?: number | null;
   onStdoutChunk?: (text: string) => void;
   includeStdoutInError?: boolean;
+  filterStdout?: (stdout: string) => string;
   input?: string;
 }>): Promise<RemoteFirstPartyCommandResult> {
   return {
@@ -321,6 +325,7 @@ async function runSshPosixText(params: Readonly<{
       timeoutMs: params.timeoutMs,
       onStdoutChunk: params.onStdoutChunk,
       includeStdoutInError: params.includeStdoutInError,
+      filterStdout: params.filterStdout,
       input: params.input,
     }),
     stderr: '',
@@ -626,10 +631,11 @@ export function createLiveRemoteSshManageHostTaskKind() {
       auth,
       knownHostsMode,
       channel: resolvePublicReleaseRingIdForLabel(channel),
-      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput }) => await (isRestoreTask || isApproval
+      onPersonalHomeCreateProgress: resultContract === 'create' ? commandParams.onCreateProgress : undefined,
+      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, filterStdout, input: commandInput }) => await (isRestoreTask || isApproval
         ? runSshPosixCommandResult : runSshPosixText)({
         ssh, auth: auth as SshAuth, knownHostsPath: resolveKnownHostsPath(ssh, knownHostsMode), knownHostsMode,
-        shellCommand: remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput,
+        shellCommand: remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, filterStdout, input: commandInput,
       }),
     });
     const readsHomeStorageInventory = args[0] === 'home' && args[1] === 'status';

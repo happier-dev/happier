@@ -8,6 +8,7 @@ export { DATABASE_UPGRADE_STEP_ID, databaseUpgradeLines, parseDatabaseUpgradeLin
 
 export type InteractiveSystemTaskEventInput = Readonly<{
   type: string;
+  tsMs?: number;
   stepId?: string;
   message?: string;
   data?: unknown;
@@ -92,7 +93,7 @@ export function createSystemTasksRunner(params: Readonly<{
     state.events.push({
       protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
       taskId,
-      tsMs: now(),
+      tsMs: input.tsMs ?? now(),
       type: input.type,
       ...(input.stepId ? { stepId: input.stepId } : {}),
       ...(input.message ? { message: input.message } : {}),

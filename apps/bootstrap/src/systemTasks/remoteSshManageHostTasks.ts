@@ -73,6 +73,8 @@ async function runRemoteText(params: Readonly<{
   timeoutMs?: number | null;
   errorPrefix: string;
   includeStdoutInError?: boolean;
+  onStdoutChunk?: (text: string) => void;
+  filterStdout?: (stdout: string) => string;
   rejectOnNonZero?: boolean;
 }>) {
   return await runOpenSshRemoteCommand({
@@ -89,6 +91,8 @@ async function runRemoteText(params: Readonly<{
     timeoutMs: params.timeoutMs,
     errorPrefix: params.errorPrefix,
     includeStdoutInError: params.includeStdoutInError,
+    onStdoutChunk: params.onStdoutChunk,
+    filterStdout: params.filterStdout,
     rejectOnNonZero: params.rejectOnNonZero,
   });
 }
@@ -245,7 +249,8 @@ export const runRemotePersonalHomeCommandDefault: NonNullable<RemoteSshManageHos
     auth,
     knownHostsMode: params.knownHostsMode,
     channel: params.channel === 'dev' ? 'publicdev' : params.channel,
-    runRemoteText: async ({ remoteCommand, input, signal, timeoutMs, includeStdoutInError }) => {
+    onPersonalHomeCreateProgress: params.resultContract === 'create' ? params.onCreateProgress : undefined,
+    runRemoteText: async ({ remoteCommand, input, signal, timeoutMs, includeStdoutInError, onStdoutChunk, filterStdout }) => {
       signal?.throwIfAborted();
       return await runRemoteText({
         ssh,
@@ -257,6 +262,8 @@ export const runRemotePersonalHomeCommandDefault: NonNullable<RemoteSshManageHos
         timeoutMs,
         errorPrefix: `Remote Personal Home command failed for ${ssh.target}`,
         includeStdoutInError,
+        onStdoutChunk,
+        filterStdout,
         rejectOnNonZero: !isApproval,
       });
     },
