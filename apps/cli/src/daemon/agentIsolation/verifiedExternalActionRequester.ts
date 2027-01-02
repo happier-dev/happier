@@ -15,6 +15,8 @@ import type { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actio
 export type VerifiedExternalActionRequester = Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
     isCurrent: () => Promise<boolean>;
+    /** This one request's installation check without its caller's connection: what an admitted operation goes on with. */
+    isInstallationCurrent?: () => boolean;
     /** The daemon opened this retained transcript request with its Session key. */
     retainedSessionKeyOpened?: true;
     /** A Full terminal request naming this guest's retained Review Run in this Session. */
@@ -52,6 +54,19 @@ export function retainVerifiedExternalActionRequester(
     return Object.freeze(authorization);
 }
 
+/** An admitted operation outlives the connection that asked for it. The same request and person stay its requester
+ * until the installation retires or the operation is stopped. */
+export function retainOperationRequester(
+    retained: ExternalActionExecutionAuthorizationV1,
+    admitted: ExternalActionExecutionAuthorizationV1,
+    signal: AbortSignal,
+): ExternalActionExecutionAuthorizationV1 {
+    const proof = readRetainedVerifiedExternalActionRequester(admitted);
+    const isInstallationCurrent = proof?.isInstallationCurrent;
+    return proof && isInstallationCurrent ? retainVerifiedExternalActionRequester({ ...proof, authorization: retained,
+        isCurrent: async () => !signal.aborted && isInstallationCurrent() }) : retained;
+}
+
 /** Read only the self-bound host proof retained by its original ingress owner. */
 export function readRetainedVerifiedExternalActionRequester(
     authorization?: ExternalActionExecutionAuthorizationV1,
@@ -69,7 +84,7 @@ export function isSameRetainedVerifiedExternalActionRequester(
     const receivedProof = readRetainedVerifiedExternalActionRequester(received);
     const currentProof = readRetainedVerifiedExternalActionRequester(current);
     return receivedProof !== undefined && currentProof !== undefined
-        && receivedProof.isCurrent === currentProof.isCurrent
+        && (receivedProof.isInstallationCurrent ?? receivedProof.isCurrent) === (currentProof.isInstallationCurrent ?? currentProof.isCurrent)
         && receivedProof.authorization.token === currentProof.authorization.token
         && sameStrictJsonValue(receivedProof.authorization.binding, currentProof.authorization.binding);
 }

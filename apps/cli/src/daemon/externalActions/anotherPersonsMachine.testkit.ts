@@ -98,6 +98,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   /** What else the Home serves. */
   homeRoutes?(app: FastifyInstance, artifacts: ReturnType<typeof registerAccountArtifactRoutes>): void;
   isInstallationCurrent?: () => boolean;
+  /** This Machine's own RPC receiver, which a running Action's child steps reach without Home. */
+  invokeLocalMachineAction?: import('@/api/apiMachine').ApiMachineClient['invokeLocalMachineAction'];
   /** Other Actions the Home confirms as signed. */
   signedActionIds?: readonly ActionId[];
   /** The Machine's own Browser and desktop owner. */
@@ -174,6 +176,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() } } })
       : input.plugins && await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { resolveCurrentMachineId: () => machineId,
+        ...(input.invokeLocalMachineAction ? { machineActionDirectTargetTransport: { machineId, invoke: input.invokeLocalMachineAction } } : {}),
         ...(input.mountInstalledExecutor ? { scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() } } : {}),
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }) },
       plugins: input.plugins });
@@ -239,8 +242,9 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
           ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
           ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
         } });
-        // Restricted authorizations cannot carry Account sign-in. Own-Account commands use the installed sign-in.
-        if (extras.restrictedTarget || extras.withoutRequesterContext || signerId === custodianId) return { actionId, role, authorization: root, envelope, material };
+        // Restricted authorizations cannot carry Account sign-in. Own-Account commands use the installed sign-in, and
+        // seal a context only for what the person confirmed.
+        if (extras.restrictedTarget || extras.withoutRequesterContext || signerId === custodianId && !extras.confirmed) return { actionId, role, authorization: root, envelope, material };
         const hostContext = { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user',
           runtimeAccountId: signerId, actionRequestId: requestId, serverIdentityId: homeId, externalActionTarget: target } as const;
         const invocation = projectExternalActionRequesterInvocationV1({ actionId,

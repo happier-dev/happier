@@ -21,6 +21,7 @@ import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actio
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { logger } from '@/ui/logger';
+import { retainOperationRequester } from "@/daemon/agentIsolation/verifiedExternalActionRequester";
 import { readRequesterAccountActionContext, rebindRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { retainRequesterTokenAccountProjection } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 
@@ -194,8 +195,8 @@ async function withOperationRequester(
   const requester = readRequesterAccountActionContext(authorization);
   const retained = operation ? await requester?.retainForOperation?.(operation.signal) : undefined;
   const release = retained ? () => retained.dispose() : requester?.retain() ?? retainRequesterTokenAccountProjection(authorization);
-  const retainedAuthorization = retained && authorization
-    ? rebindRequesterAccountActionContext(retained.authorization, authorization,
+  const retainedAuthorization = operation && retained && authorization
+    ? rebindRequesterAccountActionContext(retainOperationRequester(retained.authorization, authorization, operation.signal), authorization,
       readRequesterAccountActionContext(retained.authorization) ?? undefined)
     : undefined;
   if (release && authorization && operation?.retainRequesterOperation) {

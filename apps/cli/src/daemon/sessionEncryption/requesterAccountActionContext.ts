@@ -514,7 +514,9 @@ export function rebindRequesterAccountActionContext(
     ...Object.getOwnPropertyDescriptors(authorization),
     requesterAccountProjection: { value: projection, enumerable: false },
   });
-  const verifiedRequester = readRetainedVerifiedExternalActionRequester(previous);
+  // An operation's own proof stays; the one of the call that asked for it ends with that call.
+  const verifiedRequester = readRetainedVerifiedExternalActionRequester(authorization)
+    ?? readRetainedVerifiedExternalActionRequester(previous);
   const approvedData = approvedAskPluginData.get(previous);
   const pressedMaterial = readPressedWorkflowMaterial(previous);
   // Only enrich the same signed root with its admitted private data.

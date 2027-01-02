@@ -1721,8 +1721,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const hasProtectedTokenContentAccess = openedOwnAccountRoot !== undefined || decodedTokenContentAccess !== undefined;
   // Home admitted this exact root above. Finite work keeps the same local port
   // as RPC ingress; withdrawal applies at the next signed request.
+  const isInstallationCurrent = () => input.isInstallationCurrent?.() !== false;
   const originalRootCurrentness = originalAuthorization
-    ? async () => !requesterSignal?.aborted && input.isInstallationCurrent?.() !== false
+    ? async () => !requesterSignal?.aborted && isInstallationCurrent()
     : undefined;
   const nativeContributedDeployment = actionId.data === ACTION_INVOKE_ACTION_ID_V1
     && needsDaemonDeploymentActionDeps(actionId.data, admittedAuthorization?.binding.deploymentReadAdmission);
@@ -1790,7 +1791,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext?.executor ?? input.executor, enumerable: false });
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
-    authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
+    authorization: admittedAuthorization, isCurrent: originalRootCurrentness, isInstallationCurrent,
     ...(reviewAdmission.round && actionSurface === 'cli' && !pluginCaller
       && target.kind === 'session' && target.sessionId === reviewAdmission.round.sessionId
       ? { admittedReviewRound: reviewAdmission.round } : {}),
