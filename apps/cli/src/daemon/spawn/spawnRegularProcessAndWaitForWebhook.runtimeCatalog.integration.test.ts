@@ -4,6 +4,7 @@ import { ChildProcess, spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -17,6 +18,7 @@ import {
 
 import type { Metadata } from '@/api/types';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { SESSION_HOST_READY_LINE } from '@/session/transport/rpc/localSessionRpcChannel';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import type { TrackedSession } from '../types';
 import { createPersistedTakeoverAdmissionWaiter } from './persistedTakeoverAdmission';
@@ -145,12 +147,12 @@ function untrackProcess(params: { trackedSessionsByKey: TrackedSessionMap }, pid
 function createFakeChildProcess(pid: number) {
   const child = new EventEmitter() as EventEmitter & {
     pid: number;
-    stdout: EventEmitter;
+    stdout: PassThrough;
     stderr: EventEmitter;
     kill: ReturnType<typeof vi.fn>;
   };
   child.pid = pid;
-  child.stdout = new EventEmitter();
+  child.stdout = new PassThrough();
   child.stderr = new EventEmitter();
   child.kill = vi.fn(() => true);
   return child;
@@ -260,6 +262,11 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
       const params = createParams();
       const refusal = { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'commit refused' } as const;
       const sessionHost = launchMode === 'cold_host' ? createDaemonSessionHost(params) : undefined;
+      if (sessionHost) {
+        const child = createFakeChildProcess(4242);
+        child.stdout.end(`${SESSION_HOST_READY_LINE} ${child.pid}\n`);
+        mocks.spawnHappyCLI.mockReturnValueOnce(child);
+      }
       await expect(spawnRegularProcessAndWaitForWebhook({ ...params, sessionHost, revalidateBeforeCommit: async () => refusal }))
         .resolves.toBe(refusal);
       expect(records.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_process_start'))
