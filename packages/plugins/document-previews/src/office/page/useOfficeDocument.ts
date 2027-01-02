@@ -207,8 +207,9 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         function showReview(next: Review | null) {
             review = next?.state === 'could_not_check' && file.source?.kind !== 'artifact' && !changeId && !next.refusal
                 ? null : next;
-            // "The paragraph is new" waits until the new one is drawn; a card that stands already stays.
-            if (view.viewer.status === 'ready' && view.viewer.opening && !view.review && next?.state === 'prepared' && !next.busy) return;
+            // "The paragraph is new" waits until the new one is drawn, also when the page has just opened; a card that stands already stays.
+            const drawing = view.viewer.status === 'ready' ? view.viewer.opening : view.viewer.status === 'loading' && view.content.status === 'ready';
+            if (drawing && !view.review && next?.state === 'prepared' && !next.busy) return;
             publish({ review: review?.state === 'could_not_check' && changeId && !review.change
                 ? { ...review, checkingChangeId: changeId } : review ?? undoing, ...undoing ? {} : { previousPictureMayRemain } });
             const change = next?.state === 'prepared' ? next.change : undefined;

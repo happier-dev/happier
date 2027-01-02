@@ -2142,6 +2142,24 @@ it.each(['drawn', 'not drawn'] as const)('says what is new only once the changed
     expect(page.view().viewer.status).toBe(outcome === 'drawn' ? 'ready' : 'failed');
 });
 
+it.each(['drawn', 'not drawn'] as const)('says what is new in a letter just opened only once it is %s', async outcome => {
+    const page = await setup('text');
+    page.options.file = { ...file, format: 'docx' };
+    const first = Promise.withResolvers<void>();
+    page.open.mockImplementationOnce(() => first.promise);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.action).toHaveBeenCalled());
+    await settle(() => expect(page.open).toHaveBeenCalled());
+    await act(async () => { await new Promise(done => setTimeout(done)); });
+    // Only the quick picture stands, and it can't show what changed.
+    expect(page.view().review).toBeNull();
+    await act(async () => { if (outcome === 'drawn') first.resolve(); else first.reject(new Error('not drawn')); });
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    expect(page.view().viewer.status).toBe(outcome === 'drawn' ? 'ready' : 'failed');
+    expect(page.mark.mock.lastCall?.[0]).toContainEqual(expect.objectContaining({ kind: 'change', current: true }));
+});
+
 it('offers Undo again by itself, without the old refusal, once the computer that refused it is back', async () => {
     const page = await setup();
     page.options.file = { ...file, format: 'docx' };
