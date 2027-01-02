@@ -11,7 +11,7 @@ import { fetchMachineIdentity } from '../../src/testkit/machineIdentity';
 import { readDaemonState, replaceTestDaemonWithoutStoppingSessions, startTestDaemon, stopDaemonFromHomeDir, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
+import { fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
 import { inspectOwnedProcess } from '../../src/testkit/process/processOwnershipLease';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { runLoggedCommandWithOutcome } from '../../src/testkit/process/spawnProcess';
@@ -20,30 +20,6 @@ import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoff
 import { enqueueSessionPromptForScenario, waitForAssistantMessageContaining } from '../../src/testkit/providers/scenarios/sessionRuntime';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-type FakeClaudeLogEntry = {
-    type?: unknown;
-    mode?: unknown;
-};
-
-function parseJsonl(raw: string): FakeClaudeLogEntry[] {
-    return raw
-        .split('\n')
-        .map((line: string) => line.trim())
-        .filter(Boolean)
-        .flatMap((line: string) => {
-            try {
-                return [JSON.parse(line) as FakeClaudeLogEntry];
-            } catch {
-                return [];
-            }
-        });
-}
-
-async function readSdkInvocationCount(logPath: string): Promise<number> {
-    const raw = await readFile(logPath, 'utf8').catch(() => '');
-    return parseJsonl(raw).filter((entry: FakeClaudeLogEntry) => entry.type === 'invocation' && entry.mode === 'sdk').length;
-}
 
 function expectPidAlive(pid: number): void {
     expect(typeof pid).toBe('number');
@@ -140,6 +116,7 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             HAPPIER_WEBAPP_URL: server.baseUrl,
             HAPPIER_CLAUDE_PATH: fakeClaudePath,
             HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
+            HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
             HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
         };
 
@@ -173,10 +150,10 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         }
 
         const serverBaseUrl = server.baseUrl;
-        const readSession = () => readDecryptedSessionMetadataV2({
+        const readSession = (id: string = sessionId) => readDecryptedSessionMetadataV2({
             baseUrl: serverBaseUrl,
             token: auth.token,
-            sessionId,
+            sessionId: id,
             credentials: {
                 token: auth.token,
                 encryption: { type: 'legacy', secret: auth.accountSigningSeed },
@@ -209,7 +186,6 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         const claudeSessionIdBefore = (await readSession()).metadata.claudeSessionId;
         expect(typeof claudeSessionIdBefore).toBe('string');
         expect(claudeSessionIdBefore).toBeTruthy();
-        expect(await readSdkInvocationCount(fakeLogPath)).toBe(1);
         const firstSdkPid = firstSdkInvocation.pid;
         if (typeof firstSdkPid !== 'number') {
             throw new Error('Expected fake Claude SDK invocation to record a numeric PID');
@@ -250,7 +226,11 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         });
         expect(secondSession.status).toBe(200);
         expect(secondSession.data).toMatchObject({ success: true, sessionId: expect.any(String) });
-        expect(secondSession.data.sessionId).not.toBe(sessionId);
+        const startingSessionId = secondSession.data.sessionId;
+        if (typeof startingSessionId !== 'string' || startingSessionId.length === 0) {
+            throw new Error('Missing starting Session ID');
+        }
+        expect(startingSessionId).not.toBe(sessionId);
 
         blockedRecoveryPath = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(machineId)}`;
         const restartedDaemonState = await replaceTestDaemonWithoutStoppingSessions({
@@ -293,7 +273,7 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
                         startedBy: 'daemon',
                         pid: originalTrackedPid,
                     }),
-                    expect.objectContaining({ happySessionId: secondSession.data.sessionId, pid: originalTrackedPid }),
+                    expect.objectContaining({ happySessionId: startingSessionId, pid: originalTrackedPid }),
                 ]),
             );
             return true;
@@ -320,11 +300,50 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             timeoutMs: 120_000,
         });
 
-        await waitFor(async () => {
-            expect(await readSdkInvocationCount(fakeLogPath)).toBe(1);
-            expect((await readSession()).metadata.claudeSessionId).toBe(claudeSessionIdBefore);
-            return true;
-        }, { timeoutMs: 30_000 });
+        expect((await readSession()).metadata.claudeSessionId).toBe(claudeSessionIdBefore);
+        const startingSessionCrypto = await readSession(startingSessionId);
+        if (!startingSessionCrypto.selectedSecret || !startingSessionCrypto.selectedUsesDataKeyVariant) {
+            throw new Error('Expected the starting Session to have a committed content key after replacement');
+        }
+        const recoveredPrompt = `DAEMON_CONTINUITY_RECOVERED_${randomUUID()}`;
+        console.info('Sending first input to the recovered starting Session');
+        await enqueueSessionPromptForScenario({
+            baseUrl: server.baseUrl,
+            token: auth.token,
+            sessionId: startingSessionId,
+            secret: startingSessionCrypto.selectedSecret,
+            encryptionVariant: 'dataKey',
+            text: recoveredPrompt,
+        });
+        await waitForAssistantMessageContaining({
+            baseUrl: server.baseUrl,
+            token: auth.token,
+            sessionId: startingSessionId,
+            secret: startingSessionCrypto.selectedSecret,
+            encryptionVariant: 'dataKey',
+            requiredSubstring: 'FAKE_CLAUDE_OK_1',
+            timeoutMs: 120_000,
+        });
+        console.info('The recovered starting Session answered');
+
+        const vendorEvents = await readFakeClaudeLogEvents(fakeLogPath);
+        const launches = vendorEvents.filter(event => event.type === 'invocation' && event.mode === 'sdk');
+        const invocationsFor = (prompt: string) => vendorEvents.filter(event =>
+            event.type === 'sdk_stdin' && event.hasUserText === true
+            && (typeof event.userText === 'string' ? event.userText
+                : typeof event.userTextPreview === 'string' ? event.userTextPreview : '').includes(prompt),
+        ).map(event => event.invocationId);
+        expect(invocationsFor(firstPrompt)).toEqual([firstSdkInvocation.invocationId]);
+        expect(invocationsFor(secondPrompt)).toEqual([firstSdkInvocation.invocationId]);
+        const recoveredInvocations = invocationsFor(recoveredPrompt);
+        expect(recoveredInvocations).toHaveLength(1);
+        expect(recoveredInvocations[0]).not.toBe(firstSdkInvocation.invocationId);
+        const firstSessionLaunches = launches.filter(event => event.invocationId === firstSdkInvocation.invocationId);
+        const startingSessionLaunches = launches.filter(event => event.invocationId === recoveredInvocations[0]);
+        expect(firstSessionLaunches).toHaveLength(1);
+        expect(startingSessionLaunches).toHaveLength(1);
+        expect(launches.length).toBe(firstSessionLaunches.length + startingSessionLaunches.length);
+        expectPidAlive(firstSdkPid);
 
         const stdoutPath = join(testDir, 'stop-kill-sessions.stdout.log');
         const stderrPath = join(testDir, 'stop-kill-sessions.stderr.log');
