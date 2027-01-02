@@ -576,19 +576,30 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         sessionId: string,
         reason?: 'continued_elsewhere',
     ): Promise<void> => {
-        // Ending an attempt that had already failed acknowledges that failure.
-        const endedBinding = adapter.getSnapshot().canStop ? recoveryBinding : null;
-        recoveryBinding = null;
-        await stopAdapter(adapter, sessionId, true, reason);
-        const snapshot = adapter.getSnapshot();
-        if (!disposed && endedBinding?.providerId === adapter.id && configuredProviderId === adapter.id
-            && recoveryBinding === null && snapshot.sessionId === sessionId
-            && isTerminalRetryableRecovery(snapshot)) {
-            // End released local media but could not confirm remote Stop, whatever the reason shown. Keep
-            // Retry bound to that exact Home/target; normal Start remains free.
-            recoveryBinding = endedBinding;
+        const beforeEnd = adapter.getSnapshot();
+        const endedBinding = recoveryBinding;
+        // A disconnected attempt still owns its admitted recovery target while
+        // End checks its retained Run. Authority changes can withdraw it.
+        if (beforeEnd.canStop) recoveryBinding = null;
+        const bindingDuringEnd = recoveryBinding;
+        const settleRecovery = (binding: VoiceRecoveryBinding | null) => {
+            if (disposed || recoveryBinding !== bindingDuringEnd) return;
+            recoveryBinding = binding;
             publishSnapshot();
+        };
+        try {
+            await stopAdapter(adapter, sessionId, true, reason);
+        } catch (error) {
+            settleRecovery(null);
+            throw error;
         }
+        const snapshot = adapter.getSnapshot();
+        const canRecover = endedBinding?.providerId === adapter.id
+            && configuredProviderId === adapter.id && snapshot.sessionId === sessionId
+            && isTerminalRetryableRecovery(snapshot)
+            // Successful End can preserve the earlier turn error for display.
+            && (beforeEnd.canStop || snapshot.errorFailureCause !== beforeEnd.errorFailureCause);
+        settleRecovery(canRecover ? endedBinding : null);
     };
 
     const emitChange = () => {

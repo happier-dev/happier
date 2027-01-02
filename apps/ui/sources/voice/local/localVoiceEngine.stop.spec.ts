@@ -328,7 +328,7 @@ describe('local voice engine stop', () => {
   });
 
   it.each(['terminal_run', 'inactive_terminal_carrier', 'inactive_carrier', 'unreachable', 'running',
-    'terminal_with_duplicate', 'terminal_inventory_unreachable', 'sweep_terminal_member', 'unreachable_with_duplicate'] as const)('completes public End locally after target_unavailable and admits Start (%s)', async (targetState) => {
+    'terminal_with_duplicate', 'terminal_inventory_unreachable', 'sweep_terminal_member', 'unreachable_with_duplicate'] as const)('completes public End locally after target_unavailable and allows recovery (%s)', async (targetState) => {
     const storage = await getStorage();
     const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
     storage.__setState({ settings: { ...storage.getState().settings, voice: {
@@ -447,13 +447,15 @@ describe('local voice engine stop', () => {
         targetState === 'sweep_terminal_member' ? ['failed', 'cancelled'] : ['cancelled', 'cancelled'],
       );
       const metadata = readVoiceAgentRunMetadataFromSession({ sessionId: retained.metadataSessionId, serverId: localVoiceHomeId });
-      if (targetState === 'unreachable' || targetState === 'running' || targetState === 'inactive_carrier' || targetState === 'unreachable_with_duplicate') {
+      const stopUnconfirmed = readRouteUnavailable || targetState === 'running';
+      if (stopUnconfirmed) {
         expect(metadata?.runId).toBe(previousRun.runId);
         expect(lifecycle.getAttemptTargetSessionAddress()).toEqual(target);
         expect(lifecycle.getSnapshot()).toMatchObject({ errorCode: 'provider_error', errorRecoveryAction: 'retry' });
         expect(previousRun.status).toBe(primaryTerminal ? 'failed' : 'running');
       } else {
         expect(metadata).toBeNull();
+        expect(lifecycle.getSnapshot().errorRecoveryAction).not.toBe('retry');
       }
       if (targetState === 'terminal_inventory_unreachable') {
         // Both the live Session route and its retained Action read report the
@@ -469,7 +471,7 @@ describe('local voice engine stop', () => {
       // readmission must adopt its retained Run rather than require a new daemon.
       sessionRpcWithServerScope.mockImplementation(targetState === 'unreachable_with_duplicate'
         ? responder : request => freshDaemon.dispatch(request.method, request.payload));
-      const start = targetState === 'running'
+      const start = stopUnconfirmed
         ? await executeVoiceConversationAction('ui.voice_global.recover', { expectedAttempt: getVoiceSessionPresentedAttemptId() }, { navigate() {} })
         : await executeVoiceConversationAction('ui.voice_global.start', {
           target: { kind: 'session', sessionAddress: target }, expectedAttempt: null,

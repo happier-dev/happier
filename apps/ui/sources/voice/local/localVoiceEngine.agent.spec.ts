@@ -2819,6 +2819,8 @@ describe('local voice engine agent behavior', () => {
         }
         await expect(toolResult.promise).resolves.toMatchObject({ toolResults: [{ result: { status: 'accepted' } }] });
         const answer = 'The migration check failed.';
+        // A late answer says whose it is.
+        const spokenAnswer = `Harbour: ${answer}`;
         const spokenBefore = expoSpeechSpeak.mock.calls.length;
         const ready = async (id: string) => {
             const event = await publishLocalVoiceTranscriptMessage({ sessionId, id, localId: id,
@@ -2833,13 +2835,13 @@ describe('local voice engine agent behavior', () => {
         await publishLocalVoiceAssistantMessage({ sessionId, id: 'harbour-answer', text: answer });
         await ready('harbour-ready');
         if (target === 'background') expect(storage.getState().sessionMessages[sessionId]?.latestReadyEventSeq).toBeFalsy();
-        await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.slice(spokenBefore).map(([text]) => text)).toContain(answer));
+        await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.slice(spokenBefore).map(([text]) => text)).toContain(spokenAnswer));
         await publishLocalVoiceTranscriptMessage({ sessionId, id: 'later-user', localId: 'later-input',
             messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Run another check.' } } } });
         await publishLocalVoiceAssistantMessage({ sessionId, id: 'harbour-later', text: 'An unrelated check finished.' });
         await ready('harbour-later-ready');
         await flushMicrotasks();
-        expect(expoSpeechSpeak.mock.calls.slice(spokenBefore).map(([text]) => text)).toEqual([answer]);
+        expect(expoSpeechSpeak.mock.calls.slice(spokenBefore).map(([text]) => text)).toEqual([spokenAnswer]);
     });
 
     it('tells the local Voice agent what is shared on each turn until Stop sharing', async () => {
