@@ -180,8 +180,8 @@ it.each(['dictation', 'conversation'] as const)('handles a second device while %
         })).resolves.toBe(true);
         const charge = await db.voiceConversation.findUniqueOrThrow({ where: { leaseId: dictationLease.id } });
         expect(charge).toMatchObject({
-            durationSeconds: 19,
-            billedUnits: 10,
+            durationSeconds: 15,
+            billedUnits: 8,
             providerUsage: { sttAudioBytes: 960, inputTokens: 0, outputTokens: 0, ttsCharacters: 0 },
         });
         await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs - 4_000);

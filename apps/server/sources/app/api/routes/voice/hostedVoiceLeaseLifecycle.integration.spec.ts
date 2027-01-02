@@ -357,8 +357,8 @@ it("moves a person's running call to their other device, counted once, and never
 
         const moved = await moveHere(person.id);
         expect([moved.statusCode, moved.json()]).toEqual([200, { ok: true }]);
-        // Reported seconds plus the time since that report, so moving is never a way around the minutes.
-        expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
+        // Moving bills the last measured duration. A late close can update provider cost.
+        expect(await settled(phone)).toEqual([{ durationSeconds: 10 }]);
         expect(wakes.splice(0)).toEqual([personRoom]);
         expect(await running(person.id)).toBe(false);
         expect(await running(other.id)).toBe(true);
@@ -395,7 +395,7 @@ it("moves a person's running call to their other device, counted once, and never
             expect(await rollup()).toEqual([{ voiceCents: 1200, voiceConversationCount: 1 }]);
         }
         expect((await bridge(phone, "claim", { sessionId: "phone-again" })).statusCode).toBe(404);
-        expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
+        expect(await settled(phone)).toEqual([{ durationSeconds: 10 }]);
         expect(await settled(stranger)).toEqual([]);
         expect((await bridge(stranger, "heartbeat", { sessionId: "stranger", durationSeconds: 18 })).statusCode).toBe(200);
 
@@ -472,7 +472,7 @@ it("reports a swept call’s request count as unknown until its socket supplies 
         expect(claim.statusCode, claim.body).toBe(200);
         const { providerUsage } = claim.json();
         expect(providerUsage.modelRequestCount).toBe(0);
-        expect((await post("heartbeat", { sessionId, durationSeconds: 0, billableForMs: 120_000, providerUsage })).statusCode).toBe(200);
+        expect((await post("heartbeat", { sessionId, durationSeconds: 0, providerUsage })).statusCode).toBe(200);
         // The socket disappears with its final report still outstanding.
         vi.setSystemTime(Date.now() + voiceHeartbeatGraceMs + voiceReconnectWindowMs);
         await sweepHostedVoiceLeases();
@@ -577,7 +577,7 @@ it.each(["no report", "heartbeat only", "final report"] as const)(
         const billedSeconds = firstDuration + 5;
         vi.setSystemTime(replacementStartedAt + 3_000);
         expect((await post("heartbeat", { sessionId: replacement, durationSeconds: firstDuration + 3,
-            billableForMs: 2000, providerUsage: { ...providerUsage, ttsCharacters: 150 } })).statusCode).toBe(200);
+            providerUsage: { ...providerUsage, ttsCharacters: 150 } })).statusCode).toBe(200);
         vi.setSystemTime(replacementStartedAt + 5_000);
         expect((await post("close", {
             sessionId: replacement, durationSeconds: billedSeconds, startedAtMs: replacementStartedAt, endedAtMs: Date.now(),

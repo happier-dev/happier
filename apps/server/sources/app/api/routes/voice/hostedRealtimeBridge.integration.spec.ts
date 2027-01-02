@@ -917,11 +917,11 @@ it("sends the signed final-credit cause across the real bridge socket when it ti
 
 it.each([
     { scenario: "late heartbeat", reportAt: 40, moveAt: 50, attested: 30, billed: 30 },
-    { scenario: "partial allowance", reportAt: 25, moveAt: 35, attested: 25, billed: 30 },
+    { scenario: "partial allowance", reportAt: 25, receiveAt: 34, moveAt: 35, attested: 25, billed: 25, finalReport: 30 },
     { scenario: "reconnect", reportAt: 40, moveAt: 50, attested: 35, billed: 35 },
-    { scenario: "reordered heartbeat", reportAt: 40, moveAt: 51, attested: 40, billed: 46 },
+    { scenario: "reordered heartbeat", reportAt: 40, moveAt: 51, attested: 40, billed: 40, finalReport: 46 },
 ])("settles lost Hosted Voice once after $scenario", async ({
-    scenario, reportAt, moveAt, attested, billed: durationSeconds,
+    scenario, reportAt, receiveAt = reportAt, moveAt, attested, billed: durationSeconds, finalReport = durationSeconds,
 }) => {
     const signingSecret = "move-signing-secret";
     const internalSecret = "move-internal-secret";
@@ -952,6 +952,8 @@ it.each([
                 delayedHeartbeat.resolve(usage);
                 throw new Error("Heartbeat request timed out");
             }
+            // Delay the already measured report at the HTTP boundary.
+            if (receiveAt !== reportAt) vi.setSystemTime(Date.now() + (receiveAt - reportAt) * 1_000);
             const result = await callbacks.heartbeatLease(usage);
             heartbeat.resolve(usage);
             return result;
@@ -1015,6 +1017,19 @@ it.each([
         expect(await balance()).toMatchObject({ remainingSeconds: 140, monthlyIncludedSeconds: 1800, packRemainingSeconds: 120 });
         const lease = await mint();
         const first = await connect(lease.token);
+        const leaseRow = () => db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.leaseId } });
+        let previousReport: Heartbeat | undefined;
+        if (receiveAt !== reportAt) {
+            // The older report was received in order. The real socket stays silent
+            // throughout, so its live coverage still ends at t30.
+            vi.setSystemTime(now.getTime() + 10_000);
+            await vi.advanceTimersByTimeAsync(5_000);
+            const { providerConversationId } = await leaseRow();
+            if (providerConversationId === null) throw new Error("Bridge did not claim the lease");
+            previousReport = { leaseId: lease.leaseId, sessionId: providerConversationId, durationSeconds: 15 };
+            expect(await callbacks.heartbeatLease(previousReport)).toBeUndefined();
+            expect(await leaseRow()).toMatchObject({ attestedDurationSeconds: 15, lastHeartbeatAt: new Date() });
+        }
         if (scenario === "reconnect") {
             await vi.advanceTimersByTimeAsync(5_000);
             first.destroy();
@@ -1041,28 +1056,44 @@ it.each([
                 if (received.includes('"type":"session.updated"')) break;
             }
             vi.setSystemTime(now.getTime() + reportAt * 1_000 - voiceHeartbeatIntervalMs);
-        } else {
+        } else if (!previousReport) {
             // The bridge's first report runs late while the App is silent.
             vi.setSystemTime(Date.now() + reportAt * 1_000 - voiceHeartbeatIntervalMs);
         }
-        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
+        await vi.advanceTimersByTimeAsync(previousReport ? (reportAt - 15) * 1_000 : voiceHeartbeatIntervalMs);
         const appliedHeartbeat = await heartbeat.promise;
-        const leaseRow = () => db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.leaseId } });
+        expect(appliedHeartbeat.durationSeconds).toBe(attested);
+        if (previousReport) {
+            expect(Date.now() - now.getTime()).toBe(receiveAt * 1_000);
+            expect(await callbacks.heartbeatLease(previousReport)).toBeUndefined();
+        }
         expect(await leaseRow()).toMatchObject({
             lastHeartbeatAt: new Date(), attestedDurationSeconds: attested, endedAt: null,
         });
         expect(await balance()).toMatchObject({ remainingSeconds: 20, hasRunningConversation: true });
 
-        const moveTime = Date.now() + (moveAt - reportAt) * 1_000;
+        const moveTime = Date.now() + (moveAt - receiveAt) * 1_000;
         if (scenario === "reordered heartbeat") {
             const older = await delayedHeartbeat.promise;
-            expect(older).toMatchObject({ durationSeconds: 15, billableForMs: 15_000 });
-            expect(appliedHeartbeat).toMatchObject({ durationSeconds: 40, billableForMs: 6_000 });
+            expect(older).toMatchObject({ durationSeconds: 15 });
+            expect(appliedHeartbeat).toMatchObject({ durationSeconds: 40 });
             await vi.advanceTimersByTimeAsync(1_000);
             expect(await callbacks.heartbeatLease(older)).toBeUndefined();
         }
         await vi.advanceTimersByTimeAsync(moveTime - Date.now());
-        expect((await post("/v1/voice/session/release", { endRunning: true })).statusCode).toBe(200);
+        const move = () => post("/v1/voice/session/release", { endRunning: true });
+        const topUpSeconds = previousReport ? 60 : 0;
+        if (previousReport) {
+            const [moved, claim] = await Promise.all([
+                move(),
+                callbacks.claimLease({ leaseId: lease.leaseId, sessionId: randomUUID() }),
+                inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: randomUUID(), grantSeconds: topUpSeconds, refund: null }])),
+            ]);
+            expect(moved.statusCode).toBe(200);
+            expect(claim.ok).toBe(false);
+        } else {
+            expect((await move()).statusCode).toBe(200);
+        }
         const settled = () => db.voiceConversation.findMany({
             where: { leaseId: lease.leaseId }, select: { durationSeconds: true, billedUnits: true },
         });
@@ -1074,12 +1105,14 @@ it.each([
         const expectedDebit = [{ key: `voice:lease:${lease.leaseId}`, seconds: 20 - durationSeconds }];
         expect(await settled()).toEqual(expectedCharge);
         expect(await packDebits()).toEqual(expectedDebit);
-        expect(await balance()).toMatchObject({ remainingSeconds: 140 - durationSeconds, packRemainingSeconds: 140 - durationSeconds });
+        const remaining = 140 + topUpSeconds - durationSeconds;
+        expect(await balance()).toMatchObject({ remainingSeconds: remaining, packRemainingSeconds: remaining });
 
         const replacement = await mint();
         await vi.advanceTimersByTimeAsync(5_000);
+        if (previousReport) first.destroy();
         const lateClose = await close.promise;
-        expect(lateClose.durationSeconds).toBe(durationSeconds);
+        expect(lateClose.durationSeconds).toBe(finalReport);
         await callbacks.closeLease(lateClose);
         const replay = await post("/v1/voice/session/complete", {
             leaseId: lease.leaseId, providerConversationId: lateClose.sessionId,
@@ -1102,8 +1135,9 @@ it.each([
                 leaseId: replacement.leaseId, providerConversationId: normalClose.sessionId,
             });
             expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 8, fundingSplit: { monthlySeconds: 0, packSeconds: 8 } });
-            expect(await packDebits()).toEqual([...expectedDebit, { key: `voice:lease:${replacement.leaseId}`, seconds: -8 }]);
-            expect(await balance()).toMatchObject({ remainingSeconds: 132 - durationSeconds, packRemainingSeconds: 132 - durationSeconds });
+            const expectedDebits = [...expectedDebit, { key: `voice:lease:${replacement.leaseId}`, seconds: -8 }];
+            expect(await packDebits()).toEqual(expectedDebits.sort((left, right) => left.seconds - right.seconds));
+            expect(await balance()).toMatchObject({ remainingSeconds: remaining - 8, packRemainingSeconds: remaining - 8 });
         } finally {
             responsive.close();
         }

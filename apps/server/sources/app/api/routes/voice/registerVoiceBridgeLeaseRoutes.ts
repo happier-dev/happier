@@ -110,16 +110,16 @@ export function registerVoiceBridgeLeaseRoutes(
 
     app.post(`${path}/heartbeat`, {
         onRequest: authorize,
-        schema: { params, body: z.object({ ...reportedUsage, billableForMs: z.optional(duration) }), response },
+        schema: { params, body: z.object(reportedUsage), response },
     }, async (request, reply) => {
         const { leaseId } = request.params;
-        const { sessionId, durationSeconds, billableForMs, providerUsage } = request.body;
+        const { sessionId, durationSeconds, providerUsage } = request.body;
         const found = await inHostedVoiceLeaseWrite(leaseId, "heartbeat", async (tx, lease) => {
             const now = new Date();
             const lastContact = lease.lastHeartbeatAt ?? lease.claimedAt;
             if (!matchesSocket(lease, sessionId) || lease.endedAt || lease.expiresAt <= now
                 || !lastContact || lastContact <= hostedVoiceHeartbeatCutoff(now)) return false;
-            // Keep receipt and billing cutoff paired with the newer attestation.
+            // Accept elapsed time measured by the bridge and track contact in Home time.
             if (durationSeconds < (lease.attestedDurationSeconds ?? 0) || durationSeconds > lease.reservedSeconds) return true;
             await tx.voiceSessionLease.updateMany({
                 where: admitted(leaseId, sessionId),
@@ -127,7 +127,7 @@ export function registerVoiceBridgeLeaseRoutes(
                     lastHeartbeatAt: now,
                     providerUsage: storeHostedVoiceProviderUsage(
                         lease.providerUsage, mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage),
-                        { type: "heartbeat", billableThroughMs: billableForMs === undefined ? null : now.getTime() + billableForMs },
+                        { type: "heartbeat" },
                     ),
                 },
             });

@@ -75,23 +75,19 @@ export async function readClaimedHostedVoiceLeaseIds(tx: Tx, accountId: string, 
 }
 
 /**
- * Ends a call at Home using its last attestation. Receipt time governs reachability, and the
- * bridge's billable deadline governs how far Home can extend a recent attestation.
+ * Ends a call at Home. Receipt time governs reachability. Only the bridge's
+ * measured duration can add billable time.
  */
 export function endRunningHostedVoiceLease(
     lease: Readonly<{ claimedAt: Date; lastHeartbeatAt: Date | null; expiresAt: Date;
-        attestedDurationSeconds: number; reservedSeconds: number; providerUsage: unknown }>,
+        attestedDurationSeconds: number; reservedSeconds: number }>,
     now: Date,
 ): Readonly<{ endedAt: Date; attestedDurationSeconds: number }> {
     const lastContactMs = (lease.lastHeartbeatAt ?? lease.claimedAt).getTime();
     const endedAtMs = Math.min(now.getTime(), lease.expiresAt.getTime(), lastContactMs + voiceHeartbeatGraceMs);
-    const billableThroughMs = readHostedVoiceUsageCoverage(lease.providerUsage).billableThroughMs ?? endedAtMs;
-    const unreportedSeconds = now.getTime() - lastContactMs <= voiceHeartbeatIntervalMs
-        ? Math.max(0, Math.floor((Math.min(endedAtMs, billableThroughMs) - lastContactMs) / 1_000))
-        : 0;
     return {
         endedAt: new Date(endedAtMs),
-        attestedDurationSeconds: Math.min(lease.reservedSeconds, lease.attestedDurationSeconds + unreportedSeconds),
+        attestedDurationSeconds: Math.min(lease.reservedSeconds, lease.attestedDurationSeconds),
     };
 }
 
@@ -148,39 +144,37 @@ function readStoredProviderUsage(stored: unknown): HostedVoiceProviderUsage {
 }
 
 function readHostedVoiceUsageCoverage(stored: unknown): {
-    billableThroughMs?: number | null;
-    earlierSocketUnreported?: true;
+    pendingFinalReport: boolean;
+    earlierSocketUnreported: boolean;
 } {
-    if (stored === null || typeof stored !== "object") return {};
+    const record = stored !== null && typeof stored === "object" ? stored : {};
     return {
-        ...("billableThroughMs" in stored ? {
-            billableThroughMs: typeof stored.billableThroughMs === "number" ? stored.billableThroughMs : null,
-        } : {}),
-        ...("earlierSocketUnreported" in stored ? { earlierSocketUnreported: true } : {}),
+        // Only the presence of the stored billableThroughMs key counts.
+        pendingFinalReport: "billableThroughMs" in record,
+        earlierSocketUnreported: "earlierSocketUnreported" in record,
     };
 }
 
 export function storeHostedVoiceProviderUsage(
     stored: unknown,
     usage: HostedVoiceProviderUsage,
-    report: { type: "reconnect" } | { type: "heartbeat"; billableThroughMs: number | null } | { type: "close" },
+    report: { type: "reconnect" | "heartbeat" | "close" },
 ) {
     const coverage = readHostedVoiceUsageCoverage(stored);
-    // Null on reconnect means the previous socket never reported. A heartbeat leaves its final report outstanding.
     const earlierSocketUnreported = coverage.earlierSocketUnreported
-        || (report.type === "reconnect" && (stored === null || coverage.billableThroughMs !== undefined));
+        || (report.type === "reconnect" && (stored === null || coverage.pendingFinalReport));
     return {
         ...usage,
         ...(earlierSocketUnreported ? { earlierSocketUnreported } : {}),
-        ...(report.type === "close" ? {} : { billableThroughMs: report.type === "heartbeat" ? report.billableThroughMs : null }),
+        ...(report.type === "close" ? {} : { billableThroughMs: null }),
     };
 }
 
 export function readSettledHostedVoiceProviderUsage(stored: unknown): HostedVoiceProviderUsage | undefined {
     if (stored === null) return undefined;
     const usage = readStoredProviderUsage(stored);
-    const { billableThroughMs, earlierSocketUnreported } = readHostedVoiceUsageCoverage(stored);
-    if (billableThroughMs === undefined && !earlierSocketUnreported) return usage;
+    const { pendingFinalReport, earlierSocketUnreported } = readHostedVoiceUsageCoverage(stored);
+    if (!pendingFinalReport && !earlierSocketUnreported) return usage;
     const { modelRequestCount: _partialModelRequestCount, ...partialUsage } = usage;
     return { ...partialUsage, llmUsageIncomplete: true };
 }
