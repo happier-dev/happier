@@ -1,3 +1,4 @@
+import { WorkflowJobPresetWorkSettingsV1Schema } from '../workStartPreferencesV1.js';
 import { RunBrowserSecretFillRequestV1Schema } from '../../browser/automation/v1.js';
 import { BrokerRunCredentialRefreshV1Schema } from '../../broker/brokerMachineCredentialV1.js';
 import { ReviewDocumentEditionV1Schema } from '../../reviews/reviewKindsV1.js';
@@ -604,6 +605,7 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
     && (signIns.startEnvironments === undefined || typeof signIns.startEnvironments === 'string')))),
   /** Presets selected by this start's steps, opened on the requester's device. */
   launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
+  jobPresetWorkSettings: z.optional(WorkflowJobPresetWorkSettingsV1Schema),
   /** Custom Action policies chosen for this Run and opened on the requester's device. */
   approvalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
   /** Only the existing Discussion this composed Review uses. */

@@ -95,7 +95,7 @@ export type PressedRestrictedWorkflowStart = Readonly<{
   signIns?: WorkflowRunSignInsV1;
   kept?: Readonly<{ mode: 'plain'; signIns?: WorkflowRunSignInsV1; launchFacts: RestrictedWorkflowFirstStart['launchFacts'];
     roles?: RestrictedWorkflowFirstStart['roles']; approvalProfiles?: RestrictedWorkflowFirstStart['approvalProfiles'];
-    launchProfiles?: RestrictedWorkflowFirstStart['launchProfiles'] }>
+    launchProfiles?: RestrictedWorkflowFirstStart['launchProfiles']; jobPresetWorkSettings?: RestrictedWorkflowFirstStart['jobPresetWorkSettings'] }>
     | Readonly<{ mode: 'e2ee'; homeId: string; start: RestrictedWorkflowFirstStart; namedSessions?: readonly KeptWorkflowSessionV1[] }>;
 }>;
 type PressedFirstStart = Readonly<{
@@ -344,11 +344,11 @@ export async function coordinateInstalledKeptWorkflowClaim(
       : undefined;
     const startClaim = keptWorkSettings ? { ...workflow, keptWorkSettings } : workflow;
     if (opened.mode === 'plain') {
-      const { definition, workflowCopy, launchFacts, roles, approvalProfiles, launchProfiles, signIns } = opened.material;
+      const { definition, workflowCopy, launchFacts, roles, approvalProfiles, launchProfiles, jobPresetWorkSettings, signIns } = opened.material;
       return await coordinate(workflow.acceptedEnvelope === undefined ? { ...startClaim,
         restrictedFirstStart: { mode: 'plain', runId: run.id, automationRunId: run.id, automationId, accountId,
           accountCurrentness, definition, workflowCopy, launchFacts, launchProfiles },
-      } : workflow, { machineAdmission, birth: null, kept: { mode: 'plain', launchFacts, roles, approvalProfiles, launchProfiles,
+      } : workflow, { machineAdmission, birth: null, kept: { mode: 'plain', launchFacts, roles, approvalProfiles, launchProfiles, jobPresetWorkSettings,
         signIns: signIns && readKeptSignInsForStart(signIns, Date.now(), accountId === custodianAccountId) } });
     }
     if (!seed) return unavailable;

@@ -43,6 +43,7 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
   deferSessionAgentCatalogToStep?: boolean;
   readAcpCatalog?: (signal?: AbortSignal) => Promise<AcpCatalogSnapshotV1>;
   readLaunchProfile: (profileId: string, signal?: AbortSignal) => Promise<AiLaunchProfile | null>;
+  jobPresetWorkSettings?: Materialization['effects']['jobPresetWorkSettings'];
   /** The Agent an ordinary new Session on this Machine starts with when neither its Preset nor its Role names one. */
   readDefaultSessionAgentTarget?: (target: MachineTarget) => ReturnType<NonNullable<Materialization['effects']['readDefaultSessionAgentTarget']>>;
   sessionActionPermissionDefaults?: Materialization['effects']['sessionActionPermissionDefaults'];
@@ -352,6 +353,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         },
         readWorkflowDefinition: (ref) => deps.readWorkflowDefinition(ref, target.signal),
         readLaunchProfile: (profileId) => deps.readLaunchProfile(profileId, target.signal),
+        jobPresetWorkSettings: deps.jobPresetWorkSettings,
         ...(deps.readDefaultSessionAgentTarget ? { readDefaultSessionAgentTarget: () => deps.readDefaultSessionAgentTarget!(target) } : {}),
         sessionActionPermissionDefaults: deps.sessionActionPermissionDefaults,
         ...(deps.readScheduledRoleManagedDefaults ? { readScheduledRoleManagedDefaults: project => deps.readScheduledRoleManagedDefaults!(project, target) } : {}),

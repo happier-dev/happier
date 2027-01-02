@@ -182,7 +182,7 @@ import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { prepareRetainedCrewRunStartsV1, type RetainedCrewRunStartsV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import type { RunOwnAgentV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
-import { createForeignWorkflowOwnAgentPresetCheck, prepareForeignRunLaunch, readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
+import { createForeignWorkflowOwnAgentPresetCheck, prepareForeignRunLaunch, readForeignRunLaunchProfile, readForeignWorkflowJobPresetSettings } from '@/sync/api/account/prepareForeignWorkflowLaunch';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
@@ -2194,7 +2194,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             try {
                 const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                 const { readWorkflowLentBrokeredModelsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
-                const { selectedLaunches } = readWorkflowStartLaunchChoicesV1({ ...choices, replay: restrictedReplay, restricted: true });
+                const { selectedLaunches, jobPresetId } = readWorkflowStartLaunchChoicesV1({ ...choices, replay: restrictedReplay, restricted: true });
                 const startEnvironments: RunStartEnvironmentV1[] = [];
                 const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
                 for (const { selector: { profileId } } of selectedLaunches) {
@@ -2234,7 +2234,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }
                 }
                 lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices, signIns?.pools);
+                const jobPreset = plainGuestBackgroundStart && jobPresetId && !cache.has(jobPresetId)
+                    ? await readForeignWorkflowJobPresetSettings(account, jobPresetId, params.signal) : undefined;
                 plainWorkflowSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                    ...(jobPreset?.jobPresetWorkSettings ? { jobPresetWorkSettings: jobPreset.jobPresetWorkSettings } : {}),
                     ...(startEnvironments.length ? { startEnvironments } : {}),
                     ...(sessionStartRules.length ? { sessionStartRules } : {}) };
                 plainWorkflowMaterial = { workflowRunActionChoices: settings.actionsSettingsV1,
@@ -2925,7 +2928,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const originalChoices = replay && !replacement && replaySource?.startChoicesReceipt && contentRoot && installationId
                 ? openRunStartChoicesReceiptV1(contentRoot, { ...binding, installationId, runId: replay.runId }, replaySource.startChoicesReceipt)
                 : null;
-            const { selectedLaunches, reuseOriginalChoices, originalReview } = readWorkflowStartLaunchChoicesV1({
+            const { selectedLaunches, reuseOriginalChoices, originalReview, jobPresetId } = readWorkflowStartLaunchChoicesV1({
                 ...sources, replay: replaySource, originalChoices, reviewId: reviewDiscussionId ?? undefined, restricted,
             });
             const sessionId = params.invocation?.defaultSessionId;
@@ -2933,7 +2936,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ? await readWorkflowOriginSelection(account, sessionId, machineId, params.signal) : undefined;
             const inheritedLaunches = originSelection?.profileId && !selectedLaunches.some(({ selector }) => selector.profileId === originSelection.profileId)
                 ? [{ selector: { profileId: originSelection.profileId }, sources: undefined, allowMissingProfile: false }] : [];
-            return { originSelection, selectedLaunches, inheritedLaunches, reuseOriginalChoices, originalReview };
+            return { originSelection, selectedLaunches, inheritedLaunches, reuseOriginalChoices, originalReview, jobPresetId };
         };
         const readWorkflowStartSignInNeeds = async (
             sources: Parameters<typeof readWorkflowReplaySignInChoicesV1>[0],
@@ -3390,7 +3393,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const approvalProfiles = await readWorkflowStartApprovalProfiles(account, replay && !replay.steps && !replacement
                             ? replaySource?.approvalProfileIds ?? []
                             : readWorkflowRunApprovalProfileIdsV1({ ...sources, request: startRequest }), params.signal);
-                        const { selectedLaunches, inheritedLaunches, originSelection, reuseOriginalChoices, originalReview } =
+                        const { selectedLaunches, inheritedLaunches, originSelection, reuseOriginalChoices, originalReview, jobPresetId } =
                             restrictedLaunchSetup ?? await readWorkflowStartLaunchSetup(sources, replaySource, root.machineId,
                                 root.installationId, contentRoot, encryptedRestrictedWorkflow);
                         const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
@@ -3414,6 +3417,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             }
                             if (Object.keys(launch.values).length) startEnvironments.push({ selection: launch.selection, values: launch.values });
                         }
+                        const jobPreset = encryptedRestrictedWorkflow && jobPresetId && !cache.has(jobPresetId)
+                            ? await readForeignWorkflowJobPresetSettings(account, jobPresetId, params.signal) : undefined;
                         const selectedProfiles = [...launchProfiles.values()];
                         const { roles, needs } = restrictedSignInInput
                             ?? await readWorkflowStartSignInNeeds(sources, replaySource, selectedProfiles, originSelection);
@@ -3459,6 +3464,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             ...(startChoicesReceipt ? { startChoicesReceipt } : {}),
                             roles, ...(birthSignIns ? { signIns: birthSignIns } : {}),
                             ...(selectedProfiles.length ? { launchProfiles: selectedProfiles } : {}),
+                            ...(jobPreset?.jobPresetWorkSettings ? { jobPresetWorkSettings: jobPreset.jobPresetWorkSettings } : {}),
                             ...(reviewKey ? { reviewKey } : {}),
                             ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),
                             ...(namedSessions.length > 0 ? { namedSessions: namedSessions.map(named => ({ sessionId: named.sessionId,

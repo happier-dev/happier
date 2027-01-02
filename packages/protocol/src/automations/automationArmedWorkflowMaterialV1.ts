@@ -1,3 +1,4 @@
+import type { WorkflowJobPresetWorkSettingsV1 } from '../sessions/workStartPreferencesV1.js';
 import { openAccountScopedJsonFrameV2, sealAccountScopedJsonFrameV2 } from '../crypto/accountScopedCipher.js';
 import { KeptWorkflowSavedSettingsV1Schema, KeptWorkflowWorkSettingsV1Schema,
   type KeptWorkflowSavedSettingsV1, type KeptWorkflowWorkSettingsV1 } from '../workflows/armedWorkflowCopyV1.js';
@@ -211,6 +212,7 @@ export type KeptWorkflowStartV1 = Readonly<{
   /** The accounts its steps sign in with and the own Agents they use, as they are now. */
   signIns?: WorkflowRunSignInsV1;
   launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
+  jobPresetWorkSettings?: WorkflowJobPresetWorkSettingsV1;
   approvalProfiles?: readonly SessionApprovalProfilePolicyV1[];
   /** Set when the schedule belongs to this Session. */
   session?: KeptWorkflowSessionV1;
@@ -222,7 +224,8 @@ export type KeptWorkflowStartV1 = Readonly<{
 export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'triggerId' | 'workflowCopy' | 'roles'>>,
   renewal: boolean, keepStartContent: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
     ownAgents?: ArmedWorkflowVersionsV1['ownAgents']; launchPresets?: ArmedWorkflowVersionsV1['launchPresets'];
-    launchProfiles?: KeptWorkflowStartV1['launchProfiles']; approvalProfiles?: KeptWorkflowStartV1['approvalProfiles'];
+    launchProfiles?: KeptWorkflowStartV1['launchProfiles']; jobPresetWorkSettings?: WorkflowJobPresetWorkSettingsV1;
+    approvalProfiles?: KeptWorkflowStartV1['approvalProfiles'];
     approvalProfileVersions?: ArmedWorkflowVersionsV1['approvalProfiles'] }>>;
 
 /** Adds what only the person's own sign-in can read, and seals it for that one computer. */
@@ -236,7 +239,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
   armingGrantId: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
-  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, roles, signIns, launchProfiles, approvalProfiles, session, namedSessions, savedWorkSettings }, runKeyCensus } = input;
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, roles, signIns, launchProfiles, jobPresetWorkSettings, approvalProfiles, session, namedSessions, savedWorkSettings }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
   const holder = { ...computer, automationId, triggerId };
   const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, holder);
@@ -247,6 +250,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
       armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}), ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
     ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles: [...launchProfiles] } : {}),
+    ...(jobPresetWorkSettings ? { jobPresetWorkSettings } : {}),
     ...(approvalProfiles ? { approvalProfiles: [...approvalProfiles] } : {}), runKeySeed,
     ...(savedWorkSettings ? { savedWorkSettings } : {}),
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
@@ -310,7 +314,7 @@ function deriveKeptWorkSettingsKey(seed: Uint8Array, scope: AutomationKeptStartP
 
 async function prepareAutomationKeptStartMaterialV1(input: PrepareAutomationKeptStartV1Input): Promise<AutomationKeptStartGrantRequestV1['keptMaterial']> {
   const { start, computer, settings, armingGrantId } = input;
-  const { automationId, templateVersion, content: definition, workflowCopy, roles, launchProfiles, approvalProfiles, namedSessions } = start;
+  const { automationId, templateVersion, content: definition, workflowCopy, roles, launchProfiles, jobPresetWorkSettings, approvalProfiles, namedSessions } = start;
   const { homeId, accountId } = computer;
   const { startContent, startContentOmissions, ...signIns } = start.signIns ?? { accounts: [], defaultsByAgentTargetKey: {} };
   const partA = AutomationKeptStartPlainPartAV1Schema.parse({
@@ -321,6 +325,7 @@ async function prepareAutomationKeptStartMaterialV1(input: PrepareAutomationKept
     ...(start.signIns ? { signIns } : {}),
     ...(roles ? { roles } : {}),
     ...(launchProfiles ? { launchProfiles: [...launchProfiles] } : {}),
+    ...(jobPresetWorkSettings ? { jobPresetWorkSettings } : {}),
     ...(approvalProfiles ? { approvalProfiles: [...approvalProfiles] } : {}),
     ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
   });
@@ -974,7 +979,8 @@ const scopedClaimPlaintextSchema: z.ZodMiniType<ScopedClaimPlaintextV1> = lazyZo
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<
-  Omit<ScopedClaimPlaintextV1, 'runDataKey' | 'brokerRefresh'> & { runDataKey: Uint8Array; brokerRefresh?: BrokerRunCredentialRefreshV1; launchProfiles?: RestrictedStartLaunchProfileV1[]; approvalProfiles?: SessionApprovalProfilePolicyV1[] }
+  Omit<ScopedClaimPlaintextV1, 'runDataKey' | 'brokerRefresh'> & { runDataKey: Uint8Array; brokerRefresh?: BrokerRunCredentialRefreshV1; launchProfiles?: RestrictedStartLaunchProfileV1[];
+    jobPresetWorkSettings?: WorkflowJobPresetWorkSettingsV1; approvalProfiles?: SessionApprovalProfilePolicyV1[] }
 >;
 
 /** Called only after the installed registration's origin and X-Wing box have verified. */
@@ -1073,6 +1079,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
       ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
       ...(material.roles ? { roles: material.roles } : {}),
       ...('launchProfiles' in material && material.launchProfiles ? { launchProfiles: material.launchProfiles } : {}),
+      ...('jobPresetWorkSettings' in material && material.jobPresetWorkSettings ? { jobPresetWorkSettings: material.jobPresetWorkSettings } : {}),
       ...('approvalProfiles' in material && material.approvalProfiles ? { approvalProfiles: material.approvalProfiles } : {}),
       // An arm held by Happier names its accounts only: a step that needs one stops until it was handed over for this Run.
       ...(material.signIns ? { signIns: { accounts: [], ...material.signIns } } : {}),

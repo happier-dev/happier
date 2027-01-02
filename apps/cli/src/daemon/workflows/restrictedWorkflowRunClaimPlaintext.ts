@@ -90,8 +90,8 @@ export function bindKeptStartToCredentials(credentials: StoredCredentials, runId
   const scoped = { token: credentials.token, encryption: null };
   if (kept.mode === 'e2ee') return bindScopedWorkflowRun(
     bindRestrictedStartToCredentials(scoped, runId, kept.start, namedSessions, requesterAccountId), { runId, requesterAccountId });
-  const { signIns, launchFacts, roles, approvalProfiles, launchProfiles } = kept;
-  return bindScopedWorkflowRun(scoped, { runId, requesterAccountId, signIns, launchFacts, roles, approvalProfiles, launchProfiles });
+  const { signIns, launchFacts, roles, approvalProfiles, launchProfiles, jobPresetWorkSettings } = kept;
+  return bindScopedWorkflowRun(scoped, { runId, requesterAccountId, signIns, launchFacts, roles, approvalProfiles, launchProfiles, jobPresetWorkSettings });
 }
 
 function bindScopedWorkflowRun(credentials: StoredCredentials, scope: NonNullable<StoredCredentials['pressedWorkflowRun']>): StoredCredentials {
@@ -165,7 +165,7 @@ export function bindHeldRunKey(credentials: StoredCredentials, { accountXWingPub
 
 /** The computer's own sign-in plus the Run key and the person's public key its sealed start brought, exactly as a guest's Run is held. */
 export function bindRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
-  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'roles' | 'signIns' | 'brokerRefresh' | 'launchProfiles' | 'approvalProfiles' | 'stepApprovalAccountMlDsa65Pk'>,
+  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'roles' | 'signIns' | 'brokerRefresh' | 'launchProfiles' | 'jobPresetWorkSettings' | 'approvalProfiles' | 'stepApprovalAccountMlDsa65Pk'>,
   namedSessions?: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']['namedSessions'],
   requesterAccountId?: string,
 ): StoredCredentials {
@@ -176,6 +176,7 @@ export function bindRestrictedStartToCredentials(credentials: StoredCredentials,
     runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts,
     ...(start.roles ? { roles: start.roles } : {}),
     ...(start.launchProfiles ? { launchProfiles: start.launchProfiles } : {}),
+    ...(start.jobPresetWorkSettings ? { jobPresetWorkSettings: start.jobPresetWorkSettings } : {}),
     ...(start.approvalProfiles ? { approvalProfiles: start.approvalProfiles } : {}),
     ...(start.brokerRefresh ? { brokerRefresh: start.brokerRefresh } : {}),
     ...(start.signIns ? { signIns: start.signIns } : {}), ...(namedSessions ? { namedSessions } : {}) } });

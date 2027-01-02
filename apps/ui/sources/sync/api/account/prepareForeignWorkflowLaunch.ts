@@ -1,3 +1,4 @@
+import { projectWorkflowJobPresetWorkSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import type { RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { createWorkflowOwnAgentPresetCheckV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -7,25 +8,36 @@ import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/work
 import { ProfileRowOperationError, readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export function readWorkflowPresetVersion(profile: AiLaunchProfile | null): string | null {
     return profile ? JSON.stringify([profile.profileRecordRevision ?? profile.updatedAt, profile.revision ?? null]) : null;
 }
 
-export async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal, crew?: Readonly<{ roleId?: string }>) {
+async function readForeignWorkflowPreset(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
     let reason: string | undefined;
-    let version: string | null = null;
-    const profile = await prepareRestrictedStartLaunchProfileV1(profileId, async id => {
-        try {
-            const selected = await readSelectedProfileCatalogProfileInContext(account, id, { signal, onUnavailable: value => { reason = value; } });
-            version = readWorkflowPresetVersion(selected);
-            return selected;
-        } catch (error) {
-            if (!(error instanceof ProfileRowOperationError)) throw error;
-            reason = error.code;
-            return null;
-        }
-    }, crew);
+    try {
+        const selected = await readSelectedProfileCatalogProfileInContext(account, profileId, { signal, onUnavailable: value => { reason = value; } });
+        return { selected, reason };
+    } catch (error) {
+        if (!(error instanceof ProfileRowOperationError)) throw error;
+        return { selected: null, reason: error.code };
+    }
+}
+
+export async function readForeignWorkflowJobPresetSettings(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
+    const { selected } = await readForeignWorkflowPreset(account, profileId, signal).catch(() => {
+        throwIfAborted(signal);
+        account.assertCurrent();
+        return { selected: null };
+    });
+    return { jobPresetWorkSettings: projectWorkflowJobPresetWorkSettingsV1(selected), version: readWorkflowPresetVersion(selected) };
+}
+
+export async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal, crew?: Readonly<{ roleId?: string }>) {
+    const { selected, reason } = await readForeignWorkflowPreset(account, profileId, signal);
+    const profile = await prepareRestrictedStartLaunchProfileV1(profileId, async () => selected, crew);
+    const version = readWorkflowPresetVersion(selected);
     return { profile: !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile,
         version, reason, missing: reason === 'profile-not-found' || reason === 'disabled' };
 }

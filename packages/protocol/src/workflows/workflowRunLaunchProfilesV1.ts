@@ -25,6 +25,9 @@ import { PersonalSessionModelRefSchema, SessionModelSelectionSchema, type Sessio
 import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/providerModelSelectionV1.js';
 import { readAuthoredSessionModelSelection, type SessionTeamCredentialBindingIntentListV1 } from '../teams/credentials/sessionBindingIntentV1.js';
 import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSessionStartV1.js';
+import type { WorkflowJobPresetWorkSettingsV1 } from '../sessions/workStartPreferencesV1.js';
+import { readLeveledSettingChoiceV1 } from '../teams/leveledSettingsV1.js';
+import type { AiLaunchProfile } from '../profiles/read.js';
 import type { RestrictedStartLaunchProfileV1, RestrictedWorkflowOwnAgentStartV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowPoolModelChoiceV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
@@ -336,6 +339,18 @@ export function readWorkflowRunLaunchSelectionsV1(
   return choices ? readWorkflowDefinitionLaunchSelectionsV1(choices) : [];
 }
 
+export function projectWorkflowJobPresetWorkSettingsV1(profile: AiLaunchProfile | null): WorkflowJobPresetWorkSettingsV1 | undefined {
+  const settings = profile ? projectSessionStartPresetV1(profile).settings : undefined;
+  const bigWork = readLeveledSettingChoiceV1(settings, 'coordinationBigWork');
+  const saveAsTasks = readLeveledSettingChoiceV1(settings, 'coordinationSaveAsTasks');
+  if (!bigWork && !saveAsTasks) return undefined;
+  // A null preserves the existing repair notice without carrying the unreadable value.
+  return {
+    ...(bigWork ? { coordinationBigWork: bigWork.ok ? bigWork.value : null } : {}),
+    ...(saveAsTasks ? { coordinationSaveAsTasks: saveAsTasks.ok ? saveAsTasks.value : null } : {}),
+  };
+}
+
 type WorkflowReplayLaunchSource = Awaited<ReturnType<typeof prepareWorkflowReplaySourceV1>>;
 type WorkflowLaunchSources = Readonly<{
   request: WorkflowSignInRequest;
@@ -367,13 +382,16 @@ export function readWorkflowStartLaunchChoicesV1(input: WorkflowLaunchSources & 
   const reuseOriginalChoices = Boolean(replay && !replay.steps && !input.replay?.replacementReview);
   // A frozen Restricted start can outlive a removed Preset if it has no secrets to reopen.
   const frozenRestrictedStart = input.restricted && Boolean(input.replay?.signInChoices);
+  const choices = reuseOriginalChoices ? undefined
+    : readWorkflowRunDefinitionChoicesV1({ ...input, request: readWorkflowReplayStartRequestV1(input.request, input.replay) });
   const selectedLaunches = replay && reuseOriginalChoices
     ? (replay.intent !== 'another_round' || originalReview ? input.originalChoices ?? [] : [])
       .filter(choice => 'selector' in choice)
       .map(choice => ({ ...choice, allowMissingProfile: frozenRestrictedStart && Object.keys(choice.sources).length === 0 }))
-    : readWorkflowRunLaunchSelectionsV1({ ...input, request: readWorkflowReplayStartRequestV1(input.request, input.replay) })
+    : (choices ? readWorkflowDefinitionLaunchSelectionsV1(choices) : [])
       .map(selector => ({ selector, sources: undefined, allowMissingProfile: false }));
-  return { selectedLaunches, reuseOriginalChoices, originalReview };
+  const jobPresetId = input.restricted ? choices?.root.defaults.profileId : undefined;
+  return { selectedLaunches, reuseOriginalChoices, originalReview, jobPresetId };
 }
 
 export function readWorkflowDefinitionLaunchSelectionsV1(input: WorkflowDefinitionChoices): readonly WorkflowLaunchSelection[] {

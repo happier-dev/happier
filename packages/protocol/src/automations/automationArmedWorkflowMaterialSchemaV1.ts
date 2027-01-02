@@ -1,3 +1,4 @@
+import { WorkflowJobPresetWorkSettingsV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { SessionApprovalProfilePolicyV1Schema } from '../actions/approvalProfileActionRowV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { SessionAgentSpawnPolicyV1StrictSchema, WorkDepthLimitV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -70,6 +71,7 @@ export function keptWorkflowMaterialFields() {
     roles: z.optional(RequesterRolesV1Schema),
     launchFacts: WorkflowMaterializationLaunchFactsSchema,
     launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
+    jobPresetWorkSettings: z.optional(WorkflowJobPresetWorkSettingsV1Schema),
     approvalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
     namedSessions: z.optional(z.array(KeptWorkflowSessionV1Schema)),
   };

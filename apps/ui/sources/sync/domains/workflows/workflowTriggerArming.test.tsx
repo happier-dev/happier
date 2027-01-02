@@ -1,5 +1,5 @@
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
-import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyPairFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -2136,7 +2136,7 @@ describe('saving an unattended trigger held by Happier', () => {
         harness.answer(serverId, 'POST /v1/machines/read-batch', { body: MachineReadBatchResponseV1Schema.parse({
             results: [{ machineId, status: 'found', machine }],
         }) });
-        return { machineId, installationId };
+        return { machineId, installationId, installationXWingSeed: installationXWingSeedFixture(signer.publicKey) };
     }
 
     it.each(['plain', 'e2ee'] as const)('saves a %s Account schedule on an offline Restricted Machine with a kept arm', async mode => {
@@ -2162,23 +2162,69 @@ describe('saving an unattended trigger held by Happier', () => {
 
     it.each(['plain', 'e2ee'] as const)('Update gives a %s Account schedule kept on a Restricted Machine its choices of now', async mode => {
         const home = await createArmingHome('e2ee', undefined, mode);
-        const { machineId, installationId } = answerOfflineRestrictedMachine(home.serverId);
+        const { machineId, installationId, installationXWingSeed } = answerOfflineRestrictedMachine(home.serverId);
         if (mode === 'plain') harness.answer(home.serverId, 'POST /v3/automations/runs/workflow-storage', { status: 500, body: {} });
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected an Account scope');
+        const { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema, sealProfileRecordContentV1 } =
+            await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+        const { AutomationKeptStartGrantRequestV1Schema, AutomationKeptStartMaterialV1Schema } =
+            await import('@happier-dev/protocol/automations/automationApiV3');
+        const { openAutomationKeptStartMaterialV1 } = await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
+        const profileId = 'schedule-job-preset';
+        const first = { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'only_when_i_ask' } as const;
+        const second = { coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'always' } as const;
+        const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 });
+        const sealing = { mode, writePolicy, randomBytes: getRandomBytes,
+            material: mode === 'e2ee' ? { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(home.recoverySecret) } : null };
+        const answerPreset = (revision: number, settings: typeof first | typeof second) => {
+            const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
+                definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Private schedule Preset',
+                    createdAt: 1, updatedAt: revision, settings } } });
+            harness.answer(home.serverId, 'POST ' + PROFILE_RECORD_READ_ROUTE_V1, { select: raw => {
+                expect(raw).toMatchObject({ id: profileId });
+                return { body: { row: { status: 'present', revision, content: sealProfileRecordContentV1({ ...sealing, record }) },
+                    transferControl: { status: 'present', revision, content: sealProfileTransferContentV1({ ...sealing, record: {
+                        v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
+                        inventory: [{ kind: 'account_row', id: profileId, revision }],
+                    } }) } } };
+            } });
+        };
+        const openWrite = async (position: number) => {
+            const grant = AutomationKeptStartGrantRequestV1Schema.parse(home.writes[position]?.input.restrictedArmingGrant);
+            return openAutomationKeptStartMaterialV1({ keptMaterial: AutomationKeptStartMaterialV1Schema.parse(grant.keptMaterial),
+                holder: { accountId, homeId, machineId, installationId, automationId: grant.automationId }, installationXWingSeed });
+        };
         const now = vi.spyOn(Date, 'now');
         try {
             const savedAt = Date.now();
             now.mockReturnValue(savedAt);
-            const { set } = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
-                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-            }) }, project: { machineId, directory: '/repo' }, trigger: schedule });
+            answerPreset(1, first);
+            const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { profileId,
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                blocks: [{ kind: 'step', id: 'check', document: { text: 'Check the project' },
+                    execution: { conversation: { kind: 'fresh' }, profileId: null } }],
+            });
+            const { set } = await addWorkflowTrigger({ target: { kind: 'inline', definition },
+                project: { machineId, directory: '/repo' }, trigger: schedule });
             expect(set.context?.armedWorkflow?.savedWorkSettings?.savedAt).toBe(savedAt);
 
+            expect((await openWrite(0))?.material.jobPresetWorkSettings).toEqual(first);
+            const firstVersion = set.context?.armedWorkflow?.launchPresets?.find(preset => preset.profileId === profileId);
+            expect(firstVersion).toMatchObject({ profileId, version: expect.any(String), secrets: [] });
+
             now.mockReturnValue(savedAt + 60_000);
+            answerPreset(2, second);
             const updated = await saveUnheldTriggerSet(set, lifetime, 'work-settings');
             expect(updated?.set.context?.armedWorkflow?.savedWorkSettings?.savedAt).toBe(savedAt + 60_000);
+            const updatedVersion = updated?.set.context?.armedWorkflow?.launchPresets?.find(preset => preset.profileId === profileId);
+            expect(updatedVersion).toMatchObject({ profileId, version: expect.any(String), secrets: [] });
+            expect(updatedVersion?.version).not.toEqual(firstVersion?.version);
+            expect((await openWrite(1))?.material.jobPresetWorkSettings).toEqual(second);
             expect(home.writes.slice(1)).toEqual([{ method: 'PUT', input: expect.objectContaining({ enabled: true,
                 restrictedArmingGrant: expect.objectContaining({ issuerMode: 'kept_start', machineId, installationId }) }) }]);
         } finally {
@@ -2218,7 +2264,11 @@ describe('saving an unattended trigger held by Happier', () => {
             now.mockReturnValue(savedAt);
             home.settings.writeElsewhere({ hostedWorkflowCustodyAllowed: true, coordinationHelperQuietReport: { afterMinutes: 2 } });
             const { set } = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
-                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                defaults: { profileId: 'settings-only-preset', agentTarget: { kind: 'agent',
+                    identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                blocks: [{ kind: 'step', id: 'check', document: { text: 'Check the project', references: [], attachments: [] },
+                    input: [], result: { kind: 'text' },
+                    execution: { conversation: { kind: 'fresh' }, profileId: null } }],
             }) }, project: { machineId, directory: '/repo' }, trigger: schedule });
 
             now.mockReturnValue(savedAt + 60_000);
@@ -2227,6 +2277,9 @@ describe('saving an unattended trigger held by Happier', () => {
             const updated = await saveUnheldTriggerSet(set, lifetime, 'work-settings');
             expect(home.writes.map(write => write.method)).toEqual(['POST', 'PUT']);
             expect(home.writes[1]?.input).not.toHaveProperty('restrictedArmingGrant');
+            const { PROFILE_RECORD_READ_ROUTE_V1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+            expect(harness.requestsFor(PROFILE_RECORD_READ_ROUTE_V1)
+                .filter(request => (request.input as { id?: string } | undefined)?.id === 'settings-only-preset')).toHaveLength(0);
             expect(updated?.set.context?.armedWorkflow?.savedWorkSettings).toMatchObject({
                 savedAt: savedAt + 60_000, privateSettings: { member },
             });

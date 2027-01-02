@@ -9690,7 +9690,9 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     'requester custom Agent', 'deleted requester custom Agent',
     'requester custom Agent full replay', 'requester custom Agent full replay with deleted Preset',
     'Team model full replay with present preset', 'Team model full replay with deleted preset',
-    'Team model full replay with deleted preset with a secret'] as const)(
+    'Team model full replay with deleted preset with a secret',
+    'job Preset on a saved Workflow', 'job Preset on a nested Workflow', 'job Preset on an armed schedule',
+    'job Preset already used to launch', 'job Preset unavailable to its requester', 'job Preset unreadable by its requester'] as const)(
     'checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
     const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
     const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -9824,6 +9826,119 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     const presetValue = 'fixture-preset-value';
     const startAction = (await import('@happier-dev/protocol/actions/actionIds')).SESSION_SPAWN_NEW_ACTION_ID_V1;
     const rule = { kind: 'action' as const, phase: 'before' as const, actionIds: [startAction], mode: 'wait' as const, onFailure: 'refuse' as const };
+    const jobPresetCase = signer.startsWith('job Preset');
+    const jobLaunches = signer === 'job Preset already used to launch';
+    const jobUnreadable = signer === 'job Preset unreadable by its requester';
+    const jobUnavailable = signer === 'job Preset unavailable to its requester' || jobUnreadable;
+    const jobProfileId = jobLaunches ? presetId : 'job-settings-preset';
+    const jobWorkflowId = '1c1c06f8-b9e0-4fb9-8931-492aa80853ac';
+    const jobChildId = '1c1c06f8-b9e0-4fb9-8931-492aa80853ad';
+    const jobRevision = { headerVersion: 1, bodyVersion: 1 };
+    const jobSettings = { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'only_when_i_ask' } as const;
+    const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+    const jobStepDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+        { kind: 'step', id: 'fresh', document: { text: 'Start work' }, execution: { conversation: { kind: 'fresh' }, profileId: presetId } },
+        { kind: 'step', id: 'continued', document: { text: 'Continue work' }, execution: { profileId: presetId,
+            conversation: { kind: 'from_step', producer: { blockId: 'fresh', scope: { kind: 'current' } } } } },
+    ] });
+    const nestedJob = signer === 'job Preset on a nested Workflow';
+    const jobDefinition = WorkflowDefinitionV1Schema.parse({ ...jobStepDefinition, defaults: { profileId: jobProfileId },
+        ...(nestedJob ? { blocks: [{ kind: 'workflow', id: 'child', workflowRef: jobChildId, input: {}, execution: { profileId: null } }] } : {}) });
+    if (jobPresetCase) {
+        const { sealProfileRecordContentV1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+        const sealing = { mode: 'e2ee' as const, randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
+        const profile = (id: string, fields: Record<string, unknown>, secretBindings = {}) => ProfileRecordV1Schema.parse({
+            v: 1, id, enabled: true, promptStack: [], secretBindings, definition: { kind: 'inline', profile: {
+                v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 2, ...fields,
+            } },
+        });
+        const jobProfile = profile(jobProfileId, { name: 'Private job Preset', settings: { ...jobSettings, coordinationWorkAtOnce: { limit: 3 } },
+            envVarRequirements: [{ name: 'PRIVATE_JOB_TOKEN', kind: 'secret', required: true }],
+            extraEnvironmentVariables: [{ name: 'PRIVATE_JOB_REGION', value: 'private-region' }],
+            connectedAccounts: [{ purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream_api_key' },
+                choice: { account: 'personal', target: { kind: 'account', account: { service: pickedAccount.service, accountId: 'private-account' } } } }],
+        }, { PRIVATE_JOB_TOKEN: formatSharedSavedSecretRefV1('private-job-secret') });
+        const stepProfile = profile(presetId, { preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
+            settings: jobLaunches ? jobSettings : { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'when_it_helps' } });
+        const transferControl = { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
+            record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [...new Set([jobProfileId, presetId])].map(id => ({ kind: 'account_row', id, revision: 1 })) } }) };
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { select: raw => {
+            const id = raw && typeof raw === 'object' && 'id' in raw ? raw.id : null;
+            if (jobUnavailable && id === jobProfileId) return jobUnreadable ? { body: {} } : { status: 403, body: {} };
+            const row = [stepProfile, jobProfile].find(item => item.id === id);
+            if (!row) throw new Error('Unexpected Preset read');
+            return { body: { transferControl, row: { status: 'present', revision: 1, content: sealProfileRecordContentV1({ ...sealing, record: row }) } } };
+        } });
+        vi.spyOn(captured.workflowArtifacts, 'read').mockImplementation(async id => {
+            const definition = id === jobWorkflowId ? jobDefinition : id === jobChildId ? jobStepDefinition : undefined;
+            return definition ? { artifactId: id, revision: jobRevision, header: { kind: 'workflow-definition.v1' },
+                body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), access: 'owner', storageMode: 'e2ee' } : null;
+        });
+    }
+    const checkJobPresets = async (
+        material: Pick<import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').WorkflowRunBirthV1, 'launchProfiles' | 'jobPresetWorkSettings'>,
+        definition: typeof jobDefinition, child?: typeof jobStepDefinition,
+    ) => {
+        const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        expect(material.jobPresetWorkSettings).toEqual(jobLaunches || jobUnavailable ? undefined : jobSettings);
+        if (!jobLaunches) expect(readWorkflowRunLaunchProfileV1(material, jobProfileId)).toBeNull();
+        const sent = JSON.stringify(material);
+        for (const privateChoice of ['Private job Preset', 'PRIVATE_JOB_TOKEN', 'PRIVATE_JOB_REGION', 'private-region', 'private-account', 'private-job-secret', 'coordinationWorkAtOnce']) {
+            expect(sent).not.toContain(privateChoice);
+        }
+        const materialized = await materializeWorkflowAcceptedSnapshotV1({
+            definition, admission: { kind: 'user' },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+                authorization: { principal: { kind: 'host' } }, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } },
+            effects: { resolveTargetAvailability: async () => true,
+                readLaunchProfile: async id => readWorkflowRunLaunchProfileV1(material, id),
+                jobPresetWorkSettings: material.jobPresetWorkSettings,
+                readWorkflowDefinition: async () => child ? { sourceKey: jobChildId, definition: child } : null,
+                readScheduledRoleManagedDefaults: async () => ({ projectDefaults: { settings: {
+                    coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'always',
+                } } }),
+            },
+        });
+        if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+        const workStartPreferencesV1 = jobUnavailable
+            ? { v: 1, bigWork: 'start_right_away', bigWorkSource: 'project', saveAsTasks: 'always', saveAsTasksSource: 'project' }
+            : { v: 1, bigWork: 'show_plan_first', bigWorkSource: 'preset', saveAsTasks: 'only_when_i_ask', saveAsTasksSource: 'preset' };
+        expect(materialized.snapshot.materializedLeaves.filter(leaf => leaf.kind === 'step')).toMatchObject([
+            { blockId: 'fresh', selection: { profileId: presetId, workStartPreferencesV1 } },
+            { blockId: 'continued', selection: { conversation: { kind: 'from_step' }, workStartPreferencesV1 } },
+        ]);
+    };
+    if (signer === 'job Preset on an armed schedule') {
+        const { prepareKeptWorkflowPresets } = await import('@/sync/ops/actions/prepareKeptWorkflowPresets');
+        const { openRetainedArmedWorkflowV1, sealKeptWorkflowStartV1 } =
+            await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const definition = { inlineDefinition: jobDefinition, executionTarget: { kind: 'session' as const }, workspace: { directory: '/repo' } };
+        const workflowCopy = { children: {} };
+        const holder = { homeId, accountId: captured.accountId, machineId, installationId, automationId: 'saved-schedule', triggerId: 'schedule' };
+        const { launchProfiles, startEnvironments, jobPresetWorkSettings } = await prepareKeptWorkflowPresets(captured,
+            { triggerId: holder.triggerId, definition, workflowCopy }, false, undefined, 'restricted');
+        const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId: captured.accountId, recoverySecret: secret });
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const sealedStart = await sealKeptWorkflowStartV1({
+            start: { automationId: holder.automationId, triggerId: holder.triggerId, templateVersion: 1, content: definition, workflowCopy,
+                launchProfiles, jobPresetWorkSettings, signIns: { accounts: [], defaultsByAgentTargetKey: {}, startEnvironments } },
+            contentRoot, settings: settingsParse({}),
+            computer: { ...holder, installationXWingPublicKey: installation.installationXWingPublicKey },
+            runKeyCensus: { ownerAccountId: captured.accountId, ownerAccountCurrentness: { mode: 'e2ee', version: 1,
+                contentKeyFingerprint: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials).contentKeyFingerprint },
+                ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(verified.publicKey), bindingFingerprint: verified.bindingFingerprint } },
+            armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', randomBytes: getRandomBytes,
+        });
+        const kept = await openRetainedArmedWorkflowV1({ sealedStart, holder, installationXWingSeed: installationXWingSeedFixture(installedEd.publicKey) });
+        if (!kept?.definition.inlineDefinition) throw new Error('Expected the armed Workflow');
+        await checkJobPresets(kept, kept.definition.inlineDefinition);
+        return;
+    }
     const presetSource = answersDiscussion ? { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [{
         kind: 'action', id: 'start', actionId: startAction, input: {
             executionTarget: { kind: 'literal', value: { serverId: homeId, machineId } },
@@ -9930,7 +10045,8 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
             ...start, source: { kind: 'saved', definitionId, revision },
         }, { surface: 'ui' });
     } else {
-        result = await dispatch(start);
+        result = await dispatch(jobPresetCase ? { ...start, executionTarget: { kind: 'session' },
+            source: { kind: 'saved', definitionId: jobWorkflowId, revision: jobRevision } } : start);
     }
 
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
@@ -9981,6 +10097,18 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
         runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
     });
+    if (jobPresetCase) {
+        const restricted = opened?.restrictedWorkflowBirth;
+        if (!restricted) throw new Error('Expected a Restricted Workflow birth');
+        const { WorkflowDefinitionArtifactBodyV1ReadSchema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+        const readDefinition = (id: string) => {
+            const saved = restricted.sources?.find(item => item.artifactId === id);
+            if (!saved) throw new Error('Expected the sealed saved Workflow');
+            return WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(saved.body)).definition;
+        };
+        await checkJobPresets(restricted.birth, readDefinition(jobWorkflowId), nestedJob ? readDefinition(jobChildId) : undefined);
+        return;
+    }
     if (picked) {
         const { selectWorkflowStepSignInGrantsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
         const signIns = opened?.restrictedWorkflowBirth?.birth.signIns;

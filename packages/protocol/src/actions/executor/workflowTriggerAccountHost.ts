@@ -1219,7 +1219,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
       const renewal = params.automaticRenewal !== undefined;
       const keepStartContent = renewal && sameStrictJsonValue(held?.bodyVersions ?? {}, saved.bodyVersions);
-      const { signIns: lent, accounts, ownAgents = [], launchPresets, launchProfiles, approvalProfiles, approvalProfileVersions } = await readSignIns(
+      const { signIns: lent, accounts, ownAgents = [], launchPresets, launchProfiles, jobPresetWorkSettings, approvalProfiles, approvalProfileVersions } = await readSignIns(
         { triggerId: scope.scopeId, definition: content, workflowCopy, ...(roles ? { roles } : {}) }, renewal, keepStartContent);
       const signIns = keepStartContent
         ? { accounts: [], defaultsByAgentTargetKey: {}, ...lent, startContent: { kind: 'keep_saved' as const } } : lent;
@@ -1253,6 +1253,7 @@ if (trigger.kind === 'sessionLifecycle') {
         ...(launchPresets?.length ? { launchPresets } : {}), ...(approvalProfileVersions?.length ? { approvalProfiles: approvalProfileVersions } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
         ...(savedWorkSettings ? { savedWorkSettings } : {}),
+        ...(jobPresetWorkSettings ? { jobPresetWorkSettings } : {}),
         ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles } : {}),
         ...(approvalProfiles ? { approvalProfiles } : {}), ...(session ? { session } : {}),
         ...(namedSessions.length > 0 ? { namedSessions } : {}) };

@@ -338,6 +338,7 @@ function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterialization
       return selection;
     },
     readLaunchProfile: async profileId => readWorkflowRunLaunchProfileV1(birth, profileId),
+    jobPresetWorkSettings: birth?.jobPresetWorkSettings ?? pressedWorkflowRun?.signIns?.jobPresetWorkSettings,
     ...(birth ? { readSetupConnectedServiceFacts: async (choices, agentTarget, overrides, target) => {
       const { resolveSessionCreationAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
       const { readSessionStartConnectedServiceFacts } = await import('@/session/creation/readSessionStartConnectedServiceFacts');

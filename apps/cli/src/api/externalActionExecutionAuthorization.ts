@@ -30,7 +30,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowReplayStartRequestV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { projectWorkflowJobPresetWorkSettingsV1, readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowReplayStartRequestV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -1711,11 +1711,13 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   const startEnvironments: RunStartEnvironmentV1[] = [];
   const launchProfiles = new Map<string, NonNullable<RunStartEnvironmentV1['launchProfile']>>();
   const launchChoices: RunStartChoiceV1[] = [];
+  const restrictedLaunches = input.carryRequesterLaunchChoices && input.accessClass === 'restricted'
+    ? readWorkflowStartLaunchChoicesV1({ ...input, replay: input.replay, originalChoices: input.originalLaunchChoices, restricted: true })
+    : undefined;
   const selections = !input.carryRequesterLaunchChoices ? []
-    : input.accessClass === 'restricted'
-      ? readWorkflowStartLaunchChoicesV1({ ...input, replay: input.replay, originalChoices: input.originalLaunchChoices, restricted: true }).selectedLaunches
-      : input.originalLaunchChoices?.filter(choice => 'selector' in choice).map(choice => ({ ...choice, allowMissingProfile: false }))
-        ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined, allowMissingProfile: false }));
+    : restrictedLaunches?.selectedLaunches
+      ?? input.originalLaunchChoices?.filter(choice => 'selector' in choice).map(choice => ({ ...choice, allowMissingProfile: false }))
+      ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined, allowMissingProfile: false }));
   const profilesById = new Map<string, ReturnType<typeof requester.readPreparedRunStartProfile>>();
   const readProfile: typeof requester.readPreparedRunStartProfile = (id, crew, missing) => {
     const read = profilesById.get(id) ?? requester.readPreparedRunStartProfile(id, crew, missing);
@@ -1728,6 +1730,12 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     if (profile?.ok === false) throw createActionExecuteFailureError(profile);
     if (profile) launchProfiles.set(profile.launchProfile.id, profile.launchProfile);
   }
+  const jobPresetId = restrictedLaunches?.jobPresetId;
+  const jobPreset = jobPresetId && !profilesById.has(jobPresetId) ? await requester.readLaunchProfile(jobPresetId).catch(() => {
+    signal?.throwIfAborted();
+    return null;
+  }) : null;
+  const jobPresetWorkSettings = projectWorkflowJobPresetWorkSettingsV1(jobPreset);
   const sources = input.accessClass === 'restricted' ? readWorkflowReplaySignInChoicesV1(input, input.replay) : input;
   const choices = { ...sources, launchProfiles: [...launchProfiles.values()] };
   const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
@@ -1773,7 +1781,7 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     ? withWorkflowRunPermissionDefaultsV1(lent.signIns, needs.permissionDefaultAgentTargetKeys, snapshot.settings.sessionDefaultPermissionModeByTargetKey)
     : lent.signIns;
   return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), lentTeamModels: lent.lentTeamModels,
-    startEnvironments, launchChoices, launchProfiles: [...launchProfiles.values()],
+    startEnvironments, launchChoices, launchProfiles: [...launchProfiles.values()], jobPresetWorkSettings,
     launchFacts: input.accessClass === 'restricted' ? projectArmedWorkflowLaunchFactsV1(snapshot.settings)
       : projectWorkflowMaterializationLaunchFacts(snapshot.settings),
     approvalProfiles: approvalProfiles.flatMap(row => row ? [projectSessionApprovalProfilePolicyV1(row.profile)] : []) };
@@ -3400,7 +3408,7 @@ async function prepareOriginalAccountAction(
       if (!confirmation || !startRecipient || !workflowChoices) return fullGuestWorkflow
         ? refuseGuestAdmission('dispatch.workflow_birth') : fail('admission_unavailable', 'dispatch.workflow_birth');
       if (!contentRoot) return ACCOUNT_KEY_NOT_HERE;
-      const { startEnvironments, launchChoices, launchProfiles, launchFacts, roles, approvalProfiles,
+      const { startEnvironments, launchChoices, launchProfiles, jobPresetWorkSettings, launchFacts, roles, approvalProfiles,
         sessionStartRules, signIns: lentSignIns } = workflowChoices;
       const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: confirmation.runId,
         installationId: root.installationId };
@@ -3414,6 +3422,7 @@ async function prepareOriginalAccountAction(
           homeId: root.serverIdentityId, runId: confirmation.runId, randomBytes }),
         launchFacts, approvalProfiles, ...(roles ? { roles } : {}), ...(sessionStartRules ? { sessionStartRules } : {}),
         ...(signIns ? { signIns } : {}), ...(launchProfiles.length ? { launchProfiles } : {}),
+        ...(jobPresetWorkSettings ? { jobPresetWorkSettings } : {}),
         ...(launchChoices.length ? { startChoicesReceipt: sealRunStartChoicesReceiptV1(contentRoot,
           { ...root, runId: confirmation.runId }, launchChoices, randomBytes) } : {}) };
       if (fullGuestWorkflow) {
@@ -3776,6 +3785,7 @@ async function prepareOriginalAccountAction(
                   cwd: placement?.machineId === root.machineId ? placement.directory : undefined }), false);
               runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...workflowChoices?.signIns, ...startContent,
                 ...(workflowChoices?.startEnvironments.length ? { startEnvironments: workflowChoices.startEnvironments } : {}),
+                ...(workflowChoices?.jobPresetWorkSettings ? { jobPresetWorkSettings: workflowChoices.jobPresetWorkSettings } : {}),
                 ...(workflowChoices?.sessionStartRules ? { sessionStartRules: workflowChoices.sessionStartRules } : {}) };
             } else if (root.actionId === REVIEW_START_ACTION_ID_V1) {
               const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');

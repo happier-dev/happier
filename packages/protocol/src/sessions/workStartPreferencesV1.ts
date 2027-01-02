@@ -6,6 +6,14 @@ import { z } from '../zodRuntimePolicy.js';
 
 export const WORK_START_SETTING_IDS = ['coordinationBigWork', 'coordinationSaveAsTasks'] as const;
 
+/** Only the root Preset's two job choices travel when no step needs the Preset itself. */
+export const WorkflowJobPresetWorkSettingsV1Schema = lazyZodSchema(() => z.strictObject({
+  coordinationBigWork: z.optional(z.nullable(LEVELED_SETTINGS_V1.coordinationBigWork.schema)),
+  coordinationSaveAsTasks: z.optional(z.nullable(LEVELED_SETTINGS_V1.coordinationSaveAsTasks.schema)),
+}));
+
+export type WorkflowJobPresetWorkSettingsV1 = z.infer<typeof WorkflowJobPresetWorkSettingsV1Schema>;
+
 const WorkStartSettingNoticeV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.enum(WORK_START_SETTING_IDS),
   status: z.enum(['unavailable', 'repair_required']),

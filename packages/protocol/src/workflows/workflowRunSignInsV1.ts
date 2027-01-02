@@ -1,3 +1,4 @@
+import { WorkflowJobPresetWorkSettingsV1Schema } from '../sessions/workStartPreferencesV1.js';
 import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountCredentialSnapshotV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { describePoolWithoutAccountV1, POOL_WITHOUT_ACCOUNT } from '../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js';
 export { POOL_WITHOUT_ACCOUNT };
@@ -173,6 +174,7 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   reviewChoicesReceipt: z.optional(z.base64()),
   /** Workflow starts retain an installation-sealed box. Detached starts use the in-memory envelope. */
   startEnvironments: z.optional(z.union([z.string().check(z.base64()), RunStartEnvironmentsV1Schema])),
+  jobPresetWorkSettings: z.optional(WorkflowJobPresetWorkSettingsV1Schema),
   /** The requester’s Before rules from the press, inside the installation envelope. */
   sessionStartRules: z.optional(SessionStartRulesSchema),
   /** The Provider connections the steps' models name, and no other. Each names its keys by reference only. */

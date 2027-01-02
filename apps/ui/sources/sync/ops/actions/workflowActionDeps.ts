@@ -369,11 +369,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         ? readWorkflowDefinitionApprovalProfileIdsV1({ root, read: ref => workflowCopy.children[ref]?.definition },
                             resolveWorkflowApprovalProfileSelectionV1({ triggerSet: definition }))
                         : [], account.invocationSignal);
-                    const { launchProfiles, launchPresets, startEnvironments } = await prepareKeptWorkflowPresets(account, start, renewal, account.invocationSignal);
+                    const { launchProfiles, launchPresets, jobPresetWorkSettings, startEnvironments } = await prepareKeptWorkflowPresets(account, start, renewal, account.invocationSignal, accessClass);
                     const kept = await readKeptWorkflowSignInsInContext(account, { ...start, launchProfiles },
                         { machineId, custodianAccountId: access.custodian.accountId }, renewal, account.invocationSignal, keepStartContent,
                         accessClass === 'restricted' && account.accountId !== access.custodian.accountId ? (await requesterSettings).sessionDefaultPermissionModeByTargetKey : undefined);
-                    return { ...kept, launchProfiles, launchPresets, ...approvals, ...(startEnvironments.length ? {
+                    return { ...kept, launchProfiles, launchPresets, ...(jobPresetWorkSettings ? { jobPresetWorkSettings } : {}), ...approvals, ...(startEnvironments.length ? {
                         signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
                     } : {}) };
                 }, readSessionKey, params.homeDomainAction ? async workspace => {

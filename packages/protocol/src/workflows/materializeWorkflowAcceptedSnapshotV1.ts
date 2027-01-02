@@ -1,7 +1,7 @@
 import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivilege.js';
 import type { RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { resolveWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
-import { resolveWorkStartSettingDecisionsV1, type WorkStartSettingDecisionsV1 } from '../sessions/workStartPreferencesV1.js';
+import { resolveWorkStartSettingDecisionsV1, type WorkflowJobPresetWorkSettingsV1, type WorkStartSettingDecisionsV1 } from '../sessions/workStartPreferencesV1.js';
 import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
 import { readEmptyOptionalWorkflowCommandInputV1, readWorkflowShellCommandInputV1, WorkflowMachineCommandInputV1Schema } from './workflowMachineCommandInputV1.js';
 import { projectWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
@@ -135,6 +135,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1, signal?: AbortSignal) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string;
     savedBy?: WorkflowDefinitionSavedByV1 | null }> | null>;
   readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
+  jobPresetWorkSettings?: WorkflowJobPresetWorkSettingsV1;
   readDefaultSessionAgentTarget?: () => Promise<AgentExecutionTargetV1 | undefined>;
   sessionActionPermissionDefaults?: ManagedSessionDefaultsV1['permissionModeByAgentTargetKey'];
   readScheduledRoleManagedDefaults?: (project: WorkflowAcceptedWorkspaceTargetV1['project']) => Promise<ManagedSessionDefaultsContext>;
@@ -1612,7 +1613,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         const preset = presetId ? await readPreset(presetId) : undefined;
         return resolveWorkStartSettingDecisionsV1(await readBirthDefaults(), [
           ...await readNearerSettings({ ...root.defaults.settings, ...definition.defaults.settings }),
-          { source: 'preset', settings: preset && projectSessionStartPresetV1(preset)?.settings },
+          { source: 'preset', settings: preset ? projectSessionStartPresetV1(preset).settings
+            : presetId ? input.effects.jobPresetWorkSettings : undefined },
         ]);
       };
       const pendingBirthSettings = (choice: WorkflowResolvedStepSelectionV1, target: WorkflowRunExecutionTargetV1): WorkflowBirthSettingsScope => {

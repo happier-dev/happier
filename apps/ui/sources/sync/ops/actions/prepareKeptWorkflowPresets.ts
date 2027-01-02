@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createKeptSavedSecretVersionSourceV1, type KeptLaunchPresetVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -6,11 +7,11 @@ import { readWorkflowDefinitionLaunchSelectionsV1 } from '@happier-dev/protocol/
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { prepareForeignRunLaunch, type readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
+import { prepareForeignRunLaunch, readForeignWorkflowJobPresetSettings, type readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 export async function prepareKeptWorkflowPresets(account: LazyActionAccountContext,
-    { definition, workflowCopy }: Parameters<ReadKeptWorkflowSignInsV1>[0], renewal: boolean, signal?: AbortSignal) {
+    { definition, workflowCopy }: Parameters<ReadKeptWorkflowSignInsV1>[0], renewal: boolean, signal?: AbortSignal, accessClass?: MachineAccessClassV1) {
     const root = workflowCopy.target?.definition ?? definition.inlineDefinition;
     const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
     const profiles = new Map<string, RestrictedStartLaunchProfileV1>();
@@ -48,6 +49,11 @@ export async function prepareKeptWorkflowPresets(account: LazyActionAccountConte
         record(launch.version, launch.secretVersions);
     }
     for (const profileId of unavailable) profiles.delete(profileId);
+    const jobPresetId = accessClass === 'restricted' ? root?.defaults.profileId : undefined;
+    const jobPreset = jobPresetId && !versions.has(jobPresetId)
+        ? await readForeignWorkflowJobPresetSettings(account, jobPresetId, signal) : undefined;
+    if (jobPresetId && jobPreset) versions.set(jobPresetId, { profileId: jobPresetId, version: jobPreset.version, secrets: [] });
     return { launchProfiles: [...profiles.values()], launchPresets: [...versions.values()],
+        ...(jobPreset?.jobPresetWorkSettings ? { jobPresetWorkSettings: jobPreset.jobPresetWorkSettings } : {}),
         startEnvironments: startEnvironments.filter(({ selection }) => !selection.profileId || !unavailable.has(selection.profileId)) };
 }
