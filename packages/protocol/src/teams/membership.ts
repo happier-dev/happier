@@ -209,12 +209,26 @@ export const TeamMembershipV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamMembershipV1 = z.infer<typeof TeamMembershipV1Schema>;
 
+const TeamSeatPendingResultV1Schema = lazyZodSchema(() => z.strictObject({
+  outcome: z.literal('seat_pending'),
+  requestId: z.string().check(z.minLength(1)),
+}));
+
 /** A mutation either publishes the membership or returns its queued paid seat. */
 export const TeamMemberMutationResultV1Schema = lazyZodSchema(() => z.union([
   TeamMembershipV1Schema,
-  z.strictObject({ outcome: z.literal('seat_pending'), requestId: z.string().check(z.minLength(1)) }),
+  TeamSeatPendingResultV1Schema,
 ]));
 export type TeamMemberMutationResultV1 = z.infer<typeof TeamMemberMutationResultV1Schema>;
+
+export const TeamMembershipAdmissionV1Schema = lazyZodSchema(() => z.extend(TeamMembershipV1Schema, {
+  createdByRequest: z.optional(z.literal(true)),
+}));
+export type TeamMembershipAdmissionV1 = z.infer<typeof TeamMembershipAdmissionV1Schema>;
+export const TeamMemberAddResultV1Schema = lazyZodSchema(() => z.union([
+  TeamMembershipAdmissionV1Schema,
+  TeamSeatPendingResultV1Schema,
+]));
 /** The Home kept the request: the change takes effect once the paid seat is confirmed. */
 export function isTeamSeatPendingV1(value: unknown): boolean {
   const result = TeamMemberMutationResultV1Schema.safeParse(value);

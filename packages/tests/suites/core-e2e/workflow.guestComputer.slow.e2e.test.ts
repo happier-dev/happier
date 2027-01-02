@@ -48,8 +48,8 @@ import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { decodeExternalActionHttpBodyV1, encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
@@ -205,7 +205,7 @@ beforeAll(async () => {
   const plain = { owner: await fixture.createAccount('plain-owner', { encryptionMode: 'plain' }),
     guest: await fixture.createAccount('plain-guest', { encryptionMode: 'plain' }),
     stranger: await fixture.createAccount('plain-stranger', { encryptionMode: 'plain' }) };
-  const team = TeamSummaryV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Guest Workflow',
+  const team = TeamCreationResultV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Guest Workflow',
     initialOwnerAccountId: accountIdOf(encrypted.owner), requestKey: randomUUID() }));
   guestWorkflowTeamId = team.id;
   for (const person of [encrypted.guest, encrypted.stranger, ...Object.values(plain)]) {
@@ -961,7 +961,7 @@ it('replays step two of an encrypted Team Run as a reader on a shared computer',
   const onMachine = { executionRunTargetMachineId: machineId,
     externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
 
-  const { id: teamId } = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', {
+  const { id: teamId } = TeamCreationResultV1Schema.parse(await accept(owner, 'teams.create', {
     v: 1, name: marker, initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID(),
   }));
   for (const person of [guest, readerWithoutComputer]) {
@@ -1857,10 +1857,10 @@ it('applies the Team fixed quiet setting to both leaves of a Full encrypted kept
   const sessionPrompt = `full-team-quiet-session-${randomUUID()}`;
   const runPrompt = `full-team-quiet-run-${randomUUID()}`;
   try {
-    const { id: teamId } = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', {
+    const { id: teamId } = TeamCreationResultV1Schema.parse(await accept(owner, 'teams.create', {
       v: 1, name: 'Full kept quiet Team', initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID(),
     }));
-    const joinTeam = async () => TeamMembershipV1Schema.parse(await accept(owner, 'teams.members.add', {
+    const joinTeam = async () => TeamMembershipAdmissionV1Schema.parse(await accept(owner, 'teams.members.add', {
       v: 1, teamId, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing',
     }));
     const membership = await joinTeam();

@@ -6,7 +6,7 @@ import { EXECUTION_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/pr
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import {
   WorkflowDefinitionCreateResultV1Schema,
@@ -126,7 +126,7 @@ it('runs the App’s saved Start run step with a private Custom ACP Preset and A
   const author = await fixture.createAccount('workflow-team-preset-author');
   const ownerId = await fetchAccountId(fixture.server.baseUrl, owner.credentials.token);
   const authorId = await fetchAccountId(fixture.server.baseUrl, author.credentials.token);
-  const { id: teamId } = TeamSummaryV1Schema.parse(await act('teams.create', {
+  const { id: teamId } = TeamCreationResultV1Schema.parse(await act('teams.create', {
     v: 1, name: 'Workflow Preset Team', requestKey: randomUUID(), initialOwnerAccountId: ownerId,
   }));
   await act('teams.members.add', {

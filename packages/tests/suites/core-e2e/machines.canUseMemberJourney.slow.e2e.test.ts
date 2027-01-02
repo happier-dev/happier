@@ -12,7 +12,7 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/li
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
@@ -95,7 +95,7 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
   const teamResult = await owner.executeAsPerson('teams.create', { v: 1, name: 'Member journey',
     initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() });
   if (!teamResult.ok) throw new Error(`Member journey Team creation refused: ${JSON.stringify(teamResult)}`);
-  const team = TeamSummaryV1Schema.parse(teamResult.result);
+  const team = TeamCreationResultV1Schema.parse(teamResult.result);
   const membership = await owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
     accountId: readAccountIdFromToken(member.credentials.token), role: 'member', historyAccess: 'all_existing' });
   if (!membership.ok) throw new Error(`Member journey Team join refused: ${JSON.stringify(membership)}`);
@@ -215,7 +215,7 @@ it('lets a person stop their own waiting Session after their access to its Machi
   const teamResult = await settles('the Team creation', owner.executeAsPerson('teams.create', { v: 1, name: 'Stop after access',
     initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() }));
   if (!teamResult.ok) throw new Error(`Team creation refused: ${JSON.stringify(teamResult)}`);
-  const team = TeamSummaryV1Schema.parse(teamResult.result);
+  const team = TeamCreationResultV1Schema.parse(teamResult.result);
   workspace = await createTempDirHandle({ prefix: 'machine-stop-after-access-' });
   await writeFile(join(workspace.path, 'note.txt'), 'kept on this Machine');
   step('enrolling the Machine');
@@ -327,7 +327,7 @@ it('refuses signed Run starts by a Machine Use guest on other people’s Session
   const teamResult = await owner.executeAsPerson('teams.create', { v: 1, name: 'Run Session access',
     initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() });
   if (!teamResult.ok) throw new Error(`Team fixture creation refused (${teamResult.errorCode})`);
-  const team = TeamSummaryV1Schema.parse(teamResult.result);
+  const team = TeamCreationResultV1Schema.parse(teamResult.result);
   for (const guest of [requester, otherGuest]) {
     expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
       accountId: readAccountIdFromToken(guest.credentials.token), role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
@@ -399,7 +399,7 @@ it('admits two separately confirmed saved Workflow Runs for the requester', asyn
   const teamResult = await owner.executeAsPerson('teams.create', { v: 1, name: 'Workflow start',
     initialOwnerAccountId: ownerAccountId, requestKey: randomUUID() });
   if (!teamResult.ok) throw new Error(`Team fixture creation refused (${teamResult.errorCode})`);
-  const team = TeamSummaryV1Schema.parse(teamResult.result);
+  const team = TeamCreationResultV1Schema.parse(teamResult.result);
   expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
     accountId: requesterAccountId, role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
   const machine = await bed.enrollDaemon(owner);

@@ -8,7 +8,7 @@ import { ProjectSetupSetOutputV1Schema } from '@happier-dev/protocol/projects/pr
 import { MachineSetupApplyResultV1Schema, MachineSetupPlanResultV1Schema, machineSetupApplyTargetFromPlanV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetRecipientCensusResultV1Schema, PresetMutationResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams';
 import { TeamInvitationCreateResultV1Schema } from '@happier-dev/protocol/teams/invitation';
 import { HomeHubLayoutResultSchema } from '@happier-dev/protocol/actions/specs/homeHub';
 import { ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -113,7 +113,7 @@ it('TS.D.homeDemand offers the latest joined Team with setup without demanding i
       requestKey: randomUUID() }, context);
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(`Team creation refused (${created.errorCode})`);
-    teams.push(TeamSummaryV1Schema.parse(created.result));
+    teams.push(TeamCreationResultV1Schema.parse(created.result));
   }
   const shareSetup = async (teamId: string) => {
     const source = await ui!.executeConfirmed('projects.sources.create', {
@@ -254,7 +254,7 @@ it('TS.D.homeDemand pages the selected Team Sources at the server owner before a
   const created = await ui.executeConfirmed('teams.create', { v: 1, name: 'Source Team',
     initialOwnerAccountId: accountId, requestKey: randomUUID() }, context);
   if (!created.ok) throw new Error(`Team creation refused (${created.errorCode})`);
-  const team = TeamSummaryV1Schema.parse(created.result);
+  const team = TeamCreationResultV1Schema.parse(created.result);
   const sourceIds: string[] = [];
   for (const [index, ownership] of [
     { owner: { kind: 'team', teamId: team.id } },
@@ -315,7 +315,7 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
   const createdTeam = await ui.executeConfirmed('teams.create', { v: 1, name: 'Changed references',
     initialOwnerAccountId: authorAccountId, requestKey: randomUUID() }, context);
   if (!createdTeam.ok) throw new Error(createdTeam.errorCode);
-  const team = TeamSummaryV1Schema.parse(createdTeam.result);
+  const team = TeamCreationResultV1Schema.parse(createdTeam.result);
   expect(await author.execute('teams.members.add', { v: 1, teamId: team.id, accountId,
     role: 'member', historyAccess: 'from_membership' },
   { presentUserConfirmation: { actionId: 'teams.members.add' } })).toMatchObject({ ok: true });
@@ -569,7 +569,7 @@ it('TS.D.memberSources keeps a repository-free Source shared by another principa
   const createdTeam = await ui.executeConfirmed('teams.create', { v: 1, name: 'Member setup Sources',
     initialOwnerAccountId: accountId, requestKey: randomUUID() }, context);
   if (!createdTeam.ok) throw new Error(createdTeam.errorCode);
-  const team = TeamSummaryV1Schema.parse(createdTeam.result);
+  const team = TeamCreationResultV1Schema.parse(createdTeam.result);
   // Captured QA shape: an Account-owned Source shared with the Team, with no repository selector.
   const createdSource = await ui.executeConfirmed('projects.sources.create', { serverId: ui.serverId,
     name: 'Shared setup without a repository', requestKey: randomUUID(),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
   CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
@@ -50,7 +50,7 @@ it('TS.E.S4 reads shared Agent status with Use and starts native sign-in only wi
     v: 1, name: 'Sign-in status sharing', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
   });
   if (!created.ok) throw new Error(`Team create: ${created.errorCode}`);
-  const team = TeamSummaryV1Schema.parse(created.result);
+  const team = TeamCreationResultV1Schema.parse(created.result);
   expect(await owner.executeAsPerson('teams.members.add', {
     v: 1, teamId: team.id, accountId: memberId, role: 'member', historyAccess: 'all_existing',
   })).toMatchObject({ ok: true, result: { teamId: team.id, accountId: memberId, role: 'member', status: 'active' } });

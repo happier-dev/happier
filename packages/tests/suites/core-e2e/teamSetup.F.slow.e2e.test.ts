@@ -21,7 +21,7 @@ import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1S
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
 import { mergeMcpServers, parseMcpConfigs } from '../../src/fixtures/fake-claude-code-cli.helpers.cjs';
@@ -369,7 +369,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       const created = await custodian.executeAsPerson('teams.create', { v: 1,
         name: 'Detached Run collaborators', initialOwnerAccountId: accountIdOf(custodian), requestKey: randomUUID() });
       if (!created.ok) throw new Error(`Team creation refused: ${created.errorCode}`);
-      const { id: teamId } = TeamSummaryV1Schema.parse(created.result);
+      const { id: teamId } = TeamCreationResultV1Schema.parse(created.result);
       for (const member of members) {
         expect(await custodian.executeAsPerson('teams.members.add', { v: 1, teamId,
           accountId: accountIdOf(member), role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });

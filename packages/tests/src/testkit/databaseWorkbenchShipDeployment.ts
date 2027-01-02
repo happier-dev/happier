@@ -8,7 +8,7 @@ import {
 import { DatabaseEditsApplyInputV1Schema, DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import type { startDatabaseWorkbenchInsightsFixture } from './databaseWorkbench';
@@ -34,7 +34,7 @@ export async function exerciseShipDeployment(
   const editorId = readAccountIdFromToken(editor.credentials.token);
   const nonEditorId = readAccountIdFromToken(nonEditor.credentials.token);
   if (!ownerId || !editorId || !nonEditorId) throw new Error('Ship Account identity unavailable');
-  const team = TeamSummaryV1Schema.parse(await reviewed('teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await reviewed('teams.create', {
     v: 1, name: 'Ship journey Team', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
   }));
   const teamPrincipal = { kind: 'team' as const, teamId: team.id };

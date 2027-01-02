@@ -16,7 +16,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -56,7 +56,7 @@ async function authorChoices(home: ProjectDaemonFixture, account: Account, homeO
   if (!accountId) throw new Error('The Team owner Account has no identity');
   expect((await home.claimHomeOwner(homeOwner)).result.status).toBe('claimed');
   const { id: teamId } = await homeOwner.withPersonActionClient(async execute =>
-    TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
+    TeamCreationResultV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
       v: 1, name: 'Quiet helper Team', requestKey: randomUUID(), initialOwnerAccountId: accountId,
     })));
   const scope = await account.withPersonActionClient(async execute => {
@@ -308,7 +308,7 @@ it('uses the Team fixed quiet choice at real helper start and restores the membe
     if (!ownerId || !adminId || !memberId) throw new Error('The U4 fixture Accounts have no identity');
     expect((await home.claimHomeOwner(owner)).result.status).toBe('claimed');
     const { teamId, source } = await owner.withPersonActionClient(async execute => {
-      const { id: teamId } = TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
+      const { id: teamId } = TeamCreationResultV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
         v: 1, name: 'Quiet lock Team', requestKey: randomUUID(), initialOwnerAccountId: ownerId,
       }));
       await act(execute, TEAM_MEMBER_ADD_ACTION_ID_V1, { v: 1, teamId, accountId: adminId, role: 'admin', historyAccess: 'all_existing' });
@@ -418,7 +418,7 @@ it('lets a Session Agent change Collect for a Team it manages and refuses the sa
     if (source.owner.kind !== 'team') throw new Error('The Project does not have a Team owner');
     const teamId = source.owner.teamId;
     const { id: memberTeam } = await homeOwner.withPersonActionClient(async execute =>
-      TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
+      TeamCreationResultV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
         v: 1, name: 'Team the requester cannot manage', requestKey: randomUUID(), initialOwnerAccountId: otherOwnerId,
       })));
     await otherOwner.withPersonActionClient(execute => act(execute, TEAM_MEMBER_ADD_ACTION_ID_V1, {

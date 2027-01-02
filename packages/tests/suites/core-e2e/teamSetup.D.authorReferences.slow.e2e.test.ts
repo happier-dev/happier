@@ -11,7 +11,7 @@ import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects
 import { resolveProjectSourceOnboardingTaskV1 } from '@happier-dev/protocol/projects/sources/projectSourceOnboardingTaskV1';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -49,7 +49,7 @@ describe('Team setup author references', () => {
     const teamCreation = await invoke(owner, 'teams.create', { v: 1, name: 'D Authoring', requestKey: randomUUID(),
       initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token) });
     if (!teamCreation.ok) throw new Error(`Team creation refused: ${teamCreation.errorCode}: ${teamCreation.error}`);
-    const team = TeamSummaryV1Schema.parse(teamCreation.result);
+    const team = TeamCreationResultV1Schema.parse(teamCreation.result);
     const membership = await invoke(owner, 'teams.members.add', { v: 1, teamId: team.id,
       accountId: readAccountIdFromToken(other.credentials.token), role: 'member', historyAccess: 'from_membership' });
     expect(membership.ok).toBe(true);

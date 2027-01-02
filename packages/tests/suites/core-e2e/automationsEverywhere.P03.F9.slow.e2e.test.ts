@@ -13,7 +13,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 
 // The Team/profile consent, step-change and agent-decision matrix is shared with
@@ -38,7 +38,7 @@ describe('AE.P03.F9-profile-subject direct recipients', () => {
     }, { presentUserConfirmation: { actionId: 'teams.create' } });
     expect(team.ok, JSON.stringify(team)).toBe(true);
     if (!team.ok) throw new Error(team.errorCode);
-    const teamId = TeamSummaryV1Schema.parse(team.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(team.result).id;
     for (const recipient of [actor, withoutWorkflow]) {
       const added = await author.executeAsPerson('teams.members.add', { v: 1, teamId,
         accountId: readAccountIdFromToken(recipient.credentials.token), role: 'member', historyAccess: 'from_membership',

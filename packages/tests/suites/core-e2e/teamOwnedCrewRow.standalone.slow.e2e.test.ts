@@ -8,7 +8,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { CREW_CREATE_ACTION_ID_V1, CREW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
 import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -40,7 +40,7 @@ it('starts exactly the selected saved Team Crew row as the member’s standalone
             v: 1, name: 'Release collaborators', requestKey: randomUUID(), initialOwnerAccountId: authorId,
         });
         if (!teamCreated.ok) throw new Error(`Team creation refused (${teamCreated.errorCode})`);
-        const { id: teamId } = TeamSummaryV1Schema.parse(teamCreated.result);
+        const { id: teamId } = TeamCreationResultV1Schema.parse(teamCreated.result);
         expect(await author.executeAsPerson('teams.members.add', {
             v: 1, teamId, accountId: memberId, role: 'member', historyAccess: 'all_existing',
         })).toMatchObject({ ok: true });

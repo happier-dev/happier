@@ -14,7 +14,7 @@ import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/app
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationOwnStatusV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agentInstallJobs';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { buildMemberAgentExecutionPath } from '../../../../apps/cli/src/capabilities/installJobs/memberInstallEnvironment';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -118,7 +118,7 @@ it.skipIf(!realUid)('MACH-J3 separate users: member install and Git cross the re
       expectedMetadataVersion: preview.metadataVersion, expectedPlanDigest: preview.plan.planDigest,
     })).toMatchObject({ kind: expect.stringMatching(/^(accepted|unchanged)$/) });
 
-    const team = TeamSummaryV1Schema.parse(await action(owner, 'teams.create', { v: 1, name: 'Separate users journey',
+    const team = TeamCreationResultV1Schema.parse(await action(owner, 'teams.create', { v: 1, name: 'Separate users journey',
       initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() }));
     await action(owner, 'teams.members.add', { v: 1, teamId: team.id,
       accountId: readAccountIdFromToken(member.credentials.token), role: 'member', historyAccess: 'all_existing' });

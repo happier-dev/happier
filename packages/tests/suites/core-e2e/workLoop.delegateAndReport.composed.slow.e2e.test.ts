@@ -31,7 +31,7 @@ import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/mess
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -89,7 +89,7 @@ it('returns an approved plain guest Session report after the computer restarts',
       v: 1, name: 'Spring offer', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
     });
     if (!team.ok) throw new Error(`Creating the guest Team refused: ${team.errorCode}`);
-    const { id: teamId } = TeamSummaryV1Schema.parse(team.result);
+    const { id: teamId } = TeamCreationResultV1Schema.parse(team.result);
     expect(await owner.executeAsPerson('teams.members.add', {
       v: 1, teamId, accountId: requesterId, role: 'member', historyAccess: 'all_existing',
     })).toMatchObject({ ok: true });
@@ -524,7 +524,7 @@ it('organises two helpers from ordinary Send and takes each saved Task before pr
         const policy = await executeAction(execute, 'actions.policy.set', { actionId, audience: 'agent', mode: 'allowed' });
         expect(policy).toMatchObject({ actionId, mode: 'allowed' });
       }
-      const { id: teamId } = TeamSummaryV1Schema.parse(await executeAction(execute, TEAM_CREATE_ACTION_ID_V1, {
+      const { id: teamId } = TeamCreationResultV1Schema.parse(await executeAction(execute, TEAM_CREATE_ACTION_ID_V1, {
         v: 1, name: 'Campaign shop', requestKey: randomUUID(), initialOwnerAccountId: accountId,
       }));
       const project = ProjectSourcesReadOutputV1Schema.parse(await executeAction(execute, 'projects.sources.create', {

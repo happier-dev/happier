@@ -11,7 +11,7 @@ import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/co
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { AccountEncryptionCurrentnessResponseSchema, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -180,7 +180,7 @@ it.each([
     const team = await owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
       initialOwnerAccountId: await fetchAccountId(fixture.server.baseUrl, owner.auth.token), requestKey: randomUUID() });
     if (!team.ok) throw new Error(JSON.stringify(team));
-    const { id: teamId } = TeamSummaryV1Schema.parse(team.result);
+    const { id: teamId } = TeamCreationResultV1Schema.parse(team.result);
     const member = await owner.executeAsPerson('teams.members.add', { v: 1, teamId,
       accountId: await fetchAccountId(fixture.server.baseUrl, guest.auth.token), role: 'member', historyAccess: 'all_existing' });
     expect(member, JSON.stringify(member)).toMatchObject({ ok: true });

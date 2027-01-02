@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { TeamGroupV1Schema } from '@happier-dev/protocol/teams';
+import { TeamGroupCreationResultV1Schema, TeamGroupDetailV1Schema } from '@happier-dev/protocol/teams';
 import { openPrivateLabelV1, type PrivateLabelBindingV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -42,7 +42,7 @@ describe('Team Group description privacy through HTTP and storage', () => {
             url: `/v1/teams/groups/${operation}`, headers: { 'x-test-user-id': account.id },
             payload: { v: 1, teamId: team.id, ...(operation === 'list' ? {} : { groupId }), ...payload } });
         const openDescription = async (body: unknown, field: 'name' | 'description' = 'description') => {
-            const group = TeamGroupV1Schema.parse(body);
+            const group = TeamGroupDetailV1Schema.parse(body);
             return group.description?.kind === 'available'
                 ? await openLabel({ entity: 'team_group', field, id: groupId }, group.description.label) : null;
         };
@@ -83,7 +83,7 @@ describe('Team Group description privacy through HTTP and storage', () => {
         expect((await publish()).statusCode).toBe(200);
         const read = await app.inject({ method: 'POST', url: '/v1/teams/groups/get',
             headers: { 'x-test-user-id': b.account.id }, payload: { v: 1, teamId: a.team.id, groupId: a.groupId } });
-        const group = TeamGroupV1Schema.parse(read.json());
+        const group = TeamGroupDetailV1Schema.parse(read.json());
         expect(group.description?.kind === 'available' ? await b.openLabel(
             { entity: 'team_group', field: 'description', id: a.groupId }, group.description.label) : null).toBe('Saved before join');
         const stored = await db.teamGroup.findUniqueOrThrow({ where: { id: a.groupId } });
@@ -137,10 +137,12 @@ describe('Team Group description privacy through HTTP and storage', () => {
         const created = await fixture.post('create', { name: await fixture.seal('name', 'Group'), description,
             requestKey: crypto.randomUUID() });
         expect(created.statusCode, created.body).toBe(200);
-        expect(await fixture.openDescription(created.json())).toBe(value);
+        const { createdByRequest, ...createdGroup } = TeamGroupCreationResultV1Schema.parse(created.json());
+        expect(createdByRequest).toBe(true);
+        expect(await fixture.openDescription(createdGroup)).toBe(value);
         if (mode === 'e2ee') {
             expect(created.body).not.toContain(value);
-            expect(await fixture.openDescription(created.json(), 'name')).toBeNull();
+            expect(await fixture.openDescription(createdGroup, 'name')).toBeNull();
         } else {
             expect(fixture.account.contentPublicKey).toBeNull();
             expect(created.json().description).toMatchObject({ kind: 'available',

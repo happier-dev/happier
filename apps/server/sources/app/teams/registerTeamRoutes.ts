@@ -1,7 +1,7 @@
 import { registerTeamComputeRoutes } from '@/app/sandboxes/registerHomeComputeRoutes';
 import { TEAM_LOGO_REQUEST_MAX_BODY_BYTES_V1, TeamLogoSetInputV1Schema } from '@happier-dev/protocol/teams/logo';
 import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamGetInputV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
-import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamCreationResultV1Schema, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1,
     TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -320,7 +320,7 @@ export function registerTeamRoutes(
         preHandler: requiresHappierCloudTerms(env) ? [app.authenticate, requirePresentUser] : app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "account.settings") },
         attachValidation: true,
-        schema: { body: TeamCreateInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES,
+        schema: { body: TeamCreateInputV1Schema, response: { 200: TeamCreationResultV1Schema, ...TEAM_ERROR_RESPONSES,
             403: z.union([TeamErrorV1Schema, PresentUserRequiredResponseSchema]) } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
@@ -349,7 +349,10 @@ export function registerTeamRoutes(
             throw error;
         }
         if (!result.ok) return sendTeamError(reply, result.error, result.details);
-        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
+        return reply.send({
+            ...projectTeamSummaryForWireV1(result.team, request.headers.accept),
+            ...(result.createdByRequest ? { createdByRequest: result.createdByRequest } : {}),
+        });
     });
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_UPDATE_ACTION_ID_V1, "POST"), {

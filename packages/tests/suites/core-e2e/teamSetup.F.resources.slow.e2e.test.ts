@@ -6,10 +6,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
@@ -42,7 +42,7 @@ describe('Team setup F: viewer-scoped resource demand', () => {
         initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token) });
       if (!created.ok) throw new Error(`Team creation refused (${created.errorCode})`);
       expect(created.ok).toBe(true);
-      return TeamSummaryV1Schema.parse(created.result).id;
+      return TeamCreationResultV1Schema.parse(created.result).id;
     };
     teamId = await createTeam('F Resources');
     const otherTeamId = await createTeam('F Other Resources');
@@ -146,7 +146,7 @@ describe('Team setup F: viewer-scoped resource demand', () => {
       accountId: identity.source.createdByAccountId, role: 'admin', historyAccess: 'all_existing' });
     if (!member.ok) throw new Error(`Admin admission refused (${member.errorCode})`);
     expect(member.ok).toBe(true);
-    const accountId = TeamMembershipV1Schema.parse(member.result).accountId;
+    const accountId = TeamMembershipAdmissionV1Schema.parse(member.result).accountId;
     const groupId = randomUUID();
     const [name] = await prepareCliPrivateLabels({ endpoint: fixture.server.baseUrl,
       token: owner.credentials.token, accountId: readAccountIdFromToken(owner.credentials.token), accountMode: 'e2ee',

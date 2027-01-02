@@ -60,7 +60,7 @@ import { CREW_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/c
 import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
 import { SessionForkRpcSuccessSchema } from '@happier-dev/protocol/sessions/fork';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -235,7 +235,7 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
   if (!homeOwner) await fixture.claimHomeOwner(owner);
   if (guest !== owner) {
     const teamOwner = homeOwner ?? owner;
-    const team = TeamSummaryV1Schema.parse(await accept(teamOwner, 'teams.create', { v: 1, name: 'Shared computer',
+    const team = TeamCreationResultV1Schema.parse(await accept(teamOwner, 'teams.create', { v: 1, name: 'Shared computer',
       initialOwnerAccountId: accountIdOf(teamOwner), requestKey: randomUUID() }));
     for (const member of homeOwner ? [owner, guest] : [guest]) {
       await accept(teamOwner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member), role: 'member', historyAccess: 'all_existing' });
@@ -647,7 +647,7 @@ it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the
   };
   await expectNothingToSee('access_denied');
   // With full access to the computer, which only a person of the owner's Teams can get, the guest's Run looks like one that isn't there.
-  const readers = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Other readers',
+  const readers = TeamCreationResultV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Other readers',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: readers.id, accountId: accountIdOf(other), role: 'member', historyAccess: 'all_existing' });
   await setMachineAccess(other, 'full');

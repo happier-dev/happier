@@ -71,7 +71,7 @@ function seedGroups() {
 describe('natively confirmed Team mutation results', () => {
     it('publishes a confirmed Team creation under the id only its answer carries', async () => {
         const path = '/v1/teams/create';
-        homes.answer(serverId, path, { body: team });
+        homes.answer(serverId, path, { body: { ...team, createdByRequest: true } });
         await homes.requireUiApproval(serverId, 'teams.create');
         const pending = await pendingConfirmation(() => createTeam({ scope, name: 'Design', description: null, requestKey: 'key-1' }));
         const createdAddress = { serverId, teamId: team.id };
@@ -85,7 +85,7 @@ describe('natively confirmed Team mutation results', () => {
 
     it('publishes a confirmed Group creation and marks the sequences it moved', async () => {
         const path = '/v1/teams/groups/create';
-        homes.answer(serverId, path, { body: group });
+        homes.answer(serverId, path, { body: { ...group, createdByRequest: true } });
         await homes.requireUiApproval(serverId, 'teams.groups.create');
         const readGroups = seedGroups();
         const pending = await pendingConfirmation(() => createTeamGroup({ scope, address, groupId: group.id, name: groupName, description: null,
@@ -101,7 +101,7 @@ describe('natively confirmed Team mutation results', () => {
 
     it('invalidates the exact Team behind a confirmed admission before the caller acts', async () => {
         const path = '/v1/teams/members/add';
-        homes.answer(serverId, path, { body: membership });
+        homes.answer(serverId, path, { body: { ...membership, createdByRequest: true } });
         await homes.requireUiApproval(serverId, 'teams.members.add');
         snapshots.applyTeamProjection({ scope, address, team: teamSummaryFixture(), observedAt: 1 });
         const teamPath = '/v1/teams/get';

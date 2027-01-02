@@ -15,7 +15,7 @@ import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { ProviderBrokerOpenResponseV1Schema, PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -219,7 +219,7 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
     const created = await owner.executeAsPerson('teams.create', { v: 1, name: 'Muse Team journey',
       requestKey: randomUUID(), initialOwnerAccountId: ownerId });
     if (!created.ok) throw new Error(`Team create refused: ${created.errorCode}`);
-    const teamId = TeamSummaryV1Schema.parse(created.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(created.result).id;
     const memberId = await fetchAccountId(fixture.server.baseUrl, member.credentials.token);
     expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId, accountId: memberId,
       role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });

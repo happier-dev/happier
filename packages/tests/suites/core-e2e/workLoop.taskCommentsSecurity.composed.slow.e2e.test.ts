@@ -21,7 +21,7 @@ import { DISCUSSION_HTTP_PATHS_V1, DiscussionAttentionResponseV1Schema } from '@
 import { isExternalTaskDiscussionId } from '@happier-dev/protocol/discussions/references';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TodoItemV1Schema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } from '../../../plugins/scm-github/src/observations/githubProviderContracts';
 import { encodeGithubTriageConfiguration, GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1 } from '../../../plugins/scm-github/src/triage/configuration';
@@ -120,7 +120,7 @@ async function createTeam(name: string) {
   const accountId = await fetchAccountId(fixture.server.baseUrl, owner.credentials.token);
   const result = await owner.executeAsPerson('teams.create', { v: 1, name, requestKey: randomUUID(), initialOwnerAccountId: accountId });
   if (!result.ok) throw createActionExecuteFailureError(result);
-  return TeamSummaryV1Schema.parse(result.result);
+  return TeamCreationResultV1Schema.parse(result.result);
 }
 
 async function addMember(teamId: string, member: Account) {

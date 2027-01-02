@@ -26,7 +26,7 @@ import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/r
 import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -88,7 +88,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         const readerId = readAccountIdFromToken(reader.credentials.token);
         if (!authorId || !readerId) throw new Error('Copy fixture requires two signed Account identities');
         expect((await fixture.claimHomeOwner(author)).result.status).toBe('claimed');
-        teamId = TeamSummaryV1Schema.parse(await reviewed(author, 'teams.create', {
+        teamId = TeamCreationResultV1Schema.parse(await reviewed(author, 'teams.create', {
             v: 1, name: 'Release collaborators', requestKey: randomUUID(), initialOwnerAccountId: authorId,
         })).id;
         await reviewed(author, 'teams.members.add', { v: 1, teamId, accountId: readerId,

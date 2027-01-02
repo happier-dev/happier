@@ -5,7 +5,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import type { MachineAccessGrantSetInputV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionEditResultV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunGetResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -127,7 +127,7 @@ describe('AE.P02.F8-shared-consent', () => {
       initialOwnerAccountId: readAccountIdFromToken(author.credentials.token) });
     expect(teamResult.ok, JSON.stringify(teamResult)).toBe(true);
     if (!teamResult.ok) throw new Error(teamResult.errorCode);
-    const teamId = TeamSummaryV1Schema.parse(teamResult.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(teamResult.result).id;
     expect(await author.executeAsPerson('teams.members.add', { v: 1, teamId, role: 'admin', historyAccess: 'from_membership',
       accountId: readAccountIdFromToken(actor.credentials.token) })).toMatchObject({ ok: true });
     const actorId = readAccountIdFromToken(actor.credentials.token);
@@ -335,7 +335,7 @@ describe('AE.P02.F8-shared-consent', () => {
         initialOwnerAccountId: readAccountIdFromToken(author.credentials.token) });
       expect(made.ok, JSON.stringify(made)).toBe(true);
       if (!made.ok) throw new Error(made.errorCode);
-      const teamId = TeamSummaryV1Schema.parse(made.result).id;
+      const teamId = TeamCreationResultV1Schema.parse(made.result).id;
       teamIds.push(teamId);
       expect(await author.executeAsPerson('teams.members.add', { v: 1, teamId, role: 'member', historyAccess: 'from_membership',
         accountId: readAccountIdFromToken(actor.credentials.token) })).toMatchObject({ ok: true });
@@ -348,7 +348,7 @@ describe('AE.P02.F8-shared-consent', () => {
       initialOwnerAccountId: readAccountIdFromToken(author.credentials.token) });
     expect(ungrantedTeam.ok, JSON.stringify(ungrantedTeam)).toBe(true);
     if (!ungrantedTeam.ok) throw new Error(ungrantedTeam.errorCode);
-    expect(await author.executeAsPerson('teams.members.add', { v: 1, teamId: TeamSummaryV1Schema.parse(ungrantedTeam.result).id,
+    expect(await author.executeAsPerson('teams.members.add', { v: 1, teamId: TeamCreationResultV1Schema.parse(ungrantedTeam.result).id,
       role: 'member', historyAccess: 'from_membership', accountId: readAccountIdFromToken(unrelated.credentials.token) }))
       .toMatchObject({ ok: true });
     // A needs Manage on the operand to attach a shared check. The check still

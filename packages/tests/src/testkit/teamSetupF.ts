@@ -7,7 +7,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteResultSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema } from '../../../protocol/src/automations/automationActionOccurrenceV1';
 import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath, readFakeClaudeLogEvents } from './fakeClaude';
 import type { RecordedHttpProxyRequest } from './httpRequestRecordingProxy';
@@ -263,7 +263,7 @@ export async function prepareTeamworkPeople(fixture: TeamSetupFFixture, options:
     fetchAccountId(fixture.server.baseUrl, sarah.credentials.token),
     fetchAccountId(fixture.server.baseUrl, pasqual.credentials.token),
   ]);
-  const team = TeamSummaryV1Schema.parse(await act(homeOwner, 'teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await act(homeOwner, 'teams.create', {
     v: 1, name: 'Sarah and Pasqual', requestKey: randomUUID(), initialOwnerAccountId: sarahId,
   }));
   await act(sarah, 'teams.members.add', {

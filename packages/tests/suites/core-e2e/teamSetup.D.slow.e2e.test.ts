@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { router } from 'expo-router';
 import { connectUiActionClient } from '@happier-tests/ui-action-client';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamInvitationCreateResultV1Schema } from '@happier-dev/protocol/teams/invitation';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -77,7 +77,7 @@ beforeAll(async () => {
       initialOwnerAccountId: ownerAccountId }, context);
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(`Team creation refused: ${created.errorCode}`);
-    teamId = TeamSummaryV1Schema.parse(created.result).id;
+    teamId = TeamCreationResultV1Schema.parse(created.result).id;
     const sharedSource = await ownerUi.executeConfirmed('projects.sources.create', {
       serverId: ownerUi.serverId, requestKey: randomUUID(), name: 'Team first project',
       owner: { kind: 'team', teamId },

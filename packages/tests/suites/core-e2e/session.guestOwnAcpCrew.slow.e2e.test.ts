@@ -25,7 +25,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { CREW_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
@@ -60,7 +60,7 @@ it("runs an encrypted guest's Crew with their own Agents and saved secret on a s
   expect([owner.accountEncryptionMode, guest.accountEncryptionMode]).toEqual(['e2ee', 'e2ee']);
   await fixture.claimHomeOwner(owner);
   const accountId = (person: typeof guest) => fetchAccountId(fixture.server.baseUrl, person.credentials.token);
-  const team = TeamSummaryV1Schema.parse(succeeded(await owner.executeAsPerson('teams.create', {
+  const team = TeamCreationResultV1Schema.parse(succeeded(await owner.executeAsPerson('teams.create', {
     v: 1, name: 'Crew collaborators', initialOwnerAccountId: await accountId(owner), requestKey: randomUUID(),
   }), 'create the Team'));
   const guestId = await accountId(guest);

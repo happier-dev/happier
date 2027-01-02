@@ -9,7 +9,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceSummaryV1Schema,
   teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -138,7 +138,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(imported.data);
     const ownerId = await fetchAccountId(home.server.baseUrl, owner.credentials.token);
     const memberId = await fetchAccountId(home.server.baseUrl, member.credentials.token);
-    const teamId = TeamSummaryV1Schema.parse(await act(owner, 'teams.create', { v: 1, name: 'FIN model sharing',
+    const teamId = TeamCreationResultV1Schema.parse(await act(owner, 'teams.create', { v: 1, name: 'FIN model sharing',
       initialOwnerAccountId: ownerId, requestKey: randomUUID() })).id;
     await act(owner, 'teams.members.add', { v: 1, teamId, accountId: memberId, role: 'member', historyAccess: 'all_existing' });
     const source = TeamCredentialSourceCandidateListOutputV1Schema.parse(await act(owner, 'teams.credentials.sources.list', { teamId }))

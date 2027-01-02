@@ -13,7 +13,7 @@ import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -175,7 +175,7 @@ describe('one message from the person who asks to the Agent and back', () => {
       authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' } }));
     const plain = { owner: await fixture.createAccount('plain-owner', { encryptionMode: 'plain' }),
       member: await fixture.createAccount('plain-member', { encryptionMode: 'plain' }) };
-    const team = TeamSummaryV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Agent path',
+    const team = TeamCreationResultV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Agent path',
       initialOwnerAccountId: accountIdOf(encrypted.owner), requestKey: randomUUID() }));
     for (const person of [encrypted.member, otherEncryptedGuest, plain.owner, plain.member]) {
       await accept(encrypted.owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(person),

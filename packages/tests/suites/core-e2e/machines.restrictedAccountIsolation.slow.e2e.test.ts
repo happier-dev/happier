@@ -9,7 +9,7 @@ import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ApiClient } from '../../../../apps/cli/src/api/api';
 import { createCliAccountKvJsonTransport } from '../../../../apps/cli/src/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -154,7 +154,7 @@ it('runs another person\'s Session on their own connected account, never on the 
   const owner = await fixture.createAccount('owner', { encryptionMode: 'plain' });
   const full = await fixture.createAccount('full', { encryptionMode: 'plain' });
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await accept(owner.executeAsPerson('teams.create', { v: 1, name: 'Isolation journey',
+  const team = TeamCreationResultV1Schema.parse(await accept(owner.executeAsPerson('teams.create', { v: 1, name: 'Isolation journey',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   await accept(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(full),
     role: 'member', historyAccess: 'all_existing' }), 'Team join');

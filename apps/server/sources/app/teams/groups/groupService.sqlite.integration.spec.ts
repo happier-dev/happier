@@ -298,7 +298,9 @@ describe("Team Groups (SQLite integration)", () => {
             expect(first.json()).toMatchObject({ id: "ops:platform" });
             const replay = await create("ops:platform", requestKey);
             expect(replay.statusCode, replay.body).toBe(200);
-            expect(replay.json()).toEqual(first.json());
+            const { createdByRequest, ...created } = first.json();
+            expect(createdByRequest).toBe(true);
+            expect(replay.json()).toEqual(created);
             const conflict = await create("ops:other", requestKey);
             expect(conflict.statusCode).toBe(409);
             expect(conflict.json()).toEqual({ error: "team_conflict" });

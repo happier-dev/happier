@@ -22,7 +22,7 @@ import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
 
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
@@ -102,7 +102,7 @@ async function startGuestComputer() {
   const owner = await fixture.createAccount('owner');
   const guest = await fixture.createAccount('guest');
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: readAccountIdFromToken(owner.auth.token), requestKey: randomUUID() }));
   const guestId = readAccountIdFromToken(guest.auth.token);
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });

@@ -47,7 +47,7 @@ import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1 }
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { ApiClient } from '../../../../apps/cli/src/api/api';
@@ -478,7 +478,7 @@ describe('real Machine re-pair after Account recovery rotation', () => {
         envelope: { t: 'encrypted', c: stored.sealed.ciphertext } })).toMatchObject({ status: 'opened', value: replacement });
     });
 
-    const team = TeamSummaryV1Schema.parse(await invoke('teams.create', {
+    const team = TeamCreationResultV1Schema.parse(await invoke('teams.create', {
       v: 1, name: 'Credential sharing after rotation', initialOwnerAccountId: accountId, requestKey: randomUUID(),
     }));
     const candidates = TeamCredentialSourceCandidateListOutputV1Schema.parse(await invoke('teams.credentials.sources.list', { teamId: team.id }));

@@ -13,7 +13,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowInvocationListResultV1Schema, WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionUpdateResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
@@ -220,7 +220,7 @@ it.each(['own', 'plain'] as const)('runs four approved Session steps with two pl
     const team = await custodian.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
       initialOwnerAccountId: custodianId, requestKey: randomUUID() });
     if (!team.ok) throw new Error('Team creation refused: ' + team.errorCode);
-    const teamId = TeamSummaryV1Schema.parse(team.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(team.result).id;
     expect(await custodian.executeAsPerson('teams.members.add', {
       v: 1, teamId, accountId: personId, role: 'member', historyAccess: 'all_existing',
     })).toMatchObject({ ok: true });

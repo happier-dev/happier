@@ -49,7 +49,7 @@ import { WorkflowDefinitionEditResultV1Schema } from '@happier-dev/protocol/work
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineAccessGrantsListResponseV1Schema, type MachineAccessGrantSetInputV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
@@ -1228,7 +1228,7 @@ test.describe('ui e2e: automations authoring', () => {
                 v: 1, name: 'Release operators', requestKey: randomUUID(),
             });
             expect(teamReply.ok).toBe(true);
-            const team = TeamSummaryV1Schema.parse(teamReply.data);
+            const team = TeamCreationResultV1Schema.parse(teamReply.data);
             expect((await invokeP04Action(context, 'f5-team-reader', 'teams.members.add', {
                 v: 1, teamId: team.id, accountId: readAccountIdFromToken(reader.token),
                 role: 'member', historyAccess: 'from_membership',
@@ -1330,7 +1330,7 @@ test.describe('ui e2e: automations authoring', () => {
                 v: 1, name: 'Shared check eligibility', requestKey: randomUUID(),
             });
             expect(teamReply.ok, JSON.stringify(teamReply)).toBe(true);
-            const team = TeamSummaryV1Schema.parse(teamReply.data);
+            const team = TeamCreationResultV1Schema.parse(teamReply.data);
             expect((await invokeP04Action(author, 'f8-member', 'teams.members.add', {
                 v: 1, teamId: team.id, accountId: actorId, role: 'member', historyAccess: 'from_membership',
             })).ok).toBe(true);
@@ -1644,7 +1644,7 @@ test.describe('ui e2e: automations authoring', () => {
                 v: 1, initialOwnerAccountId: managerPrincipal.accountId, name: 'Defaults project team', requestKey: randomUUID(),
             });
             expect(createdTeam.ok, JSON.stringify(createdTeam)).toBe(true);
-            const team = TeamSummaryV1Schema.parse(createdTeam.data);
+            const team = TeamCreationResultV1Schema.parse(createdTeam.data);
             expect((await invokeP04Action(manager, 'f9-team-member', 'teams.members.add', {
                 v: 1, teamId: team.id, accountId: memberPrincipal.accountId, role: 'member', historyAccess: 'all_existing',
             })).ok).toBe(true);

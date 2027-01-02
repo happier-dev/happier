@@ -9,6 +9,7 @@ import type {
     TeamGroupMemberMutationResultV1,
     TeamGroupMemberV1,
     TeamGroupMembersPageV1,
+    TeamGroupCreationResultV1,
     TeamGroupV1,
     TeamGroupDetailV1,
     TeamGroupsListBatchItemInputV1,
@@ -740,7 +741,7 @@ export async function createTeamGroupForActorInTx(
         requestKey: string;
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<TeamGroupServiceResult<TeamGroupV1>> {
+): Promise<TeamGroupServiceResult<TeamGroupCreationResultV1>> {
     const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId] });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
@@ -796,7 +797,8 @@ export async function createTeamGroupForActorInTx(
 
     await saveRepeatKey(tx, dedupeKey, result, defaultRepeatKeyExpiresAt(now));
     await publishTeamChangedInTx(tx, { teamId: input.teamId });
-    return { ok: true, value: await projectGroupInTx(tx, { context, row: created }) };
+    const group = await projectGroupInTx(tx, { context, row: created });
+    return { ok: true, value: { ...group, createdByRequest: true } };
 }
 
 /**

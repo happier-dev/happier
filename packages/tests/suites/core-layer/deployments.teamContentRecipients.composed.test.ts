@@ -19,7 +19,7 @@ import {
   ProjectSourcesUpdateOutputV1Schema,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
@@ -235,7 +235,7 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
       );
     }
     async function createTeam(name: string) {
-      return TeamSummaryV1Schema.parse(
+      return TeamCreationResultV1Schema.parse(
         await invoke(owner, 'teams.create', {
           v: 1,
           name,

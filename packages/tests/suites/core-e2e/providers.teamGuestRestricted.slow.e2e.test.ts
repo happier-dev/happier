@@ -22,8 +22,8 @@ import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewResultV1Schema } fr
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
@@ -181,9 +181,9 @@ it.each([
     await addFriend(baseUrl, guest.auth.token, custodianId);
   }
   expect((await fixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
-  const team = personal ? null : TeamSummaryV1Schema.parse(await action(custodian, 'teams.create', {
+  const team = personal ? null : TeamCreationResultV1Schema.parse(await action(custodian, 'teams.create', {
     v: 1, name: 'Team model fixture', initialOwnerAccountId: custodianId, requestKey: randomUUID() }));
-  if (team) TeamMembershipV1Schema.parse(await action(custodian, 'teams.members.add', {
+  if (team) TeamMembershipAdmissionV1Schema.parse(await action(custodian, 'teams.members.add', {
     v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' }));
   const teamId = team?.id ?? null;
 

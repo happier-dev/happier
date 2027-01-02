@@ -5,7 +5,8 @@ import tweetnacl from "tweetnacl";
 import { decodeBase64 } from "privacy-kit";
 import {
     NO_TEAM_CAPABILITIES_V1,
-    TeamMemberMutationResultV1Schema,
+    TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1,
+    TeamMemberAddResultV1Schema,
     TeamSummaryV1Schema,
     TeamsPageV1Schema,
     openEncryptedDataKeyEnvelopeV1,
@@ -13,7 +14,9 @@ import {
     signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
 
+import { getActionSpec } from "@happier-dev/protocol/actions";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
@@ -87,11 +90,14 @@ describe("Team member and Group routes (SQLite integration)", () => {
         }));
     }
 
-    async function post(url: string, actorAccountId: string | null, payload: InjectOptions["payload"]) {
+    async function post(url: string, actorAccountId: string | null, payload: InjectOptions["payload"], accept?: string) {
         return app.inject({
             method: "POST",
             url,
-            headers: actorAccountId === null ? {} : { "x-test-user-id": actorAccountId },
+            headers: {
+                ...(actorAccountId === null ? {} : { "x-test-user-id": actorAccountId }),
+                ...(accept === undefined ? {} : { accept }),
+            },
             payload,
         });
     }
@@ -166,6 +172,54 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(await db.teamMembership.count({ where: { teamId, accountId: ownerAccountId } })).toBe(1);
         const after = await inTx((tx) => listTeamsForActorInTx(tx, { v: 1, actorAccountId: person.id, scope: "member", archived: "active" }));
         expect(after).toMatchObject({ ok: true, page: { items: [] } });
+    });
+
+    it("proves only a fresh Team, Group, or membership creation in the mutation receipt", async () => {
+        await db.homeGovernancePolicy.upsert({
+            where: { id: HOME_GOVERNANCE_POLICY_ID },
+            create: { id: HOME_GOVERNANCE_POLICY_ID, revision: 1, teamCreationPolicy: "self_service" },
+            update: { teamCreationPolicy: "self_service" },
+        });
+        const owner = await account();
+        const person = await account();
+        async function expectFreshThenReplay(
+            actionId: "teams.create" | "teams.groups.create" | "teams.members.add",
+            url: string,
+            payload: InjectOptions["payload"],
+        ) {
+            const spec = getActionSpec(actionId);
+            const accept = actionId === "teams.create" ? TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1 : undefined;
+            const outputSchema = spec.outputSchema;
+            if (!outputSchema) throw new Error(`Missing Action output schema for ${actionId}`);
+            const project = (body: unknown) => {
+                const result = outputSchema.parse(body);
+                return spec.sessionAllowedOutcome
+                    ? spec.sessionAllowedOutcome({ ok: true, allowedInSession: true, result }, payload)
+                    : undefined;
+            };
+            const first = await post(url, owner.id, payload, accept);
+            expect(first.statusCode, first.body).toBe(200);
+            const { createdByRequest, ...created } = first.json();
+            expect.soft(createdByRequest, url).toBe(true);
+            expect.soft(project(first.json()), url).toBe("done");
+
+            const replay = await post(url, owner.id, payload, accept);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(created);
+            expect(project(replay.json())).toBeUndefined();
+            return created;
+        }
+
+        const { id: teamId } = await expectFreshThenReplay("teams.create", "/v1/teams/create", {
+            v: 1, name: "Fresh Team receipt", requestKey: crypto.randomUUID(),
+        });
+        await expectFreshThenReplay("teams.groups.create", "/v1/teams/groups/create", {
+            v: 1, teamId, groupId: crypto.randomUUID(),
+            name: plainPrivateLabel("Fresh Group receipt"), requestKey: crypto.randomUUID(),
+        });
+        await expectFreshThenReplay("teams.members.add", "/v1/teams/members/add", {
+            v: 1, teamId, accountId: person.id, role: "member", historyAccess: "all_existing",
+        });
     });
 
     it("shows a suspended person their Team without access, and only an admin ends the membership", async () => {
@@ -345,7 +399,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
                 v: 1, teamId, accountId: target.id, role: "member", historyAccess: "from_membership",
             });
             expect(response.statusCode).toBe(200);
-            expect(TeamMemberMutationResultV1Schema.parse(response.json()))
+            expect(TeamMemberAddResultV1Schema.parse(response.json()))
                 .toMatchObject({ outcome: "seat_pending", requestId: expect.any(String) });
             expect(await db.teamMembership.findUnique({
                 where: { teamId_accountId: { teamId, accountId: target.id } },

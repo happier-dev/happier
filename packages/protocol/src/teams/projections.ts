@@ -128,6 +128,10 @@ export const TeamSummaryV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamSummaryV1 = z.infer<typeof TeamSummaryV1Schema>;
 
+export const TeamCreationResultV1Schema = lazyZodSchema(() => z.extend(TeamSummaryV1Schema, {
+  createdByRequest: z.optional(z.literal(true)),
+}));
+
 /**
  * `teams.list`.
  *

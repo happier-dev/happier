@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { connectUiActionClient, createUiTeamSharedSecretReference } from '@happier-tests/ui-action-client';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamInvitationCreateResultV1Schema } from '@happier-dev/protocol/teams/invitation';
 import { TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
 import { SavedSecretResourceContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
@@ -87,7 +87,7 @@ describe('Team setup member-local vault references', () => {
       initialOwnerAccountId: readAccountIdFromToken(first.account.credentials.token), requestKey: randomUUID() }, context);
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(`Team creation failed: ${created.errorCode}`);
-    const team = TeamSummaryV1Schema.parse(created.result);
+    const team = TeamCreationResultV1Schema.parse(created.result);
     const content = SavedSecretResourceContentV1Schema.parse({ v: 2, name: 'Development API', kind: 'token',
       source: { kind: 'external', contribution: { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' },
         account: 'team.1password.com', reference: 'op://Development/API/token',

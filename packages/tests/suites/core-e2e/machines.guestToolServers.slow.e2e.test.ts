@@ -10,7 +10,7 @@ import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, readFakeClaudeLogEvents, readFakeClaudeSessionMcpToolOutcome } from '../../src/testkit/fakeClaude';
@@ -68,7 +68,7 @@ it.each(['plain', 'encrypted'] as const)("lets a guest's Agent call the guest's 
     return accountId;
   };
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   await settle(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member',
     historyAccess: 'all_existing' }), 'Team join');

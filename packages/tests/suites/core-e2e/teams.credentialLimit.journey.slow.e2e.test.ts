@@ -10,8 +10,8 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
@@ -112,9 +112,9 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
     const ownerId = await fetchAccountId(fixture.server.baseUrl, owner.credentials.token);
     const memberId = await fetchAccountId(fixture.server.baseUrl, member.credentials.token);
-    const teamId = TeamSummaryV1Schema.parse(await act(owner, 'teams.create', { v: 1,
+    const teamId = TeamCreationResultV1Schema.parse(await act(owner, 'teams.create', { v: 1,
       name: 'Credential limit journey', requestKey: randomUUID(), initialOwnerAccountId: ownerId })).id;
-    const membership = TeamMembershipV1Schema.parse(await act(owner, 'teams.members.add', { v: 1, teamId, accountId: memberId,
+    const membership = TeamMembershipAdmissionV1Schema.parse(await act(owner, 'teams.members.add', { v: 1, teamId, accountId: memberId,
       role: 'member', historyAccess: 'all_existing' }));
     const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
     const ref = { service, accountId: randomUUID() };

@@ -15,7 +15,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
@@ -105,7 +105,7 @@ it.each(['service', 'saved default', 'detached Run'] as const)('uses the shared 
   const [custodianId, requesterId] = await Promise.all([custodian, requester].map(account => fetchAccountId(baseUrl, account.auth.token)));
   expect(requesterId).not.toBe(custodianId);
   expect((await fixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
-  const team = TeamSummaryV1Schema.parse(await action(custodian, 'teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await action(custodian, 'teams.create', {
     v: 1, name: 'Shared model fixture', initialOwnerAccountId: custodianId, requestKey: randomUUID(),
   }));
   await action(custodian, 'teams.members.add', {

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -58,7 +58,7 @@ it('finds only granted Sessions from the same shared Source across two Accounts'
   const env = { HAPPIER_CLAUDE_PATH: vendor.executablePath };
   const askerMachine = await home.enrollDaemon(asker, { env });
   const colleagueMachine = await home.enrollDaemon(colleague, { env });
-  const team = TeamSummaryV1Schema.parse(await action(asker, 'teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await action(asker, 'teams.create', {
     v: 1, initialOwnerAccountId: askerId, name: 'Checkout Team', requestKey: randomUUID(),
   }));
   await action(asker, 'teams.members.add', {

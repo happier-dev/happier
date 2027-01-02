@@ -30,7 +30,7 @@ import { ProviderConnectionIdSchema, type SessionModelSelection } from '@happier
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { admitConnectedAccountContentSeal } from '../../../../apps/cli/src/daemon/connectedServices/accountScopedCryptoMaterial';
@@ -94,7 +94,7 @@ async function openNativePoolFixture(
     const created = await owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
       initialOwnerAccountId: ownerId, requestKey: randomUUID() });
     if (!created.ok) throw new Error(`Team creation failed: ${JSON.stringify(created)}`);
-    const team = TeamSummaryV1Schema.parse(created.result);
+    const team = TeamCreationResultV1Schema.parse(created.result);
     expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: guestId,
       role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
   }

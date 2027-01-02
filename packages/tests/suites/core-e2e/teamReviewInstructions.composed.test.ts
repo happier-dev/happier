@@ -13,7 +13,7 @@ import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 } from '@happier-dev/pr
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/adapter';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -50,7 +50,7 @@ it('starts a Session with Review instructions saved by another Team member', asy
   const manager = await fixture.createAccount('review-instructions-author');
   const member = await fixture.createAccount('review-instructions-reader');
   await fixture.claimHomeOwner(manager);
-  const teamId = TeamSummaryV1Schema.parse(await invoke(manager, 'teams.create', {
+  const teamId = TeamCreationResultV1Schema.parse(await invoke(manager, 'teams.create', {
     v: 1, name: 'Team Review instructions', requestKey: randomUUID(), initialOwnerAccountId: accountId(manager),
   })).id;
   await invoke(manager, 'teams.members.add', { v: 1, teamId, role: 'member', accountId: accountId(member), historyAccess: 'all_existing' });

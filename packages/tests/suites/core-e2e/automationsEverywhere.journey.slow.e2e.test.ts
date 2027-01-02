@@ -9,7 +9,7 @@ import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machi
 import { buildPluginAppPageRoutePath } from '../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath';
 
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationCreateResultV1Schema } from '@happier-dev/protocol/teams/invitation';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
@@ -159,7 +159,7 @@ describe('Automations everywhere: composed ship journey', () => {
     const createdTeam = await homeOwner.executeAsPerson('teams.create', { v: 1, initialOwnerAccountId: readAccountIdFromToken(a.credentials.token), name: 'Release team', requestKey: randomUUID() });
     expect(createdTeam.ok, JSON.stringify(createdTeam)).toBe(true);
     if (!createdTeam.ok) throw new Error(`Team creation: ${createdTeam.errorCode}`);
-    const team = TeamSummaryV1Schema.parse(createdTeam.result);
+    const team = TeamCreationResultV1Schema.parse(createdTeam.result);
     const invitation = await a.executeAsPerson('teams.invitations.create', { v: 1, teamId: team.id,
       role: 'admin', historyAccess: 'from_membership', recipientEmail: null, requestKey: randomUUID() });
     expect(invitation).toMatchObject({ ok: true });

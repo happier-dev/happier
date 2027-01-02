@@ -17,7 +17,7 @@ import { REVIEW_HUMAN_ACTION_IDS_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happ
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ReviewCommentCreateResponseV1Schema, ReviewCommentTransitionResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
@@ -188,7 +188,7 @@ it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the 
     const team = await ui.executeConfirmed('teams.create', { v: 1, name: 'Review editors', requestKey: randomUUID(),
       initialOwnerAccountId: readAccountIdFromToken(actor.credentials.token) }, context);
     if (!team.ok) throw new Error(`Review editor Team refused (${team.errorCode})`);
-    const teamId = TeamSummaryV1Schema.parse(team.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(team.result).id;
     const member = await ui.executeConfirmed('teams.members.add', { v: 1, teamId,
       accountId: readAccountIdFromToken(peer.credentials.token), role: 'member', historyAccess: 'from_membership' }, context);
     if (!member.ok) throw new Error(`Review editor membership refused (${member.errorCode})`);

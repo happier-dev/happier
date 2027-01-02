@@ -18,7 +18,7 @@ import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/prot
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { MachineAgentIsolationOwnStatusV1Schema, MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { MachineAdminAccessInspectResultV1Schema, MachineAdminAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -139,7 +139,7 @@ if (args[0] === 'review') {
       ...machine.target, enabled: true, memberProvisioning: 'linuxUsersV1', expectedPolicy: preview.policy,
       expectedMetadataVersion: preview.metadataVersion, expectedPlanDigest: preview.plan.planDigest,
     });
-    const team = TeamSummaryV1Schema.parse(await act(owner, 'teams.create', { v: 1, name: 'Hunt worker',
+    const team = TeamCreationResultV1Schema.parse(await act(owner, 'teams.create', { v: 1, name: 'Hunt worker',
       initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() }));
     for (const account of [member, peer, unprepared]) await act(owner, 'teams.members.add', {
       v: 1, teamId: team.id, accountId: readAccountIdFromToken(account.credentials.token), role: 'member', historyAccess: 'all_existing',

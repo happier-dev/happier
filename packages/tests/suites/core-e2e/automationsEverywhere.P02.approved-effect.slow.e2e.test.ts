@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { MachineAccessGrantsListResponseV1Schema, type MachineAccessGrantSetInputV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -201,7 +201,7 @@ describe('AE.P02 approved effect', () => {
       requestKey: randomUUID(), initialOwnerAccountId: readAccountIdFromToken(actor.credentials.token) });
     expect(madeTeam.ok, JSON.stringify(madeTeam)).toBe(true);
     if (!madeTeam.ok) throw new Error(madeTeam.errorCode);
-    const principal = { kind: 'team' as const, teamId: TeamSummaryV1Schema.parse(madeTeam.result).id };
+    const principal = { kind: 'team' as const, teamId: TeamCreationResultV1Schema.parse(madeTeam.result).id };
 
     const invoked = await actor.execute('machines.access.grant.set', {
       ...machine.target, principal, level: 'view',

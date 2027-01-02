@@ -7,8 +7,8 @@ import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactHttpReadV1Schema
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { TeamMemberMutationResultV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMemberAddResultV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import '@happier-tests/ui-action-client';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -47,11 +47,11 @@ it.each([
         if (!ownerId || !accountId) throw new Error('Expected two signed Accounts');
 
         expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
-        const { id: teamId } = TeamSummaryV1Schema.parse(await invoke(owner, 'teams.create', {
+        const { id: teamId } = TeamCreationResultV1Schema.parse(await invoke(owner, 'teams.create', {
             v: 1, name: 'Release collaborators', requestKey: randomUUID(), initialOwnerAccountId: ownerId,
         }));
         if (holder !== 'sole manager') {
-            const membership = TeamMemberMutationResultV1Schema.parse(await invoke(owner, 'teams.members.add', {
+            const membership = TeamMemberAddResultV1Schema.parse(await invoke(owner, 'teams.members.add', {
                 v: 1, teamId, accountId, role: holder === 'reader' ? 'member' : 'admin', historyAccess: 'all_existing',
             }));
             expect('id' in membership).toBe(true);
@@ -175,7 +175,7 @@ it.each([
                 }),
             });
             expect(membership.status).toBe(200);
-            expect('id' in TeamMemberMutationResultV1Schema.parse(await membership.json())).toBe(true);
+            expect('id' in TeamMemberAddResultV1Schema.parse(await membership.json())).toBe(true);
             expect((await request(successor.auth.token, `/v1/artifacts/${team.artifactId}`)).status).toBe(409);
             await expectCliDocument('replacement', documents[0]!);
             await signIn('successor', formatRecoveryKey(successor.auth.accountSigningSeed));

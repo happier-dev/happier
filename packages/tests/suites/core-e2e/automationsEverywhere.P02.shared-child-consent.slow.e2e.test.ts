@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionEditResultV1Schema,
   WorkflowRunListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -39,7 +39,7 @@ describe('AE.P02.F8 shared child consent (BUILT-H1)', () => {
       requestKey: randomUUID(), initialOwnerAccountId: readAccountIdFromToken(author.credentials.token) });
     expect(createdTeam.ok, JSON.stringify(createdTeam)).toBe(true);
     if (!createdTeam.ok) throw new Error(createdTeam.errorCode);
-    const teamId = TeamSummaryV1Schema.parse(createdTeam.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(createdTeam.result).id;
     const addedMember = await author.executeAsPerson('teams.members.add', { v: 1, teamId,
       accountId: actorId, role: 'member', historyAccess: 'from_membership' });
     expect(addedMember, JSON.stringify(addedMember)).toMatchObject({ ok: true });

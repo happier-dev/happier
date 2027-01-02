@@ -34,7 +34,7 @@ import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/a
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { readItemShareAdmissionsIfReadable } from '../../../../apps/cli/src/api/client/readShareRecord';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -396,7 +396,7 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     const link = DeploymentEnvironmentGetResultV1Schema.parse(await asPerson('deployments.environments.get', address));
     const artifactId = link.ok && link.targetLinks.find(candidate => candidate.id === targetLinkId)?.contentArtifactId;
     if (!guestId || !artifactId) throw new Error('Environment Console fixture omitted the Guest Account or Link Artifact');
-    const team = TeamSummaryV1Schema.parse(await reviewed('teams.create', {
+    const team = TeamCreationResultV1Schema.parse(await reviewed('teams.create', {
       v: 1, name: 'F9 Link guests', initialOwnerAccountId: ownerAccountId, requestKey: randomUUID(),
     }));
     await reviewed('teams.members.add', {

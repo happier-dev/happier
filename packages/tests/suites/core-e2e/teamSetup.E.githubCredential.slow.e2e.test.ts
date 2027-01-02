@@ -19,8 +19,8 @@ import { PLUGIN_CONTRIBUTION_FAMILY_V2 } from '@happier-dev/protocol/plugins/con
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/connect/connectedServiceBindings';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -561,13 +561,13 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     const createdTeam = await account.execute('teams.create', { v: 1, name: 'GitHub CLI acceptance',
       initialOwnerAccountId: ownerId, requestKey: randomUUID() });
     if (!createdTeam.ok) throw new Error(`GitHub Team creation refused (${createdTeam.errorCode})`);
-    const teamId = TeamSummaryV1Schema.parse(createdTeam.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(createdTeam.result).id;
     const member = await fixture!.createAccount('github-member');
     const memberId = await fetchAccountId(fixture!.server.baseUrl, member.credentials.token);
     const joined = await account.execute('teams.members.add', { v: 1, teamId, accountId: memberId,
       role: 'member', historyAccess: 'all_existing' }, { presentUserConfirmation: { actionId: 'teams.members.add' } });
     if (!joined.ok) throw new Error(`GitHub Team admission refused (${joined.errorCode})`);
-    expect(TeamMembershipV1Schema.parse(joined.result)).toMatchObject({
+    expect(TeamMembershipAdmissionV1Schema.parse(joined.result)).toMatchObject({
       teamId, accountId: memberId, role: 'member', status: 'active',
     });
     const recipientMachine = await fixture!.enrollDaemon(member, { env: { ...isolated.env, NODE_OPTIONS: `${fixture!.sourceOptions} ${github!.env.NODE_OPTIONS}`,

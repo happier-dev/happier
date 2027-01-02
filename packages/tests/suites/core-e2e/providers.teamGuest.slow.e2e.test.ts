@@ -19,8 +19,8 @@ import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/mes
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectProviderConnectionBrokerApplication } from '../../../../apps/cli/src/providers/broker/providerConnectionBrokerApplication';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
@@ -169,9 +169,9 @@ it.each([
   await addFriend(baseUrl, host.auth.token, guestId);
   await addFriend(baseUrl, guest.auth.token, hostId);
   expect((await fixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
-  const team = TeamSummaryV1Schema.parse(await action(custodian, 'teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await action(custodian, 'teams.create', {
     v: 1, name: 'Team model fixture', initialOwnerAccountId: custodianId, requestKey: randomUUID() }));
-  const membership = TeamMembershipV1Schema.parse(await action(custodian, 'teams.members.add', {
+  const membership = TeamMembershipAdmissionV1Schema.parse(await action(custodian, 'teams.members.add', {
     v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' }));
 
   const executable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'native-requests.jsonl'),

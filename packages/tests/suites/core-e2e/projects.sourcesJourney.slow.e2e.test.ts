@@ -13,8 +13,8 @@ import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectSourcesReadOutputV1Schema, ProjectSourcesListOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -58,11 +58,11 @@ function source(result: unknown) {
 it('Source author shares with a Team, recipient reads it, and withdrawal removes access at the next open', async () => {
   const created = source(await action(owner, 'projects.sources.create', { serverId: fixture.serverId,
     name: 'Onboarding journey', requestKey: randomUUID() }));
-  const team = TeamSummaryV1Schema.parse(await action(owner, 'teams.create', { v: 1,
+  const team = TeamCreationResultV1Schema.parse(await action(owner, 'teams.create', { v: 1,
     name: 'Source journey Team', initialOwnerAccountId: created.createdByAccountId, requestKey: randomUUID() }));
   const recipientIdentity = source(await action(member, 'projects.sources.create', { serverId: fixture.serverId,
     name: 'Recipient identity', requestKey: randomUUID() }));
-  const membership = TeamMembershipV1Schema.parse(await action(owner, 'teams.members.add', {
+  const membership = TeamMembershipAdmissionV1Schema.parse(await action(owner, 'teams.members.add', {
     v: 1, teamId: team.id, accountId: recipientIdentity.createdByAccountId,
     role: 'member', historyAccess: 'all_existing' }));
   const address = { serverId: fixture.serverId, sourceId: created.id };
@@ -115,7 +115,7 @@ it('Team Source Open links the existing checkout and its recipient inherits the 
   const control = OpenProjectResultV1Schema.parse(attached.result);
   expect(control).toMatchObject({ kind: 'opened', directory: checkout });
   if (control.kind !== 'opened') throw new Error(`Source Open control failed: ${control.kind}`);
-  const team = TeamSummaryV1Schema.parse(await action(owner, 'teams.create', { v: 1,
+  const team = TeamCreationResultV1Schema.parse(await action(owner, 'teams.create', { v: 1,
     initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token),
     name: 'Source Open defaults', requestKey: randomUUID() }));
   await action(owner, 'teams.members.add', { v: 1, teamId: team.id,

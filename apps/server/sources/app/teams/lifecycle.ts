@@ -156,7 +156,7 @@ async function ownsMaximumFreeCloudTeamsInTx(tx: Tx, ownerAccountId: string, env
 export async function createTeamInTx(
     tx: Tx,
     input: CreateTeamInput,
-): Promise<TeamLifecycleResult<CreateTeamError>> {
+): Promise<TeamLifecycleResult<CreateTeamError> & Readonly<{ createdByRequest?: true }>> {
     const initialAccountIds = [input.actorAccountId, input.initialOwnerAccountId ?? input.actorAccountId];
     const admissionAccountIds = await readTeamCreationPublicationAudienceInTx(tx, initialAccountIds);
     await acquireAccountChangePublicationLocksInTx(tx, admissionAccountIds, { includeSingleAccount: true, intent: "exclusive" });
@@ -269,7 +269,11 @@ export async function createTeamInTx(
     await saveRepeatKey(tx, dedupeKey, `${digest}:${created.id}`, defaultRepeatKeyExpiresAt(now));
     await publishTeamChangedInTx(tx, { teamId: created.id, additionalAccountIds: [actor.accountId] });
 
-    return { ok: true, team: await projectForActorInTx(tx, created, actor.accountId, input.authentication) };
+    return {
+        ok: true,
+        team: await projectForActorInTx(tx, created, actor.accountId, input.authentication),
+        createdByRequest: true,
+    };
 }
 
 export type UpdateTeamInput = Readonly<{

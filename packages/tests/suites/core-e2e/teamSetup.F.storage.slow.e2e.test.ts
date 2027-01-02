@@ -9,8 +9,8 @@ import { ProjectOrganizationUpdateOutputV1Schema } from '@happier-dev/protocol/p
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { fetchJson } from '../../src/testkit/http';
 import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
@@ -47,7 +47,7 @@ describe('Team setup F: project defaults persistence', () => {
       initialOwnerAccountId: readAccountIdFromToken(admin.credentials.token) });
     if (!createdTeam.ok) throw new Error(`Team creation refused (${createdTeam.errorCode})`);
     expect(createdTeam.ok).toBe(true);
-    const teamId = TeamSummaryV1Schema.parse(createdTeam.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(createdTeam.result).id;
     const created = await admin.executeReviewed('projects.sources.create', { serverId: fixture.serverId,
       name: 'F Project', owner: { kind: 'team', teamId }, requestKey: randomUUID() });
     if (!created.ok) throw new Error(`Source creation refused (${created.errorCode})`);
@@ -84,7 +84,7 @@ describe('Team setup F: project defaults persistence', () => {
     const audienceTeam = await admin.executeReviewed('teams.create', { v: 1, name: 'F Audience only', requestKey: randomUUID(),
       initialOwnerAccountId: readAccountIdFromToken(admin.credentials.token) });
     if (!audienceTeam.ok) throw new Error(`Audience Team creation refused (${audienceTeam.errorCode})`);
-    const audienceTeamId = TeamSummaryV1Schema.parse(audienceTeam.result).id;
+    const audienceTeamId = TeamCreationResultV1Schema.parse(audienceTeam.result).id;
     expect(await admin.executeReviewed('teams.members.add', { v: 1, teamId: audienceTeamId,
       accountId: readAccountIdFromToken(outsider.credentials.token), role: 'admin', historyAccess: 'all_existing' }))
       .toMatchObject({ ok: true });
@@ -92,7 +92,7 @@ describe('Team setup F: project defaults persistence', () => {
       accountId: readAccountIdFromToken(member.credentials.token), role: 'member', historyAccess: 'all_existing' });
     if (!membership.ok) throw new Error(`Member admission refused (${membership.errorCode})`);
     expect(membership.ok).toBe(true);
-    const membershipId = TeamMembershipV1Schema.parse(membership.result).id;
+    const membershipId = TeamMembershipAdmissionV1Schema.parse(membership.result).id;
     const selected = { serverId: fixture.serverId, sourceId: initial.source.id };
     const memberRead = await member.execute('projects.sources.read', selected);
     expect(memberRead).toMatchObject({ ok: true, result: { sessionDefaults: { defaults: teamProjectDefaults } } });

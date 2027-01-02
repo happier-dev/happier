@@ -14,7 +14,7 @@ import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manife
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
@@ -67,7 +67,7 @@ it('starts an encrypted guest\'s Session on a shared computer with a model of th
   onTestFinished(installBundledPluginUiDeclarationsForTests([await projectBundledPluginUiDeclaration({
     packageName: '@happier-dev/plugins-codex', packageVersion: manifest.version, manifest, artifactGraphs: [] })]));
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   await settle(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member',
     historyAccess: 'all_existing' }), 'Team join');

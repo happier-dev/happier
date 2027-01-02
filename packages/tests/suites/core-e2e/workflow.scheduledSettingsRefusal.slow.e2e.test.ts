@@ -11,8 +11,8 @@ import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/gov
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -67,9 +67,9 @@ it.each(['plain', 'e2ee'] as const)('records the unreadable Team setting source 
   const machine = await fixture.enrollDaemon(actor, { env: { ...features, HAPPIER_CLAUDE_PATH: agent.executablePath,
     ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' } });
 
-  const team = TeamSummaryV1Schema.parse(await act(admin, 'teams.create', { v: 1, name: 'Scheduled Project Team',
+  const team = TeamCreationResultV1Schema.parse(await act(admin, 'teams.create', { v: 1, name: 'Scheduled Project Team',
     initialOwnerAccountId: accountId(admin), requestKey: randomUUID() }));
-  const membership = TeamMembershipV1Schema.parse(await act(admin, 'teams.members.add', {
+  const membership = TeamMembershipAdmissionV1Schema.parse(await act(admin, 'teams.members.add', {
     v: 1, teamId: team.id, accountId: accountId(actor), role: 'member', historyAccess: 'all_existing',
   }));
   const cloneUrl = 'https://github.com/example/scheduled-project.git';

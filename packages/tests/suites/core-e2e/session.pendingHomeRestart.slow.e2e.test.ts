@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
@@ -76,7 +76,7 @@ it.each([
         initialOwnerAccountId: ownerId, requestKey: randomUUID() });
       expect(team).toMatchObject({ ok: true });
       const membership = await owner.executeAsPerson('teams.members.add', {
-        v: 1, teamId: TeamSummaryV1Schema.parse(team.ok ? team.result : undefined).id,
+        v: 1, teamId: TeamCreationResultV1Schema.parse(team.ok ? team.result : undefined).id,
         accountId: guestId, role: 'member', historyAccess: 'all_existing',
       });
       expect(membership).toMatchObject({ ok: true });

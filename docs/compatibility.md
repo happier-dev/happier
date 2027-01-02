@@ -3182,6 +3182,12 @@ created replacement invocations. Older strict readers can reject this field.
 Replayed receipts keep their control result without adding a Session Allow
 history entry.
 
+## Team creation receipts and Session history (unreleased 0.3)
+
+Team creation, Group creation and membership addition can carry an optional
+`createdByRequest` marker on their first confirmed result. Upgrade Home, the App
+and computers together because older strict readers can reject the marker.
+
 ## Workflow observation checkpoints (unreleased 0.3)
 
 A check-first Run that finishes successfully with no failed steps records its

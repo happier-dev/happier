@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -50,7 +50,7 @@ describe('Team setup F: Machine resource owner filters', () => {
         initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token) });
       if (!result.ok) throw new Error(`Team fixture refused (${result.errorCode})`);
       expect(result.ok).toBe(true);
-      return TeamSummaryV1Schema.parse(result.result).id;
+      return TeamCreationResultV1Schema.parse(result.result).id;
     };
     teamId = await createTeam('Selected Machine resources');
     otherTeamId = await createTeam('Other Machine resources');

@@ -15,9 +15,9 @@ import {
   TEAM_MEMBER_ADD_ACTION_ID_V1,
   TEAM_POLICY_SET_ACTION_ID_V1,
 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { TeamGroupV1Schema } from '@happier-dev/protocol/teams/group';
-import { TeamMemberMutationResultV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamGroupCreationResultV1Schema } from '@happier-dev/protocol/teams/group';
+import { TeamMemberAddResultV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -52,7 +52,7 @@ async function createTeam(owner: Account, name: string) {
     v: 1, name, requestKey: randomUUID(), initialOwnerAccountId: accountId(owner),
   });
   if (!created.ok) throw new Error(`Team creation refused (${created.errorCode})`);
-  return TeamSummaryV1Schema.parse(created.result).id;
+  return TeamCreationResultV1Schema.parse(created.result).id;
 }
 
 async function addTeamMember(owner: Account, teamId: string, account: Account, role: 'admin' | 'member') {
@@ -61,7 +61,7 @@ async function addTeamMember(owner: Account, teamId: string, account: Account, r
     v: 1, teamId, accountId: id, role, historyAccess: 'all_existing',
   });
   if (!added.ok) throw new Error(`Team membership refused (${added.errorCode})`);
-  expect(TeamMemberMutationResultV1Schema.parse(added.result)).toMatchObject({ accountId: id, role, status: 'active' });
+  expect(TeamMemberAddResultV1Schema.parse(added.result)).toMatchObject({ accountId: id, role, status: 'active' });
 }
 
 async function allowCliPolicyWriter(account: Account, actionId: ActionId) {
@@ -383,7 +383,7 @@ it('edits Group defaults as a Team manager and resets to the Team value', async 
       v: 1, teamId, groupId: randomUUID(), name: 'Smaller limit', requestKey: randomUUID(),
     });
     if (!created.ok) throw new Error(`Group creation refused (${created.errorCode})`);
-    return TeamGroupV1Schema.parse(created.result).id;
+    return TeamGroupCreationResultV1Schema.parse(created.result).id;
   });
   await allowCliPolicyWriter(manager, TEAM_POLICY_SET_ACTION_ID_V1);
   await allowCliPolicyWriter(member, TEAM_POLICY_SET_ACTION_ID_V1);
@@ -438,7 +438,7 @@ it.each(['sqlite', 'postgres'] as const)('admits joined Project, Group, Team and
         v: 1, teamId, groupId: randomUUID(), name: 'Earlier reports', requestKey: randomUUID(),
       });
       if (!group.ok) throw new Error(group.errorCode);
-      const groupId = TeamGroupV1Schema.parse(group.result).id;
+      const groupId = TeamGroupCreationResultV1Schema.parse(group.result).id;
       expect(await owner.executeReviewed('teams.groups.members.add', {
         v: 1, teamId, groupId, accountId: accountId(owner), historyAccess: 'all_existing',
       })).toMatchObject({ ok: true });

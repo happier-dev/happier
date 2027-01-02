@@ -14,8 +14,8 @@ import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1'
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProjectSourcesReadOutputV1Schema, type ProjectSourcesUpdateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import tweetnacl from 'tweetnacl';
 
@@ -119,9 +119,9 @@ it.each([
     const memberAccountId = readAccountIdFromToken(member.auth.token);
     if (!ownerAccountId || !memberAccountId) throw new Error('Missing fixture Account id');
     expect(memberAccountId).not.toBe(ownerAccountId);
-    const team = TeamSummaryV1Schema.parse(value(await owner.executeAsPerson('teams.create', { v: 1,
+    const team = TeamCreationResultV1Schema.parse(value(await owner.executeAsPerson('teams.create', { v: 1,
         name: 'Source attachment Team', initialOwnerAccountId: ownerAccountId, requestKey: randomUUID() })));
-    const membership = TeamMembershipV1Schema.parse(value(await owner.executeAsPerson('teams.members.add', { v: 1,
+    const membership = TeamMembershipAdmissionV1Schema.parse(value(await owner.executeAsPerson('teams.members.add', { v: 1,
         teamId: team.id, accountId: memberAccountId, role: 'admin', historyAccess: 'all_existing' })));
     expect(membership).toMatchObject({ accountId: memberAccountId, role: 'admin', status: 'active' });
     const created = readSource(value(await owner.executeAsPerson('projects.sources.create', {

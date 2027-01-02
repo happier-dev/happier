@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -69,7 +69,7 @@ describe('Team setup F: Artifact resource discovery', () => {
         if (!result.ok) throw new Error(`Artifact fixture ${actionId} refused (${result.errorCode})`);
         return result.result;
       };
-      teamId = TeamSummaryV1Schema.parse(await seed('teams.create', {
+      teamId = TeamCreationResultV1Schema.parse(await seed('teams.create', {
         v: 1, name: 'Artifact discovery', requestKey: randomUUID(), initialOwnerAccountId: ownerAccountId,
       })).id;
       for (const [account, role] of [[member, 'member'], [admin, 'admin']] as const) {

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceRecipientEnvelopesV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -38,7 +38,7 @@ describe('Team setup F: credential and conversation discovery', () => {
       initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token) });
     if (!team.ok) throw new Error(`Team creation refused (${team.errorCode})`);
     expect(team.ok).toBe(true);
-    teamId = TeamSummaryV1Schema.parse(team.result).id;
+    teamId = TeamCreationResultV1Schema.parse(team.result).id;
     const accountId = await fetchAccountId(fixture.server.baseUrl, owner.credentials.token);
     author = await fixture.createAccount('resource-group-author');
     const authorId = await fetchAccountId(fixture.server.baseUrl, author.credentials.token);

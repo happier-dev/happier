@@ -19,7 +19,7 @@ import {
   DaemonProviderConnectionsDescribeResponseV1Schema,
 } from '@happier-dev/protocol/rpc/providers';
 import { isSocketRpcActionApiServerOriginAuthorizationContext, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { expect, it, onTestFinished } from 'vitest';
 
 import { enrollProjectDaemonHome, startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -89,7 +89,7 @@ it('describes the signed requester saved Provider on another person\'s Full Use 
     if (!result.ok) throw new Error(`Fixture ${actionId} refused (${result.errorCode})`);
     return result.result;
   }
-  const team = TeamSummaryV1Schema.parse(await personAction('teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await personAction('teams.create', {
     v: 1, name: 'Provider Describe fixture', initialOwnerAccountId: ownerAccountId, requestKey: randomUUID(),
   }));
   await personAction('teams.members.add', { v: 1, teamId: team.id, accountId: requesterAccountId,

@@ -36,7 +36,7 @@ import { MachineStorageItemsListResultV1Schema, PileReviewV1Schema, PileApplyRes
   TrashRestoreResultV1Schema, TrashEmptyResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { waitFor } from '../../src/testkit/timing';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
 import { buildProjectSourceSetupUrl, parseProjectSourceSetupLink } from '@happier-tests/ui-action-client';
@@ -111,7 +111,7 @@ async function prepareSharedSetupHome(home: ProjectDaemonFixture) {
     const teamCreated = await execute('teams.create', { v: 1, name: 'Shared setup readers', requestKey: randomUUID(),
       initialOwnerAccountId: readAccountIdFromToken(publisher.credentials.token) });
     if (!teamCreated.ok) throw new Error(`Team creation refused (${teamCreated.errorCode})`);
-    const team = TeamSummaryV1Schema.parse(teamCreated.result);
+    const team = TeamCreationResultV1Schema.parse(teamCreated.result);
     const membership = await execute('teams.members.add', { v: 1, teamId: team.id,
       accountId: readAccountIdFromToken(account.credentials.token), role: 'member', historyAccess: 'from_membership' });
     expect(membership).toMatchObject({ ok: true });

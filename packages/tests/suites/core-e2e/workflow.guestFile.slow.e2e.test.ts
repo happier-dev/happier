@@ -6,7 +6,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import {
   WorkflowActionOutputSchemasV1, WorkflowInvocationListResultV1Schema, WorkflowRepositoryDefinitionGetResultV1Schema,
   WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema,
@@ -46,7 +46,7 @@ it("starts an encrypted guest's Workflow file on somebody else's computer once t
     return settled.result;
   };
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await accept('teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await accept('teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
   const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
@@ -248,7 +248,7 @@ it('refuses a repository Workflow on a Restricted guest computer before asking',
     return result.result;
   };
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await act(owner.executeAsPerson, 'teams.create', { v: 1,
+  const team = TeamCreationResultV1Schema.parse(await act(owner.executeAsPerson, 'teams.create', { v: 1,
     name: 'Shared computer', initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await act(owner.executeAsPerson, 'teams.members.add', { v: 1, teamId: team.id,
     accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });

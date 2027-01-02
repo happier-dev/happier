@@ -31,7 +31,7 @@ import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionsV1.js';
 import { TEAM_HOME_ACTION_IDS_V1 } from '../teams/actionsV1.js';
 import { TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1 } from '../teams/managedDefaults.js';
 import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '../teams/managedSessionDefaultsV1.js';
-import { TeamSummaryV1Schema, TeamsPageV1Schema } from '../teams/projections.js';
+import { TeamCreationResultV1Schema, TeamSummaryV1Schema, TeamsPageV1Schema } from '../teams/projections.js';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceReadResultV1Schema } from '../home/governance/projection.js';
 import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from '../identity/providers.js';
 import {
@@ -424,7 +424,9 @@ export function homeDomainActionOutputSchemaV1(actionId: HomeDomainActionIdV1, p
 export function leveledSessionSettingsHttpProjectionForOutputSchemaV1(
   schema: z.ZodMiniType,
 ): typeof LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 | typeof TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1 | undefined {
-  if (schema === TeamSummaryV1Schema || schema === TeamsPageV1Schema) return TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1;
+  if (schema === TeamCreationResultV1Schema || schema === TeamSummaryV1Schema || schema === TeamsPageV1Schema) {
+    return TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1;
+  }
   return schema === HomeGovernanceReadResultV1Schema || schema === HomeGovernancePolicyProjectionV1Schema
     ? LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 : undefined;
 }

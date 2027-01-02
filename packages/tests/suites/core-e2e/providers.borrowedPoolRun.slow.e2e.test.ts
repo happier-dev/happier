@@ -24,8 +24,8 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { resolveAgentCliRuntimeSpecForLookupId } from '../../../../apps/cli/src/packagedRuntime/managedTools/requireAgentCliCommand';
@@ -169,10 +169,10 @@ it.each([
   await addFriend(baseUrl, machineOwner.auth.token, requesterId);
   await addFriend(baseUrl, requester.auth.token, ownerId);
   expect((await fixture.claimHomeOwner(lender)).result.status).toBe('claimed');
-  const { id: teamId } = TeamSummaryV1Schema.parse(await action(lender.execute, 'teams.create', {
+  const { id: teamId } = TeamCreationResultV1Schema.parse(await action(lender.execute, 'teams.create', {
     v: 1, name: 'Borrowed Run model', initialOwnerAccountId: lenderId, requestKey: randomUUID(),
   }));
-  TeamMembershipV1Schema.parse(await action(lender.execute, 'teams.members.add', {
+  TeamMembershipAdmissionV1Schema.parse(await action(lender.execute, 'teams.members.add', {
     v: 1, teamId, accountId: requesterId, role: 'member', historyAccess: 'all_existing',
   }));
 

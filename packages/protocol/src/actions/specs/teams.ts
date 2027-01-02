@@ -37,7 +37,7 @@ import {
   TEAM_IDENTITY_ACTION_PATHS_V1,
 } from './teamsIdentity.js';
 import {
-  TeamGroupCreateActionInputV1Schema, TeamGroupCreateInputV1Schema,
+  TeamGroupCreateActionInputV1Schema, TeamGroupCreateInputV1Schema, TeamGroupCreationResultV1Schema,
   TeamGroupMemberAddInputV1Schema,
   TeamGroupMemberMutationResultV1Schema,
   TeamGroupMemberRemoveInputV1Schema,
@@ -81,6 +81,7 @@ import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '../../teams/teamShareableResourceKindV1.js';
 import {
   TeamMemberAddInputV1Schema,
+  TeamMemberAddResultV1Schema,
   TeamMemberManagementSetInputV1Schema,
   TeamMemberGetInputV1Schema,
   TeamMemberReactivateInputV1Schema,
@@ -94,6 +95,7 @@ import {
   TeamMembershipV1Schema,
 } from '../../teams/membership.js';
 import {
+  TeamCreationResultV1Schema,
   TeamSummaryV1Schema,
   TeamsListInputV1Schema,
   TeamsPageV1Schema,
@@ -343,6 +345,9 @@ function teamExternalGroupBindingActionRow<
 
 const projectSavedTeam = sessionAllowedReceipt(TeamSummaryV1Schema, () => 'done');
 const projectSavedTeamGroup = sessionAllowedReceipt(TeamGroupV1Schema, () => 'done');
+function projectNewTeamResource(receipt: Readonly<{ createdByRequest?: true }> | Readonly<{ outcome: 'seat_pending' }>) {
+  return 'createdByRequest' in receipt && receipt.createdByRequest === true ? 'done' : undefined;
+}
 const projectSavedMembership = sessionAllowedReceipt(TeamMembershipV1Schema, () => 'done');
 const projectSettledMembership = sessionAllowedReceipt(TeamMemberMutationResultV1Schema, receipt =>
   'outcome' in receipt ? undefined : 'done');
@@ -558,7 +563,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<typeof TEAM_USAGE_SHARING_SET_ACTION_ID_V1, typeof TeamUsageSharingSetInputV1Schema, typeof TeamUsageSharingV1Schema>,
   ActionSpec<typeof TEAM_SHARED_USAGE_GET_ACTION_ID_V1, typeof TeamSharedUsageInputV1Schema, typeof TeamSharedUsageResponseV1Schema>,
   ActionSpec<typeof TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, typeof TeamSharedResourcesSummaryInputV1Schema, typeof TeamSharedResourcesSummaryV1Schema>,
-  ActionSpec<'teams.create', typeof TeamCreateInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.create', typeof TeamCreateInputV1Schema, typeof TeamCreationResultV1Schema>,
   ActionSpec<'teams.update', typeof TeamUpdateInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<'teams.logo.set', typeof TeamLogoSetInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<'teams.logo.remove', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
@@ -567,7 +572,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.restore', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<'teams.members.list', typeof TeamMembersListInputV1Schema, typeof TeamMembersPageV1Schema>,
   ActionSpec<'teams.members.get', typeof TeamMemberGetInputV1Schema, typeof TeamMembershipV1Schema>,
-  ActionSpec<'teams.members.add', typeof TeamMemberAddInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
+  ActionSpec<'teams.members.add', typeof TeamMemberAddInputV1Schema, typeof TeamMemberAddResultV1Schema>,
   ActionSpec<'teams.members.role.set', typeof TeamMemberRoleSetInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
   ActionSpec<'teams.members.suspend', typeof TeamMemberRefInputV1Schema, typeof TeamMembershipV1Schema>,
   ActionSpec<'teams.members.reactivate', typeof TeamMemberReactivateInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
@@ -577,7 +582,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.members.groups.list', typeof TeamMemberGroupsListInputV1Schema, typeof TeamGroupsPageV1Schema>,
   ActionSpec<'teams.groups.list', typeof TeamGroupsListInputV1Schema, typeof TeamGroupsPageV1Schema>,
   ActionSpec<'teams.groups.get', typeof TeamGroupRefInputV1Schema, typeof TeamGroupDetailV1Schema>,
-  ActionSpec<'teams.groups.create', typeof TeamGroupCreateActionInputV1Schema, typeof TeamGroupV1Schema>,
+  ActionSpec<'teams.groups.create', typeof TeamGroupCreateActionInputV1Schema, typeof TeamGroupCreationResultV1Schema>,
   ActionSpec<'teams.groups.update', typeof TeamGroupUpdateActionInputV1Schema, typeof TeamGroupV1Schema>,
   ActionSpec<'teams.groups.archive', typeof TeamGroupRefInputV1Schema, typeof TeamGroupV1Schema>,
   ActionSpec<'teams.groups.restore', typeof TeamGroupRefInputV1Schema, typeof TeamGroupV1Schema>,
@@ -1167,7 +1172,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'See a summary of resources shared with the selected Team.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.create', sessionAllowedOutcome: false, approval: {result: 'required'},
+    id: 'teams.create', sessionAllowedOutcome: sessionAllowedReceipt(TeamCreationResultV1Schema, projectNewTeamResource), approval: {result: 'required'},
     approvalPresentation: { referenceForField: homeAccountApprovalReferenceForField('initialOwnerAccountId') },
     mcp: true,
     titleKey: "teams.create.submit",
@@ -1178,7 +1183,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     cliPath: ['teams', 'create'],
     path: '/v1/teams/create',
     inputSchema: TeamCreateInputV1Schema,
-    outputSchema: TeamSummaryV1Schema,
+    outputSchema: TeamCreationResultV1Schema,
     inputHints: { description: 'Create a Team on this Home and choose its initial owner when required.', fields: [
       approvalField('name', 'Team name', { required: true }),
       approvalField('description', 'Description', { widget: 'textarea' }),
@@ -1384,7 +1389,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('includeOffboardingImpact', 'Include encrypted Team items that removing them would lock', { widget: 'boolean' })] },
   }),
   homeDomainActionRow({
-    id: TEAM_MEMBER_ADD_ACTION_ID_V1, sessionAllowedOutcome: false, approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_MEMBER_ADD_ACTION_ID_V1, sessionAllowedOutcome: sessionAllowedReceipt(TeamMemberAddResultV1Schema, projectNewTeamResource), approval: {result: 'required',flow: 'deferred'},
     mcp: true,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: TEAM_MEMBER_ADD_TITLE,
@@ -1404,7 +1409,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     cliPath: ['teams', 'members', 'add'],
     path: '/v1/teams/members/add',
     inputSchema: TeamMemberAddInputV1Schema,
-    outputSchema: TeamMemberMutationResultV1Schema,
+    outputSchema: TeamMemberAddResultV1Schema,
     inputHints: { description: 'Add an existing Home Account to a Team with the chosen role and access to past work.', fields: [
       TEAM_ID_FIELD,
       ACCOUNT_ID_FIELD,
@@ -1566,7 +1571,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'See the selected Group’s details.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.groups.create', sessionAllowedOutcome: false, approval: {result: 'required'},
+    id: 'teams.groups.create', sessionAllowedOutcome: sessionAllowedReceipt(TeamGroupCreationResultV1Schema, projectNewTeamResource), approval: {result: 'required'},
     title: 'Create Team Group',
     description: 'Create a Group in a Team. The Account client seals authored labels before the Home mutation.',
     safety: 'safe',
@@ -1575,7 +1580,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/create',
     inputSchema: TeamGroupCreateActionInputV1Schema,
     wireInputSchema: TeamGroupCreateInputV1Schema,
-    outputSchema: TeamGroupV1Schema,
+    outputSchema: TeamGroupCreationResultV1Schema,
     approvalPresentation: {
       inputHints: { fields: [...TEAM_GROUP_CREATE_FIELDS, approvalField('groupId', 'Group ID')] },
       technicalInputPaths: ['groupId'],

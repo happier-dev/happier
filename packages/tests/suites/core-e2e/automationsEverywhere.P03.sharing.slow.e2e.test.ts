@@ -8,7 +8,7 @@ import { connectUiActionClient, connectUiPersonActionClient } from '@happier-tes
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
@@ -63,7 +63,7 @@ describe('Shared approval profiles: recipients', () => {
       { presentUserConfirmation: { actionId: 'teams.create' } });
     expect(team.ok, JSON.stringify(team)).toBe(true);
     if (!team.ok) throw new Error(team.errorCode);
-    teamId = TeamSummaryV1Schema.parse(team.result).id;
+    teamId = TeamCreationResultV1Schema.parse(team.result).id;
     expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId, role: 'member', historyAccess: 'from_membership',
       accountId: readAccountIdFromToken(recipient.credentials.token) },
     { presentUserConfirmation: { actionId: 'teams.members.add' } })).toMatchObject({ ok: true });

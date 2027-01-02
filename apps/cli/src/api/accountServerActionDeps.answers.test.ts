@@ -2,7 +2,7 @@ import fastify from 'fastify';
 import { expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { TeamCreateInputV1Schema, TeamRefInputV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCreateInputV1Schema, TeamRefInputV1Schema, TeamCreationResultV1Schema } from '@happier-dev/protocol/teams';
 import { addedHomeAnswerField, homeActionsForAnswerTransport, homeActionTransportExample } from '../../../../packages/protocol/testkit/homeAnswers/actionTransportExamples';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -23,7 +23,7 @@ it('creates one Team from the CLI, then lets the Agent reopen it', async () => {
     const app = fastify();
     const origin = 'http://home.test';
     const restore = installAxiosFastifyAdapter({ app, origin });
-    const example = TeamSummaryV1Schema.parse(homeActionTransportExample('teams.create').value);
+    const example = TeamCreationResultV1Schema.parse(homeActionTransportExample('teams.create').value);
     const teams = new Map<string, unknown>();
     let reads = 0;
     try {
@@ -55,7 +55,7 @@ it('creates one Team from the CLI, then lets the Agent reopen it', async () => {
         expect(created).toMatchObject({ ok: true, result: { id: 'team-1', name: 'Platform' } });
         if (!created.ok) throw new Error(created.errorCode);
         expect(created.result).not.toHaveProperty(addedHomeAnswerField);
-        const team = TeamSummaryV1Schema.parse(created.result);
+        const team = TeamCreationResultV1Schema.parse(created.result);
         expect(await executor.execute('teams.get', { v: 1, teamId: team.id }, {
             ...context, surface: 'agent', authority: 'account_automation',
         })).toMatchObject({ ok: true, result: { id: 'team-1' } });

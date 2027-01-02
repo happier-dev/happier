@@ -9,7 +9,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -51,7 +51,7 @@ it.each(['plain', 'e2ee'] as const)("shows a %s guest their own Direct Session o
   const owner = await fixture.createAccount('owner', mode);
   const guest = await fixture.createAccount('guest', mode);
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
   const agentDir = join(testDir, 'agent');
@@ -143,7 +143,7 @@ it('shows a guest a slow answer on the open page, with the work and Stop before 
   const { fixture, owner, machine } = await startSlowAnswerComputer('guest');
   const guest = await fixture.createAccount('guest', { encryptionMode: 'plain' });
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
   expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) },

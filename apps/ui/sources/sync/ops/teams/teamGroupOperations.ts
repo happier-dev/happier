@@ -13,6 +13,7 @@ import {
     type TeamGroupsPageV1,
 } from '@happier-dev/protocol/teams';
 import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -112,7 +113,7 @@ async function groupMutation(params: Readonly<{
         scope: params.scope,
         actionId: params.actionId,
         input: params.input,
-        parse: (value) => TeamGroupV1Schema.parse(value),
+        parse: answerReader(TeamGroupV1Schema).parse,
         ...(onApprovalSucceeded
             ? { onApprovalSucceeded: async (group: TeamGroupV1) => await onApprovalSucceeded(publish(group)) }
             : {}),

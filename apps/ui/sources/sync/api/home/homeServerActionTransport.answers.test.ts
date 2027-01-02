@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { TeamCreateInputV1Schema, TeamRefInputV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCreateInputV1Schema, TeamRefInputV1Schema, TeamCreationResultV1Schema } from '@happier-dev/protocol/teams';
 import { addedHomeAnswerField, homeActionsForAnswerTransport, homeActionTransportExample } from '../../../../../../packages/protocol/testkit/homeAnswers/actionTransportExamples';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -65,7 +65,7 @@ describe('Home Action answer transport', () => {
         expect(created).toMatchObject({ ok: true, result: { id: 'team-1', name: 'Platform' } });
         if (!created.ok) throw new Error(created.errorCode);
         expect(created.result).not.toHaveProperty(addedHomeAnswerField);
-        const team = TeamSummaryV1Schema.parse(created.result);
+        const team = TeamCreationResultV1Schema.parse(created.result);
         expect(await executor.execute('teams.get', { v: 1, teamId: team.id }, context))
             .toMatchObject({ ok: true, result: { id: 'team-1' } });
         expect(request).toHaveBeenCalledTimes(2);

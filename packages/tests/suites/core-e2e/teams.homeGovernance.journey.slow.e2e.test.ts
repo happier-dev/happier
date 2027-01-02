@@ -9,7 +9,7 @@ import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionP
 import { HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance/settings';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -107,7 +107,7 @@ it('TH.J7 keeps a Team default profile tighten-only until its member picks it an
   { presentUserConfirmation: { actionId: 'teams.create' } });
   expect(created).toMatchObject({ ok: true });
   if (!created.ok) throw new Error(created.errorCode);
-  const team = TeamSummaryV1Schema.parse(created.result);
+  const team = TeamCreationResultV1Schema.parse(created.result);
   expect(await owner.execute('teams.members.add', { v: 1, teamId: team.id, accountId: memberId,
     role: 'member', historyAccess: 'all_existing' },
   { presentUserConfirmation: { actionId: 'teams.members.add' } })).toMatchObject({ ok: true });

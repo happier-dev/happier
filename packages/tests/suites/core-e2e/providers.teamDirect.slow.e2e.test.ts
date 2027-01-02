@@ -14,7 +14,7 @@ import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { presentUiProviderSpawnFailure } from '@happier-tests/ui-provider-failure-presentation';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -71,7 +71,7 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
   const [ownerId, memberId] = await Promise.all([owner, member].map(account => fetchAccountId(baseUrl, account.auth.token)));
   expect(memberId).not.toBe(ownerId);
   expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
-  const team = TeamSummaryV1Schema.parse(await action(owner, 'teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await action(owner, 'teams.create', {
     v: 1, name: 'Team Provider fixture', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
   }));
   await action(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: memberId,

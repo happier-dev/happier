@@ -29,7 +29,7 @@ import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/bro
 import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewInProgressV1Schema, DaemonBrowserViewListResponseV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { BrowserContextItemV1Schema, BrowserContextSnapshotInteractiveElementV1Schema, BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { DaemonBrowserRecordingStartResultV1Schema, DaemonBrowserRecordingStopResultV1Schema } from '@happier-dev/protocol/browser/recording/v1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -326,7 +326,7 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
       v: 1, name: 'Ledger team', initialOwnerAccountId: custodianId, requestKey: randomUUID(),
     });
     if (!team.ok) throw new Error(`Creating the guest Team refused: ${team.errorCode}`);
-    const { id: teamId } = TeamSummaryV1Schema.parse(team.result);
+    const { id: teamId } = TeamCreationResultV1Schema.parse(team.result);
     expect(await custodian.executeAsPerson('teams.members.add', {
       v: 1, teamId, accountId: ownerId, role: 'member', historyAccess: 'all_existing',
     })).toMatchObject({ ok: true });
@@ -1135,7 +1135,7 @@ it.for([
         v: 1, name, initialOwnerAccountId: ownerId, requestKey: randomUUID(),
       });
       if (!team.ok) throw new Error(`Creating ${name} refused: ${team.errorCode}`);
-      const { id: teamId } = TeamSummaryV1Schema.parse(team.result);
+      const { id: teamId } = TeamCreationResultV1Schema.parse(team.result);
       const membership = await execute('teams.members.add', {
         v: 1, teamId, accountId: readerId, role: 'member', historyAccess: 'all_existing',
       });

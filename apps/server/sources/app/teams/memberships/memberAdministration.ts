@@ -5,6 +5,7 @@ import type {
     TeamMemberRemoveResultV1,
     TeamMembersListFilterV1,
     TeamMembersPageV1,
+    TeamMembershipAdmissionV1,
     TeamMembershipV1,
 } from "@happier-dev/protocol/teams";
 import {
@@ -605,7 +606,7 @@ export async function addTeamMemberForActorInTx(
         authentication?: TeamOperationAuthenticationContext;
         supporterEnabled?: boolean;
     }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal | TeamMemberSeatPending> {
+): Promise<TeamMemberServiceResult<TeamMembershipAdmissionV1> | TeamGrowthRefusal | TeamMemberSeatPending> {
     await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId, input.accountId], membershipIds: [], membershipChange: { kind: "teamMembership", teamId: input.teamId }, intent: "exclusive" });
     const authorized = await resolveTeamViewerContextInTx(tx, input);
     if (!authorized.ok) return authorized;
@@ -636,7 +637,11 @@ export async function addTeamMemberForActorInTx(
         membershipId: admitted.membership.teamMembershipId,
         supporterEnabled: input.supporterEnabled,
     });
-    return member ? { ok: true, value: member } : denied("membership_not_found");
+    if (!member) return denied("membership_not_found");
+    return {
+        ok: true,
+        value: admitted.outcome === "added" ? { ...member, createdByRequest: true } : member,
+    };
 }
 
 /**

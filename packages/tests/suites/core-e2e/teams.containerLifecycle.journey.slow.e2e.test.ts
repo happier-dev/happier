@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, type TestContext } from 'vitest';
 import { connectUiActionClient, installBundledPluginUiDeclarationsForTests, mountUiManagedMachineDetail } from '@happier-tests/ui-action-client';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { TeamSummaryV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
@@ -113,7 +113,7 @@ const runContainerJourney = (checkProvider: boolean) => async ({ onTestFinished 
   expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
   expect(fixture.takeRequestObservations()).toContainEqual({ method: 'POST', path: '/v1/teams/create', statusCode: 200 });
   if (!created.ok) throw new Error(created.errorCode);
-  const team = TeamSummaryV1Schema.parse(created.result);
+  const team = TeamCreationResultV1Schema.parse(created.result);
   const memberCreate = await member.execute('teams.create', { v: 1, name: 'Member cannot create', requestKey: randomUUID() },
     { presentUserConfirmation: { actionId: 'teams.create' } });
   expect(memberCreate, JSON.stringify(memberCreate)).toMatchObject({ ok: false, errorCode: 'team_forbidden',

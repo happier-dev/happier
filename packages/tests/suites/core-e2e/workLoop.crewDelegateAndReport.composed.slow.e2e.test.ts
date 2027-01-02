@@ -25,7 +25,7 @@ import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structure
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
@@ -349,7 +349,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     const team = await owner.executeAsPerson('teams.create', {
       v: 1, name: 'Release collaborators', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
     });
-    const { id: teamId } = TeamSummaryV1Schema.parse(succeeded(team, 'teams.create'));
+    const { id: teamId } = TeamCreationResultV1Schema.parse(succeeded(team, 'teams.create'));
     if (custodian !== owner) {
       const custodianId = readAccountIdFromToken(custodian.credentials.token);
       if (!custodianId) throw new Error('Expected the Machine custodian’s signed Account identity');

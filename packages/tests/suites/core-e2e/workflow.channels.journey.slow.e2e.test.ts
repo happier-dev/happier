@@ -8,7 +8,7 @@ import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingCreateResultV1Schema, ConversationBindingListResultV1Schema, ConversationBindingResolveResultV1Schema,
   ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { MachineAccessMutationResultV1Schema, MachineKeyPreparationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
@@ -310,7 +310,7 @@ async function exerciseOwnerSession(provider: typeof providers[number], prepared
     if (!response.ok) throw new Error(`${id} refused: ${response.errorCode}`);
     return response.result;
   };
-  const team = TeamSummaryV1Schema.parse(await act('teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await act('teams.create', {
     v: 1, name: 'Slack Machine Loan', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
   }));
   await act('teams.members.add', {

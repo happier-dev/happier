@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import {
   selectOwnAgentKey,
@@ -72,7 +72,7 @@ it('accepts a scoped Session worker request after the device that started the Se
   await enrollAtAppSignIn(fixture.server.baseUrl, member);
   onTestFinished(installPersonFirstUseAnswerBoundary());
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(
+  const team = TeamCreationResultV1Schema.parse(
     await accept(
       owner.executeAsPerson('teams.create', {
         v: 1,

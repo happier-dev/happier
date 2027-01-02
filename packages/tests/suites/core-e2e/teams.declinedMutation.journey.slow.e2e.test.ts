@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it } from 'vitest';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -34,7 +34,7 @@ it('a member can approve a Team mutation, then reject or cancel it without an ef
     requestKey: randomUUID(), initialOwnerAccountId: readAccountIdFromToken(member.auth.token) });
   expect(created).toMatchObject({ ok: true });
   if (!created.ok) throw new Error(`Team creation refused (${created.errorCode})`);
-  const team = TeamSummaryV1Schema.parse(created.result);
+  const team = TeamCreationResultV1Schema.parse(created.result);
   const policy = await member.execute('actions.policy.set', {
     actionId: 'teams.update', audience: 'cli', mode: 'ask_first',
   }, { presentUserConfirmation: { actionId: 'actions.policy.set' } });

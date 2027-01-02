@@ -7,7 +7,7 @@ import { captureUiSavedSecretUpdate, connectUiPersonActionClient } from '@happie
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries/registryActionsV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -50,7 +50,7 @@ export async function runAgentAskDeploymentRegression(fixture: TeamSetupFFixture
       expect(createdTeam, `Team setup must complete before approval regression${createdTeam.ok ? '' : ` (${createdTeam.errorCode})`}`)
         .toMatchObject({ ok: true });
       if (!createdTeam.ok) throw new Error(`Team setup blocked (${createdTeam.errorCode})`);
-      const team = TeamSummaryV1Schema.parse(createdTeam.result);
+      const team = TeamCreationResultV1Schema.parse(createdTeam.result);
       for (const actionId of ['secrets.shared.update', 'teams.update'] as const) {
         expect(await ui.executeConfirmed('actions.policy.set', { actionId, audience: 'agent', mode: 'ask_first' }, person))
           .toMatchObject({ ok: true, result: { mode: 'ask_first' } });
@@ -104,7 +104,7 @@ export async function runTeamDeploymentTemplateRegression(fixture: TeamSetupFFix
   expect(teamResult, `Team setup must settle before instantiation${teamResult.ok ? '' : ` (${teamResult.errorCode})`}`)
     .toMatchObject({ ok: true });
   if (!teamResult.ok) throw new Error(`Team setup blocked (${teamResult.errorCode})`);
-  const team = TeamSummaryV1Schema.parse(teamResult.result);
+  const team = TeamCreationResultV1Schema.parse(teamResult.result);
   const sourceResult = await account.executeAsPerson('projects.sources.create', { serverId: fixture.serverId,
     name: 'Team template Project', owner: { kind: 'team', teamId: team.id }, requestKey: randomUUID() });
   expect(sourceResult, 'Team Source setup must settle before instantiation').toMatchObject({ ok: true });

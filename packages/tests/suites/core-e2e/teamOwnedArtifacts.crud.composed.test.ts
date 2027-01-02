@@ -10,8 +10,8 @@ import {
     ArtifactRecipientKeyEnvelopeCommitResponseV1Schema,
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { TeamMemberMutationResultV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMemberAddResultV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { fetchJson } from '../../src/testkit/http';
@@ -48,12 +48,12 @@ describe('Team-owned Artifact CRUD through the signed Account Actions', () => {
             fixture.createAccount('member'), fixture.createAccount('outsider'),
         ]);
         expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
-        teamId = TeamSummaryV1Schema.parse(await invoke(owner, 'teams.create', {
+        teamId = TeamCreationResultV1Schema.parse(await invoke(owner, 'teams.create', {
             v: 1, name: 'Release notes', requestKey: randomUUID(),
             initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token),
         })).id;
         for (const [account, role] of [[secondAdmin, 'admin'], [member, 'member']] as const) {
-            const membership = TeamMemberMutationResultV1Schema.parse(await invoke(owner, 'teams.members.add', {
+            const membership = TeamMemberAddResultV1Schema.parse(await invoke(owner, 'teams.members.add', {
                 v: 1, teamId, role, accountId: readAccountIdFromToken(account.credentials.token), historyAccess: 'all_existing',
             }));
             if (!('id' in membership)) throw new Error('Artifact authority fixture requires an active membership');

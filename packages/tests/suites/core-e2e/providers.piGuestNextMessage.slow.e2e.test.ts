@@ -10,7 +10,7 @@ import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -88,7 +88,7 @@ it.each(['plain', 'e2ee'] as const)('uses the guest’s own Providers in a share
   }
   const owner = mode === 'e2ee' ? enrolledOwner : await fixture.createAccount('owner', { encryptionMode: mode });
   const guest = await fixture.createAccount('guest', mode === 'plain' ? { encryptionMode: mode } : undefined);
-  const team = TeamSummaryV1Schema.parse(await settle(enrolledOwner.executeAsPerson('teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await settle(enrolledOwner.executeAsPerson('teams.create', {
     v: 1, name: 'Shared computer', initialOwnerAccountId: await fetchAccountId(fixture.server.baseUrl, enrolledOwner.auth.token),
     requestKey: randomUUID(),
   })));

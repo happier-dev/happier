@@ -4,7 +4,7 @@ import type { Server as SocketServer } from 'socket.io';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { AccountDisplayProfileV1Schema, HomeAccountListResultV1Schema, HomeSettingsProjectionV1Schema, resolveAccountDisplayLabelV1 } from '@happier-dev/protocol';
 import { AccountNameUpdateResponseV1Schema } from '@happier-dev/protocol/account/profile';
-import { TeamInvitationAcceptResultV1Schema, TeamInvitationCreateResultV1Schema, TeamInvitationsPageV1Schema, TeamMemberRemoveResultV1Schema, TeamMembersPageV1Schema, TeamSummaryV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
+import { TeamInvitationAcceptResultV1Schema, TeamInvitationCreateResultV1Schema, TeamInvitationsPageV1Schema, TeamMemberRemoveResultV1Schema, TeamMembersPageV1Schema, TeamCreationResultV1Schema, TeamSummaryV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
 
 import { auth } from '@/app/auth/auth';
 import { linkIdentityInTx } from '@/app/auth/providers/accountIdentityLifecycle';
@@ -90,7 +90,7 @@ describe('Teams/Home journeys through the production API root', () => {
         const member = await account();
         const created = await post(owner.token, '/v1/teams/create', { v: 1, name: 'Invited Team', initialOwnerAccountId: owner.id, requestKey: crypto.randomUUID() });
         expect(created.status).toBe(200);
-        const team = TeamSummaryV1Schema.parse(await created.json());
+        const team = TeamCreationResultV1Schema.parse(await created.json());
         const response = await post(owner.token, '/v1/teams/invitations/create', {
             v: 1, teamId: team.id, role: 'member', historyAccess: 'from_membership', recipientEmail: null, requestKey: crypto.randomUUID(),
         });
@@ -169,7 +169,7 @@ describe('Teams/Home journeys through the production API root', () => {
             v: 1, name: 'Name projection', initialOwnerAccountId: self.id, requestKey: crypto.randomUUID(),
         });
         expect(created.status).toBe(200);
-        const team = TeamSummaryV1Schema.parse(await created.json());
+        const team = TeamCreationResultV1Schema.parse(await created.json());
         const response = await post(self.token, '/v1/account/profile', { name: '  Captain  ' });
         expect(response.status).toBe(200);
         expect(AccountNameUpdateResponseV1Schema.parse(await response.json())).toMatchObject({ name: 'Captain', firstName: 'Captain', lastName: null });

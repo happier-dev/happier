@@ -45,7 +45,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1,
   type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1,
   ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { DeploymentBindingsSetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
@@ -447,7 +447,7 @@ tls.connect = function (...args) {
         const member = await fixture.createAccount('f4-team-member-without-source');
         const memberId = readAccountIdFromToken(member.credentials.token);
         if (!accountId || !memberId) throw new Error('F4 foreign Session fixture is incomplete');
-        const team = TeamSummaryV1Schema.parse(await reviewed('teams.create', {
+        const team = TeamCreationResultV1Schema.parse(await reviewed('teams.create', {
           v: 1, name: 'F4 Team without Source access', initialOwnerAccountId: accountId, requestKey: randomUUID(),
         }));
         await reviewed('teams.members.add', {

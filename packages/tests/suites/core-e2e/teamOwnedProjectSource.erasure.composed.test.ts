@@ -14,7 +14,7 @@ import {
   ProjectSourcesMoveToTeamOutputV1Schema,
   ProjectSourcesReadOutputV1Schema,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
@@ -59,7 +59,7 @@ describe('Project Source lifetime after a creator erases their Account', () => {
     });
     manager = await fixture.createAccount('surviving-manager');
     expect((await fixture.claimHomeOwner(manager)).result.status).toBe('claimed');
-    teamId = TeamSummaryV1Schema.parse(await invoke(manager, 'teams.create', {
+    teamId = TeamCreationResultV1Schema.parse(await invoke(manager, 'teams.create', {
       v: 1, name: 'Release project owners', requestKey: randomUUID(), initialOwnerAccountId: accountId(manager),
     })).id;
     for (const variant of ownershipPaths) {
@@ -253,7 +253,7 @@ describe('Project Source lifetime after a creator erases their Account', () => {
         await invoke(manager, 'teams.members.add', { v: 1, teamId, role, accountId: accountId(member), historyAccess: 'all_existing' });
       }
       // The installed Account can share its Machine with the requester through a different Team.
-      const machineTeam = TeamSummaryV1Schema.parse(await invoke(manager, 'teams.create', {
+      const machineTeam = TeamCreationResultV1Schema.parse(await invoke(manager, 'teams.create', {
         v: 1, name: 'Machine collaborators', requestKey: randomUUID(), initialOwnerAccountId: accountId(manager),
       }));
       for (const member of [outsider, requester]) {

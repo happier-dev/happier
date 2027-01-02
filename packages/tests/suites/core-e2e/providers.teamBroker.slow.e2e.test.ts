@@ -18,7 +18,7 @@ import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialUsageQueryResultV1Schema } from '@happier-dev/protocol/teams/credentials/usageV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
@@ -114,7 +114,7 @@ it.each([
   const [ownerId, memberId] = await Promise.all([owner, member].map(account => fetchAccountId(baseUrl, account.auth.token)));
   expect(memberId).not.toBe(ownerId);
   expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
-  const team = personal ? null : TeamSummaryV1Schema.parse(await action(owner, 'teams.create', {
+  const team = personal ? null : TeamCreationResultV1Schema.parse(await action(owner, 'teams.create', {
     v: 1, name: 'Team Provider fixture', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
   }));
   const teamId = team?.id ?? null;

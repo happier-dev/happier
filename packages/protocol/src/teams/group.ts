@@ -129,6 +129,11 @@ export const TeamGroupV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamGroupV1 = z.infer<typeof TeamGroupV1Schema>;
 
+export const TeamGroupCreationResultV1Schema = lazyZodSchema(() => z.extend(TeamGroupV1Schema, {
+  createdByRequest: z.optional(z.literal(true)),
+}));
+export type TeamGroupCreationResultV1 = z.infer<typeof TeamGroupCreationResultV1Schema>;
+
 /** Group detail may carry guest presence. Group list and mutation replies stay unchanged. */
 export const TeamGroupDetailV1Schema = lazyZodSchema(() => z.extend(TeamGroupV1Schema, {
   hasGuests: z.optional(z.boolean()),

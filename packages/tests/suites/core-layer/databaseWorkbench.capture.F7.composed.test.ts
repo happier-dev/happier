@@ -28,7 +28,7 @@ import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/se
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -712,7 +712,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         v: 1, name: 'F7 Machine users', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
       });
       if (!created.ok) throw new Error(`F7 Machine Use Team creation refused (${created.errorCode})`);
-      const team = TeamSummaryV1Schema.parse(created.result);
+      const team = TeamCreationResultV1Schema.parse(created.result);
       expect(await fixture.owner.executeAsPerson('teams.members.add', {
         v: 1, teamId: team.id, accountId: memberId, role: 'member', historyAccess: 'all_existing',
       })).toMatchObject({ ok: true });

@@ -10,7 +10,7 @@ import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATA
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ApprovalQueueListResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -150,7 +150,7 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
     async function grantTeamMachineUse(member: typeof viewer, name: string) {
       const accountId = readAccountIdFromToken(member.credentials.token);
       if (!accountId) throw new Error(`F9 ${name} member Account identity unavailable`);
-      const team = TeamSummaryV1Schema.parse(await reviewed('teams.create', {
+      const team = TeamCreationResultV1Schema.parse(await reviewed('teams.create', {
         v: 1, name, initialOwnerAccountId: ownerId, requestKey: randomUUID(),
       }));
       await reviewed('teams.members.add', {

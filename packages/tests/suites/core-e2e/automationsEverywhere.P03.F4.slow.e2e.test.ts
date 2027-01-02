@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -40,7 +40,7 @@ describe('Shared approval profiles: Team default', () => {
       { presentUserConfirmation: { actionId: 'teams.create' } });
     expect(teamResult.ok, JSON.stringify(teamResult)).toBe(true);
     if (!teamResult.ok) throw new Error(teamResult.errorCode);
-    const teamId = TeamSummaryV1Schema.parse(teamResult.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(teamResult.result).id;
     for (const [account, role] of [[manager, 'admin'], [reader, 'member']] as const) {
       expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId, role, historyAccess: 'from_membership',
         accountId: readAccountIdFromToken(account.credentials.token) },

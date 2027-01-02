@@ -34,7 +34,7 @@ import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diff
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { normalizeExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
@@ -1516,7 +1516,7 @@ else {
       || new Set([custodianAccountId, memberAccountId, ownerAccountId]).size !== 3) {
       throw new Error('Expected three distinct Account identities');
     }
-    const team = TeamSummaryV1Schema.parse(await act('teams.create', {
+    const team = TeamCreationResultV1Schema.parse(await act('teams.create', {
       v: 1, name: 'Provider Review requesters', initialOwnerAccountId: ownerAccountId, requestKey: randomUUID(),
     }));
     for (const accountId of [custodianAccountId, memberAccountId]) {

@@ -11,7 +11,7 @@ import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, type ActionId } from '@happier-de
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '../../../../apps/cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
@@ -101,7 +101,7 @@ it('opens a Team checkout once in the App that approves the Agent Session reques
             if (!result.ok) throw new Error(actionId + ' refused in the App (' + result.errorCode + ')');
             return result.result;
         };
-        const teamId = TeamSummaryV1Schema.parse(await decideInApp('teams.create', {
+        const teamId = TeamCreationResultV1Schema.parse(await decideInApp('teams.create', {
             v: 1, name: 'Checkout Team', requestKey: randomUUID(), initialOwnerAccountId: ownerId,
         })).id;
 

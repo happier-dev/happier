@@ -17,7 +17,7 @@ import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approval
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { openAutomationStoredWorkflowDefinitionV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { getAutomationDefinition } from '../../../../apps/cli/src/api/automations';
@@ -97,7 +97,7 @@ it('answers real held plugin installs through the Action and runs Allow in the r
     v: 1, name: 'Plugin check authors', requestKey: randomUUID(), initialOwnerAccountId: authorId,
   });
   if (!team.ok) throw new Error(`Plugin check Team creation refused (${team.errorCode})`);
-  const teamId = TeamSummaryV1Schema.parse(team.result).id;
+  const teamId = TeamCreationResultV1Schema.parse(team.result).id;
   const membership = await author.executeAsPerson('teams.members.add', {
     v: 1, teamId, accountId: installerId, role: 'member', historyAccess: 'from_membership',
   });

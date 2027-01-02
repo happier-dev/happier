@@ -580,6 +580,17 @@ describe('Home family CLI adapter', () => {
     })).resolves.toMatchObject({ policy: { managedDefaults: { team: { settings } } } });
   });
 
+  it('requests the current Team projection when creating a Team', async () => {
+    const settings = { coordinationHelperQuietReport: { afterMinutes: 21 } };
+    app.post('/v1/teams/create', async request => request.headers.accept === TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1
+      ? { ...summary, createdByRequest: true, policy: { ...summary.policy, managedDefaults: { team: { settings }, groups: {} } } }
+      : summary);
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({
+      actionId: 'teams.create', input: { v: 1, name: 'Platform', requestKey: 'create-platform' }, context: { surface: 'cli' } as never,
+    })).resolves.toMatchObject({ createdByRequest: true, policy: { managedDefaults: { team: { settings } } } });
+  });
+
   it('reads and writes headless declared Home and Team settings through their canonical domain Actions', async () => {
     const key = 'HAPPIER_API_CORS_MAX_AGE_SECONDS';
     const anchor = `homeAdministration.serverSettings.${key}`;

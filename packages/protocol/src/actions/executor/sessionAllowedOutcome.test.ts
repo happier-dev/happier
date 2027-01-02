@@ -114,9 +114,6 @@ describe('the Session Allow outcome vocabulary', () => {
     'session.pending.markHandled',
     'machines.terminal.write',
     'session.mode.set',
-    'teams.create',
-    'teams.groups.create',
-    'teams.members.add',
   ] as const)('leaves out %s when its receipt cannot establish a lasting effect', actionId => {
     expect(getActionSpec(actionId).sessionAllowedOutcome).toBe(false);
   });

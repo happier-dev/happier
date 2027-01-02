@@ -13,7 +13,7 @@ import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResu
   DeploymentReceiptGetResultV1Schema, DeploymentReceiptListResultV1Schema,
   DeploymentDomainMutationResultV1Schema, DeploymentLogsReadResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -256,7 +256,7 @@ export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixt
   const connected = await runFreshDeploymentProviderConnect(fixture, 'vercel', boundary, custodian, 'actions');
   const requester = await fixture.createAccount('deployment requester');
   const requesterId = await fetchAccountId(fixture.server.baseUrl, requester.credentials.token);
-  const team = TeamSummaryV1Schema.parse(await connected.invoke('teams.create', { v: 1, name: 'Brokered deployment',
+  const team = TeamCreationResultV1Schema.parse(await connected.invoke('teams.create', { v: 1, name: 'Brokered deployment',
     initialOwnerAccountId: claimed.targetAccountId, requestKey: randomUUID() }));
   await connected.invoke('teams.members.add', { v: 1, teamId: team.id, accountId: requesterId,
     role: 'admin', historyAccess: 'all_existing' });

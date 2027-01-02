@@ -6,8 +6,8 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamMemberMutationResultV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMemberAddResultV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
@@ -56,13 +56,13 @@ describe('Team Artifact key custody through Team membership and Account erasure'
   }
 
   async function createTeam(name: string) {
-    return TeamSummaryV1Schema.parse(await invoke(homeAdmin, 'teams.create', {
+    return TeamCreationResultV1Schema.parse(await invoke(homeAdmin, 'teams.create', {
       v: 1, name, requestKey: randomUUID(), initialOwnerAccountId: accountId(homeAdmin),
     })).id;
   }
 
   async function add(teamId: string, account: Account, role: 'admin' | 'member') {
-    const membership = TeamMemberMutationResultV1Schema.parse(await invoke(homeAdmin, 'teams.members.add', {
+    const membership = TeamMemberAddResultV1Schema.parse(await invoke(homeAdmin, 'teams.members.add', {
       v: 1, teamId, role, accountId: accountId(account), historyAccess: 'all_existing',
     }));
     if (!('id' in membership)) throw new Error('The fixture requires an active Team membership');
@@ -155,12 +155,12 @@ describe('Team Artifact key custody through Team membership and Account erasure'
       fixture.createAccount('sole-initial-keyholder'),
       fixture.createAccount('qualified-successor'),
     ]);
-    const teamId = TeamSummaryV1Schema.parse(await invoke(homeAdmin, 'teams.create', {
+    const teamId = TeamCreationResultV1Schema.parse(await invoke(homeAdmin, 'teams.create', {
       v: 1, name: 'Key handoff', requestKey: randomUUID(), initialOwnerAccountId: accountId(creator),
     })).id;
     const artifactId = await create(creator, teamId);
     expect((await open(creator, artifactId)).body).toBe(body('Original checklist'));
-    const successorMembership = TeamMemberMutationResultV1Schema.parse(await invoke(creator, 'teams.members.add', {
+    const successorMembership = TeamMemberAddResultV1Schema.parse(await invoke(creator, 'teams.members.add', {
       v: 1, teamId, role: 'admin', accountId: accountId(successor), historyAccess: 'all_existing',
     }));
     if (!('id' in successorMembership)) throw new Error('The successor requires an active Team membership');

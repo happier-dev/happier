@@ -16,7 +16,7 @@ import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { TELEMETRY_ACCOUNT_EXECUTION } from '../../../plugins/telemetry/src/exceptions/sourceActions';
 import { PLUGIN_MANIFEST } from '../../../plugins/telemetry/src/manifest';
@@ -74,7 +74,7 @@ it('uses an encrypted guest’s Capture choices and saved databases in a Session
   const guest = await fixture.createAccount('guest', { encryption: 'predecessor' });
   await enrollAtAppSignIn(fixture.server.baseUrl, guest);
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   await settle(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
     accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' }), 'Team join');

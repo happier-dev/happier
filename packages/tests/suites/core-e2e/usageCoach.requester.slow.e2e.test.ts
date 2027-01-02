@@ -8,7 +8,7 @@ import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happie
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { formatMcpToolWireNameV1, normalizeMcpServerWireKeyV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { UsageCoachApplyResultSchema, UsageCoachUndoResultSchema } from '@happier-dev/protocol/usage/coach/coachActions';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -51,7 +51,7 @@ it.each(['sqlite', 'postgres'] as const)('reopens the requester’s approved Coa
     return result.result;
   }
   expect((await fixture.claimHomeOwner(installed)).result.status).toBe('claimed');
-  const team = TeamSummaryV1Schema.parse(await act(installed, 'teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await act(installed, 'teams.create', {
     v: 1, name: 'Coach Machine use', initialOwnerAccountId: installedId, requestKey: randomUUID(),
   }));
   await act(installed, 'teams.members.add', { v: 1, teamId: team.id, accountId: requesterId,

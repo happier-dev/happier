@@ -10,7 +10,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentReceiptGetResultV1Schema, DeploymentReceiptListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
@@ -288,7 +288,7 @@ describe('AE.P03 profile-scoped After Deploy triggers', () => {
       }, { presentUserConfirmation: { actionId: 'teams.create' } });
       expect(teamCreated.ok, JSON.stringify(teamCreated)).toBe(true);
       if (!teamCreated.ok) throw createActionExecuteFailureError(teamCreated);
-      const id = TeamSummaryV1Schema.parse(teamCreated.result).id;
+      const id = TeamCreationResultV1Schema.parse(teamCreated.result).id;
       const memberAdded = await authorPerson('teams.members.add', {
         v: 1,
         teamId: id,

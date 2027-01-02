@@ -17,10 +17,10 @@ import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machin
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { sealManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceEntitledPageV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -173,9 +173,9 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     await selectCollectionPlugin(account, await home.enrollDaemon(account));
   }
   await home.claimHomeOwner(owner);
-  const teamId = TeamSummaryV1Schema.parse(await act(owner, 'teams.create', { v: 1, name: 'Previously shared resources',
+  const teamId = TeamCreationResultV1Schema.parse(await act(owner, 'teams.create', { v: 1, name: 'Previously shared resources',
     initialOwnerAccountId: accountId(owner), requestKey: randomUUID() })).id;
-  const joinTeam = async (account: Account) => TeamMembershipV1Schema.parse(await act(owner, 'teams.members.add', { v: 1, teamId,
+  const joinTeam = async (account: Account) => TeamMembershipAdmissionV1Schema.parse(await act(owner, 'teams.members.add', { v: 1, teamId,
     accountId: accountId(account), role: 'member', historyAccess: 'all_existing' }));
   const departedMembership = await joinTeam(departed);
 

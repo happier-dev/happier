@@ -35,7 +35,7 @@ import {
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
@@ -217,7 +217,7 @@ it.each([
   expect((await home.claimHomeOwner(owner)).result.status).toBe('claimed');
   let teamId: string | null = null;
   if (sharing === 'Team') {
-    teamId = TeamSummaryV1Schema.parse(await action(owner, 'teams.create', { v: 1, name: 'Direct renewal',
+    teamId = TeamCreationResultV1Schema.parse(await action(owner, 'teams.create', { v: 1, name: 'Direct renewal',
       initialOwnerAccountId: ownerId, requestKey: randomUUID() })).id;
     await action(owner, 'teams.members.add', { v: 1, teamId, accountId: memberId, role: 'member', historyAccess: 'all_existing' });
   } else {

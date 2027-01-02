@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     TeamMemberRemoveResultV1Schema,
     TeamGroupsPageV1Schema,
@@ -166,7 +167,7 @@ export async function addTeamMember(params: Readonly<{
             historyAccess: params.historyAccess,
             ...(params.approveSeat ? { approveSeat: true as const, renewalShown: params.renewalShown, purchaseShown: params.purchaseShown } : {}),
         },
-        parse: (value) => TeamMemberMutationResultV1Schema.parse(value),
+        parse: answerReader(TeamMemberMutationResultV1Schema).parse,
         ...(onApprovalSucceeded || onApprovalSeatPending
             ? {
                 onApprovalSucceeded: async (result: TeamMemberMutationResultV1) => {

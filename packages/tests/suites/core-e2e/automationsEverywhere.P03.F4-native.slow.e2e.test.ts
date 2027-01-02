@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -37,7 +37,7 @@ describe('Shared approval profiles: native Team default', () => {
       { presentUserConfirmation: { actionId: 'teams.create' } });
     expect(created.ok, JSON.stringify(created)).toBe(true);
     if (!created.ok) throw new Error(created.errorCode);
-    const teamId = TeamSummaryV1Schema.parse(created.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(created.result).id;
     expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId,
       accountId: readAccountIdFromToken(member.credentials.token), role: 'member', historyAccess: 'from_membership' },
     { presentUserConfirmation: { actionId: 'teams.members.add' } })).toMatchObject({ ok: true });

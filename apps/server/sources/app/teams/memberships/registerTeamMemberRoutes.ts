@@ -4,6 +4,7 @@ import { decodeMembershipSessionDataKeyEnvelopeCursorV1, MembershipSessionDataKe
 import {
     TeamErrorV1Schema,
     TeamMemberAddInputV1Schema,
+    TeamMemberAddResultV1Schema,
     TeamMemberMutationResultV1Schema,
     TeamMemberReactivateInputV1Schema,
     TeamMemberGroupsListInputV1Schema,
@@ -221,7 +222,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         schema: {
             body: TeamMemberAddInputV1Schema,
             response: {
-                200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES,
+                200: TeamMemberAddResultV1Schema, ...TEAM_ERROR_RESPONSES,
                 402: TeamSeatPaymentFailedV1Schema, 502: z.strictObject({ error: z.literal("provider_unavailable") }),
             },
         },

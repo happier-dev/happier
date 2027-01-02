@@ -19,7 +19,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -100,7 +100,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
   if (!plain) for (const person of [guest, stranger]) await enrollAtAppSignIn(fixture.server.baseUrl, person);
   onTestFinished(installPersonFirstUseAnswerBoundary());
   await fixture.claimHomeOwner(owner);
-  const team = TeamSummaryV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
+  const team = TeamCreationResultV1Schema.parse(await settle(owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   for (const person of [guest, stranger]) await settle(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
     accountId: accountIdOf(person), role: 'member', historyAccess: 'all_existing' }), 'Team join');

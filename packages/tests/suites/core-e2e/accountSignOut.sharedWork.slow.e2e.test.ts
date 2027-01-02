@@ -9,7 +9,7 @@ import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schem
 import { MachineAccessMutationResultV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { TokenStorage } from '../../../../apps/ui/sources/auth/storage/tokenStorage';
 import { createTestAccountRecoveryAuth } from '../../src/testkit/auth';
@@ -101,7 +101,7 @@ beforeAll(async () => {
     authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' } }));
   const plainOwner = await fixture.createAccount('plain-owner', { encryptionMode: 'plain' });
   for (const access of ['full', 'restricted']) guests.set(`plain ${access}`, await fixture.createAccount(`plain-${access}-guest`, { encryptionMode: 'plain' }));
-  const team = TeamSummaryV1Schema.parse(await accept(encryptedOwner, 'teams.create', { v: 1, name: 'Shared work',
+  const team = TeamCreationResultV1Schema.parse(await accept(encryptedOwner, 'teams.create', { v: 1, name: 'Shared work',
     initialOwnerAccountId: accountIdOf(encryptedOwner), requestKey: randomUUID() }));
   for (const person of [plainOwner, ...guests.values()]) {
     await accept(encryptedOwner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(person), role: 'member', historyAccess: 'all_existing' });

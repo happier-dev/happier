@@ -19,8 +19,8 @@ import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machi
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
-import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamMembershipAdmissionV1Schema } from '@happier-dev/protocol/teams/membership';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
@@ -204,7 +204,7 @@ async function teamDeployJourney(ownersRecord: 'kept' | 'without the choice') {
 
     // The member reaches the Project through its Team audience; the Environment names the Team.
     step('initial read');
-    const team = TeamSummaryV1Schema.parse(
+    const team = TeamCreationResultV1Schema.parse(
       await invoke(owner, 'teams.create', {
         v: 1,
         name: 'F5a Team',
@@ -212,7 +212,7 @@ async function teamDeployJourney(ownersRecord: 'kept' | 'without the choice') {
         requestKey: randomUUID(),
       }),
     );
-    const membership = TeamMembershipV1Schema.parse(await invoke(owner, 'teams.members.add', {
+    const membership = TeamMembershipAdmissionV1Schema.parse(await invoke(owner, 'teams.members.add', {
       v: 1,
       teamId: team.id,
       accountId: memberAccountId,
@@ -318,7 +318,7 @@ async function teamDeployJourney(ownersRecord: 'kept' | 'without the choice') {
 
     console.info('TS.P3.F5a Team chosen through CLI update; member deploy next');
     // Keep the member's Machine access after removing them from the Environment Team.
-    const machineTeam = TeamSummaryV1Schema.parse(await reviewed(owner, 'teams.create', {
+    const machineTeam = TeamCreationResultV1Schema.parse(await reviewed(owner, 'teams.create', {
       v: 1, name: 'F5a Machine users', initialOwnerAccountId: ownerAccountId, requestKey: randomUUID(),
     }));
     await reviewed(owner, 'teams.members.add', {

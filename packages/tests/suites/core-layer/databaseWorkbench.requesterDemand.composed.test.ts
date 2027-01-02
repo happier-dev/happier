@@ -6,7 +6,7 @@ import { createPluginContextualResourceWatchClient } from '../../../../apps/ui/s
 import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -24,7 +24,7 @@ it('reuses one native connection for its requester, refuses a second requester, 
       v: 1, name: 'Requester demand', initialOwnerAccountId: fixture.scope.accountId, requestKey: randomUUID(),
     });
     if (!created.ok) throw new Error(`Requester Team creation refused (${created.errorCode})`);
-    const team = TeamSummaryV1Schema.parse(created.result);
+    const team = TeamCreationResultV1Schema.parse(created.result);
     expect(await fixture.owner.executeAsPerson('teams.members.add', {
       v: 1, teamId: team.id, accountId: otherAccountId, role: 'member', historyAccess: 'all_existing',
     })).toMatchObject({ ok: true });

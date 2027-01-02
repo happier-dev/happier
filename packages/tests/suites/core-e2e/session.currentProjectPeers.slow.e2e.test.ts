@@ -6,7 +6,7 @@ import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-cl
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
@@ -41,7 +41,7 @@ it('finds Project peers as a guest, asks one, and lists the same peers after reo
   const requester = await home.createAccount('requester', { encryptionMode: 'plain' });
   await home.claimHomeOwner(installed);
 
-  const team = TeamSummaryV1Schema.parse(await accept(installed.executeAsPerson, 'teams.create', {
+  const team = TeamCreationResultV1Schema.parse(await accept(installed.executeAsPerson, 'teams.create', {
     v: 1, name: 'Shared computer', initialOwnerAccountId: accountId(installed), requestKey: randomUUID(),
   }));
   await accept(installed.executeAsPerson, 'teams.members.add', {

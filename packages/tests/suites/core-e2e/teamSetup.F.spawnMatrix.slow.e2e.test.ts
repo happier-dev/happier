@@ -13,7 +13,7 @@ import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/crea
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -144,7 +144,7 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     const teamResult = await member.executeReviewed('teams.create', { v: 1, name: 'Matrix Team', requestKey: randomUUID(),
       initialOwnerAccountId: readAccountIdFromToken(member.credentials.token) });
     if (!teamResult.ok) throw new Error(`Matrix Team: ${teamResult.errorCode}`);
-    const teamId = TeamSummaryV1Schema.parse(teamResult.result).id;
+    const teamId = TeamCreationResultV1Schema.parse(teamResult.result).id;
     expect(await member.executeReviewed('teams.members.add', { v: 1, teamId,
       accountId: readAccountIdFromToken(reader.account.credentials.token), role: 'member', historyAccess: 'all_existing',
     })).toMatchObject({ ok: true });

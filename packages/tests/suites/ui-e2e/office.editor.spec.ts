@@ -10,7 +10,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projections';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -347,7 +347,7 @@ async function shareOwnerMachineWithTeamMember(page: Page, params: Readonly<{
         expect(reply.ok, `the owner's signed ${label} Action succeeded`).toBe(true);
         return reply.data;
     };
-    const team = TeamSummaryV1Schema.parse(await invoke('team-create', TEAM_CREATE_ACTION_ID_V1, {
+    const team = TeamCreationResultV1Schema.parse(await invoke('team-create', TEAM_CREATE_ACTION_ID_V1, {
         v: 1, initialOwnerAccountId: params.ownerAccount, name: 'Workbook collaborators', requestKey: randomUUID(),
     }));
     await invoke('team-member-add', TEAM_MEMBER_ADD_ACTION_ID_V1, {
