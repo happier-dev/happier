@@ -1318,10 +1318,49 @@ jobs:
           HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1'
         run: pnpm --dir packages/tests run test:agents suites/agents/provider.matrix.test.ts
 
+  journey-web-prepare:
+    name: Prepare the shared browser web export
+    needs: [gate-prepare]
+    if: ${{ needs.gate-prepare.outputs.metadata_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ needs.gate-prepare.outputs.node_version }}
+      - uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          prepared-artifact: gate-prepared-workspace
+      - name: Build and archive the default browser web export
+        run: |
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
+            packages/tests/scripts/prepare-journey-web-export.mts \
+            "$RUNNER_TEMP/journey-web-export.tar" "$RUNNER_TEMP/journey-web-export-logs"
+      - name: Publish this run's browser web export
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: &journey-web-artifact ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}journey-web-export
+          path: ${{ runner.temp }}/journey-web-export.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+
   journey-ui:
     name: Journeys — ui-e2e reaching the change / shard ${{ matrix.shard }}
-    needs: [gate-prepare, journey-select, journey-home-prepare]
-    if: ${{ needs.journey-select.outputs.ui_matrix != '' && fromJSON(needs.journey-select.outputs.ui_matrix).include[0] != null }}
+    needs: [gate-prepare, journey-select, journey-home-prepare, journey-web-prepare]
+    # Web preparation is optional. A failed transfer falls back to the existing export owner.
+    if: >-
+      ${{ !cancelled() && needs.gate-prepare.result == 'success'
+      && needs.journey-select.result == 'success' && needs.journey-home-prepare.result == 'success'
+      && needs.journey-select.outputs.ui_matrix != '' && fromJSON(needs.journey-select.outputs.ui_matrix).include[0] != null }}
     runs-on: ubuntu-24.04
     # Same per-shard hang guard as the full ui-e2e matrix: shards are sized to its per-shard weight.
     timeout-minutes: 120
@@ -1359,8 +1398,35 @@ jobs:
         uses: ./.github/actions/install-ci-chromium
       - *download-journey-home
       - *restore-journey-home
+      - name: Download this run's web export
+        id: download-journey-web
+        if: ${{ needs.journey-web-prepare.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: *journey-web-artifact
+          path: ${{ runner.temp }}/journey-web-export-artifact
+      - name: Restore this run's web export
+        if: ${{ steps.download-journey-web.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
+            packages/tests/scripts/prepare-journey-web-export.mts --root)"
+          mkdir -p "$root"
+          stage="$(mktemp -d "$root/.restore.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          tar --extract --file "$RUNNER_TEMP/journey-web-export-artifact/journey-web-export.tar" --directory "$stage"
+          entries=("$stage"/cache-*)
+          test "${#entries[@]}" -eq 1
+          entry="${entries[0]}"
+          [[ -f "$entry/dist/index.html" && -f "$entry/cache-key.json" && -f "$entry/export-manifest.json" ]]
+          mv -T -- "$entry" "$root/${entry##*/}"
       - name: Run selected UI E2E
         env:
+          # Run 9 used up to 398s for prep and 11s for cleanup, leaving about 3m for reports and upload.
+          HAPPIER_PLAYWRIGHT_WRAPPER_TIMEOUT_MS: '6600000' # 110 minutes
           HAPPIER_E2E_BUILT_HOME_DIR: *built-journey-home-dir
           DATABASE_URL: &browser-postgres-url postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/happier?sslmode=disable
           HAPPIER_DB_CONTRACT_TEMPLATE_URL: *browser-postgres-url
@@ -1375,8 +1441,12 @@ jobs:
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}journey-ui-e2e-playwright-artifacts-shard-${{ matrix.shard }}
           compression-level: 0
+          retention-days: 1
+          overwrite: true
+          include-hidden-files: true
           path: |
-            packages/tests/.project/logs/e2e/ui-playwright
+            .project/logs/e2e/ui-playwright
+            .project/logs/e2e/playwright-heartbeat-diagnostic.ndjson
             .project/logs/e2e/*ui-e2e*/**/*.log
           if-no-files-found: ignore
 
@@ -1631,6 +1701,7 @@ jobs:
       - name: Run UI E2E
         if: inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.ui_e2e == 'true'
         env:
+          HAPPIER_PLAYWRIGHT_WRAPPER_TIMEOUT_MS: '6600000' # 110 minutes
           HAPPIER_E2E_BUILT_HOME_DIR: *built-journey-home-dir
           DATABASE_URL: *browser-postgres-url
           HAPPIER_DB_CONTRACT_TEMPLATE_URL: *browser-postgres-url
@@ -1669,8 +1740,12 @@ jobs:
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}ui-e2e-playwright-artifacts-shard-${{ matrix.shard }}-of-18
           compression-level: 0
+          retention-days: 1
+          overwrite: true
+          include-hidden-files: true
           path: |
-            packages/tests/.project/logs/e2e/ui-playwright
+            .project/logs/e2e/ui-playwright
+            .project/logs/e2e/playwright-heartbeat-diagnostic.ndjson
             .project/logs/e2e/*ui-e2e*/**/*.log
             .project/logs/e2e/*ui-e2e*/**/*.jsonl
             .project/logs/e2e/*ui-e2e*/**/*.result.json
@@ -4205,7 +4280,7 @@ jobs:
           overwrite: true
 
   e2e-core:
-    needs: [ci_plan, gate-prepare, journey-select, e2e-core-prepare, journey-home-prepare]
+    needs: [ci_plan, journey-select, e2e-core-prepare, journey-home-prepare]
     # Ordinary and explicit calls have no journey plan. Manual candidates always run fast core.
     if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_e2e_core) }}
     name: Core E2E (selected SQLite + Triage PostgreSQL) / ${{ matrix.part || format('fast-{0}', matrix.fast_shard) }}

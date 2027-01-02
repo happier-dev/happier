@@ -9,7 +9,7 @@ import {
 
 import { exitWithCommandResult, runCommand } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
-import { resolvePlaywrightWrapperTimeoutFallbackMs } from './playwrightWrapperTimeout.mjs';
+import { resolveExplicitPlaywrightWrapperTimeoutMs, resolvePlaywrightWrapperTimeoutFallbackMs } from './playwrightWrapperTimeout.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptsDir, '../../..');
@@ -50,6 +50,10 @@ if (process.platform === 'linux' && !process.env.CI && !process.env.HSTACK_RUNNI
   }
 } else {
   const childArgs = ['exec', 'playwright', 'test', '-c', config, ...passThrough];
+  const explicitTimeoutMs = resolveExplicitPlaywrightWrapperTimeoutMs(process.env);
+  if (explicitTimeoutMs !== null && explicitTimeoutMs > 60_000) {
+    childArgs.push(`--global-timeout=${explicitTimeoutMs - 60_000}`);
+  }
   const invocation = resolvePnpmCommandInvocation(childArgs, { npmExecPath: '' });
 
   await runHeartbeatWrappedCommand({
