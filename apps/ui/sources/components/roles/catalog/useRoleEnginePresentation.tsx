@@ -143,6 +143,14 @@ export function useDefaultRoleEngineEntry(input: RoleEngineDefaultsInput): Resol
     return useRoleEngineDefaults(input).entry;
 }
 
+type RoleEngineDefaults = Readonly<{
+    entry: ResolvedBackendCatalogEntry | null;
+    targetKey: string | null;
+    pending: boolean;
+    availableAgentTargetKeys: readonly string[];
+    readOnlyAgentTargetKeys: readonly string[];
+}>;
+
 export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, machineId, loadInventory = true }: RoleEngineDefaultsInput) {
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection(enabled);
     const purposeCatalog = useConnectedAccountCatalog('purposes', scope, { enabled });
@@ -158,7 +166,7 @@ export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, m
     const chosenAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId: enabled ? machineId : null }).agents;
     const observedAgents = machineId === undefined ? preferredAgents : chosenAgents;
     const pending = enabled && scope !== null && purposeCatalog.status === 'loading';
-    return React.useMemo(() => {
+    return React.useMemo((): RoleEngineDefaults => {
         if (!enabled) return { entry: null, targetKey: null, pending, availableAgentTargetKeys: [], readOnlyAgentTargetKeys: [] };
         const availableAgentTargetKeys = entries.flatMap(({ backendTargetKey }) =>
             isKnownUnavailableDefaultTarget(observedAgents, backendTargetKey) ? [] : [backendTargetKey]);
