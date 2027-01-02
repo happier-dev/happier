@@ -209,7 +209,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   /** Explicit empty tool list enforced for tool-free decisionMode steps. */
   tools?: readonly [];
   signal?: AbortSignal;
-}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'sourceKey' | 'frozenChildrenSavedBy' | 'automationCause' | 'workflowApprovalProfileSource' | 'startedBy' | 'startReviewedProfile'>) => Promise<MaterializedWorkflowSessionConversation>;
+}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'sourceKey' | 'agentEdited' | 'frozenChildrenSavedBy' | 'automationCause' | 'workflowApprovalProfileSource' | 'startedBy' | 'startReviewedProfile'>) => Promise<MaterializedWorkflowSessionConversation>;
 
 export type WorkflowRemoteSessionStartup = (request: Readonly<{
   invocationId: string;
@@ -295,7 +295,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, remoteProjectCopyPlacement, sessionStartBaseProvenance, poolWorkerStart, pendingPoolCapacityWait: retainedPoolCapacityWait, onPoolCapacityWait, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, restartBeforeSpawn, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, remoteProjectCopyPlacement, sessionStartBaseProvenance, poolWorkerStart, pendingPoolCapacityWait: retainedPoolCapacityWait, onPoolCapacityWait, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, restartBeforeSpawn, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, agentEdited, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     const remoteStart = workspace.machineId !== deps.machineId;
     if (remoteStart && (!deps.remoteSessionStartup || !invocationRecordId)) {
@@ -352,7 +352,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(source ? { source } : {}), ...(sourceKey ? { sourceKey } : {}), ...(frozenChildrenSavedBy ? { frozenChildrenSavedBy } : {}),
         ...(automationCause ? { automationCause } : {}),
         ...(workflowApprovalProfileSource ? { workflowApprovalProfileSource } : {}),
-        startReviewedProfile,
+        startReviewedProfile, agentEdited,
         ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
         ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
         ...(role ? { role } : {}), ...(signal ? { signal } : {}) });
@@ -2051,6 +2051,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ...(params.workflowApprovalProfileSource ? { workflowApprovalProfileSource: params.workflowApprovalProfileSource } : {}),
         startedBy: params.startedBy,
         startReviewedProfile: params.startReviewedProfile,
+        agentEdited: params.agentEdited,
         ...(params.origin ? { origin: params.origin } : {}),
         ...(params.invocation.execution?.kind === 'action' && params.invocation.execution.actionId === 'discussion.invite'
           ? { retainedInvitationApproval: params.invocation.execution } : {}),

@@ -118,6 +118,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     executionPlacement: 'machine', placements: [],
     bindings: { mcpToolName: 'machines_command_run', rpcMethod: 'machines.command.run' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    workflowRunEditableLiteralInputs: ['stdin'],
     inputSchema: WorkflowMachineCommandInputV1Schema, outputSchema: WorkflowEffectActionOutputSchemasV1['machines.command.run'],
     inputHints: { description: 'Run a command in the selected Machine’s Project workspace and read its output and exit status.', fields: [
       { ...MACHINE_COMMAND_FIELD, required: true }, ...MACHINE_COMMAND_INPUT_FIELDS,

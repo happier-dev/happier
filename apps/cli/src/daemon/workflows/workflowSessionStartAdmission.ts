@@ -142,7 +142,8 @@ export async function readWorkflowSessionStartAdmission(input: Readonly<{
   const automation = admission.run.origin.kind === 'automation' ? admission.run.origin : undefined;
   const approvalProfileId = chosenSelection.approvalProfileId;
   const startup = buildWorkflowActionContext({
-    runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey,
+    runId: admission.run.id, source: structure.inserted ? undefined : accepted.source,
+    sourceKey: structure.sourceKey, agentEdited: structure.agentEdited,
     frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, invocationRecordId: leaf.invocationId,
     workDepth: accepted.workDepth, authorization: accepted.authorization, workspace: descriptor,
     origin: ownerOrigin ?? inheritedPolicy, sessionStartup: true, automationId: automation?.automationId,

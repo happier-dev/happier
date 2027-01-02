@@ -17,7 +17,8 @@ import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@hap
 import type { WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { WorkflowTriggerContextV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
-import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { resolveWorkflowRunAdmittedLeafV1, resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { readWorkflowInvocationDefinitionPinV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowInvocationMembersV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -130,14 +131,22 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       const options = context.signal ? { signal: context.signal } : {};
       const admitted = matchedWitness ? matchedWitness.actionInvocation : await admission.readActionInvocation(phase);
       if (!admitted) return null;
+      const readAncestor = (id: string) => matchedWitness?.ancestorRowsById?.has(id)
+        ? Promise.resolve(matchedWitness.ancestorRowsById.get(id)) : admission.readInvocation(id);
+      // The Run's consent belongs to the admitted version of a step. An Agent's
+      // revision can change its settings even if the exact Action input is unchanged.
+      const pin = readWorkflowInvocationDefinitionPinV1(admitted.progress, admitted.index.lifecycle);
+      const revisedStep = pin ? matchedWitness?.structure ?? await resolveWorkflowRunAdmittedLeafV1({
+        ...accepted, invocation: admitted, revisions: admission.revisions,
+        readInvocation: readAncestor, keyOfInvocation: row => row.index.id,
+      }) : undefined;
+      if (pin && (!revisedStep || revisedStep.agentEdited)) return null;
       // A repository review covers this authored occurrence. An outside operand
       // cannot borrow consent by resolving to another step's fixed input.
       const repositoryOccurrence = repositoryStart ? (matchedWitness?.structure ?? await resolveWorkflowInvocationStructureV1({
         definition: accepted.definition, frozenChildren: accepted.frozenChildren, inputs: accepted.inputs,
         invocation: admitted, keyOfInvocation: row => row.index.id,
-        readInvocation: id => matchedWitness?.ancestorRowsById?.has(id)
-          ? Promise.resolve(matchedWitness.ancestorRowsById.get(id))
-          : admission.readInvocation(id),
+        readInvocation: readAncestor,
       })) : undefined;
       const execution = admitted.progress.execution;
       const consents = repositoryStart ? readWorkflowRunConsents(admission.run, accepted, repositoryOccurrence

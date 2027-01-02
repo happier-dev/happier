@@ -38,7 +38,7 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import type { resolveWorkflowRunAdmittedLeafV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 
 import type { WorkflowCanvasDiscussionCreationV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 
@@ -106,7 +106,7 @@ export type WorkflowStepAdmissionWitness =
     actionCaller: ActionExecutorContext['actionCaller'];
     admission: WorkflowActionAdmission;
     actionInvocation: WorkflowInvocationBindingRowV1;
-    structure?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>> | null;
+    structure?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowRunAdmittedLeafV1>>> | null;
     ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
   }>;
 

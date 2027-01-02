@@ -6,7 +6,7 @@ import { workflowSequenceKeyV1 } from './workflowDefinitionEditV1.js';
 import { WorkflowMaterializedLeafV1Schema } from './workflowDefinitionV1.js';
 import { readWorkflowRunRemainingPiecesV1, type WorkflowInvocationBindingRowV1 } from './workflowInvocationStructureV1.js';
 import { encodeWorkflowRunDefinitionRevisionV1, type WorkflowCheckpointEnvelopeV1, type WorkflowRunSequenceCursorV1 } from './workflowProgressV1.js';
-import { compareWorkflowRunDefinitionRevisionV1, createWorkflowRunRevisionHistoryV1, initializeWorkflowRunSequenceCursorV1, readWorkflowRunLegacySequenceBoundaryV1, selectWorkflowRunSequenceCursorV1, selectWorkflowRunSequenceRevisionV1, projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunEditedLeafV1, WorkflowRunRevisionV1Schema } from './workflowRunRevisionV1.js';
+import { compareWorkflowRunDefinitionRevisionV1, createWorkflowRunRevisionHistoryV1, keepsWorkflowRunStepsV1, initializeWorkflowRunSequenceCursorV1, readWorkflowRunLegacySequenceBoundaryV1, selectWorkflowRunSequenceCursorV1, selectWorkflowRunSequenceRevisionV1, projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunEditedLeafV1, WorkflowRunRevisionV1Schema } from './workflowRunRevisionV1.js';
 
 const accepted = WorkflowDefinitionV1Schema.parse({
   version: 1,
@@ -87,6 +87,48 @@ describe('accepted Workflow Run settings revisions', () => {
       { ...held, triggers: [{ kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'] }] },
     ]) expect(compareWorkflowRunDefinitionRevisionV1(held, edited as typeof held)).toEqual({ kind: 'unsupported_change' });
     expect(compareWorkflowRunDefinitionRevisionV1(accepted, held)).toEqual({ kind: 'unsupported_change' });
+  });
+
+  it('keeps what an Agent wrote marked after a person edits something else in the step', () => {
+    const at = (blocks: readonly object[]) => WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks });
+    const command = (id: string, stdin: string, timeoutMs?: number) => ({ kind: 'action', id, actionId: 'webhooks.call', timeoutMs,
+      input: { url: { kind: 'literal', value: 'https://example.test/first' }, body: { kind: 'literal', value: stdin } } });
+    const versions = [at([command('held', 'original'), command('reset', 'original')]),
+      at([command('held', 'agent'), command('reset', 'agent'), command('added', 'agent')]),
+      at([command('held', 'agent', 120_000), command('reset', 'person'), command('added', 'agent', 120_000)])];
+    const history = createWorkflowRunRevisionHistoryV1(async () => { throw new Error('Unexpected revision load'); });
+    versions.slice(1).forEach((definition, index) => {
+      const delta = compareWorkflowRunDefinitionRevisionV1(versions[index]!, definition, history.readStructures(index), versions[0]!);
+      if (delta.kind !== 'settings') throw new Error('Expected supported edits');
+      history.remember(index + 1, WorkflowRunRevisionV1Schema.parse({ requestDigest: 'a'.repeat(43), materializedLeaves: [],
+        settings: delta.steps, ...(delta.structure ? { structure: delta.structure } : {}), ...(index === 0 ? { agentEdited: true } : {}) }));
+    });
+    expect(['held', 'reset', 'added'].map(id => history.readChanges(2, '$root', id).agentEdited)).toEqual([true, false, true]);
+  });
+
+  describe('what an Agent keeps of a Run the person said yes to', () => {
+    const at = (...blocks: readonly object[]) => WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks });
+    const document = { text: 'Look at this', references: [], attachments: [] };
+    const step = (id: string, more: object = {}) => ({ kind: 'step', id, document, ...more });
+    const wait = (more: object = {}) => ({ kind: 'wait', id: 'ask', document, onFailure: { then: 'continue' }, ...more });
+    const added = { input: [{ kind: 'result', producer: { blockId: 'added', scope: { kind: 'current' } }, path: [] }] };
+    const until = (maxIterations: number, ...body: readonly object[]) => ({ kind: 'loop', id: 'again', body, repetition: {
+      kind: 'until', maxIterations, stopWhen: { kind: 'compare', operator: 'eq', left: { kind: 'result', producer: { blockId: 'draft', scope: { kind: 'current' } }, path: [] }, right: { kind: 'literal', value: 'done' } } } });
+
+    const start = at(step('first'), until(3, step('draft')), wait(), step('deploy'));
+
+    it.each([
+      ['adds and changes steps', start, at(step('first', { timeoutMs: 1 }), step('added'), until(4, step('draft')), wait(), step('deploy', { timeoutMs: 1 })), true],
+      ['leaves a step out', start, at(until(3, step('draft')), wait(), step('deploy')), false],
+      ['leaves the stop out', start, at(step('first'), until(3, step('draft')), step('deploy')), false],
+      ['moves a step', start, at(step('first'), until(3, step('draft')), step('deploy'), wait()), false],
+      ['gives the stop another input', start, at(step('first'), until(3, step('draft')), step('added'), wait(added), step('deploy')), false],
+      ['changes a step that pauses for review', at(step('draft', { pauseForReview: true })), at(step('draft', { pauseForReview: true, timeoutMs: 1 })), false],
+      ['lowers the rounds of a repetition', start, at(step('first'), until(1, step('draft')), wait(), step('deploy')), false],
+    ] as const)('an edit that %s', (_name, current, edited, kept) => {
+      expect(compareWorkflowRunDefinitionRevisionV1(current, edited)).toMatchObject({ kind: 'settings' });
+      expect(keepsWorkflowRunStepsV1(current, edited)).toBe(kept);
+    });
   });
 
   it('refuses creating side-effect retry consent inside a running Workflow', () => {

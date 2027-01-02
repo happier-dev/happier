@@ -2,7 +2,7 @@ import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprova
 import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowRunUpdateResultV1Schema, type WorkflowRunUpdateResultV1 } from '../../workflows/actionsV1.js';
-import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1,
+import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, keepsWorkflowRunStepsV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1,
   projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1,
   readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1 } from '../../workflows/workflowRunStorageV1.js';
@@ -1068,16 +1068,18 @@ export async function assertControllerDominates(
 
 /**
  * A person started this Run themselves from the Session an Agent works in, and the Agent acts in that same person's turn:
- * asking the Agent there is their yes to try a step again or to continue it. Changing its steps isn't included: an added
- * step would run on the person's yes to the start. What a step waits for the person to answer, and how many helpers may
- * work, stay theirs. A Run of a token, a connection, another Session or another person stays refused.
+ * asking the Agent there is their yes to try a step again, continue it, or edit the next steps. Steps the Agent adds
+ * or changes ask separately before they run. Leaving steps out or moving them, the places where the Run waits, the answers
+ * to them, and how many helpers may work stay with the person.
  */
 function isRunOfAgentsOwnPerson(
   args: RunArgs,
   current: ReturnType<typeof currentControllerAuthorization>,
   accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>,
 ): boolean {
-  if (args.actionId !== 'workflow.run.invocations.retry' && args.actionId !== 'workflow.run.resume') return false;
+  if (args.actionId !== 'workflow.run.invocations.retry' && args.actionId !== 'workflow.run.resume'
+    && args.actionId !== 'workflow.run.update'
+    && !(args.actionId === 'workflow.run.get' && args.input.includeEditableSteps === true)) return false;
   const { authorization, origin } = accepted;
   if (current.principal.kind !== 'session' || 'sourceAuthority' in current
     || authorization.principal.kind !== 'host' || authorization.sourceAuthority || authorization.externalActionExecutionAuthorization
@@ -5233,6 +5235,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const changes = compareWorkflowRunDefinitionRevisionV1(current, definition,
       history.readStructures(currentRevision), accepted.authoredDefinition);
     if (changes.kind === 'unsupported_change') return changes;
+    // A Session's Agent can also call through the command line, so its surface alone doesn't tell.
+    const editedByAgent = usesAgentApprovalDefault(context) || principal(args).kind === 'session';
+    // The person said yes to these steps together. Without one of them, a later one would run on a yes that isn't theirs.
+    if (editedByAgent && (accepted.authorization.principal.kind === 'host' || accepted.origin?.startApprovedBy || accepted.approvedOperation)
+      && !keepsWorkflowRunStepsV1(current, definition)) {
+      throw workflowError('run_access_denied', undefined, 'You can add steps to this Run and change their settings. Leaving a step out, '
+        + 'moving it, changing where the Run waits, or lowering the limits of a repetition is up to the person, in the Run\u2019s steps editor.', true);
+    }
     const before = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(current)).map(block => [block.id, block]));
     const engineChanges = changes.steps.flatMap(step => {
       const block = before.get(step.blockId);
@@ -5279,6 +5289,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
       ...sealMode(enc, deps.randomBytes), binding: { v: 1, purpose: 'run_revision', accountId, runId, recordId, revision },
       revision: { requestDigest, settings: [...changes.steps], materializedLeaves,
+        ...(editedByAgent ? { agentEdited: true } : {}),
         ...(changes.structure === undefined ? {} : { structure: changes.structure }) },
     }));
     return { revisionRecord: { id: recordId, revision, contentEnvelope } };

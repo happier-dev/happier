@@ -25,6 +25,15 @@ describe('Workflow Run revision custody', () => {
     }
   });
 
+  it('round-trips an Agent edit in the protected content', () => {
+    const runDataKey = new Uint8Array(32).fill(123);
+    const agentRevision = { ...revision, agentEdited: true } as const;
+    const envelope = sealWorkflowRunRevisionStoredEnvelopeV1({ mode: 'e2ee', binding, revision: agentRevision,
+      runDataKey, randomBytes: length => new Uint8Array(length).fill(24) });
+    expect(openWorkflowRunRevisionStoredEnvelopeV1({ mode: 'e2ee', envelope, binding, runDataKey }))
+      .toEqual({ kind: 'available', content: agentRevision });
+  });
+
   it('binds the protected edit to the Run, ordinal and the admitted editor receipt', () => {
     const runDataKey = new Uint8Array(32).fill(123);
     const envelope = sealWorkflowRunRevisionStoredEnvelopeV1({ mode: 'e2ee', binding, revision,

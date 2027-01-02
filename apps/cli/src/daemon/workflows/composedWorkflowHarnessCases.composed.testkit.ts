@@ -297,7 +297,7 @@ export async function startRunForOmissionRepair(
   readWorkflowDefinition?: Parameters<typeof sealDirectAccepted>[0]['readWorkflowDefinition'],
   afterStore?: (operation: Parameters<WorkflowRunStorageTestkit['execute']>[0]) => void | Promise<void>,
   observeRecovery?: Parameters<typeof createWorkflowRunActionOwner>[0]['observeRecovery'],
-  accounts?: Readonly<{ starter: string; editor: string }>,
+  accounts?: Readonly<{ starter: string; editor: string; approvedStart?: Parameters<typeof sealDirectAccepted>[0]['approvedOperation']; originSession?: true }>,
   hasCleanup?: true,
 ): Promise<OmissionRepairRun> {
   const runId = randomUUID();
@@ -305,7 +305,14 @@ export async function startRunForOmissionRepair(
   const starter = accounts?.starter ?? accountId;
   const editor = accounts?.editor ?? accountId;
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, readWorkflowDefinition, accountId: starter,
-    ...(accounts ? { authenticatedStarterV1: { requestRef: 'initial-workflow-start', requester: { serverId: 'server-1', accountId: starter } } } : {}),
+    ...(accounts?.approvedStart ? { originPolicy: { startApprovedBy: { accountId: starter } },
+      actionRequestAttributionV1: { requestRef: 'initial-workflow-start', origin: null,
+        persona: { serverId: 'server-1', sessionId }, requester: { serverId: 'server-1', accountId: starter } },
+      approvedOperation: accounts.approvedStart,
+      authorization: { ...authorization, principal: { kind: 'session' as const, sessionId } } }
+      : accounts ? { ...(accounts.originSession ? { originPolicy: { actionPolicy: { surface: 'ui', authority: 'account_automation' } } } : {}),
+        authenticatedStarterV1: { requestRef: 'initial-workflow-start', requester: { serverId: 'server-1', accountId: starter } } } : {}),
+    ...(accounts?.originSession ? { deliverResult: true } : {}),
   });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: starter, origin: { kind: 'direct' }, acceptedEnvelope, hasCleanup });
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
@@ -323,6 +330,11 @@ export async function startRunForOmissionRepair(
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId, storage: host, definitions: unexpectedWorkflowDefinitions(),
     resolveEncryption: async () => ({ kind: 'available', witness: currentness }), observeRecovery,
+    ...(accounts?.originSession ? { resolveAgentStartContext: async () => ({
+      caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId, directory, configuration: { agentTarget, permissionMode: 'safe-yolo' as const } },
+      roles: {}, callerPermissionCeiling: 'safe-yolo' as const, ledSubtreeSessionIds: [], workDepthLimit: 4,
+    }) } : {}),
     doesImmediateEligibleStepTargetSession: doesWorkflowImmediateEligibleStepTargetSession,
   });
   const executor = createActionExecutor({

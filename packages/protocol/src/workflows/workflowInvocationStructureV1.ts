@@ -337,6 +337,7 @@ export async function resolveWorkflowRunAdmittedLeafV1(params: WorkflowInvocatio
   materializedLeaf?: WorkflowMaterializedLeafV1;
   definitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
   inserted?: true;
+  agentEdited?: boolean;
 }>) | undefined> {
   const definitionRevision = readWorkflowInvocationDefinitionPinV1(params.invocation.progress, params.invocation.index.lifecycle);
   const revision = Number(definitionRevision ?? 0);
@@ -349,12 +350,13 @@ export async function resolveWorkflowRunAdmittedLeafV1(params: WorkflowInvocatio
   if (revision === 0) {
     return { ...resolved, definitionRevision, materializedLeaf: birthLeaf };
   }
-  const { settings, leaf: edit, insertedLeaf } = params.revisions.readChanges(revision, sourceKey, leaf.id);
+  const { settings, leaf: edit, insertedLeaf, agentEdited } = params.revisions.readChanges(revision, sourceKey, leaf.id);
   const materializedLeaf = insertedLeaf ?? birthLeaf;
   const projected = settings && (leaf.kind === 'step' || leaf.kind === 'action')
     ? projectWorkflowRunStepSettingsV1(leaf, settings)
     : leaf;
   return { ...resolved, leaf: projected, definitionRevision, ...(insertedLeaf ? { inserted: true } : {}),
+    ...(agentEdited === undefined ? {} : { agentEdited }),
     materializedLeaf: materializedLeaf && edit ? projectWorkflowRunEditedLeafV1(materializedLeaf, edit) : materializedLeaf };
 }
 

@@ -85,6 +85,7 @@ export type WorkflowRunSequenceRevisionV1 = z.infer<typeof WorkflowRunSequenceRe
 
 export const WorkflowRunRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   requestDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
+  agentEdited: z.optional(z.literal(true)),
   settings: z.array(WorkflowRunStepSettingsV1Schema),
   attribution: z.optional(WorkflowRunRevisionAttributionV1Schema),
   materializedLeaves: z.array(WorkflowRunEditedLeafV1Schema),
@@ -409,6 +410,7 @@ export function createWorkflowRunRevisionHistoryV1(
     let settings: WorkflowRunStepSettingsV1 | undefined;
     let leaf: WorkflowRunEditedLeafV1 | undefined;
     let insertedLeaf: WorkflowMaterializedLeafV1 | undefined;
+    let agentEdited: boolean | undefined;
     const literalInputs = new Map<string, JsonValue>();
     let maxIterations: number | undefined;
     let maxElapsedMs: number | undefined;
@@ -418,24 +420,37 @@ export function createWorkflowRunRevisionHistoryV1(
       if (sourceKey === '$root') {
         const change = record.settings.find(settings => settings.blockId === blockId);
         settings ??= change;
+        const insertion = record.insertedLeaves?.find(leaf => leaf.blockId === blockId);
+        insertedLeaf ??= insertion;
+        // A move only changes the sequence order. The newest substantive edit decides,
+        // but a step an Agent added stays the Agent's.
+        if (change || record.structure?.some(sequence => sequence.appendedInputs?.some(input => input.blockId === blockId))) {
+          agentEdited ??= record.agentEdited === true;
+        }
+        if (record.agentEdited && (insertion || record.structure?.some(sequence =>
+          sequence.inserted?.some(block => block.id === blockId)))) agentEdited = true;
         if (change?.kind === 'loop') {
           maxIterations ??= change.maxIterations;
           maxElapsedMs ??= change.maxElapsedMs;
         }
         if (change?.kind === 'action') {
           for (const [field, value] of Object.entries(change.literalInputs ?? {})) {
-            if (!literalInputs.has(field)) literalInputs.set(field, value);
+            if (literalInputs.has(field)) continue;
+            literalInputs.set(field, value);
+            // The steps editor doesn't show every input, so a person's other edit doesn't vouch for this one.
+            if (record.agentEdited) agentEdited = true;
           }
         }
       }
-      if (sourceKey === '$root') insertedLeaf ??= record.insertedLeaves?.find(leaf => leaf.blockId === blockId);
-      leaf ??= record.materializedLeaves.find(leaf => leaf.sourceKey === sourceKey && leaf.blockId === blockId);
+      const edit = record.materializedLeaves.find(leaf => leaf.sourceKey === sourceKey && leaf.blockId === blockId);
+      leaf ??= edit;
+      if (edit) agentEdited ??= record.agentEdited === true;
     }
     if (settings?.kind === 'action' && literalInputs.size > 0) {
       settings = { ...settings, literalInputs: Object.fromEntries(literalInputs) };
     }
     if (settings?.kind === 'loop') settings = { ...settings, maxIterations, maxElapsedMs };
-    return { settings, leaf, insertedLeaf };
+    return { settings, leaf, insertedLeaf, ...(agentEdited === undefined ? {} : { agentEdited }) };
   };
   return {
     remember,
@@ -683,6 +698,28 @@ export function projectWorkflowRunDefinitionRevisionV1(
   return rewriteWorkflowBlocks(definition, block => {
     const settings = byId.get(block.id);
     return settings ? projectWorkflowRunStepSettingsV1(block, settings) : block;
+  });
+}
+
+/**
+ * Whether an edit only adds blocks and changes settings: every block is still there in the same order, a place where the
+ * Run stops or waits for the person is exactly as it was, and no repetition has lower limits.
+ */
+export function keepsWorkflowRunStepsV1(current: WorkflowDefinitionV1, edited: WorkflowDefinitionV1): boolean {
+  const before = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(current));
+  const ids = new Set(before.map(block => block.id));
+  const after = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(edited)).filter(block => ids.has(block.id));
+  return before.length === after.length && before.every((block, index) => {
+    const kept = after[index]!;
+    if (kept.id !== block.id) return false;
+    if (block.kind === 'loop' && block.repetition.kind === 'until') {
+      const settings = readWorkflowRunStepSettingsV1(kept, block);
+      const isLower = (limit: unknown, prior: unknown) => typeof limit === 'number' && !(typeof prior === 'number' && limit > prior);
+      return settings?.kind === 'loop' && !isLower(settings.maxIterations, block.repetition.maxIterations)
+        && !isLower(settings.maxElapsedMs, block.repetition.maxElapsedMs);
+    }
+    const stops = block.kind === 'wait' || block.kind === 'finish' || 'pauseForReview' in block && block.pauseForReview === true;
+    return !stops || sameStrictJsonValue(block, kept, sameOptions);
   });
 }
 

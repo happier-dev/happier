@@ -282,7 +282,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     invocation: WorkflowCoordinatorInvocation | undefined;
     sequenceRevision?: WorkflowRunDefinitionRevisionV1;
     expectedDefinitionRevision?: WorkflowRunDefinitionRevisionV1;
-  }>) => Promise<Readonly<{ revision: WorkflowRunDefinitionRevisionV1; settings?: WorkflowRunStepSettingsV1; leaf?: WorkflowRunEditedLeafV1; insertedLeaf?: WorkflowMaterializedLeafV1; omitted?: boolean }>>;
+  }>) => Promise<Readonly<{ revision: WorkflowRunDefinitionRevisionV1; settings?: WorkflowRunStepSettingsV1; leaf?: WorkflowRunEditedLeafV1; insertedLeaf?: WorkflowMaterializedLeafV1; agentEdited?: boolean; omitted?: boolean }>>;
   confirmReviewHolds: (params: Readonly<{ runId: string; recordIds: readonly string[] }>) => Promise<Readonly<{
     revision: number;
     control: 'running' | 'pause_requested' | 'cancel_requested';
@@ -409,6 +409,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   source?: WorkflowAcceptedSnapshotV1['source'];
   /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
   sourceKey?: string;
+  agentEdited?: boolean;
   frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
   automationCause?: AutomationRunCause;
   workflowApprovalProfileSource?: WorkflowMaterializedLeafV1['approvalProfileSource'];
@@ -588,6 +589,7 @@ export type WorkflowActionExecutor = Readonly<{
   buildContext: (params: Readonly<{ runId: string; invocationRecordId?: string; authorization: WorkflowAcceptedAuthorizationV1;
     source?: WorkflowAcceptedSnapshotV1['source']; sourceKey?: string; frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
     triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
+    agentEdited?: boolean;
     workDepth: number; originSessionId?: string; visibleTeamId?: string | null; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
     automationId?: string;
@@ -2272,6 +2274,7 @@ type ExecutionContext = Readonly<{
   workSuggestionReadActions?: ReadonlyMap<string, string>;
   suiteBrowserProfileId?: string;
   selectedDefinitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
+  agentEdited?: boolean;
   structuralSequence?: Readonly<{
     revision: WorkflowRunDefinitionRevisionV1;
     expectedDefinitionRevision: WorkflowRunDefinitionRevisionV1;
@@ -5040,6 +5043,7 @@ async function executePublishedLeaf(
       const selectedContext: ExecutionContext = selection ? {
         ...context,
         selectedDefinitionRevision: selection.revision,
+        agentEdited: selection.agentEdited,
         ...(settings ? { authoredDefinition: projectWorkflowRunDefinitionRevisionV1(context.authoredDefinition, [settings]) } : {}),
         ...(insertedLeaf ? { materializedLeaves: [...context.materializedLeaves, insertedLeaf],
           source: undefined, hasApprovedOperation: false }
@@ -5210,6 +5214,7 @@ async function executeCodeBlock(
       invocationRecordId: admitted!.recordId,
       authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
+      agentEdited: context.agentEdited,
       triggerEventValues: frame.resultContext.triggerEventValues,
       workDepth: context.workDepth,
       workspace,
@@ -6141,6 +6146,7 @@ async function executeActionBlock(
     };
     const baseActionContext = await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
+      agentEdited: context.agentEdited,
       triggerEventValues: frame.resultContext.triggerEventValues,
       startReviewedProfile: context.startReviewedProfiles?.get(leaf.id),
       readFinishedSteps: async () => context.deps.store.listByLifecycle({ runId: context.runId, lifecycles: ['completed'] }),
@@ -7726,7 +7732,7 @@ async function executeStepBlockOnTarget(
       } } : {}),
       runId: context.runId,
       ...(reviewVerification ? { reviewVerification } : {}),
-      source: context.source, sourceKey: context.sourceKey,
+      source: context.source, sourceKey: context.sourceKey, agentEdited: context.agentEdited,
       ...(context.frozenChildrenSavedBy ? { frozenChildrenSavedBy: context.frozenChildrenSavedBy } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),

@@ -78,6 +78,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   workDepth?: number;
   authorization: WorkflowAcceptedAuthorizationV1;
   origin?: WorkflowAcceptedOriginV1;
+  agentEdited?: boolean;
   visibleTeamId?: string | null;
   automationId?: string;
   automationCause?: AutomationRunCause;
@@ -110,7 +111,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const startApprovedBy = starter === undefined ? execution.origin?.startApprovedBy?.accountId : undefined;
   const ownerAccountId = starter?.requester.accountId ?? startApprovedBy;
   const { source, frozenChildrenSavedBy, origin, triggerEventValues } = execution;
-  const savedByOwner = (by?: 'person') => ownerAccountId !== undefined && source !== undefined
+  const savedByOwner = (by?: 'person') => !execution.agentEdited && ownerAccountId !== undefined && source !== undefined
     && (source.kind !== 'repo' || source.versionApproval?.kind !== 'pullRequest' || 'triggerEventValues' in execution)
     && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin, triggerEventValues }, execution.sourceKey, ownerAccountId, by);
   const stepSavedByOwner = savedByOwner();
@@ -129,7 +130,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
     && (source.kind !== 'repo' || source.versionApproval?.kind !== 'pullRequest' || 'triggerEventValues' in execution)
     && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin, triggerEventValues }, execution.sourceKey, requesterAccountId);
   const review = execution.sourceKey === '$root' ? execution.startReviewedProfile : undefined;
-  const shownAtStart = review !== undefined && startApprovedBy !== undefined
+  const shownAtStart = !execution.agentEdited && review !== undefined && startApprovedBy !== undefined
     && review.profileId === selectedProfile && review.from === approvalProfileSource;
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && !((approvalProfileSource === 'step' || approvalProfileSource === 'workflow') && savedByOwner('person'))
@@ -320,7 +321,8 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
   const blockId = structure.leaf.id;
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
   const automaticDeploymentOwners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, execution.actionId, execution.input);
-  const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey,
+  const executionContext = { runId: admission.run.id, source: structure.inserted ? undefined : accepted.source,
+    sourceKey: structure.sourceKey, agentEdited: structure.agentEdited,
     frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, triggerEventValues: accepted.triggerEventValues, invocationRecordId: invocation.index.id,
     workDepth: accepted.workDepth, authorization: accepted.authorization,
     workspace: accepted.workspaceTarget.project,

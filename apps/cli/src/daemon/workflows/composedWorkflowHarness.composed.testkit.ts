@@ -289,6 +289,7 @@ export async function sealDirectAccepted(input: Readonly<{
   approvedOperation?: WorkflowApprovedOperationV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   authenticatedStarterV1?: NonNullable<WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
+  originPolicy?: Pick<WorkflowAcceptedOriginV1, 'actionPolicy' | 'startApprovedBy'>;
   projectMachineId?: string;
   scheduledBy?: { automationId: string; cause: AutomationRunCause };
   admitWorkPlaces?: number;
@@ -336,7 +337,7 @@ export async function sealDirectAccepted(input: Readonly<{
       workspaceTarget: { project: { machineId: input.projectMachineId ?? acceptedMachineId, directory: input.directory, checkoutRootPath: input.directory },
         ...(input.newSessionPlacement ? { newSessionPlacement: input.newSessionPlacement } : {}),
         ...(input.projectFiles ? { projectFiles: input.projectFiles } : {}) },
-      origin: { kind: 'direct', ...(input.deliverResult ? { originSessionId: sessionId } : {}),
+      origin: { kind: 'direct', ...input.originPolicy, ...(input.deliverResult ? { originSessionId: sessionId } : {}),
         ...(input.authenticatedStarterV1 ? { authenticatedStarterV1: input.authenticatedStarterV1 } : {}),
         ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}) },
       authorization: runAuthorization,

@@ -15491,6 +15491,11 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, protected Workflow Run revision content can include
+`agentEdited: true`. Revisions that omit it retain person-authored approval behavior.
+Keep the 0.3 revision writers and readers on matching builds because earlier strict
+readers reject the added field. 0.2 has no Workflow Run revision records.
+
 The unreleased 0.3 Board report render request accepts bounded table parts alongside
 the displayed snapshot. Home joins them for the PDF download. This closed request
 extension requires matching 0.3 App and Home builds for a continued table that
