@@ -36609,6 +36609,14 @@ export type ActionDtoShape_83fdf0833c92523d = [
         minutesToEmpty?: number | undefined;
     }
 ][0];
+export type ActionDtoShape_8403d931388bbc2c = [
+    {
+        serverId: string;
+        sessionId: null | string;
+        runId?: string | undefined;
+        machineId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_8403e929d2d509bc = [
     {
         secret: false;
