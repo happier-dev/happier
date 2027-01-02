@@ -263,6 +263,10 @@ export async function captureSavedSecretReferenceStateInContext(context: Profile
     }
 }
 
+export function needsSavedSecretRecipientEnvelope(recipient: SavedSecretResourceEnvelopeCensusRecipientV1): boolean {
+    return recipient.readiness.status === 'available' && recipient.envelopeStatus !== 'prepared';
+}
+
 export type SavedSecretResourceRecipientReadiness =
     | Readonly<{ ok: true; revision: number; recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure<string> }>

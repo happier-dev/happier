@@ -1,4 +1,4 @@
-import type { DatabaseBuiltinEngineIdV1, DatabaseCapabilityV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseBuiltinEngineIdV1Schema, type DatabaseBuiltinEngineIdV1, type DatabaseCapabilityV1 } from '@happier-dev/plugin-sdk/database';
 
 // Engine roles and statement forms settle on execution.
 const builtinExecutionCapabilities: readonly DatabaseCapabilityV1[] = [
@@ -21,11 +21,22 @@ export const postgresqlCapabilities: readonly DatabaseCapabilityV1[] = [
 export const mysqlCapabilities = builtinExecutionCapabilities;
 export const sqliteCapabilities = builtinExecutionCapabilities;
 
+const builtinEngines = {
+    postgresql: { capabilities: postgresqlCapabilities, readOnlyLogin: 'supported' },
+    mysql: { capabilities: mysqlCapabilities, readOnlyLogin: 'supported' },
+    sqlite: { capabilities: sqliteCapabilities, readOnlyLogin: 'file' },
+} satisfies Record<DatabaseBuiltinEngineIdV1, {
+    capabilities: readonly DatabaseCapabilityV1[];
+    readOnlyLogin: 'supported' | 'file';
+}>;
+
 /** List and describe can consume native support without importing a driver. */
 export function builtinDatabaseCapabilities(engine: DatabaseBuiltinEngineIdV1): readonly DatabaseCapabilityV1[] {
-    switch (engine) {
-        case 'postgresql': return postgresqlCapabilities;
-        case 'mysql': return mysqlCapabilities;
-        case 'sqlite': return sqliteCapabilities;
-    }
+    return builtinEngines[engine].capabilities;
+}
+
+/** Contributed connections do not implement database role administration. */
+export function databaseReadOnlyLoginKind(engine: string): 'supported' | 'file' | 'unsupported' {
+    const builtin = DatabaseBuiltinEngineIdV1Schema.safeParse(engine);
+    return builtin.success ? builtinEngines[builtin.data].readOnlyLogin : 'unsupported';
 }

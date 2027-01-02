@@ -4,6 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { router } from 'expo-router';
 import { databaseConnectionReadSharePrincipals, DATABASE_PLUGIN_ID_V1, DatabaseConnectionShareReadOnlyLoginInputV1Schema } from '@happier-dev/database-protocol';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { SharedSavedSecretGrantsSetInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { Encryption } from '@/sync/encryption/encryption';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { SavedSecretResourceEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readPresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -55,7 +68,7 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ renderCustomModals: true, spies: { confirm: vi.fn(async () => true) } }).module;
+    return createModalModuleMock({ renderCustomModals: true, settleTransientConfirmations: false, spies: { confirm: vi.fn(async () => true) } }).module;
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -70,7 +83,6 @@ const { answerSourceDeclaredAccountPluginForHome, prepareSourceDeclaredAccountPl
 const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
 const { projectedActionToDefinition } = await import('@/components/appShell/currentUiContext/contributedActionDefinition');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { activate } = await import('../../../../../../packages/plugins/database-workbench/src/accountRuntime');
 
 const ME = 'me';
@@ -113,6 +125,17 @@ let refuse: { query?: boolean; database?: boolean | 'forbidden' };
 let serverId: string;
 /** How often a read-only login was made or given. */
 let logins: number;
+const LOGIN_ID = 'chart-shop-read-only';
+const LOGIN_REF = formatSharedSavedSecretRefV1(LOGIN_ID);
+const PAYROLL_LOGIN_ID = 'chart-payroll-read-only';
+const PAYROLL_LOGIN_REF = formatSharedSavedSecretRefV1(PAYROLL_LOGIN_ID);
+let publishedLogin: readonly PrincipalRefV1[];
+let payrollLoginAudience: readonly PrincipalRefV1[];
+let refuseLoginPublication: boolean;
+let omittedSchemas: string[] | undefined;
+let recipientEnvelopeStatus: 'prepared' | 'missing' | undefined;
+let readinessReads: number;
+let accountSecret: Uint8Array | undefined;
 let dispose: Array<() => Promise<unknown> | unknown>;
 
 function rowOf(collectionId: string, rowId: string): Row {
@@ -121,8 +144,9 @@ function rowOf(collectionId: string, rowId: string): Row {
 }
 function storedRow(collectionId: string, rowId: string) {
     const row = rowOf(collectionId, rowId);
-    const stored = encodePluginCollectionLogicalValueV1({ contract: contracts.get(collectionId)!, isValidLogicalValue: () => true, encryptionMode: 'plain',
-        material: null, writePolicy: null, randomBytes: length => new Uint8Array(length), value: row.value as never });
+    const stored = encodePluginCollectionLogicalValueV1({ contract: contracts.get(collectionId)!, isValidLogicalValue: () => true, encryptionMode: accountSecret ? 'e2ee' : 'plain',
+        material: accountSecret ? { type: 'legacy', secret: accountSecret } : null,
+        writePolicy: accountSecret ? admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) : null, randomBytes: length => new Uint8Array(length), value: row.value as never });
     if (stored.status === 'failed') throw new Error(stored.reason);
     return { rowId: stored.rowId, revision: row.revision, content: stored.content, projection: stored.projection };
 }
@@ -131,30 +155,47 @@ const databasePresses = () => homes.requestsFor('/v1/actions/action.invoke').len
 const setGrants = () => homes.requestsFor(paths.setGrant).map(request => PluginCollectionSharingSetGrantRequestV1Schema.parse(request.input));
 
 async function open(options: Readonly<{
-    viewers?: readonly PrincipalRefV1[]; engine?: 'postgresql' | 'sqlite'; queryOwner?: string; databaseOwner?: string;
-    queryShared?: readonly PrincipalRefV1[]; databaseShared?: readonly PrincipalRefV1[]; sharedFor?: 'view' | 'edit'; chart?: 'query' | 'events' | 'document'; queryReadable?: boolean; unanswered?: boolean; groupHasGuests?: boolean; offerOwnCredential?: boolean | 'unavailable';
+    viewers?: readonly PrincipalRefV1[]; engine?: 'postgresql' | 'sqlite' | 'duckdb' | 'clickhouse' | 'bigquery'; queryOwner?: string; databaseOwner?: string;
+    queryShared?: readonly PrincipalRefV1[]; databaseShared?: readonly PrincipalRefV1[]; sharedFor?: 'view' | 'edit'; chart?: 'query' | 'events' | 'document'; queryReadable?: boolean; unanswered?: boolean; groupHasGuests?: boolean; offerOwnCredential?: boolean | 'unavailable'; recipientEnvelopeStatus?: 'prepared' | 'missing';
 }> = {}) {
     const { viewers = [DESIGN], engine = 'postgresql', queryOwner = ME, databaseOwner = queryOwner, queryShared = [], databaseShared = [], chart = 'query' } = options;
     refuse = {};
     logins = 0;
+    publishedLogin = databaseShared;
+    payrollLoginAudience = [];
+    refuseLoginPublication = false;
+    omittedSchemas = undefined;
+    recipientEnvelopeStatus = options.recipientEnvelopeStatus;
+    readinessReads = 0;
+    const secret = accountSecret = recipientEnvelopeStatus ? new Uint8Array(32).fill(11) : undefined;
+    const homeUrl = secret ? 'https://encrypted-chart-parts.example.test' : HOME_URL;
+    const homeIdentity = secret ? `${IDENTITY}_encrypted` : IDENTITY;
     afterQueryShare = null;
     const view = (refs: readonly PrincipalRefV1[]) => refs.map(principal => ({ principal, accessLevel: options.sharedFor ?? 'view' }));
     const queryValue = (rowId: string, label: string, connectionRef: { ownerAccountId: string; connectionId: string }) => savedDatabaseQueries.schema.parse({ rowId, events: [],
         body: { ownerAccountId: queryOwner, rowId, queryId: rowId, revision: 3, label, connectionRef, parameters: [], visibility: 'shared', sql: 'select 1' } });
     const connectionValue = (connectionId: string, label: string) => DatabaseConnectionV1Schema.parse({ ownerAccountId: databaseOwner, connectionId, label, engine, savedSecretRef: 'secret-1',
-        placement: 'machine', agentAccess: 'read', originScope: { kind: 'machine', serverId: IDENTITY, accountId: databaseOwner }, originMachine: { machineId: MACHINE, installationId: INSTALLATION } });
+        placement: 'machine', agentAccess: 'read', originScope: { kind: 'machine', serverId: homeIdentity, accountId: databaseOwner }, originMachine: { machineId: MACHINE, installationId: INSTALLATION } });
     rows = {
         query: { ownerAccountId: queryOwner, revision: 3, grants: view(queryShared), readable: queryOwner === ME || options.queryReadable === true,
             value: queryValue('query-3', 'Orders per week', { ownerAccountId: databaseOwner, connectionId: 'shop' }) },
         database: { ownerAccountId: databaseOwner, revision: 5, grants: view(databaseShared), readable: databaseOwner === ME,
-            value: { ...connectionValue('shop', 'Shop'), ...(databaseShared.length ? { teamReadSecretRef: 'secret-read' } : {}) } },
+            value: { ...connectionValue('shop', 'Shop'), ...(databaseShared.length ? { teamReadSecretRef: LOGIN_REF } : {}) } },
     };
     elsewhere = {
         query: { ownerAccountId: ME, revision: 3, grants: [], readable: true, value: queryValue('salaries', 'Salaries', { ownerAccountId: ME, connectionId: 'payroll' }) },
         database: { ownerAccountId: ME, revision: 5, grants: [], readable: true, value: connectionValue('payroll', 'Payroll') },
     };
-    serverId = await homes.addHome({ name: 'Home', serverUrl: HOME_URL, serverIdentityId: IDENTITY, accountId: ME, currentAccount: true, active: true,
-        accountEncryptionMode: 'plain', teamsEnabled: true });
+    serverId = await homes.addHome({ name: 'Home', serverUrl: homeUrl, serverIdentityId: homeIdentity, accountId: ME, currentAccount: true, active: true,
+        accountEncryptionMode: recipientEnvelopeStatus ? 'e2ee' : 'plain', teamsEnabled: true,
+        ...(secret ? { credentials: { token: createAccountTokenForTests(ME, { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url') } } : {}) });
+    if (secret) {
+        const body = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: homeIdentity, accountId: ME });
+        const currentness = { body: { ...body, accountScopedWriteV2At: null } };
+        homes.answer(serverId, '/v1/account/encryption/currentness', currentness);
+        homes.answer(serverId, '/v1/account/encryption/currentness?recipient=seal', currentness);
+    }
     homes.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse() });
     await getServerFeaturesSnapshot({ serverId, force: true });
     answerWindowReads();
@@ -167,16 +208,64 @@ async function open(options: Readonly<{
         ...(options.groupHasGuests === undefined ? {} : { hasGuests: options.groupHasGuests }),
     } });
     answerCollections();
+    homes.answer(serverId, '/v1/account/saved-secrets/resources/materials', { select: (_input, { url }) => {
+        const resourceId = new URL(url).searchParams.get('resourceId');
+        expect([LOGIN_ID, PAYROLL_LOGIN_ID]).toContain(resourceId);
+        const payroll = resourceId === PAYROLL_LOGIN_ID;
+        const database = payroll ? elsewhere.database : rows.database;
+        const ref = payroll ? PAYROLL_LOGIN_REF : LOGIN_REF;
+        const audience = payroll ? payrollLoginAudience : publishedLogin;
+        if (database.value.teamReadSecretRef !== ref) return { body: { resources: [] } };
+        const mode = recipientEnvelopeStatus ? 'e2ee' : 'plain';
+        return { body: { resources: [{
+            resourceId, encryptionMode: mode,
+            recipientEnvelope: mode === 'e2ee' ? { encryptedDataKey: encodeBase64(new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES)),
+                recipientContentPublicKeyFingerprint: 'owner-key' } : null,
+            storedContent: mode === 'e2ee' ? { t: 'encrypted', c: encodeBase64(new Uint8Array(48)) }
+                : { t: 'plain', v: { v: 1, name: 'Shop read-only', kind: 'other', value: 'test login' } },
+            entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Shop read-only', kind: 'other',
+                ownerAccountId: ME, encryptionMode: mode, revision: database.revision, materialStatus: 'ready',
+                audience: { accounts: [], teams: audience.flatMap(principal => principal.kind === 'team'
+                    ? [{ ...principal, name: nameOf(principal.teamId) }] : []),
+                groups: audience.flatMap(principal => principal.kind === 'group'
+                    ? [{ ...principal, teamName: nameOf(principal.teamId), name: groupNameOf(principal.groupId) }] : []) },
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+            },
+        }] } };
+    } });
+    homes.answer(serverId, '/v1/account/saved-secrets/resources/envelope-census', { select: (_input, { url }) => {
+        readinessReads += 1;
+        expect(new URL(url).searchParams.get('resourceId')).toBe(LOGIN_ID);
+        const contentKey = new Uint8Array(32).fill(13);
+        const account = (accountId: string) => ({ kind: 'account', accountId, name: accountId, firstName: accountId,
+            lastName: null, username: null, avatarUrl: null });
+        return { body: SavedSecretResourceEnvelopeCensusResponseV1Schema.parse({ resourceId: LOGIN_ID,
+            revision: rows.database.revision, nextCursor: null, recipients: [
+                { account: account('has-key'), readiness: { status: 'available', contentPublicKey: encodeBase64(contentKey),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentKey) }, envelopeStatus: recipientEnvelopeStatus },
+                { account: account('no-key'), readiness: { status: 'unavailable', reason: 'plain_account' }, envelopeStatus: 'missing' },
+            ] }) };
+    } });
+    homes.answer(serverId, 'POST /v1/account/saved-secrets/resources/grants', { select: input => {
+        const grant = SharedSavedSecretGrantsSetInputV1Schema.parse(input);
+        expect(grant.resourceId).toBe(LOGIN_ID);
+        expect(grant.expectedRevision).toBe(rows.database.revision);
+        expect(grant.accountGrants).toEqual([]);
+        expect(grant.groupGrants).toEqual([]);
+        publishedLogin = grant.teamGrants.map(teamId => ({ kind: 'team', teamId }));
+        rows.database.revision += 1;
+        return { body: { resourceId: LOGIN_ID, revision: rows.database.revision } };
+    } });
     answerSourceDeclaredAccountPluginForHome(homes, serverId, DATABASE_PLUGIN_ID_V1);
     const install = await prepareSourceDeclaredAccountPluginsForTest([{ manifest: PLUGIN_MANIFEST, activate, packageName: '@happier-dev/plugins-database-workbench' }]);
-    const credentials = await TokenStorage.getCredentialsForServerUrl(HOME_URL, { serverId });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId });
     if (!credentials) throw new Error('The Home has no sign-in');
     await restoreConnectionToActiveServer(credentials);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (accountLifetime?.scope.accountId !== ME) throw new Error('The Account was not restored');
     const installed = await install({ accountLifetime, publishProjection: true });
     dispose.push(() => installed.dispose());
-    await answerComputer();
+    await answerComputer(homeIdentity);
     if (options.unanswered) homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { status: 503, body: { error: 'unavailable' } });
 
     const databaseChart = (rowId: string) => encodeAnalyticsViewArtifact({ title: 'Orders', source: { kind: 'database-query',
@@ -188,23 +277,31 @@ async function open(options: Readonly<{
             presentation: { kind: 'chart', measure: 'events' } })
             : databaseChart('query-3');
     const artifacts = homes.artifacts(serverId);
-    const keep = (content: typeof stored, version: number) => artifacts.replaceStoredRow({ id: CHART, ownerAccountId: ME, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
-        header: encodePlainArtifactStoredContent(content.header), headerVersion: version,
-        body: encodePlainArtifactStoredContent({ body: content.body }), bodyVersion: version,
-        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: version, createdAt: 1, updatedAt: version });
-    keep(stored, 1);
+    const artifactKey = secret ? new Uint8Array(32).fill(17) : undefined;
+    const artifactCipher = artifactKey ? new ArtifactEncryption(artifactKey) : undefined;
+    const dataEncryptionKey = secret && artifactKey ? encodeBase64(await (await Encryption.create(secret)).encryptEncryptionKey(artifactKey, { suite: 'legacy', purpose: 'artifact' }))
+        : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+    const keep = async (content: typeof stored, version: number) => artifacts.replaceStoredRow({
+        id: CHART, ownerAccountId: ME, access: 'owner', encryptionMode: artifactCipher ? 'e2ee' : 'plain', publicAudience: 'none',
+        header: artifactCipher ? await sealArtifactHeader(artifactCipher, CHART, content.header, { ownerAccountId: ME }) : encodePlainArtifactStoredContent(content.header),
+        headerVersion: version,
+        body: artifactCipher ? await artifactCipher.encryptBody({ body: content.body }) : encodePlainArtifactStoredContent({ body: content.body }),
+        bodyVersion: version, dataEncryptionKey, seq: version, createdAt: 1, updatedAt: version,
+    });
+    await keep(stored, 1);
     for (const principal of viewers) {
         const answer = await artifacts.handle(`/v1/artifacts/${CHART}/access/grants`, { method: 'PUT', body: JSON.stringify({ artifactId: CHART, principal, accessLevel: 'view' }) });
         if (!answer?.ok) throw new Error(`The chart could not be shared: ${await answer?.text()}`);
     }
     const onRequestClose = vi.fn();
-    const screen = await renderScreen(<><ModalProvider>{null}</ModalProvider><DocumentShareSheet artifactId={CHART}
-        kind={chart === 'document' ? 'launch-profile.v1' : ANALYTICS_VIEW_ARTIFACT_KIND_V1} name="Orders" onRequestClose={onRequestClose} /></>);
+    const sheet = (key: string) => <><ModalProvider>{null}</ModalProvider><DocumentShareSheet key={key} artifactId={CHART}
+        kind={chart === 'document' ? 'launch-profile.v1' : ANALYTICS_VIEW_ARTIFACT_KIND_V1} name="Orders" onRequestClose={onRequestClose} /></>;
+    const screen = await renderScreen(sheet('first-open'));
     for (const principal of viewers) await waitForHomeGovernance(() => expect(screen.findByTestId(`document-share-grant-${keyOf(principal)}`)).not.toBeNull());
     const id = 'document-share-chart-parts';
     const has = (suffix = '') => screen.findByTestId(`${id}${suffix}`) !== null;
     return {
-        screen, onRequestClose, has,
+        screen, onRequestClose, has, reopen: () => screen.update(sheet('fresh-open')),
         line: () => screen.findByTestId(id) ? text(screen.findByTestId(id)) : null,
         waitForLine: (expected: string) => waitForHomeGovernance(() => expect(screen.findByTestId(id) ? text(screen.findByTestId(id)) : null).toContain(expected)),
         waitForNoLine: () => waitForHomeGovernance(() => expect(has()).toBe(false)),
@@ -212,8 +309,10 @@ async function open(options: Readonly<{
         /** Somebody who may edit the chart points it at another query of its owner. */
         pointChartAt: (rowId: string) => keep(databaseChart(rowId), 2),
         press: () => screen.pressByTestIdAsync(`${id}-share`),
-        answerReview: async (decision: 'approve' | 'reject' = 'approve') => {
-            const control = `actions.confirmation-review.decision-${decision}`;
+        answerReview: async (decision: 'approve' | 'reject' = 'approve', presenter: 'machine' | 'app' = 'machine') => {
+            const control = presenter === 'app'
+                ? decision === 'approve' ? 'app-shell-confirmation-confirm' : 'app-shell-confirmation-decline'
+                : `actions.confirmation-review.decision-${decision}`;
             await waitForHomeGovernance(() => expect(screen.findByTestId(control)).not.toBeNull());
             await screen.pressByTestIdAsync(control);
         },
@@ -311,21 +410,30 @@ function makeReadOnlyLogin({ target, audience }: ReturnType<typeof DatabaseConne
     const had = database.grants.map(grant => keyOf(grant.principal));
     const requested = databaseConnectionReadSharePrincipals(audience);
     expect(had.filter(key => !requested.some(principal => keyOf(principal) === key))).toEqual([]);
-    logins += 1;
-    database.value = { ...database.value, teamReadSecretRef: 'secret-read' };
+    const existing = database.value.teamReadSecretRef;
+    if (!existing) logins += 1;
     database.revision += 1;
     for (const principal of requested) if (!had.includes(keyOf(principal))) database.grants.push({ principal, accessLevel: 'view' });
-    return { ok: true, result: { ok: true } };
+    if (refuseLoginPublication) {
+        return { ok: false, errorCode: 'saved_secret_recipient_preparation_pending', error: 'Login publication unfinished',
+            effectAttempted: true, details: { shareStage: 'grants' } };
+    }
+    const payroll = database === elsewhere.database;
+    database.value = { ...database.value, teamReadSecretRef: payroll ? PAYROLL_LOGIN_REF : LOGIN_REF };
+    if (recipientEnvelopeStatus) recipientEnvelopeStatus = 'prepared';
+    if (payroll) payrollLoginAudience = requested;
+    else publishedLogin = requested;
+    return { ok: true, result: { ok: true, ...(omittedSchemas ? { omittedSchemas } : {}) } };
 }
 
 /** My computer, which makes the read-only login: it answers the plugin's declared Action like the real one. */
-async function answerComputer() {
+async function answerComputer(homeIdentity: string) {
     const declared = portable.contributes.actions.find(action => action.id === SHARE_READ_ONLY);
     if (!declared) throw new Error('The Workbench no longer declares its read-only share');
     const { id, title, scopes, surfaces, execution, dangerLevel, confirmation } = declared;
     const action = { ...PluginProjectedActionV2Schema.parse({ id, pluginId: DATABASE_PLUGIN_ID_V1, title, scopes, surfaces, execution, dangerLevel,
         ...(confirmation ? { confirmation } : {}), occurrenceId: 'workbench:current', available: true }),
-    executionOrigin: { serverIdentityId: IDENTITY, materializationRef: { machineId: MACHINE, pluginId: DATABASE_PLUGIN_ID_V1, materializationId: 'current' } } };
+    executionOrigin: { serverIdentityId: homeIdentity, materializationRef: { machineId: MACHINE, pluginId: DATABASE_PLUGIN_ID_V1, materializationId: 'current' } } };
     const definition = projectedActionToDefinition(action, null);
     // The computer's executor is the real one. It has no window of its own, so an unconfirmed press comes back with
     // its review, and only the confirmed press reaches the database.
@@ -336,22 +444,22 @@ async function answerComputer() {
             return makeReadOnlyLogin(DatabaseConnectionShareReadOnlyLoginInputV1Schema.parse(input));
         },
     }));
-    const { machine } = await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId: MACHINE, installationId: INSTALLATION,
+    const { machine, machineProjection } = await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId: MACHINE, installationId: INSTALLATION,
         requesterInvocation: 'optional', failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
         execute: async (input, { target, requestId, ...transport }) => {
             const result = await receiver.execute('action.invoke', input, {
                 surface: 'ui', authority: resolveInvocationAuthority({ credential: 'account', surface: 'ui', actionId: 'action.invoke' }),
                 ...(transport.invocation ? { actionCaller: transport.invocation.caller, presentUserConfirmation: transport.invocation.presentUserConfirmation } : { actionCaller: { kind: 'host' } }),
                 actionsSettings: normalizeActionsSettingsV1({ v: 1 }), interactivePresentation: 'unavailable',
-                serverId, serverIdentityId: IDENTITY, runtimeAccountId: ME, externalActionTarget: target,
+                serverId, serverIdentityId: homeIdentity, runtimeAccountId: ME, externalActionTarget: target,
                 ...(requestId ? { actionRequestId: requestId } : {}),
                 ...(transport.authorization ? { externalActionExecutionAuthorization: transport.authorization } : {}),
             });
             return result.ok ? result.result : result;
         } });
     await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: ME }, [
-        createHydratedPlainMachineFixture({ id: MACHINE, accountId: ME, machine: { active: true, activeAt: Date.now(),
-            installationId: INSTALLATION, installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey } }),
+        { ...machineProjection, active: true, activeAt: Date.now(),
+            storageMode: machine.access.resourceMode, dataEncryptionKey: machine.dataEncryptionKey, access: machine.access },
     ]); });
     daemonRpc.mockImplementation(async (request: { method: string }) => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
@@ -497,6 +605,70 @@ describe('what a shared database chart still needs', () => {
         expect([shared('database'), setGrants(), window.button()]).toEqual([['team:design:view'], [], null]);
     });
 
+    it.each([false, true])('finishes a refused login publication after reopening (existing login %s)', async existing => {
+        const window = await open({ viewers: [DESIGN, SALES], queryShared: [DESIGN, SALES],
+            databaseShared: existing ? [DESIGN] : [] });
+        refuseLoginPublication = true;
+        await window.waitForLine(words('needsDatabase'));
+        await window.press();
+        await window.answerReview();
+        await window.waitForLine(words('databaseFailed'));
+        expect(shared('database')).toEqual(['team:design:view', 'team:sales:view']);
+        expect(publishedLogin).toEqual(existing ? [DESIGN] : []);
+        expect(rows.database.value.teamReadSecretRef).toBe(existing ? LOGIN_REF : undefined);
+        const created = logins;
+        refuseLoginPublication = false;
+        await window.reopen();
+        await window.waitForLine(words('needsDatabase'));
+        expect(window.button()).toBe(words('shareDatabase'));
+        await window.press();
+        await window.answerReview('approve', existing ? 'app' : 'machine');
+        await waitForHomeGovernance(() => expect({ line: window.line(), publishedLogin,
+            grantRequests: homes.requestsFor('/v1/account/saved-secrets/resources/grants').length,
+        }).toEqual({ line: null, publishedLogin: [DESIGN, SALES], grantRequests: existing ? 1 : 0 }));
+        expect([setGrants(), logins - created, publishedLogin]).toEqual([[], existing ? 0 : 1, [DESIGN, SALES]]);
+        expect(homes.requestsFor('/v1/account/saved-secrets/resources/grants')).toHaveLength(existing ? 1 : 0);
+    });
+
+    it('shows the Workbench warning when successful setup omitted schemas', async () => {
+        const window = await open({ queryShared: [DESIGN] });
+        omittedSchemas = ['private', 'internal'];
+        await window.waitForLine(words('needsDatabase'));
+        await window.press();
+        await window.answerReview();
+        await window.waitForNoLine();
+        expect(readPresentationNotices()).toContainEqual(expect.objectContaining({ severity: 'warning',
+            message: 'Setup skipped these schemas for the new read-only login (private, internal).' }));
+    });
+
+    it.each(['duckdb', 'clickhouse', 'bigquery'] as const)('shares the query without read-only login setup for %s', async engine => {
+        const window = await open({ engine });
+        await window.waitForLine(words('needsBoth'));
+        expect(window.button()).toBe(words('shareQuery'));
+        await window.press();
+        await window.waitForLine(words('needsDatabase'));
+        expect([window.button(), shared('query'), databasePresses()]).toEqual([null, ['team:design:view'], 0]);
+    });
+
+    it('offers to prepare the available recipient and clears the offer beside a Team member without a usable key', async () => {
+        const window = await open({ queryShared: [DESIGN], databaseShared: [DESIGN], recipientEnvelopeStatus: 'missing' });
+        await window.waitForLine(words('needsDatabase'));
+        expect(window.button()).toBe(words('shareDatabase'));
+        await window.press();
+        await window.answerReview();
+        await waitForHomeGovernance(() => expect(recipientEnvelopeStatus).toBe('prepared'));
+        await window.waitForNoLine();
+        expect(readinessReads).toBeGreaterThan(1);
+        expect([logins, setGrants()]).toEqual([0, []]);
+    });
+
+    it('offers nothing when the connection and login are already shared', async () => {
+        const window = await open({ queryShared: [DESIGN], databaseShared: [DESIGN] });
+        await waitForHomeGovernance(() => expect(homes.requestsFor(`/v1/account/saved-secrets/resources/materials?resourceId=${LOGIN_ID}`)).toHaveLength(1));
+        await window.waitForNoLine();
+        expect(window.button()).toBeNull();
+    });
+
     it('grants nothing again to a Team that has everything', async () => {
         const window = await open({ viewers: [DESIGN, SALES], queryShared: [DESIGN], databaseShared: [DESIGN] });
         await window.waitForLine(words('needsBoth'));
@@ -511,7 +683,7 @@ describe('what a shared database chart still needs', () => {
     it('shares nothing when somebody pointed the chart at another query meanwhile, and names the new ones', async () => {
         const window = await open();
         await window.waitForLine(words('needsBoth'));
-        window.pointChartAt('salaries');
+        await window.pointChartAt('salaries');
         await window.press();
         await waitForHomeGovernance(() => expect(window.line()).not.toContain('Orders per week'));
         expect(window.line()).toBe(words('needsBoth', { query: ' “Salaries”', database: ' “Payroll”' }));

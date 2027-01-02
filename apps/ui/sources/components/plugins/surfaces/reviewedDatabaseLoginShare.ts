@@ -10,6 +10,7 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-de
 import { makeOwnedSavedSecretIdV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretResourceActionErrorCodeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor/itemShares';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -17,12 +18,12 @@ import { readSavedSecretCatalogInContext, readSavedSecretContentsInContext } fro
 import { createHomeDomainActionExecutorForScope, homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createSavedSecretResource,
-    setSavedSecretResourceGrants, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
+    needsSavedSecretRecipientEnvelope, readSavedSecretResourceRecipientReadiness, setSavedSecretResourceGrants, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 
 type Share = NonNullable<SecretsService['databaseLoginShare']>;
 type SavedSecretFailure = Exclude<Awaited<ReturnType<typeof setSavedSecretResourceGrants>>, { ok: true }>;
-export type ReviewedDatabaseSecret = Readonly<{ resourceId: string; revision: number; encryptionMode: 'plain' | 'e2ee'; teams: readonly string[]; groups: readonly string[] }>;
+export type ReviewedDatabaseSecret = Readonly<{ resourceId: string; revision: number; encryptionMode: 'plain' | 'e2ee'; teams: readonly string[]; groups: readonly string[]; audience: readonly PrincipalRefV1[] }>;
 
 export type ReviewedDatabaseLoginShare = Readonly<{ ownerAccountId: string; connectionId: string; teams: readonly string[] }>;
 
@@ -123,7 +124,7 @@ export async function findReviewedDatabaseSecret(account: LazyActionAccountConte
 
 /** Read one catalog entry without opening the login. */
 export async function readReviewedDatabaseSecret(account: LazyActionAccountContext, ref: string,
-    signal: AbortSignal, options: Readonly<{ allowGroups?: boolean; forWithdrawal?: boolean }> = {}): Promise<ReviewedDatabaseSecret | null> {
+    signal: AbortSignal, options: Readonly<{ allowGroups?: boolean; allowAccounts?: boolean; forWithdrawal?: boolean }> = {}): Promise<ReviewedDatabaseSecret | null> {
     const parsed = parseSavedSecretRefV1(ref);
     if (parsed.kind !== 'shared_resource') return refuse('plugin_secret_save_not_admitted');
     const { resourceId } = parsed;
@@ -142,11 +143,29 @@ export async function readReviewedDatabaseSecret(account: LazyActionAccountConte
     if (entry.relationship !== 'owner' || !entry.capabilities.manageAccess
         || (entry.owner?.accountId ?? entry.ownerAccountId) !== account.accountId
         || entry.encryptionMode !== mode || entry.revision === null
-        || entry.audience?.accounts.length || (!options.allowGroups && entry.audience?.groups.length)) return refuse();
+        || (!options.allowAccounts && entry.audience?.accounts.length) || (!options.allowGroups && entry.audience?.groups.length)) return refuse();
     if (!options.forWithdrawal && entry.materialStatus !== 'ready') return refuse(entry.materialStatus);
     return { resourceId, revision: entry.revision, encryptionMode: mode,
         teams: teamsInOrder(entry.audience?.teams.map(row => row.teamId) ?? []),
-        groups: teamsInOrder(entry.audience?.groups.map(row => row.groupId) ?? []) };
+        groups: teamsInOrder(entry.audience?.groups.map(row => row.groupId) ?? []),
+        audience: [
+            ...(entry.audience?.accounts.map(({ accountId }) => ({ kind: 'account' as const, accountId })) ?? []),
+            ...(entry.audience?.teams.map(({ teamId }) => ({ kind: 'team' as const, teamId })) ?? []),
+            ...(entry.audience?.groups.map(({ teamId, groupId }) => ({ kind: 'group' as const, teamId, groupId })) ?? []),
+        ] };
+}
+
+/** The linked resource's published audience and envelope preparation, without opening the login. */
+export async function readDatabaseLoginPublication(account: LazyActionAccountContext, ref: string, signal: AbortSignal) {
+    if (parseSavedSecretRefV1(ref).kind !== 'shared_resource') return { audience: [], pending: false };
+    const saved = await readReviewedDatabaseSecret(account, ref, signal, { allowGroups: true, allowAccounts: true });
+    if (!saved) return { audience: [], pending: false };
+    if (saved.encryptionMode === 'plain' || saved.audience.length === 0) return { audience: saved.audience, pending: false };
+    const census = await readSavedSecretResourceRecipientReadiness({ scope: account.accountLifetime.scope, resourceId: saved.resourceId, signal });
+    if (!census.ok) return refuse('code' in census ? census.code : homeDomainFailureCode(census.failure));
+    if (census.revision !== saved.revision) return refuse('resource_changed');
+    return { audience: saved.audience, pending: census.recipients.some(recipient => recipient.account.accountId !== account.accountId
+        && needsSavedSecretRecipientEnvelope(recipient)) };
 }
 
 export async function openReviewedDatabaseSecretValue(account: LazyActionAccountContext, ref: string, revision: number,

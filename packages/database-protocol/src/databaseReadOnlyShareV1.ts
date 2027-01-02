@@ -8,6 +8,15 @@ import { DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1 } from './actionIdsDataba
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
+
+export function databaseReadOnlyOmittedSchemasNotice(omittedSchemas: readonly string[] | undefined) {
+    if (!omittedSchemas?.length) return;
+    return {
+        key: 'plugins.database.readSetup.omittedSchemas',
+        fallback: 'Setup skipped these schemas for the new read-only login ({schemas}).',
+        params: { schemas: omittedSchemas.join(', ') },
+    } as const;
+}
 export const DatabaseConnectionShareReadOnlyInAppInputV1Schema = defineProtocolObject({
     target: DatabaseConnectionRefV1Schema, machineId: text, audience: DatabaseConnectionReadAudienceV1Schema,
 }, closed);

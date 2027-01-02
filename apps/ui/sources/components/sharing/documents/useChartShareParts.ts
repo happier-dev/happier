@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_PLUGIN_ID_V1, databaseReadOnlyOmittedSchemasNotice } from '@happier-dev/database-protocol';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { buildPluginPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -75,6 +78,8 @@ export function useChartShareParts(input: Readonly<{
     const { scope, artifactId, controller, onRequestClose } = input;
     const router = useRouter();
     const settled = input.kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1 && !controller.loading && !controller.issue && controller.model.editable;
+    const projection = useAppShellPluginUiProjection(value => value.pluginUiProjection, settled);
+    const localize = usePluginLocalizedTextResolver({ projection, enabled: settled });
     const rows: readonly ShareGrantRowModel[] = controller.model.grants;
     // Who had the chart while this window was open, so a share taken back here still names what stays.
     const [seen, setSeen] = React.useState<Readonly<{ artifactId: string; viewers: readonly Viewer[] }>>({ artifactId, viewers: [] });
@@ -125,7 +130,11 @@ export function useChartShareParts(input: Readonly<{
         const controller = new AbortController();
         abort.current = controller;
         setRun({ artifactId, busy: true, issues: {} });
-        const failures: ChartShareFailures = await shareMissingChartParts(artifactId, shown, viewers, shownNeeds, { accountLifetime, signal: controller.signal })
+        const failures: ChartShareFailures = await shareMissingChartParts(artifactId, shown, viewers, shownNeeds, { accountLifetime, signal: controller.signal }, omittedSchemas => {
+            const notice = databaseReadOnlyOmittedSchemasNotice(omittedSchemas);
+            if (!notice || controller.signal.aborted || !accountLifetime.isCurrent()) return;
+            publishPresentationNotice({ key: notice.key, message: localize(DATABASE_PLUGIN_ID_V1, notice), severity: 'warning' });
+        })
             // The check before the first share failed, so that share didn't happen.
             .catch((error: unknown) => ({ [first]: error }));
         if (controller.signal.aborted) return;

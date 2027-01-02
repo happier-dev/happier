@@ -18,6 +18,7 @@ import { SavedSecretAutomationScopeSharing } from './SavedSecretAutomationScopeS
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
+    needsSavedSecretRecipientEnvelope,
     readSavedSecretResourceRecipientReadiness,
     setSavedSecretResourceGrants,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
@@ -389,9 +390,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                     ? state.recipients.filter((recipient) => recipient.account.accountId !== props.scope.accountId)
                     : [];
                 if (state.status === 'ready' && recipients.length === 0) return null;
-                const owesEnvelopes = recipients.some((recipient) => (
-                    recipient.readiness.status === 'available' && recipient.envelopeStatus !== 'prepared'
-                ));
+                const owesEnvelopes = recipients.some(needsSavedSecretRecipientEnvelope);
                 const needsHomeManaged = recipients.some((recipient) => (
                     recipient.readiness.status === 'unavailable' && recipient.readiness.reason === 'plain_account'
                 ));
