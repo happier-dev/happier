@@ -202,6 +202,25 @@ describe('apiChanges', () => {
         });
     });
 
+    it('preserves interrupted transport for both endpoints', async () => {
+        endpointFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+
+        expect(await fetchChanges({ credentials, afterCursor: '1', limit: 50 })).toEqual({
+            status: 'error', failure: { kind: 'transport' },
+        });
+        expect(await fetchCurrentChangesCursor({ credentials })).toEqual({
+            status: 'error', failure: { kind: 'transport' },
+        });
+    });
+
+    it.each([
+        { name: 'sign-in refusal', request: async () => new Response(null, { status: 401 }) },
+        { name: 'cancelled read', request: async () => { throw new DOMException('Aborted', 'AbortError'); } },
+    ])('keeps $name off the transport recovery path for both endpoints', async ({ request }) => {
+        expect(await fetchChanges({ credentials, afterCursor: '1', limit: 50, request })).toEqual({ status: 'error' });
+        expect(await fetchCurrentChangesCursor({ credentials, request })).toEqual({ status: 'error' });
+    });
+
     it('keeps ordinary server errors on the existing failure path for both endpoints', async () => {
         const request: ServerFetch = async () => new Response(null, { status: 503, headers: { 'Retry-After': '120' } });
 

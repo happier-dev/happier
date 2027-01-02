@@ -5,6 +5,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import {
     buildChangesReadRequest,
     CHANGES_AFTER_CURSOR_HTTP_HEADER,
@@ -29,12 +30,19 @@ export type ChangesReadError = {
     status: 'error';
     failure?:
         | { kind: 'rate-limited'; retryAfterMs: number | null }
-        | { kind: 'invalid-page'; reason: 'cursor-mismatch' | 'body' };
+        | { kind: 'invalid-page'; reason: 'cursor-mismatch' | 'body' }
+        | { kind: 'transport' };
 };
 
 function readRateLimit(response: Response): ChangesReadError {
     const { retryAfterMs } = parseRetryAfterHeader(response.headers.get('Retry-After'), { nowMs: Date.now() });
     return { status: 'error', failure: { kind: 'rate-limited', retryAfterMs } };
+}
+
+function readRequestFailure(error: unknown): ChangesReadError {
+    return readServerUnreachableFetchCode(error)
+        ? { status: 'error', failure: { kind: 'transport' } }
+        : { status: 'error' };
 }
 
 export async function fetchChanges(params: {
@@ -80,8 +88,8 @@ export async function fetchChanges(params: {
             // /v2/changes enforces limit <= 500; this is a bounded native recovery page.
             { includeAuth: false, requestOrigin: REQUEST_ORIGIN, recoveryRead: 'paged' },
         );
-    } catch {
-        return { status: 'error' };
+    } catch (error) {
+        return readRequestFailure(error);
     }
 
     if (response.status === 429) return readRateLimit(response);
@@ -140,8 +148,8 @@ export async function fetchCurrentChangesCursor(params: {
             // The cursor route returns only the cursor and prune floor.
             { includeAuth: false, recoveryRead: 'paged' },
         );
-    } catch {
-        return { status: 'error' };
+    } catch (error) {
+        return readRequestFailure(error);
     }
 
     if (response.status === 429) return readRateLimit(response);

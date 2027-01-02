@@ -384,6 +384,64 @@ it.each(['with HTTP', 'before HTTP'] as const)('recovers the opening Tasks list 
     });
 });
 
+it('recovers the mounted Tasks list when Account changes and collection reads fail after the socket returns', async () => {
+    const { screen, rosterQuery, reconnectHome, allowCollectionRequests, diagnostic } = await mountTasksWithHomeFailure(
+        undefined, undefined, { kind: 'transport' });
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(listFailure));
+    const requests = () => rosterQuery.mock.calls.map(([request]) => JSON.stringify(request)).sort();
+    const openingReads = requests();
+    rosterQuery.mockClear();
+
+    const { CHANGES_AFTER_CURSOR_HTTP_HEADER } = await import('@happier-dev/protocol/changes');
+    const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const reconnects = vi.fn();
+    onTestFinished(subscribeHomeAccountChange(event => {
+        if (event.source === 'connected' && event.changesCatchUp) reconnects();
+    }, { serverIds: [account.serverId], reconnect: { readNotCurrent: () => true } }));
+
+    let httpAvailable = false;
+    const { loadSyncTuning } = await import('@/sync/runtime/syncTuning');
+    const failedChanges = vi.fn(() => Date.now());
+    const answeredChanges = vi.fn(() => Date.now());
+    account.home.answer(account.serverId, 'GET /v2/changes', { select: (_input, request) => {
+        if (!httpAvailable) {
+            failedChanges();
+            return { dispatchThenFail: true };
+        }
+        answeredChanges();
+        const after = Number(new Headers(request.init?.headers).get(CHANGES_AFTER_CURSOR_HTTP_HEADER)
+            ?? new URL(request.url).searchParams.get('after') ?? 0);
+        return { body: { changes: [], nextCursor: after } };
+    } });
+
+    let failRereads!: () => void;
+    const rereadAnswers = new Promise<void>(resolve => { failRereads = resolve; });
+    onTestFinished(failRereads);
+    await reconnectHome(rereadAnswers);
+    await waitForHomeGovernance(() => expect(rosterQuery).toHaveBeenCalledOnce());
+    await act(async () => { failRereads(); });
+    await waitForHomeGovernance(() => {
+        expect(failedChanges, diagnostic()).toHaveBeenCalledTimes(2);
+        expect(requests()).toEqual(openingReads);
+        expect(screen.getTextContent(), diagnostic()).toContain(listFailure);
+    });
+
+    rosterQuery.mockClear();
+    allowCollectionRequests();
+    httpAvailable = true;
+
+    await waitForHomeGovernance(() => {
+        expect(answeredChanges, diagnostic()).toHaveBeenCalledOnce();
+        expect(screen.findHostByTestId('triage-tasks-first-run'), diagnostic()).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain(listFailure);
+        expect(requests()).toEqual(openingReads);
+    });
+    expect(failedChanges).toHaveBeenCalledTimes(2);
+    expect(answeredChanges.mock.results[0]!.value - failedChanges.mock.results[1]!.value)
+        .toBeGreaterThanOrEqual(loadSyncTuning().invalidateSyncBackoffMinDelayMs);
+    expect(reconnects).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])('repeats the mounted Collection read once when Home returns (already away at open: %s)', async whileOpening => {
     const { screen, rosterQuery, reconnectHome, diagnostic } = await mountTasksWithHomeFailure(undefined, undefined,
         { kind: 'transport', whileOpening });

@@ -17083,13 +17083,22 @@ class Sync {
           const readChanges = async <Result extends { status: 'ok' | 'cursor-gone' } | ChangesReadError>(
               read: () => Promise<Result>,
           ): Promise<Result> => {
-              if (!canReadChanges()) throw new SupersededOperationError();
-              const result = await read();
-              if (result.status === 'ok') readAccountChangesOverHttp = true;
-              if (result.status === 'error' && result.failure) {
-                  paceChangesRetry(result.failure.kind === 'rate-limited' ? result.failure.retryAfterMs ?? 0 : 0);
+              for (;;) {
+                  if (!canReadChanges()) throw new SupersededOperationError();
+                  const result = await read();
+                  if (result.status === 'ok') readAccountChangesOverHttp = true;
+                  if (result.status !== 'error' || !result.failure) return result;
+                  const { failure } = result;
+                  if (failure.kind === 'transport') {
+                      if (embedScope || coveredOutageSinceMs === null) return result;
+                      // This catch-up still owes an authenticated HTTP answer after the socket's wake.
+                      paceChangesRetry();
+                      await waitForChangesRetry();
+                      continue;
+                  }
+                  paceChangesRetry(failure.kind === 'rate-limited' ? failure.retryAfterMs ?? 0 : 0);
+                  return result;
               }
-              return result;
           };
           let pageBlocked = false;
 
