@@ -75,8 +75,8 @@ const styles = StyleSheet.create((theme) => ({
     head: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.tertiary, paddingHorizontal: theme.space.s4 },
     nameCol: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     typeCol: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0 },
-    // Beside Name and Required alone, a short type stays whole on a phone.
-    typeColCompact: { flexGrow: 3 },
+    // Beside Name and Required alone, a short type stays whole on one line on a phone; a longer one wraps.
+    typeColCompact: { flexGrow: 4 },
     defaultCol: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     descriptionCol: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     requiredCol: { width: 72, alignItems: 'flex-start' },
@@ -344,7 +344,7 @@ function WorkflowInputRow(props: Readonly<{
                     detail: typeLabel(selectedItem?.title), open: typeOpen, detailColor: theme.colors.text.primary,
                     chevronColor: theme.colors.text.secondary, field: resolveFieldBoxColors(theme), fieldSpan: 'intrinsic',
                 }) : <>
-                    <Text numberOfLines={1} style={styles.typeText}>{typeLabel(selectedItem?.title)}</Text>
+                    <Text numberOfLines={props.compact ? 2 : 1} style={styles.typeText}>{typeLabel(selectedItem?.title)}</Text>
                     <Icon name={typeOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                 </>}
             </HappierPressable>

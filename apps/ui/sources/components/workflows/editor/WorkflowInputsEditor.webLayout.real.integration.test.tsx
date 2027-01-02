@@ -10,7 +10,11 @@ import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/m
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    // The words whose width decides what fits; the second type is as long as the longest language's.
+    translate: (key: string) => ({ 'common.yes': 'Yes', 'common.no': 'No', 'workflows.inputs.noDefault': 'No default',
+        'workflows.inputs.typeBoolean': 'Yes or no', 'workflows.inputs.typeParticipants': 'Структурированные данные' })[key] ?? key,
+}));
 
 installWebLayoutBridge();
 
@@ -44,4 +48,32 @@ it.each([150, 420])('keeps an optional input\'s default field inside the pane (%
     const field = layout.rect('editor-input-0-default');
     expect(field.left).toBeGreaterThanOrEqual(pane.left - 0.5);
     expect(field.right).toBeLessThanOrEqual(pane.right + 0.5);
+});
+
+it('shows a phone\'s input type whole beside its name', async () => {
+    const { WorkflowInputsEditor } = await import('./WorkflowInputsEditor');
+    const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    // The table's width on a 390 px phone.
+    await act(async () => root!.render(
+        <WorkflowDocumentGridContext.Provider value="compact">
+            <View style={{ width: 316 }}>
+                <WorkflowInputsEditor testIDPrefix="editor" onChange={() => {}} inputs={[
+                    { name: 'ready', valueType: 'boolean', required: false },
+                    { name: 'reviewers', valueType: 'json', inputType: { hostType: 'agentParticipant' }, multiple: true, required: false },
+                ]} />
+            </View>
+        </WorkflowDocumentGridContext.Provider>,
+    ));
+    const types = [0, 1].map((index) => host!.querySelector(`[data-testid="editor-input-${index}-type-trigger"]`)?.textContent ?? '');
+    const layout = await measureWebLayout(host, { viewport: { width: 390, height: 600 }, settle: replay => act(replay), texts: types });
+    for (const type of types) {
+        expect(type).not.toBe('');
+        const [words] = layout.textRects(type);
+        expect(words, type).toMatchObject({ clipped: false });
+    }
+    // A short type stays on one line.
+    expect(layout.textRects(types[0]!)[0]!.height).toBeLessThan(layout.rect('editor-input-0').height / 1.5);
 });
