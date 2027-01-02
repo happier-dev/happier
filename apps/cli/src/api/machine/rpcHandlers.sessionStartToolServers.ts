@@ -4,7 +4,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionStartToolServersRequestV1Schema, type SessionStartToolServersResponseV1 } from '@happier-dev/protocol/sessions/control/sessionStartToolServersV1';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
-import { readStartToolServerStates } from '@/daemon/agentRuntime/prepareAdmittedSessionMcp';
 import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { TrackedSession } from '@/daemon/types';
@@ -31,6 +30,7 @@ export function createSessionStartToolServersReader(params: Readonly<{
       || caller.machineId !== params.machineId || scoped.attribution.machineId !== params.machineId) return UNAVAILABLE;
     if (!scoped.start) return UNAVAILABLE;
     const mcp = scoped.startValues?.mcp;
+    const { readStartToolServerStates } = await import('@/daemon/agentRuntime/prepareAdmittedSessionMcp');
     const answer = (hasSignIn: boolean): SessionStartToolServersResponseV1 => mcp && 'unreadable' in mcp
       ? { ok: false, errorCode: 'mcp_catalog_unavailable' }
       : { ok: true, servers: readStartToolServerStates(mcp?.servers ?? [], { hasSignIn, keys: tracked.startToolKeys })
