@@ -1474,7 +1474,7 @@ describe('scoped Account workflow Artifact operations', () => {
             });
             expect.soft(failure).toMatchObject({ ok: false, errorCode: 'artifact_view_only' });
             expect(resolveActionExecutionFailureMessage(failure, t('common.requestFailed')))
-                .toBe(t('session.sharing.viewOnly'));
+                .toBe(t('errors.itemViewOnly'));
         } finally { account.dispose(); storage.setState(previous); }
     });
 

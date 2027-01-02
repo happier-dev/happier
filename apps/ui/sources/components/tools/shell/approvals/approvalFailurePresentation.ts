@@ -2,6 +2,7 @@ import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { isActionOutcomeUnknownErrorCodeV1, readActionFailureCauseV1, readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDatabaseChangeNotAppliedV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { LIVE_CLI_APPROVAL_DECIDE_METHOD, type ApprovalExecutionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '@happier-dev/protocol/machines/filesystemFailure';
@@ -136,6 +137,10 @@ export function presentApprovalFailure(
     if (code === 'session_not_running') {
         const didNotRun = typeof error === 'object' && error !== null && 'effectAttempted' in error && error.effectAttempted === false;
         return { reason: t(didNotRun ? 'errors.sessionNotRunning' : 'approvals.resumeSessionToAnswer'), code };
+    }
+    // The request is still open, so declining it also helps. A recorded refusal keeps the shared sentence below.
+    if (code === ARTIFACT_VIEW_ONLY_V1 && error instanceof HappyError && !(error instanceof ApprovalExecutionError)) {
+        return { reason: t('approvals.itemViewOnly'), code };
     }
     // The saved item an Ask needs is another person's, or gone. Nothing was sent.
     if (code === 'collection_unavailable') return { reason: t('plugins.database.failure.collection_unavailable'), code };

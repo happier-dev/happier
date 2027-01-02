@@ -952,7 +952,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     if (code === 'bot_template_release_version_required') return t('botTemplates.releaseVersionRequired');
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
-    if (code === ARTIFACT_VIEW_ONLY_V1) return t('session.sharing.viewOnly');
+    if (code === ARTIFACT_VIEW_ONLY_V1) return t('errors.itemViewOnly');
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
     // Not found and not shared read alike, unless the Home names the Team whose sign-in opens the Review.
     if (code === 'review_not_found') return typeof asRecord(record.details)?.signInTeamId === 'string'

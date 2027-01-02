@@ -8,7 +8,8 @@ vi.mock('@/modal', async () => {
 
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
-import { alertApprovalFailure, presentApprovalFailure } from './useApprovalDecisionHandler';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { alertApprovalFailure, assertApprovalExecutionSucceeded, presentRecordedApprovalFailure, presentApprovalFailure } from './useApprovalDecisionHandler';
 
 // Pressing Allow on an Ask for another person's Machine after the owner changed the grantee's access: the Home refuses
 // with access_denied (grant removed) or credential_scope_denied (role lowered). The person is told what changed and
@@ -34,5 +35,23 @@ describe('an approval refused because the person\u2019s access to the Machine ch
     it('leaves another refusal code with its own text', () => {
         expect(presentApprovalFailure({ ok: false, errorCode: 'machine_manage_required', error: 'machine_manage_required' }).reason)
             .not.toBe(t('approvals.accessChanged'));
+    });
+});
+
+// The Home refuses the approved change because the person may only view the item it changes.
+describe('an approval refused because the person may only view the item', () => {
+    const refusal = { ok: false as const, errorCode: 'artifact_view_only', error: 'artifact_view_only' };
+    const alertFrom = (run: () => void) => {
+        alert.mockClear();
+        try { run(); } catch (error) { alertApprovalFailure(error); }
+    };
+    it('says what they can do while the request is still open', () => {
+        alertFrom(() => { requireActionSuccess(refusal); });
+        expect(alert).toHaveBeenCalledExactlyOnceWith(t('approvals.couldntRun'), t('approvals.itemViewOnly'), expect.any(Array));
+    });
+    it('does not offer to decline a request that is already settled', () => {
+        alertFrom(() => { assertApprovalExecutionSucceeded({ ...refusal, executedAtMs: 1 }); });
+        expect(alert).toHaveBeenCalledExactlyOnceWith(t('approvals.couldntRun'), t('errors.itemViewOnly'), expect.any(Array));
+        expect(presentRecordedApprovalFailure(refusal).reason).toBe(t('errors.itemViewOnly'));
     });
 });

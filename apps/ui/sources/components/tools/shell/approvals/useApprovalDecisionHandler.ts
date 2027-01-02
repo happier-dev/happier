@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { SessionInputAdmissionResultV1Schema, type SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 
@@ -61,7 +62,7 @@ export function alertApprovalFailure(error: unknown, fallbackMessage = t('approv
     const diagnostic = readApprovalDecisionFailure(error) ?? (error instanceof HappyError ? error : null);
     const { transient, uncertain } = readApprovalDecisionAvailability(code, diagnostic?.failureCause);
     alertActionFailure({ reason: settledReason ?? reason, code, requestId: diagnostic?.requestId,
-        ...(isAccessChangedCode(code) ? { title: t('approvals.couldntRun') } : {}),
+        ...(isAccessChangedCode(code) || code === ARTIFACT_VIEW_ONLY_V1 ? { title: t('approvals.couldntRun') } : {}),
         ...(retry && diagnostic?.effectAttempted !== true && transient && !uncertain
             ? { recovery: { label: t('common.retry'), onPress: retry } } : {}),
         failureCause: diagnostic?.failureCause,
