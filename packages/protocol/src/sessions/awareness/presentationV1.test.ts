@@ -91,6 +91,16 @@ describe('readSessionAwarenessWorkStatusV1', () => {
     expect(readSessionAwarenessPresentationV1({ ...failed, runtime: 'background_active', processTerminalState: 'stopped' })).toBe('failed');
     expect(readSessionAwarenessPresentationV1({ ...failed, runtime: 'idle', operational: { primary: 'failed', reasons: ['failed'] } })).toBe('failed');
   });
+  it('shows a failed turn after its Session host is lost even after the viewer has read it', () => {
+    const awareness = projectSessionAwarenessV1({
+      sessionId: 'interrupted', nowMs: 2000, content: { mode: 'plain' }, pending: {},
+      lifecycle: { latestTurnStatus: 'failed', processTerminalState: 'stopped' },
+      runtime: { active: false, presence: 'offline' },
+      currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed', work: 'observed' },
+    });
+    expect(awareness.operational.primary).toBe('failed');
+    expect(readSessionAwarenessPresentationV1({ ...awareness, viewer: { attention: { reasons: [] } } })).toBe('failed');
+  });
   it('admits stopped only from the process lifecycle fact and composes personal news quietly', () => {
     const awareness = { runtime: 'offline', encryption: 'plain', operational: { primary: 'none' } } as const;
     expect(readSessionAwarenessPresentationV1({ ...awareness, processTerminalState: 'stopped' })).toBe('stopped');

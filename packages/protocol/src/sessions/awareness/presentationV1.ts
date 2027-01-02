@@ -96,7 +96,9 @@ function classifySessionAwarenessPresentationV1(
   // Requests, explicit resume and runtime serviceability failures retain their precedence above.
   if (primary !== 'ready') {
     if (cloudDisconnected && !worksOn && primary !== 'working') return 'disconnected';
-    if (awareness.processTerminalState === 'stopped' && primary !== 'working') return 'stopped';
+    if (awareness.processTerminalState === 'stopped' && primary !== 'working') {
+      return primary === 'failed' ? 'failed' : 'stopped';
+    }
     if (awareness.runtime === 'offline') return 'disconnected';
     // Observation age does not settle reported background work. Keep its shared Work bucket,
     // filter and rank; localized presenters use freshness separately to state uncertainty.
