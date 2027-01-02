@@ -59,6 +59,7 @@ function stoppedBeforeForm(details: BrowserAutomationActionResultV1, context: Ac
   const forPerson = isBrowserStepOfPresentPerson(context) || (context.approvedActionReplay?.origin?.surface ?? context.surface) === 'voice';
   return { ok: false, errorCode: 'policy_denied',
     error: `This step would send a form with ${JSON.stringify(form.control)}. Nothing was sent. `
+      + (details.resultSummary.matched === true ? 'What the step entered stays in the page; do not enter it again. ' : '')
       + `To send it, call browser.automation.click for the same page with this payload: ${JSON.stringify({ reviewedClick: { locator } })}`,
     details: forPerson ? details : { ...details, interactionResult: { ...sent, form: { ...form, fields: form.fields.map(({ label }) => ({ label, value: null })) } } } };
 }
@@ -68,16 +69,22 @@ export function isBrowserStepOfPresentPerson(context: ActionExecutorContext): bo
   return (context.approvedActionReplay?.origin?.authority ?? resolveHostStampedAuthority(context)) === 'present_user';
 }
 
+/** Steps that can make a page send its form. Filling a field counts too: some pages send on input or change. */
+const FORM_SENDING_ACTIONS: ReadonlySet<string> = new Set<BrowserRuntimeActionId>([
+  'browser.automation.tap', 'browser.automation.press', 'browser.automation.type', 'browser.automation.setValue',
+  'browser.automation.select', 'browser.automation.upload', 'browser.automation.drag',
+]);
+
 /**
- * The one place that says when a tap or key stops at a form instead of sending it: when a yes to the step (its own
+ * The one place that says when a step stops at a form instead of sending it: when a yes to the step (its own
  * approval, or the tab shared with Voice) let it run, since that yes showed no form. A person's own step and an Agent
  * whose steps aren't asked about send as before; `reviewedClick` sends the form a person saw.
  */
 function withFormReview(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>): unknown {
-  if (args.actionId !== 'browser.automation.tap' && args.actionId !== 'browser.automation.press'
+  if (!FORM_SENDING_ACTIONS.has(args.actionId)
     || args.context.shareConsentGranted !== true
       && (!args.context.approvedActionReplay?.artifactId || isBrowserStepOfPresentPerson(args.context))) return args.input;
-  const request = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[args.actionId].parse(args.input);
+  const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
   return { ...request, payload: { ...request.payload, reviewForm: true } };
 }
 
@@ -186,7 +193,7 @@ export async function executeBrowserRuntimeAction(args: RuntimeActionDispatchArg
         details: automation.data };
     }
   }
-  if (args.actionId === 'browser.automation.tap' || args.actionId === 'browser.automation.press') {
+  if (FORM_SENDING_ACTIONS.has(args.actionId)) {
     const automation = BrowserAutomationActionResultV1Schema.safeParse(result);
     const stopped = automation.success ? stoppedBeforeForm(automation.data, args.context) : null;
     if (stopped) return stopped;

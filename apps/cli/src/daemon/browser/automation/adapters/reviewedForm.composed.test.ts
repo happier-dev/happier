@@ -410,7 +410,7 @@ describe('reviewed submit on a managed page', () => {
         approvalsUpdate: async ({ artifactId, request }) => { records.set(artifactId, request); return { ok: true }; },
       }));
       let order = 0;
-      const act = (actionKind: 'tap' | 'press' | 'click', payload: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+      const act = (actionKind: 'tap' | 'press' | 'click' | 'type' | 'setValue' | 'select', payload: Record<string, unknown>, more: Record<string, unknown> = {}) => {
         const automationRequestId = `step-${++order}`;
         return executor.execute(`browser.automation.${actionKind}`, {
           v: 1, ...view, automationRequestId, navigationGeneration: page.readGeneration(),
@@ -531,6 +531,61 @@ describe('reviewed submit on a managed page', () => {
         expect(sent).toEqual(['nora@example.test']);
         expect(records.size).toBe(1);
       } finally { dispose(); }
+    });
+
+    describe('on a page that sends its form as soon as a field changes', () => {
+      const edits = ['type', 'setValue', 'select'] as const;
+      const asked = { ...always, actions: { ...always.actions,
+        'browser.automation.type': ask, 'browser.automation.setValue': ask, 'browser.automation.select': ask } };
+      const neverAsked = { ...never, approvalWaivedSurfaces: { ...never.approvalWaivedSurfaces,
+        'browser.automation.type': ['agent'], 'browser.automation.setValue': ['agent'], 'browser.automation.select': ['agent'] } };
+      const payloads = { type: { locator: '#subject', text: 'x' }, setValue: { locator: '#to', value: 'ada@example.test' }, select: { locator: '#plan', value: 'team' } };
+      const addPlan = () => document.querySelector('form')!.insertAdjacentHTML('beforeend', '<select id="plan" name="plan"><option value="one">One</option><option value="team">Team</option></select>');
+      const readFields = () => [document.querySelector<HTMLInputElement>('#to')!.value, document.querySelector<HTMLInputElement>('#subject')!.value, document.querySelector<HTMLSelectElement>('#plan')!.value];
+      const sendOnChange = (locator: string) => document.querySelector(locator)!.addEventListener('input', () => document.querySelector('form')!.requestSubmit());
+
+      it.each(edits)('keeps what an approved %s entered and sends the form only after its own yes', async kind => {
+        const { sent, records, act, approve, dispose } = await agentPage(asked);
+        addPlan();
+        const before = readFields();
+        sendOnChange(payloads[kind].locator);
+        try {
+          expect(await act(kind, payloads[kind])).toMatchObject(requested);
+          await approve();
+          const entered = readFields();
+          expect(entered).not.toEqual(before);
+          expect(sent).toEqual([]);
+          const execution = records.get('approval-1')?.execution;
+          expect(execution).toMatchObject({ ok: false, errorCode: 'policy_denied' });
+          expect(JSON.stringify(execution)).toContain('do not enter it again');
+          expect(await act('click', offered(execution))).toMatchObject(requested);
+          expect(sent).toEqual([]);
+          await approve(2);
+          expect(sent).toHaveLength(1);
+          expect(readFields()).toEqual(entered);
+        } finally { dispose(); }
+      });
+
+      it.each(edits)('asks nothing more about an approved %s that sends no form', async kind => {
+        const { sent, records, act, approve, dispose } = await agentPage(asked);
+        addPlan();
+        try {
+          await act(kind, payloads[kind]);
+          await approve();
+          expect(records.get('approval-1')).toMatchObject({ status: 'executed' });
+          expect([sent, records.size]).toEqual([[], 1]);
+        } finally { dispose(); }
+      });
+
+      it.each(edits)('does not stop a %s nobody wants to be asked about', async kind => {
+        const { sent, records, act, dispose } = await agentPage(neverAsked);
+        addPlan();
+        sendOnChange(payloads[kind].locator);
+        try {
+          expect(await act(kind, payloads[kind])).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          expect([sent.length, records.size]).toEqual([1, 0]);
+        } finally { dispose(); }
+      });
     });
 
     it('still asks about a step that also answers a page dialog', async () => {

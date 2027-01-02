@@ -31,10 +31,10 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
   const deliver = (params: Record<string, unknown> = {}) => {
     if (params.type === 'mouseReleased' && params.button === 'left') elementFromPoint(Number(params.x))?.click();
     if (params.type === 'mouseMoved') elementFromPoint(Number(params.x))?.dispatchEvent(new (globalThis as unknown as { Event: new (type: string) => unknown }).Event('mouseenter'));
-    if (params.type !== 'keyDown' || (params.text !== '\r' && params.text !== ' ')) return;
+    if (params.type !== 'keyDown') return;
     const focused = page.document.activeElement;
     focused?.dispatchEvent(new (globalThis as unknown as { Event: new (type: string, init: object) => unknown }).Event('keydown', { bubbles: true }));
-    if (params.text === ' ') return;
+    if (params.text !== '\r') return;
     if (focused?.tagName === 'INPUT') {
       // Enter presses the form's own send button, on screen or not; a form without one is sent as it is.
       const button = Array.from(page.document.querySelectorAll('button,input')).find(control => control.form === focused.form && control.type === 'submit');
@@ -58,8 +58,13 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
         // Model Chromium's delivery to the focused text input at the CDP boundary.
         const input = page.document.activeElement;
         if (input?.tagName === 'INPUT') {
-          input.setRangeText?.(params.text, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end');
-          input.dispatchEvent(new (globalThis as unknown as { Event: new (type: string, init: object) => unknown }).Event('input', { bubbles: true }));
+          const { Event } = globalThis as unknown as { Event: new (type: string, init: object) => { defaultPrevented: boolean } };
+          const announced = new Event('beforeinput', { bubbles: true, cancelable: true });
+          input.dispatchEvent(announced);
+          if (!announced.defaultPrevented) {
+            input.setRangeText?.(params.text, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
         }
       } else if (method.startsWith('Input.')) deliver(params);
       const evaluate = async () => {

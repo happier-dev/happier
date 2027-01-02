@@ -551,31 +551,22 @@ function createAggregateTextDocument(): Readonly<{
 }
 
 describe('control adapter automation transport bridge', () => {
-  it.each(['focused', 'missing', 'unfocusable'] as const)('press targets the requested element and refuses unresolved focus (%s)', async state => {
-    const received = { previous: [] as string[], target: [] as string[] };
+  it.each(['missing', 'unfocusable'] as const)('press refuses unresolved focus (%s)', async state => {
+    const received: string[] = [];
     const previous = bridgeElement({ tagName: 'input', textContent: '', rect: { left: 0, top: 0, width: 80, height: 20 } });
-    let activeElement: FakeBridgeElement = previous;
-    const target: FakeBridgeElement = {
-      ...bridgeElement({ tagName: 'input', textContent: '', rect: { left: 100, top: 0, width: 80, height: 20 } }),
-      focus() { if (state === 'focused') activeElement = target; },
-    };
+    const target = bridgeElement({ tagName: 'input', textContent: '', rect: { left: 100, top: 0, width: 80, height: 20 } });
     const documentValue = {
-      get activeElement() { return activeElement; },
+      activeElement: previous,
       querySelector: (selector: string) => selector === '#target' && state !== 'missing' ? target : null,
       querySelectorAll: (selector: string) => selector === '#target' && state !== 'missing' ? [target] : [],
     };
     const boundary = await inputSettlementBoundary(expression => evaluateBridgeExpression(expression, documentValue), (method, params) => {
-      if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyDown') {
-        received[activeElement === target ? 'target' : 'previous'].push(String(params.key));
-      }
+      if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyDown') received.push(String(params.key));
     });
     try {
       const result = await boundary.execute('press', { selector: '#target', key: 'Enter' });
-      expect(received.previous).toEqual([]);
-      expect(received.target).toEqual(state === 'focused' ? ['Enter'] : []);
-      expect(result).toMatchObject(state === 'focused'
-        ? { status: 'succeeded' }
-        : { status: 'failed', errorCode: 'selector_not_found' });
+      expect(received).toEqual([]);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
     } finally { boundary.dispose(); }
   });
 
@@ -2049,6 +2040,7 @@ describe('control adapter automation transport bridge', () => {
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const { surface, calls } = fakeContextCapture((method, params) => {
+      if (params?.returnByValue === false) return { result: { objectId: 'key-guard' } };
       if (method === 'Runtime.evaluate') return cdpEvaluateValue(actionKind === 'drag'
         ? { from: { x: 60, y: 40 }, to: { x: 100, y: 80 } } : { x: 60, y: 40 });
       if (params?.type === 'mousePressed' || params?.type === 'keyDown') {

@@ -32,6 +32,12 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
             if (exceptionDetails) throw new Error(`Fixture evaluation failed: ${JSON.stringify(exceptionDetails)}`);
             return result.value;
         };
+        let beforeInput: Readonly<{ method: string; run: () => Promise<unknown> }> | null = null;
+        const watchedCdp = { ...cdp, dispatchPageCommand: async (command: Parameters<typeof cdp.dispatchPageCommand>[0]) => {
+            const moment = beforeInput;
+            if (moment?.method === command.method) { beforeInput = null; await moment.run(); }
+            return await cdp.dispatchPageCommand(command);
+        } };
         const transport = createControlAdapterAutomationTransport({ adapter,
             browserContext: createBrowserContextRoutes({
                 ownerAccountId: 'owner',
@@ -39,7 +45,7 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
                 source: createCdpBrowserContextSource({ transport: cdp, resolveView: adapter.resolvePageHandle,
                     screenshotMediaWriter: { write: async () => { throw new Error('No picture is read here'); } } }),
             }),
-            contextCapture: { transport: cdp, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState } });
+            contextCapture: { transport: watchedCdp, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState } });
         const at = () => ({ ...view, navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0 });
         const act = (actionKind: 'tap' | 'press' | 'type' | 'click' | 'setValue' | 'select', payload: Record<string, unknown>) =>
             transport.dispatchInputCommand!({ ...at(), actionKind, payload });
@@ -113,6 +119,58 @@ it.skipIf(!executable)('acts on the control that was read or reviewed, or on non
                 expect.soft(await evaluate('document.querySelector("#b").value'), `${kind}, focus moves ${moved}: ${JSON.stringify(result)}`).toBe('');
             }
         }
+
+        // Typing into a field may make the page send its form. That is sent after a review too, and a person's yes sends it once.
+        for (const sendOn of ['input', 'change'] as const) {
+            for (const kind of ['type', 'setValue', 'select'] as const) {
+                if (kind === 'type' && sendOn === 'change') continue; // `change` follows with the next step, when the field is left.
+                const label = `${kind}, the page sends on ${sendOn}`;
+                await draw(`<form data-place><h3>Staging</h3>${kind === 'select'
+                    ? '<label>Plan<select id="a"><option value="x">x</option><option value="Ada">Ada</option></select></label>' : '<label>Name<input id="a"></label>'}<input id="other" aria-label="Other"><button id="send">Send</button></form>`,
+                    `document.querySelector('#a').addEventListener('${sendOn}', event => event.target.form.requestSubmit());
+                    document.onsubmit = event => { event.preventDefault(); effects.push(document.querySelector('#a').value); };`);
+                const edited = await act(kind, { locator: '#a', reviewForm: true, ...(kind === 'type' ? { text: 'Ada' } : { value: 'Ada' }) });
+                expect.soft([await evaluate('document.querySelector("#a").value'), await evaluate('window.effects')], label).toEqual(['Ada', []]);
+                const review = BrowserInteractionResultV1Schema.safeParse(edited.interactionResult);
+                expect.soft(review.success && review.data.kind, `${label}: ${JSON.stringify(edited)}`).toBe('form');
+                if (!review.success || review.data.kind !== 'form') continue;
+                await act('click', { reviewedClick: { locator: review.data.locator, form: review.data.form, formReviewId: edited.data?.formReviewId } });
+                expect.soft(await evaluate('window.effects'), `${label}, after the yes`).toEqual(['Ada']);
+            }
+        }
+        await draw('<form data-place><h3>Staging</h3><input id="a" aria-label="Name"><button>Send</button></form>');
+        expect.soft([await act('setValue', { locator: '#a', value: 'Ada', reviewForm: true }), await evaluate('window.effects')]).toEqual([{ ok: true }, []]);
+
+        // The focus moves at the last moment, after the field was checked: what is typed stays out of the other field.
+        for (const [kind, method, payload] of [['type', 'Input.insertText', { text: 'Z' }], ['press', 'Input.dispatchKeyEvent', { key: 'Z' }], ['press', 'Input.dispatchKeyEvent', { key: 'Enter' }]] as const) {
+            const label = `${kind} ${JSON.stringify(payload)}, focus moves right before the input`;
+            await draw('<input id="a" aria-label="Staging" value="Ada"><form data-place><h3>Production</h3><input id="b" aria-label="Production"><button>Send</button></form>');
+            beforeInput = { method, run: () => evaluate('document.querySelector("#b").focus()') };
+            const result = await act(kind, { locator: '#a', ...payload });
+            beforeInput = null;
+            expect.soft([result.ok, await evaluate('[document.querySelector("#a").value, document.querySelector("#b").value, window.effects.length]')],
+                `${label}: ${JSON.stringify(result)}`).toEqual([false, ['Ada', '', 0]]);
+            const again = await act(kind, { locator: '#a', ...payload });
+            expect.soft([again.ok, await evaluate('document.querySelector("#a").value')], `${label}, then again`).toEqual([true, payload === undefined || 'key' in payload && payload.key === 'Enter' ? 'Ada' : expect.stringContaining('Z')]);
+        }
+        // A page may change, keep or refuse what is typed, and an editor may write it itself.
+        for (const [field, script, ok] of [
+            ['<input id="a" value="1">', `a.oninput = () => { a.value = a.value.replace(/Z/, ',Z'); }`, true],
+            ['<input id="a" value="1">', `a.oninput = () => { a.value = '1'; }`, false],
+            ['<input id="a" value="1" maxlength="1">', '', false],
+            ['<input id="a" value="1">', `a.oninput = () => a.remove()`, true],
+            ['<div id="a" contenteditable="true">1</div>', '', true],
+            ['<div id="a" contenteditable="true">1</div>', `a.addEventListener('beforeinput', event => { event.preventDefault(); requestAnimationFrame(() => { a.textContent += event.data; }); })`, true],
+            ['<textarea id="a"></textarea>', '', true],
+            ['<input id="a" type="email">', '', true],
+            ['<input id="a" type="password">', '', true],
+        ] as const) {
+            await draw(field, `const a = document.querySelector('#a'); ${script}`);
+            const result = await act('type', { locator: '#a', text: 'Z' });
+            expect.soft(result.ok, `type into ${field} ${script}: ${JSON.stringify(result)}`).toBe(ok);
+        }
+        await draw('<input id="a" type="number">');
+        expect.soft([(await act('type', { locator: '#a', text: '7' })).ok, await evaluate('document.querySelector("#a").value')], 'type into a number').toEqual([true, '7']);
 
         for (const type of ['submit', 'button', 'reset']) {
             await draw(`<input id="a" type="${type}" value="Save">`);

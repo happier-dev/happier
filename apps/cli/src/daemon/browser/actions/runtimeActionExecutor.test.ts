@@ -340,7 +340,11 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
     matches: (selector: string) => selector !== ':disabled', closest: () => null, getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
     getClientRects: () => [{ left: 20, top: 14, width: 40, height: 20 }], scrollIntoView: () => {},
     contains: (node: unknown): boolean => node === element, focus: () => { document.activeElement = element; } };
-  const document = { activeElement: null as object | null, elementFromPoint: () => element, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
+  type InputGuard = Readonly<{ handleEvent(event: unknown): void }>;
+  let guard: InputGuard | null = null;
+  const defaultView = { addEventListener: (_kind: string, listener: InputGuard) => { guard = listener; }, removeEventListener: () => { guard = null; } };
+  const document = { defaultView, activeElement: null as object | null, elementFromPoint: () => element, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
+  let remoteObject: object | undefined;
   // Chromium's page realm and screenshot persistence are the only mocked system boundaries.
   const boundary = { openPage: async () => ({ targetId: 'target_1', sessionId: 'session_1' }), dispatchBrowserCommand: async () => ({}),
     subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -350,19 +354,27 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
       const snapshotRead = snapshotReadBoundaryFixture(input);
       if (snapshotRead !== undefined) return snapshotRead;
       if (input.method === 'Runtime.evaluate') {
-        const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', 'Element', `return ${String(input.params?.expression)};`)(document, { CSS: { escape: String } }, { escape: String }, () => ({ visibility: 'visible' }), class {});
-        if (input.params?.returnByValue === false && value === element) return { result: { objectId: 'input' } };
+        const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', 'Element', `return ${String(input.params?.expression)};`)(document, { CSS: { escape: String }, addEventListener: () => {} }, { escape: String }, () => ({ visibility: 'visible' }), class {});
+        if (input.params?.returnByValue === false && value && typeof value === 'object') {
+          remoteObject = value;
+          return { result: { objectId: 'input' } };
+        }
         return { result: { type: typeof value, value } };
       }
       if (input.method === 'Runtime.callFunctionOn' && input.params?.objectId === 'input') {
         const check = Function('document', 'getComputedStyle', `return (${String(input.params.functionDeclaration)});`)(
           document, () => ({ visibility: 'visible' }),
         );
-        return { result: { value: check.call(element) } };
+        return { result: { value: check.call(remoteObject) } };
+      }
+      if (input.method === 'Input.insertText') {
+        guard?.handleEvent({ composedPath: () => [document.activeElement], preventDefault: () => {}, stopImmediatePropagation: () => {} });
       }
       if (input.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test/welcome', title: 'Welcome' }] };
       if (input.method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: 'node_1', ignored: false, role: { type: 'role', value: 'button' }, name: { type: 'computedString', value: name } }] };
       if (input.method === 'Page.captureScreenshot') return { data: 'AQID' };
+      if (input.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+      if (input.method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
       if (input.method === 'Page.navigate') {
         // Chromium reports the new document: only then is the page there.
         for (const listener of listeners) listener({ method: 'Page.frameNavigated', sessionId: 'session_1',

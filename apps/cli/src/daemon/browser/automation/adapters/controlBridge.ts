@@ -231,6 +231,27 @@ function elementCenterReader(
   })`;
 }
 
+/**
+ * Lets the next text or key reach only this control, and remembers whether it did. The page can move its focus between
+ * the last look and the input; what arrives elsewhere is stopped before the other control hears of it.
+ */
+const guardInputDelivery = `(control, kind) => {
+  const page = document.defaultView;
+  const guard = {
+    // What a frame receives is not seen here.
+    control, before: control.value, delivered: /^I?FRAME$/.test(control.tagName),
+    handleEvent(event) {
+      page.removeEventListener(kind, guard, true);
+      const receiver = event.composedPath()[0];
+      if (receiver === control || receiver instanceof Node && control.contains(receiver)) guard.delivered = true;
+      else { event.preventDefault(); event.stopImmediatePropagation(); }
+    },
+    end() { page.removeEventListener(kind, guard, true); return guard.delivered; },
+  };
+  page.addEventListener(kind, guard, true);
+  return guard;
+}`;
+
 function dragPointsExpression(source: ParsedLocator | null, destination: ParsedLocator | null): string {
   return `(() => {
     // Resolving both endpoints before preparing either keeps a refused drag from scrolling the page.
@@ -1138,6 +1159,18 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         protection: protectedOperandEvidence(operand),
       };
     };
+    /** Holds the control which `resolveField` names as `field`, if it has the focus, for one text or key. */
+    const guardDelivery = async (kind: 'beforeinput' | 'keydown', resolveField: string) => {
+      const reply = await send('Runtime.evaluate', { returnByValue: false, expression: `(() => {
+        ${resolveField}
+        if (!field || field !== (${readBrowserFocusedElement.toString()})(document)) return 'selector_not_found';
+        return (${guardInputDelivery})(field, '${kind}');
+      })()` });
+      const objectId = stringField(record(record(reply)?.result), 'objectId');
+      if (objectId) return { ok: true, objectId } as const;
+      const reason = evaluateValue(reply);
+      return { ok: false, errorCode: reason === 'selector_ambiguous' || reason === 'selector_not_found' ? reason : 'runtime_unavailable' } as const;
+    };
     const reviewsForms = command.payload.reviewForm === true;
     const asStop = (review: BrowserAutomationCdpPageQueryResult): BrowserAutomationCdpInputResult | null =>
       !review.ok ? review : review.interactionResult ? { ...review, ok: false, errorCode: 'policy_denied' } : null;
@@ -1272,29 +1305,28 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           let objectId: string | undefined;
           try {
             if (target) {
-              const reply = await send('Runtime.evaluate', { returnByValue: false, expression: `(() => {
-                ${resolveField('rendered')}
-                return field && field === (${readBrowserFocusedElement.toString()})(document) ? field : 'selector_not_found';
-              })()` });
-              objectId = stringField(record(record(reply)?.result), 'objectId');
-              if (!objectId) {
-                const reason = evaluateValue(reply);
-                return { ok: false, errorCode: reason === 'selector_ambiguous' || reason === 'selector_not_found'
-                  ? reason : 'runtime_unavailable', ...protection };
-              }
+              const guarded = await guardDelivery('beforeinput', resolveField('rendered'));
+              if (!guarded.ok) return { ...guarded, ...protection };
+              objectId = guarded.objectId;
             }
             await send('Input.insertText', { text }, target?.point);
             if (objectId) {
               // Input listeners may move focus too. Compare the locator against the control that received the text.
               const current = evaluateValue(await send('Runtime.callFunctionOn', {
                 objectId, returnByValue: true, functionDeclaration: `function () {
-                  if (!this.isConnected) return true;
+                  if (!this.end()) return 'not_delivered';
+                  const control = this.control;
+                  if (!control.isConnected) return true;
                   ${resolveField('allowHidden')}
-                  return target.element === this || field === this ? true : 'selector_not_found';
+                  if (target.element !== control && field !== control) return 'selector_not_found';
+                  // A page can take the text back at once. An editor writes it itself, maybe a moment later.
+                  return !('value' in control) || control.value !== this.before || control.value.includes(${JSON.stringify(text)})
+                    ? true : 'field_value_rejected';
                 }`,
               }));
+              if (current === 'not_delivered') return { ok: false, errorCode: 'selector_not_found', ...protection };
               if (current !== true) return { ok: false, errorCode: current === 'selector_not_found' || current === 'selector_ambiguous'
-                ? current : 'runtime_unavailable', data: { matched: true }, ...protection };
+                || current === 'field_value_rejected' ? current : 'runtime_unavailable', data: { matched: true }, ...protection };
             }
             return { ok: true, ...protection };
           } catch (error) {
@@ -1446,9 +1478,26 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           if (stopped) return stopped;
           const protection = printable === undefined ? {} : target
             ? protectedOperandEvidence(target) : (await observeOperand(null)).protection;
-          await send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyParams, ...(text ? { text } : {}) });
-          await send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyParams });
-          return { ok: true, ...protection };
+          const guarded = target ? await guardDelivery('keydown', `
+            const target = ${synthesizeLocatorTargetExpression(parseLocator(selector!), 'rendered')};
+            if ('errorCode' in target) return target.errorCode;
+            const field = target.element;
+          `) : null;
+          if (guarded && !guarded.ok) return { ...guarded, ...protection };
+          try {
+            await send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyParams, ...(text ? { text } : {}) });
+            const delivered = !guarded || evaluateValue(await send('Runtime.callFunctionOn', {
+              objectId: guarded.objectId, returnByValue: true, functionDeclaration: 'function () { return this.end(); }',
+            }).catch(error => {
+              // The key itself can open another page.
+              if (error instanceof BrowserSidecarCdpContextGoneError) return { result: { value: true } };
+              throw error;
+            })) === true;
+            await send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyParams });
+            return delivered ? { ok: true, ...protection } : { ok: false, errorCode: 'selector_not_found', ...protection };
+          } finally {
+            if (guarded) await dispatchPageCommand(handle, 'Runtime.releaseObject', { objectId: guarded.objectId }, custody).catch(() => undefined);
+          }
         }
         case 'scroll': {
           const deltaX = typeof command.payload.deltaX === 'number' ? command.payload.deltaX : 0;
@@ -1495,7 +1544,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       // After the held input is let go: that release can still send a form.
       const held = await releaseHeldForm();
       if (held === undefined) cleanupFailed = true;
-      else if (held) result = held;
+      // A filled field keeps its value although its form waits for the review.
+      else if (held) result = !held.ok && effectAcknowledged && !['tap', 'click', 'press'].includes(command.actionKind)
+        ? { ...held, data: { ...held.data, matched: true } } : held;
     }
     const protection = result.protectedOperand ? { protectedOperand: true as const } : {};
     // Every input was acknowledged before the interruption could stop one: that action is done, not stopped.
