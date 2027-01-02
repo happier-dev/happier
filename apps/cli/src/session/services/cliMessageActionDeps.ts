@@ -339,7 +339,16 @@ export function createCliMessageActionDeps(
       const canonicalReplyIntent = reply === 'wait' || reply === 'return'
         ? { mode: reply, ...(humanOrigin ? { humanOrigin } : {}) } : undefined;
       if (reply === 'return' && !causalSessionInputAdmission && !humanOrigin) {
-        return { status: 'rejected' as const, code: 'session_input_untrusted_assertion' as const };
+        return {
+          status: 'rejected',
+          code: 'session_input_untrusted_assertion',
+          failureCause: {
+            phase: 'session.message.admission',
+            errorClass: 'Error',
+            errorCode: 'session_reply_source_required',
+            httpStatus: null,
+          },
+        } satisfies SessionMessageSendResultV1;
       }
       const leaveReplyToSource = reply === 'wait' && sessionInputSource
         ? (context as RpcActionExecutorContext | undefined)?.leaveReplyToSource : undefined;

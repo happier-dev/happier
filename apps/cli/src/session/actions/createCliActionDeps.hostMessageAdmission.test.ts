@@ -9,6 +9,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerDaemonExternalActionRoute } from '@/daemon/externalActions/registerDaemonExternalActionRoute';
 import { configuration } from '@/configuration';
+import { SESSION_SEND_PRESENTATION } from '@/cli/commands/session/sendPresentation';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { z } from 'zod/mini';
@@ -569,14 +570,32 @@ describe('CLI host Message admission', () => {
     })).toMatchObject({ ok: false });
     expect(admitted).toBeUndefined();
   });
-  it('refuses return without an admitted source Session before publishing an input', async () => {
-    http.post.mockClear();
-    const deps = createCliActionDeps({ token: 'test-account-token', sessionId: 'receiver', mode: 'plain', ctx: null,
-      credentials: { token: 'test-account-token', encryption: null } });
-    expect(await deps.sessionSendMessage({ sessionId: 'receiver', message: 'Return the result', reply: 'return',
-      context: { surface: 'cli', authority: 'present_user' }, callerSurface: 'cli', actionCaller: { kind: 'host' },
-      requestedAction: { v: 1, kind: 'enqueue' } })).toEqual({ status: 'rejected', code: 'session_input_untrusted_assertion' });
+  it('tells an ordinary CLI caller why return was refused before publishing an input', async () => {
+    const sessionId = 'cmv3shellreturnaaaaaaaaaa';
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: {
+        session: createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+          machineId: 'machine-1', metadata: JSON.stringify({ machineId: 'machine-1' }) }),
+      } };
+      throw new Error(`Unexpected shell send HTTP read: ${url}`);
+    });
+    const executor = createActionExecutor(createCliActionDeps({
+      token: 'test-account-token', sessionId: 'daemon-global', mode: 'plain', ctx: null,
+      credentials: { token: 'test-account-token', encryption: null },
+    }));
+    const result = await executor.execute('session.message.send', { sessionId, message: 'Return the result', reply: 'return' }, {
+      surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+    });
+
+    expect(result).toMatchObject({ ok: true, result: { status: 'rejected', code: 'session_input_untrusted_assertion' } });
     expect(http.post).not.toHaveBeenCalled();
+    if (!result.ok) throw new Error('Expected a definitive refusal');
+    expect(SESSION_SEND_PRESENTATION.classifyResult?.(result.result, { actionId: 'session.message.send' })).toMatchObject({
+      errorCode: 'session_input_untrusted_assertion',
+      errorMessage: 'Your message was not sent. --reply return needs a Session to receive the answer. Use --reply wait to get the answer here.',
+      details: { status: 'rejected' },
+    });
   });
 
   it.each(['wait', 'return'] as const)('refuses sourceful %s without its actual source publisher before publishing', async reply => {

@@ -142,6 +142,8 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
       errorCode: needsTakeover ? cause : code,
       errorMessage: needsTakeover
         ? 'Your message was not sent. This conversation was started outside Happier: take it over in the app first, then send it again.'
+        : cause === 'session_reply_source_required'
+        ? 'Your message was not sent. --reply return needs a Session to receive the answer. Use --reply wait to get the answer here.'
         : unregisteredComputer
         ? `Your message was not sent. ${unregisteredComputer}`
         : cause === 'execution_run_resume_required'
