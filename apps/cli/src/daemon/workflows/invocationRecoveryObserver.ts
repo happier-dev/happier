@@ -688,6 +688,7 @@ export function prepareWorkflowMessageDeliveryObservation(params: Readonly<{
     }
     const result = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
     const settlement = observed.blockedSend?.settlementResult;
+    if (settlement?.status === 'held') return { kind: 'completed', result: projectNativeJsonValueForTransport(settlement) };
     if (settlement?.status === 'failed' && settlement.code === 'resume_failed') {
       const output = projectNativeJsonValueForTransport(settlement);
       const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, output, execution.input);

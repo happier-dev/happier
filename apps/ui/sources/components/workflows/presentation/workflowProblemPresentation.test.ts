@@ -37,6 +37,7 @@ import {
     describeKnownWorkflowRunFailure,
     formatWorkflowReasonDetails,
     describeWorkflowStepSignInRefusal,
+    describeWorkflowStepEnding,
     describeWorkflowReplyHandoffProblem,
     formatWorkflowRunMissedCause,
     describeWorkflowTargetUnavailableProblem,
@@ -45,6 +46,17 @@ import {
     resolveWorkflowRunProblemPresentation,
     resolveWorkflowsUnavailablePresentation,
 } from './workflowProblemPresentation';
+
+it('explains a retained Session start refusal in the Workflow step', () => {
+    expect(describeWorkflowStepEnding({
+        reason: { code: 'spawn-rejected' },
+        execution: { kind: 'action', actionId: 'session.message.send', actionRequestId: 'request',
+            localInputId: 'input', input: { sessionId: 'session', reply: 'none' } },
+        result: { status: 'failed', code: 'resume_failed', localId: 'input',
+            admissionResult: { status: 'accepted', localId: 'input' },
+            errorDetail: { kind: 'launch_error', code: 'spawn-rejected', message: 'raw startup error' } },
+    })).toBe('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted');
+});
 
 function actionError(rawCode: string | null, message = 'server-internal reason'): WorkflowActionError {
     return new WorkflowActionError({ message, rawCode });

@@ -1808,10 +1808,6 @@ it.each([
         const availability = invocation.recoveryAvailability?.retry;
         if (availability?.kind !== 'available') throw new Error('The failed message step cannot be retried');
         expect(invocation.progress.result).toMatchObject({ status: 'failed', localId });
-        const opened = await execute('session.open', { sessionId, intent: 'resume' });
-        expect(opened).toMatchObject({ ok: true });
-        await waitFor(async () => (await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active,
-          { context: 'the person resumes the repaired Session before retrying the message' });
         const retried = await act('workflow.run.invocations.retry', {
           runId: run.id, expectedRevision: invocation.parentRevision, invocation: { recordId: failed.index.id },
           causalInvocationIds: availability.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' },
@@ -1828,8 +1824,10 @@ it.each([
         await waitForFakeClaudeUserText(agent.logPath, value => value.includes(message));
         expect(db.prepare('SELECT localId FROM SessionMessage WHERE sessionId = ? AND localId = ?').all(sessionId, localId))
           .toEqual([{ localId }]);
-        const queue = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId });
-        expect(queue.data.pending?.filter(row => row.localId.startsWith('workflow-input-v2:')) ?? []).toEqual([]);
+        await waitFor(async () => {
+          const queue = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId, includeDiscarded: true });
+          return queue.status === 200 && !queue.data.pending?.some(row => row.localId.startsWith('workflow-input-v2:'));
+        }, { context: 'the original Workflow message clears the Pending queue after delivery' });
         expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'sdk_stdin'
           && String(event.userText).includes(message))).toHaveLength(1);
       }

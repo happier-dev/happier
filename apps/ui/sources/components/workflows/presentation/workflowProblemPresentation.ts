@@ -1,4 +1,4 @@
-import { isScmActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isScmActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
@@ -67,8 +67,11 @@ import { presentMissingPresetSecret, presentSavedCheckoutRefusal } from '@/sync/
 import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { readAcpDefinitionDisplayIdV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { PendingActivationFailureDetailsV1Schema, PendingActivationRuntimeFailureReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { presentPoolWithoutAccount, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentPoolWithoutAccount, presentSessionActivationFailure, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -1200,6 +1203,18 @@ function readWorkflowPageAddress(execution: WorkflowProgressEnvelopeV1['executio
  */
 export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution' | 'result'>): string | null {
     const { reason, execution, result } = progress;
+    if (execution?.kind === 'action' && execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+        const send = SessionMessageSendResultV1Schema.safeParse(result).data;
+        if (send?.status === 'failed' && send.code === 'resume_failed' && send.errorDetail) {
+            const code = readSpawnSessionRefusalCode(send.errorDetail);
+            const startup = presentSessionStartupFailureCause(code);
+            if (startup) return startup;
+            const pending = PendingActivationFailureDetailsV1Schema.safeParse({ reason: code }).data;
+            if (pending) return presentSessionActivationFailure(pending).message;
+            const runtimeReason = PendingActivationRuntimeFailureReasonV1Schema.safeParse(code).data;
+            if (runtimeReason) return presentSessionActivationFailure({ reason: 'spawn-rejected', runtimeReason }).message;
+        }
+    }
     if (reason?.code === 'execution_run_target_unavailable' && isWorkflowSessionResumeFailure(result)) {
         return t('session.inactiveNotResumableNoticeTitle');
     }

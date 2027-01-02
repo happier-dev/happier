@@ -697,6 +697,14 @@ function turnActivityFromProjectedCurrentTurnStatus(
 
 export type ObservedEarlierBlockedPendingMessage = EarlierBlockedPendingMessage & Readonly<{ startupFailureMessage?: string }>;
 
+function projectHeldExplicitSend(localId: string, code: 'held_by_person' | 'held_by_manager',
+  recovery?: Extract<SessionMessageSendResultV1, { status: 'held' }>['recovery'],
+): Extract<SendSessionMessageResult, { ok: false }> {
+  return { ok: false, code, settlementResult: { status: 'held', code: 'session_input_target_unavailable', localId,
+    failureCause: projectActionFailureCauseV1({ code }, 'session.message.send', { allowUnknownErrorCode: true }),
+    ...(recovery ? { recovery } : {}) } };
+}
+
 type CurrentPromptDeliveryOutcome =
   | Readonly<{ kind: 'missing' }>
   | Readonly<{ kind: 'materialized'; message: TranscriptMessageLookupResult }>
@@ -708,6 +716,7 @@ type CurrentPromptDeliveryOutcome =
     }>
   | Readonly<{ kind: 'rejected'; code: PreDispatchInputRejectionCodeV1 }>
   | Readonly<{ kind: 'resume_failed'; issue: SessionRuntimeIssueV1 }>
+  | Readonly<{ kind: 'held_by_person' }>
   | Readonly<{ kind: 'cancelled' }>;
 
 type FulfilledReplyObservation = Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
@@ -950,6 +959,8 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
         if (materialized && (materialized.deliveryResolution?.kind === 'provider_accepted' || materialized.turnStartWitnessId)) {
           return { kind: 'materialized', message: materialized };
         }
+        if (start?.status === 'failed' && start.requestId === params.localId
+          && failure?.runtimeReason === 'held_by_person') return { kind: 'held_by_person' };
         if (session === null) return { kind: 'missing' };
         if (session && entry !== undefined) {
           const machineId = start?.admittedTarget?.machineId ?? workflowDelivery.targetMachineId;
@@ -959,7 +970,6 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
           const hold = entry?.activationHoldReason;
           if (!starting || hold && hold !== SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1
             || deliveryStatus?.status === 'blocked'
-            || failure?.runtimeReason === 'held_by_person'
             || session.active && isActiveLatestTurnStatus(session.latestTurnStatus)
             || machineId && machineId !== observerMachineId
               && await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).describeOfflineSessionMachine({
@@ -1750,6 +1760,10 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       return { ok: false, code: 'cancelled', ...(inputMessageRef ? { inputMessageRef } : {}) };
     }
     if (promptDelivery.kind === 'rejected') return { ok: false, code: promptDelivery.code };
+    if (promptDelivery.kind === 'held_by_person') {
+      return { ok: true, sessionId: sessionTarget.sessionId, localId, result: { kind: 'pending' },
+        blockedSend: projectHeldExplicitSend(localId, 'held_by_person') };
+    }
     if (promptDelivery.kind === 'resume_failed') {
       const { result, sendResult } = projectResumeFailedPromptDelivery(promptDelivery.issue, localId);
       return { ok: true, sessionId: sessionTarget.sessionId, localId, result,
@@ -3019,21 +3033,18 @@ export async function sendSessionMessage(
     };
   }
 
-  if (heldExplicitSend && params.targetRunsHere) {
-    const message = 'Its person stopped this Session. The message is read when they resume it or write to it';
-    return { ok: false, code: 'held_by_person', message, ...(admissionResult ? { admissionResult } : {}),
-      startFailure: { kind: 'launch_error', code: 'held_by_person', message } };
-  }
   if (heldExplicitSend) {
-    // A managing Session's Stop holds the Session for that manager, not a person.
-    // Only its Resume restarts it (resolveSessionResumeControlIntent); a send never does.
+    if (params.targetRunsHere) {
+      const message = 'Its person stopped this Session. The message is read when they resume it or write to it';
+      return { ...projectHeldExplicitSend(localId, 'held_by_person'), admissionResult, message,
+        startFailure: { kind: 'launch_error', code: 'held_by_person', message } };
+    }
+    // A managing Session's Stop holds the Session for that manager. Only its Resume restarts it.
     const managerSessionId = stop !== null && !('status' in stop) ? stop.managerSessionId : undefined;
     const code = readSessionStopHoldCauseV1(decryptedMetadata) ?? 'held_by_person';
-    return { ok: false, code, admissionResult,
-      settlementResult: { status: 'held', code: 'session_input_target_unavailable', localId,
-        failureCause: projectActionFailureCauseV1({ code }, 'session.message.send', { allowUnknownErrorCode: true }),
-        ...(managerSessionId !== undefined && managerSessionId === params.callerSessionId ? { recovery: {
-          actionId: SESSION_OPEN_ACTION_ID_V1, input: { sessionId, intent: 'resume' as const } } } : {}) } };
+    const recovery = managerSessionId !== undefined && managerSessionId === params.callerSessionId
+      ? { actionId: SESSION_OPEN_ACTION_ID_V1, input: { sessionId, intent: 'resume' as const } } : undefined;
+    return { ...projectHeldExplicitSend(localId, code, recovery), admissionResult };
   }
 
   if (receiverDelivery?.disposition === 'hold' || receiverDelivery?.disposition === 'next_turn') {
@@ -3271,6 +3282,7 @@ export async function sendSessionMessage(
     if (promptDelivery.kind === 'resume_failed') {
       return projectResumeFailedPromptDelivery(promptDelivery.issue, localId, admissionResult).sendResult;
     }
+    if (promptDelivery.kind === 'held_by_person') return { ...projectHeldExplicitSend(localId, 'held_by_person'), admissionResult };
     if (promptDelivery.kind === 'missing') {
       return {
         ok: false,

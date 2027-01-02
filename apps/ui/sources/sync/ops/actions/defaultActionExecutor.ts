@@ -2358,6 +2358,11 @@ function deferActionPort<T>(create: () => T): () => T {
     resolveDefaultAgentTarget: resolveDefaultSessionAgentTarget,
     homeDomainAction,
     retryRefusedMessage: async (sessionId, localId, parent) => {
+      const opened = await executor.execute(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, {
+        surface: parent.surface, authority: parent.authority, expectedAccountId: accountContext.accountId,
+        serverId: accountContext.serverId, signal: parent.signal,
+      });
+      if (!opened.ok) return opened;
       accountContext.assertCurrent();
       parent.signal?.throwIfAborted();
       await sync.restoreDiscardedPendingMessage(sessionId, localId, {

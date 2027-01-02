@@ -1358,12 +1358,17 @@ it('rejoins a Workflow send across recovery and keeps the refusal of that exact 
   });
   const recovered = prepareWorkflowMessageDeliveryObservation({ credentials, machineId, execution: progress.execution });
   if (!recovered) throw new Error('missing recovered delivery observation');
-  for (const legitimateWait of ['failed probe', 'another input', 'held', 'busy'] as const) {
+  for (const legitimateWait of ['failed probe', 'another input', 'busy'] as const) {
     start = legitimateWait;
     await expect(recovered({ snapshotAtMs: Date.now() }), legitimateWait).resolves.toMatchObject({
       kind: 'completed', result: { status: 'accepted', localId },
     });
   }
+  start = 'held';
+  await expect(recovered({ snapshotAtMs: Date.now() }), 'the person stopped this Session').resolves.toMatchObject({
+    kind: 'completed', result: { status: 'held', code: 'session_input_target_unavailable', localId,
+      failureCause: { errorCode: 'held_by_person' } },
+  });
   start = 'usage limit';
   await expect(recovered({ snapshotAtMs: Date.now() }), 'queued during the active Session’s usage limit').resolves.toMatchObject({
     kind: 'completed', result: { status: 'accepted', localId },
