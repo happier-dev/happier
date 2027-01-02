@@ -80,15 +80,17 @@ function matchesRouteInput(proof: HttpProof, input: unknown): boolean {
 }
 
 /** Owner-filtered anonymous-publication roster, also used by Artifact exposure readers. */
-export function isArtifactPublicShareListHttpPurpose(proof: HttpProof): boolean {
+export function isArtifactPublicShareListHttpPurpose(proof: HttpProof, exactShare = false): boolean {
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined || !proof.path.startsWith(`${publicShares}?`)) return false;
     const url = new URL(proof.path, 'http://home.invalid');
     const artifactId = url.searchParams.get('subjectId');
-    return url.hash === '' && url.searchParams.size === 2
+    const shareId = url.searchParams.get('shareId');
+    return url.hash === '' && url.searchParams.size === (exactShare ? 3 : 2)
         && url.searchParams.get('subjectKind') === 'artifact'
         && url.searchParams.getAll('subjectId').length === 1
+        && (!exactShare || shareId !== null && shareId.length > 0)
         && ArtifactActionInputSchemasV1['artifact.get'].safeParse({ artifactId }).success
-        && matchesRouteInput(proof, { subjectKind: 'artifact', subjectId: artifactId });
+        && matchesRouteInput(proof, { subjectKind: 'artifact', subjectId: artifactId, ...(exactShare ? { shareId } : {}) });
 }
 
 function readCanonicalSegment(segment: string): string | null {
@@ -218,6 +220,8 @@ export async function readExternalActionArtifactPublicLinkPurpose(input: Readonl
     if ((actionId === 'artifact.public_link.list' || actionId === 'artifact.public_link.revoke'
         || actionId === 'artifact.public_link.audit' || actionId === 'artifact.public_link.create'
         || actionId === 'artifact.public_link.update') && isArtifactPublicShareListHttpPurpose(proof)) return 'read';
+    if (actionId !== 'artifact.public_link.update' && isArtifactPublicLinkReviewActionIdV1(actionId)
+        && isArtifactPublicShareListHttpPurpose(proof, true)) return 'read';
     if ((actionId !== 'artifact.public_link.comments.list' && actionId !== 'artifact.public_link.comments.reply')
         || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
     const routePath = DISCUSSION_HTTP_PATHS_V1.discussion.replace(':discussionId', '');

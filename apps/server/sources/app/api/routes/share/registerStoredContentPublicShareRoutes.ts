@@ -53,7 +53,8 @@ import { readCommittedHomeSessionInputPicture } from '@/app/session/inputPicture
 
 const subjectId = z.string().check(z.minLength(1));
 const subjectQuery = z.union([
-    z.object({ subjectKind: z.enum(["session", "artifact"]), subjectId }),
+    z.object({ subjectKind: z.literal("session"), subjectId }),
+    z.object({ subjectKind: z.literal("artifact"), subjectId, shareId: z.optional(subjectId) }),
     z.object({ subjectKind: z.literal("artifact"), subjectId: z.array(subjectId).check(z.minLength(1)) }),
 ]);
 // Admission in front of a route answers with these statuses too, so its other fields stay.
@@ -361,7 +362,8 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             const subject = { kind: subjectKind, id: subjectId };
             if (!await canManageSubject(tx, subject, request.userId, readSessionAccessAuthenticationFromRequest(request))) return null;
             return tx.publicSessionShare.findMany({
-                where: subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id },
+                where: "shareId" in request.query ? { artifactId: subject.id, id: request.query.shareId }
+                    : subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id },
                 select: MANAGED_STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
             });
         });

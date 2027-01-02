@@ -163,13 +163,15 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
 export async function readArtifactPublicLinksV1(params: Readonly<{
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   signal?: AbortSignal;
-}> & (Readonly<{ artifactId: string; audience?: 'anonymous' | 'signed_in' }>
+}> & (Readonly<{ artifactId: string; audience?: 'anonymous' | 'signed_in'; shareId?: string }>
   | Readonly<{ artifactIds: readonly string[]; audience?: 'anonymous' }>)) {
   params.signal?.throwIfAborted();
   const ids = 'artifactIds' in params ? params.artifactIds : [params.artifactId];
   if (ids.length === 0) return { publicShares: [] };
   const query = new URLSearchParams({ subjectKind: 'artifact' });
   for (const id of ids) query.append('subjectId', id);
+  const shareId = 'shareId' in params ? params.shareId : undefined;
+  if (shareId !== undefined) query.append('shareId', shareId);
   const path = params.audience === 'signed_in' ? `/v1/artifact-signed-in-links?${new URLSearchParams({ artifactId: params.artifactId })}`
     : `/v1/public-shares?${query}`;
   const result = StoredContentPublicSharesListResponseV1Schema.parse(await params.request({ method: 'GET', path, signal: params.signal }));
@@ -178,7 +180,8 @@ export async function readArtifactPublicLinksV1(params: Readonly<{
   if (result.publicShares.some(row => row.subject.kind !== 'artifact' || !requested.has(row.subject.id))) {
     throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
   }
-  return result;
+  // Older Homes can return the full roster for this Artifact.
+  return shareId === undefined ? result : { publicShares: result.publicShares.filter(row => row.id === shareId) };
 }
 
 function projectArtifactPublicLinkListFactsV1(resource: Pick<ArtifactPublicLinkKeyholdingResourceV1, 'header'>) {
@@ -449,13 +452,28 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         || !copy.revision)) artifactPublicCopyUnavailable();
       return { identity, copy };
     };
-    if (args.actionId === 'artifact.public_link.list') {
+    const resolveSharePublication = async (shareId: string, exactShare = false) => {
+      const hasShare = async (artifactId: string) => {
+        const { publicShares } = await readArtifactPublicLinksV1({ ...params, artifactId, audience, signal: args.signal,
+          ...(exactShare ? { shareId } : {}) });
+        return publicShares.some(row => row.id === shareId);
+      };
+      // Retained links can still belong to the source. New anonymous links belong to its frozen copy.
+      if (await hasShare(resource.artifactId)) return resource;
       if (copyKind) {
         const { copy } = await readPublicationCopy();
-        return copy ? await readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal })
-          : { publicShares: [] };
+        if (copy && await hasShare(copy.artifactId)) return copy;
       }
-      const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
+      throw Object.assign(new Error('public_share_not_found'), { code: 'public_share_not_found' });
+    };
+    if (args.actionId === 'artifact.public_link.list') {
+      const links = await readArtifactPublicLinksV1({ ...params, artifactId: resource.artifactId, audience, signal: args.signal });
+      if (copyKind) {
+        const { copy } = await readPublicationCopy();
+        if (!copy) return links;
+        const { publicShares } = await readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal });
+        return { publicShares: [...publicShares, ...links.publicShares] };
+      }
       return {
         ...links,
         ...projectArtifactPublicLinkListFactsV1(resource),
@@ -476,32 +494,28 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         return { publicShare };
       }
       const { shareId, cloudDestination: _cloudDestination, ...settings } = update;
-      const body = ArtifactPublicShareUpdateRequestV1Schema.parse(settings);
+      const publication = copyKind ? await resolveSharePublication(shareId) : resource;
+      const artifactId = publication.artifactId;
+      const body = ArtifactPublicShareUpdateRequestV1Schema.parse({ ...settings, artifactId });
       const request = { method: 'PATCH' as const, path: `/v1/public-shares/${encodeURIComponent(shareId)}`, body, signal: args.signal };
-      const response = await updateArtifactPublicReviewSettingsV1({ artifactId: settings.artifactId, shareId }, { ...params, header: resource.header },
+      const response = await updateArtifactPublicReviewSettingsV1({ artifactId, shareId }, { ...params, header: publication.header },
         activation => params.request(activation ? { ...request, body: { ...body, activation } } : request), args.signal);
       const result = ArtifactPublicShareUpdateResponseV1Schema.parse(response);
       args.signal?.throwIfAborted();
       if (result.publicShare.id !== shareId || result.publicShare.subject.kind !== 'artifact'
-        || result.publicShare.subject.id !== input.artifactId || result.publicShare.audience !== undefined) {
+        || result.publicShare.subject.id !== artifactId || result.publicShare.audience !== undefined) {
         throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
       }
       return result;
     }
-    if (args.actionId !== 'artifact.public_link.update' && isArtifactPublicLinkReviewActionIdV1(args.actionId)) return review({ actionId: args.actionId, input, signal: args.signal });
+    if (args.actionId !== 'artifact.public_link.update' && isArtifactPublicLinkReviewActionIdV1(args.actionId)) {
+      const target = ArtifactActionInputSchemasV1[args.actionId].parse(input);
+      const publication = copyKind ? await resolveSharePublication(target.shareId, true) : resource;
+      return review({ actionId: args.actionId, input: { ...target, artifactId: publication.artifactId }, signal: args.signal });
+    }
     if (args.actionId === 'artifact.public_link.revoke' || args.actionId === 'artifact.public_link.audit') {
       const { shareId } = ArtifactActionInputSchemasV1[args.actionId].parse(input);
-      const hasShare = async (artifactId: string) => {
-        const { publicShares } = await readArtifactPublicLinksV1({ ...params, artifactId, audience, signal: args.signal });
-        return publicShares.some(row => row.id === shareId);
-      };
-      // Retained links can still belong to the source. New anonymous links belong to its frozen copy.
-      let found = await hasShare(resource.artifactId);
-      if (!found && copyKind) {
-        const { copy } = await readPublicationCopy();
-        if (copy) found = await hasShare(copy.artifactId);
-      }
-      if (!found) throw Object.assign(new Error('public_share_not_found'), { code: 'public_share_not_found' });
+      await resolveSharePublication(shareId);
       if (args.actionId === 'artifact.public_link.audit') {
         const result = await params.request({ method: 'GET', path: `/v1/public-shares/${encodeURIComponent(shareId)}/access-log`, signal: args.signal });
         args.signal?.throwIfAborted();

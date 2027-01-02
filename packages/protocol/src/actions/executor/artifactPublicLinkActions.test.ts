@@ -3,7 +3,7 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../../crypto/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
 import { projectVerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { describe, expect, it } from 'vitest';
-import { createArtifactPublicLinkActionsV1, createArtifactSignedInLinkJoinActionV1, readArtifactPublicLinkHttpFailureV1, type ArtifactPublicLinkActionIdV1, type ArtifactPublicLinkIssuedV1, type ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
+import { createArtifactPublicLinkActionsV1, createArtifactSignedInLinkJoinActionV1, readArtifactPublicLinkHttpFailureV1, readArtifactPublicLinksV1, type ArtifactPublicLinkActionIdV1, type ArtifactPublicLinkIssuedV1, type ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
 import { sealPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
@@ -44,6 +44,21 @@ async function enrolledRecipient(accountId: string, signingSecret: Uint8Array) {
 }
 
 describe('keyholding Artifact public-link Actions', () => {
+  it('selects the requested link on an older Home that ignores the share filter', async () => {
+    const other = { ...publicShare, id: 'other-share' };
+    let roster = [other, publicShare];
+    const request = async ({ path }: { path: string }) => {
+      expect(new URL(path, 'https://home.example.test').searchParams.get('shareId')).toBe(publicShare.id);
+      return { publicShares: roster };
+    };
+    const read = () => readArtifactPublicLinksV1({ request, artifactId: publicShare.subject.id, shareId: publicShare.id });
+    await expect.soft(read()).resolves.toEqual({ publicShares: [publicShare] });
+    roster = [other];
+    await expect.soft(read()).resolves.toEqual({ publicShares: [] });
+    roster = [other, { ...publicShare, subject: { kind: 'artifact', id: 'foreign-artifact' } }];
+    await expect(read()).rejects.toMatchObject({ code: 'public_share_subject_mismatch' });
+  });
+
   it.each(['plain', 'e2ee'] as const)('never creates an anonymous link for live Workflow bytes (%s)', async encryptionMode => {
     const artifactId = 'private-workflow';
     const revision = { headerVersion: 1, bodyVersion: 1 };
@@ -111,7 +126,6 @@ describe('keyholding Artifact public-link Actions', () => {
       request: async request => {
         if (request.method === 'GET') {
           const subjectId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
-          if (subjectId === artifactId) throw Object.assign(new Error('public_share_forbidden'), { code: 'public_share_forbidden' });
           return { publicShares: active?.subject.id === subjectId ? [active] : [] };
         }
         if (request.method === 'DELETE') {
@@ -182,7 +196,7 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(issued).toHaveLength(2);
   });
 
-  it('opens the Workflow link from its portable copy when the live Workflow cannot be listed', async () => {
+  it('opens the Workflow link from its portable copy when the live Workflow has no link', async () => {
     const artifactId = 'private-workflow';
     const source = { artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'plain' as const,
       dataKey: null, header: { kind: 'workflow-definition.v1', definitionId: artifactId } };
@@ -196,7 +210,7 @@ describe('keyholding Artifact public-link Actions', () => {
       request: async request => {
         expect(request.method).toBe('GET');
         const subjectId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
-        if (subjectId === artifactId) throw Object.assign(new Error('public_share_forbidden'), { code: 'public_share_forbidden' });
+        if (subjectId === artifactId) return { publicShares: [] };
         expect(subjectId).toBe(copyId);
         return { publicShares: [active] };
       },

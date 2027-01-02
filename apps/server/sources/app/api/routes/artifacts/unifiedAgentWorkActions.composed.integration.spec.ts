@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { io as ioClient, type Socket } from 'socket.io-client';
@@ -32,7 +32,7 @@ import { WorkBoardV1Schema, buildWorkBoardItemKeyV1 } from '@happier-dev/protoco
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows';
 import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactActionIdV1Schema, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { PublicShareReviewCommentResultV1Schema, StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
@@ -47,6 +47,7 @@ import { accountRoutes } from '../account/accountRoutes';
 import { registerCommunityIndexRoutes } from '../communityIndex/registerCommunityIndexRoutes';
 import { artifactsRoutes } from './artifactsRoutes';
 import { publicShareRoutes } from '../share/publicShareRoutes';
+import { registerDiscussionRoutes } from '../discussions/registerDiscussionRoutes';
 import { pluginDataRoutes } from '../plugins/data/pluginDataRoutes';
 import { registerPluginAvailabilityRoutes } from '@/app/plugins/availability/routes';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
@@ -116,6 +117,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         pluginDataRoutes(app);
         registerPluginAvailabilityRoutes(app);
         publicShareRoutes(app);
+        registerDiscussionRoutes(app);
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
         const address = app.server.address();
@@ -155,6 +157,101 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         expect(response.status).toBe(200);
         return ArtifactHttpReadV1Schema.parse(await response.json());
     }
+
+    async function publishReviewBoard() {
+        const boardId = randomUUID();
+        expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id: boardId, name: 'Board review' } } }, context))
+            .toMatchObject({ ok: true });
+        const issuedCount = issuedLinks.length;
+        const result = await executor.execute('artifact.public_link.create', {
+            artifactId: boardId, commentMode: 'open', commentVisibility: 'everyone',
+        }, context);
+        if (!result.ok) throw new Error('Expected a published Board review');
+        const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(result.result);
+        const issuedUrl = issuedLinks[issuedCount];
+        if (!issuedUrl) throw new Error('Expected a privately delivered link');
+        const link = new URL(issuedUrl);
+        expect(publicShare.subject.id).not.toBe(boardId);
+        return { boardId, publicShare, link };
+    }
+
+    it('lists and withdraws a retained direct Board link from the source alongside its frozen link', async () => {
+        const { boardId, publicShare: frozen, link } = await publishReviewBoard();
+        const lookupId = randomUUID();
+        // Direct Board publications could be issued before the frozen-copy policy.
+        const retained = await db.publicSessionShare.create({ data: {
+            artifactId: boardId, createdByUserId: accountId, keyDerivation: 'fragment_v1',
+            tokenHash: createHash('sha256').update(lookupId).digest(),
+        } });
+        const list = () => executor.execute('artifact.public_link.list', { artifactId: boardId }, context);
+        expect.soft(await list()).toMatchObject({ ok: true, result: { publicShares: [
+            { id: frozen.id, subject: frozen.subject }, { id: retained.id, subject: { kind: 'artifact', id: boardId } },
+        ] } });
+        expect(await executor.execute('artifact.public_link.revoke', { artifactId: boardId, shareId: retained.id }, context))
+            .toMatchObject({ ok: true, result: { revoked: true } });
+        expect(await db.publicSessionShare.findUnique({ where: { id: retained.id } })).toBeNull();
+        expect(await list()).toMatchObject({ ok: true, result: { publicShares: [{ id: frozen.id }] } });
+        expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${link.pathname.split('/').at(-1)}/content`,
+            headers: { host: link.host } })).statusCode).toBe(200);
+    });
+
+    it('changes frozen Board link settings from the source ID before opening the same link', async () => {
+        const { boardId, publicShare, link } = await publishReviewBoard();
+        const expiresAt = Date.now() + 60 * 60 * 1000;
+        const result = await executor.execute('artifact.public_link.update', {
+            artifactId: boardId, shareId: publicShare.id, expiresAt, maxUses: 5, commentVisibility: 'own_and_replies',
+        }, context);
+        expect.soft(result, result.ok ? undefined : result.errorCode).toMatchObject({
+            ok: true, result: { publicShare: { id: publicShare.id, subject: publicShare.subject,
+                expiresAt, maxUses: 5, commentVisibility: 'own_and_replies' } },
+        });
+        expect.soft(await executor.execute('artifact.public_link.list', { artifactId: boardId }, context)).toMatchObject({
+            ok: true, result: { publicShares: [{ id: publicShare.id, expiresAt, maxUses: 5, commentVisibility: 'own_and_replies' }] },
+        });
+        const opened = await app.inject({ method: 'GET', url: `/v1/public-shares/${link.pathname.split('/').at(-1)}/content`,
+            headers: { host: link.host } });
+        expect(opened.statusCode).toBe(200);
+    });
+
+    it('manages guest comments on a frozen Board link from the source ID', async () => {
+        const { boardId, publicShare, link } = await publishReviewBoard();
+        const guestPath = `/v1/public-shares/${link.pathname.split('/').at(-1)}`;
+        const guestHeaders = { host: link.host, 'x-public-share-guest-secret': randomBytes(32).toString('base64url') };
+        expect((await app.inject({ method: 'GET', url: `${guestPath}/content`, headers: guestHeaders })).statusCode).toBe(200);
+        const posted = await app.inject({
+            method: 'POST', url: `${guestPath}/comments`, headers: guestHeaders,
+            payload: { localId: randomUUID(), content: { t: 'plain', v: {
+                v: 1, parts: [{ t: 'text', text: 'Looks good' }], publicReview: { name: 'Guest' },
+            } } },
+        });
+        expect(posted.statusCode, posted.body).toBe(200);
+        const { id: commentId } = PublicShareReviewCommentResultV1Schema.parse(posted.json()).comment;
+        const target = { artifactId: boardId, shareId: publicShare.id };
+        const list = () => executor.execute('artifact.public_link.comments.list', target, context);
+        const expectResult = (result: Awaited<ReturnType<typeof executor.execute>>) =>
+            expect.soft(result, result.ok ? undefined : result.errorCode);
+        expectResult(await list()).toMatchObject({
+            ok: true, result: { comments: [{ id: commentId, hidden: false, author: 'guest' }] },
+        });
+        expectResult(await executor.execute('artifact.public_link.comments.reply', {
+            ...target, comment: { localId: randomUUID(), replyTo: commentId,
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Thanks' }], publicReview: { name: 'Owner' } } } },
+        }, context)).toMatchObject({ ok: true, result: { comment: { replyTo: commentId } } });
+        expectResult(await executor.execute('artifact.public_link.comments.set_hidden', {
+            ...target, commentId, hidden: true,
+        }, context)).toMatchObject({ ok: true, result: { success: true } });
+        expect.soft(await list()).toMatchObject({
+            ok: true, result: { comments: expect.arrayContaining([
+                expect.objectContaining({ id: commentId, hidden: true }),
+                expect.objectContaining({ author: 'owner', replyTo: commentId }),
+            ]) },
+        });
+        expectResult(await executor.execute('artifact.public_link.comments.delete', { ...target, commentId }, context))
+            .toMatchObject({ ok: true, result: { success: true } });
+        expectResult(await list()).toMatchObject({ ok: true, result: { comments: [{
+            author: 'owner', content: { parts: [{ t: 'text', text: 'Thanks' }] },
+        }] } });
+    });
 
     it('uses the selected Store Design release in another Account and applies a later release to the same Work', async () => {
         const publisher = await db.account.create({ data: { encryptionMode: 'plain' } });

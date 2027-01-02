@@ -39,6 +39,9 @@ type Fixture = Awaited<ReturnType<typeof createReviewedChildAuthorizationFixture
 type Request = Readonly<{ method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; body?: object }>;
 const shares = '/v1/public-shares';
 const list = (artifactId: string): Request => ({ method: 'GET', path: `${shares}?subjectKind=artifact&subjectId=${artifactId}` });
+const findShare = (artifactId: string, shareId: string): Request => ({
+    method: 'GET', path: `${list(artifactId).path}&shareId=${shareId}`,
+});
 const readHeaders = (artifactId: string): Request => ({
     method: 'POST', path: '/v1/artifacts/read', body: { artifactIds: [artifactId], projection: 'headers' },
 });
@@ -124,6 +127,7 @@ it('admits only the Artifact public-link requests of the signed Action and prese
         const share = `${shares}/${shareId}`;
         const discussion: Request = { method: 'GET', path: `/v1/discussions/${discussionId}` };
         const pageRead: Request = { method: 'GET', path: reviewPage };
+        const shareRead = findShare(artifactId, shareId);
         const hide: Request = { method: 'PATCH', path: `${comments}/${commentId}`, body: { artifactId, hidden: true } };
         const comment = { localId: crypto.randomUUID(), replyTo: commentId, content: reviewContent('Owner', 'Today.') };
         const table: readonly Readonly<{ action: ActionId; input: object; requests: readonly Request[] }>[] = [
@@ -132,17 +136,17 @@ it('admits only the Artifact public-link requests of the signed Action and prese
                     { method: 'POST', path: shares, body: publish(newArtifactId) }] },
             { action: 'artifact.public_link.list', input: { artifactId }, requests: [readHeaders(artifactId), list(artifactId)] },
             { action: 'artifact.public_link.update', input: { ...target, commentVisibility: 'own_and_replies' },
-                requests: [readHeaders(artifactId), { method: 'PATCH', path: share, body: { artifactId, commentVisibility: 'own_and_replies' } }] },
+                requests: [readHeaders(artifactId), list(artifactId), { method: 'PATCH', path: share, body: { artifactId, commentVisibility: 'own_and_replies' } }] },
             { action: 'artifact.public_link.audit', input: target,
                 requests: [readHeaders(artifactId), list(artifactId), { method: 'GET', path: `${share}/access-log` }] },
-            { action: 'artifact.public_link.comments.list', input: target, requests: [readHeaders(artifactId), pageRead, discussion] },
+            { action: 'artifact.public_link.comments.list', input: target, requests: [readHeaders(artifactId), shareRead, pageRead, discussion] },
             { action: 'artifact.public_link.comments.reply', input: { ...target, comment },
-                requests: [readHeaders(artifactId), { method: 'GET', path: `${reviewPage}&limit=1` }, discussion,
+                requests: [readHeaders(artifactId), shareRead, { method: 'GET', path: `${reviewPage}&limit=1` }, discussion,
                     { method: 'POST', path: comments, body: { artifactId, comment } }] },
             { action: 'artifact.public_link.comments.set_hidden', input: { ...target, commentId, hidden: true },
-                requests: [readHeaders(artifactId), hide] },
+                requests: [readHeaders(artifactId), shareRead, hide] },
             { action: 'artifact.public_link.comments.delete', input: { ...target, commentId },
-                requests: [readHeaders(artifactId), { method: 'DELETE', path: hide.path, body: { artifactId } }] },
+                requests: [readHeaders(artifactId), shareRead, { method: 'DELETE', path: hide.path, body: { artifactId } }] },
         ];
         for (const { action, input, requests } of table) {
             const root = await f.root(action, input);
@@ -155,6 +159,14 @@ it('admits only the Artifact public-link requests of the signed Action and prese
         }
 
         const reader = await f.root('artifact.public_link.comments.list', target);
+        const selected = await send(f, reader, shareRead);
+        expect.soft(selected.json()).toMatchObject({ publicShares: [{ id: shareId, subject: { kind: 'artifact', id: artifactId } }] });
+        const mismatchedShare = await send(f, reader, findShare(artifactId, otherLink.shareId));
+        expect.soft(mismatchedShare.json()).toEqual({ publicShares: [] });
+        const privateRoster = await send(f, reader, list(artifactId));
+        expect.soft(privateRoster.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+        const foreignRoster = await send(f, reader, findShare(otherLink.artifactId, otherLink.shareId));
+        expect.soft(foreignRoster.json()).toMatchObject({ error: 'public_share_forbidden' });
         const wrongDiscussion = await send(f, reader, { method: 'GET', path: `/v1/discussions/${ordinaryDiscussion.value.discussion.id}` });
         expect.soft(wrongDiscussion.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
         const sibling = await send(f, reader, hide);
@@ -165,6 +177,13 @@ it('admits only the Artifact public-link requests of the signed Action and prese
         expect.soft(missingScope.json()).toMatchObject({ error: 'credential_scope_denied' });
         const foreign = await send(f, reader, { method: 'GET', path: otherLink.reviewPage });
         expect.soft(foreign.json()).toMatchObject({ error: 'artifact_access_forbidden' });
+
+        for (const action of ['artifact.public_link.update', 'artifact.public_link.audit', 'artifact.public_link.revoke'] as const) {
+            const input = action === 'artifact.public_link.update' ? { ...target, maxUses: 5 } : target;
+            const management = await f.root(action, input);
+            const response = await send(f, management, shareRead);
+            expect.soft(response.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+        }
 
         const root = await f.root('artifact.public_link.revoke', target);
         for (const request of [readHeaders(artifactId), list(artifactId), { method: 'DELETE', path: share }] as const) {
