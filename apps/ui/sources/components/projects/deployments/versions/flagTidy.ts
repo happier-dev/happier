@@ -28,15 +28,15 @@ export function flagKeptEnvironments({ environments }: Pick<DeploymentChangeView
 
 /**
  * Which pile a flag is in. It only sorts: nothing changes or leaves because of it.
- * `complete` says that every Environment was read; without that, or before an app was ever seen asking, nothing is suggested.
+ * `complete` says that every Environment was read. Only removal also requires a serving observation in each Environment.
  */
 export function flagTidy({ environments }: Pick<DeploymentChangeView, 'environments'>, nowMs: number, complete: boolean): FlagTidy | null {
     if (!complete || environments.length === 0) return null;
     if (flagKeptEnvironments({ environments }).length > 0) return null;
-    if (environments.some((version) => versionTestHolds(version) || version.lastAskedOnDay === null || version.publishedAtMs === null)) return null;
+    if (environments.some((version) => versionTestHolds(version) || version.publishedAtMs === null)) return null;
     const quietDays = flagQuietDays({ environments }, nowMs);
     if (quietDays < SETTLED_DAYS) return null;
     const one = environments[0]!.oneVersionId;
-    const settled = one !== null && environments.every((version) => version.oneVersionId === one);
-    return settled ? 'removable' : quietDays >= UNTOUCHED_DAYS ? 'unchanged' : null;
+    if (one !== null && environments.every((version) => version.oneVersionId === one && version.lastAskedOnDay !== null)) return 'removable';
+    return quietDays >= UNTOUCHED_DAYS ? 'unchanged' : null;
 }

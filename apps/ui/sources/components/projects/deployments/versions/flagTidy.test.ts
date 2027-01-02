@@ -27,10 +27,16 @@ describe('which pile a flag is in', () => {
         expect(flagTidy(flag(89, {}), NOW, true)).toBeNull();
         expect(flagTidy(flag(90, {}), NOW, true)).toBe('unchanged');
     });
-    it('suggests nothing while an Environment is not known or was never asked', () => {
+    it('suggests nothing when an Environment is missing from the reading', () => {
         expect(flagTidy(flag(120, { oneVersionId: 'a' }), NOW, false)).toBeNull();
-        expect(flagTidy(flag(120, { oneVersionId: 'a' }, { oneVersionId: 'a', lastAskedOnDay: null }), NOW, true)).toBeNull();
     });
+    it.each([[30, null], [89, null], [90, 'unchanged'], [120, 'unchanged']] as const)(
+        'offers only Ask from 90 days when a published Environment has never been asked (%s days)',
+        (days, pile) => {
+            const change = flag(days, { oneVersionId: 'a', lastAskedOnDay: '2026-04-01' }, { oneVersionId: 'a', lastAskedOnDay: null });
+            expect(flagTidy(change, NOW, true)).toBe(pile);
+        },
+    );
     it('leaves a flag alone while a test holds it or when somebody keeps it on purpose', () => {
         expect(flagTidy(flag(120, { oneVersionId: 'a', keptOnPurpose: true }), NOW, true)).toBeNull();
         expect(flagTidy(flag(120, { test: createVisitorTest('running') }), NOW, true)).toBeNull();
