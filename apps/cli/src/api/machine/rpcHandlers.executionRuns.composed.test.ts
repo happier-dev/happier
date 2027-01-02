@@ -826,7 +826,7 @@ describe('detached execution-run Machine composition', () => {
     expect(h.accountReads()).not.toContain('Bearer custodian-token');
 
     for (const method of ['ensure', 'send'] as const) {
-      // Each cold entry needs a terminal Run. Stop on a reopened Run only acts on its current turn.
+      // Each cold entry needs a terminal Run. An idle reopened Run is also stoppable.
       phase = `resumable native Run admission for cold ${method}`;
       const retainedStart = await deps.executionRunStart(null, { intent: 'agent', backendTarget: { kind: 'backend', backendId: `${pluginId}/agent` },
         instructions: 'Prepare the retained native Run.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' }, options);
@@ -855,9 +855,10 @@ describe('detached execution-run Machine composition', () => {
       expect(parseProcessOwnerTag(resumedChild.owner)?.owner).toEqual({ kind: 'run', runId: retainedRunId });
       if (method === 'ensure') {
         phase = 'Stop with no active turn on a reopened native Run';
-        expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true });
+        expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true, status: 'cancelled' });
+        expect(await deps.executionRunWait(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true, status: 'cancelled' });
         expect(await deps.executionRunGet(null, { runId: retainedRunId }, options)).toMatchObject({
-          run: { runId: retainedRunId, status: 'running', turnInFlight: false },
+          run: { runId: retainedRunId, status: 'cancelled' },
         });
       }
     }
