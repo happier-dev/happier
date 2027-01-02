@@ -11979,6 +11979,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.reviewChooser.required'
     | 'plugins.triage.surface.reviewChooser.starting'
     | 'plugins.triage.surface.reviewChooser.unknown'
+    | 'plugins.triage.surface.reviewChooser.unknownRetry'
     | 'plugins.triage.surface.reviewChooser.walkthrough'
     | 'plugins.triage.surface.routeTooLong.description'
     | 'plugins.triage.surface.routeTooLong.title'
@@ -24989,6 +24990,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.reviewChooser.required",
   "plugins.triage.surface.reviewChooser.starting",
   "plugins.triage.surface.reviewChooser.unknown",
+  "plugins.triage.surface.reviewChooser.unknownRetry",
   "plugins.triage.surface.reviewChooser.walkthrough",
   "plugins.triage.surface.routeTooLong.description",
   "plugins.triage.surface.routeTooLong.title",
