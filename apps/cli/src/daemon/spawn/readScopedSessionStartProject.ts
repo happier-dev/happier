@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
@@ -33,12 +34,12 @@ function requireScopedProject(read: Awaited<ReturnType<typeof readScopedSessionG
       authorization: read.authorization, requester: read.requester };
   }
   if (read && 'projectAuthenticationFailure' in read) {
-    const refusal = read.projectAuthenticationFailure;
-    throw Object.assign(new Error(refusal.message), { code: refusal.code });
+    throw new PluginError(read.projectAuthenticationFailure);
   }
   if (read && 'refusal' in read) {
     const { error } = read.refusal;
-    throw Object.assign(new Error(error), { code: error, ...('reason' in read.refusal ? { reason: read.refusal.reason } : {}) });
+    const reason = 'reason' in read.refusal ? read.refusal.reason : undefined;
+    throw new PluginError({ code: error, ...(reason ? { details: { reason } } : {}) });
   }
   throw Object.assign(new Error(startProjectMissing.message), { code: startProjectMissing.code });
 }

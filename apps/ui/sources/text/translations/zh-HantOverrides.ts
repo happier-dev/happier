@@ -8085,6 +8085,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         scmCommitIdentityRequired: 'Git 無法辨識你在這台機器上的身分。請為此儲存庫或在這台機器上設定 user.name 和 user.email，然後重新提交。',
         scmOutcomeUnknown: 'Happier 無法確認此操作是否已完成。請先重新整理並檢查，再決定是否重試。',
         projectNotPartOfSession: '此專案不屬於這個工作階段。若要處理其中的檔案，請在「更改專案」中選擇它，或在該專案中啟動新的工作階段。',
+        projectNotOpenedHere: '這台電腦無法開啟這個工作階段的專案。請在 App 中開啟該工作階段，然後再試一次。',
         sharedAccountOtherDevice: '此共用帳戶是為你的另一部裝置設定的。要在這裡使用，請選擇此裝置，然後請共用者再次共用。之後，它將無法再在另一部裝置上使用。',
         sharedAccountDeviceChanged: '你的另一部裝置在同一時刻被選取。請重試。',
         keySignerUnavailable: '此裝置無法為你的帳戶確認此操作。請使用電腦或手機上的 Happier 應用程式。如果是其他人設定的，請對方操作。',

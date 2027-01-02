@@ -908,6 +908,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         || code === 'saved_view_reorder_not_applied') return t('entityDragDrop.reasons.generic');
     if (code === 'project_workspace_unavailable') return t('terminalEmbedded.errors.projectWorkspaceUnavailable');
     if (code === 'project_not_part_of_session') return t('errors.projectNotPartOfSession');
+    if (code === 'project_session_grant_authentication_failed') return t('errors.projectNotOpenedHere');
     if (code === 'terminal_busy') return t('terminalEmbedded.errors.busy');
     const sshFailure = resolveSshSignInFailureCopy(code, record.error ?? record.message);
     if (sshFailure) return sshFailure;

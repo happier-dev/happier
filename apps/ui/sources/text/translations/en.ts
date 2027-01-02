@@ -9563,6 +9563,7 @@ const enErrors = {
   scmCommitIdentityRequired: 'Git doesn’t know who you are on this Machine. Set user.name and user.email for this repository or on this Machine, then commit again.',
   scmOutcomeUnknown: 'Happier couldn’t confirm whether this finished. Refresh and check before trying again.',
   projectNotPartOfSession: 'This Project isn’t part of this Session. Choose it under “Change project”, or start a new Session in it, to work on its files.',
+  projectNotOpenedHere: 'This computer couldn’t open this Session’s Project. Open the Session in the App, then try again.',
   sharedAccountOtherDevice: 'This shared account is set up for another of your devices. To use it here, choose this device, then ask the person who shared it to share it again. After that, it no longer works on the other device.',
   sharedAccountDeviceChanged: 'Another of your devices was chosen at the same moment. Try again.',
   keySignerUnavailable: 'This device can’t confirm this for your Account. Use the Happier app on your computer or phone. If somebody else set this up, ask them to do it.',

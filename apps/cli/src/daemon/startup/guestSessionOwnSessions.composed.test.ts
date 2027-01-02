@@ -3734,7 +3734,7 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
     },
   });
   const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: [DOCUMENT_PREVIEWS_PLUGIN_ID, DESIGN_PLUGIN_ID],
+    runtimeOptions: { pluginIds: [DOCUMENT_PREVIEWS_PLUGIN_ID, DESIGN_PLUGIN_ID, DATABASE_PLUGIN_ID_V1],
       runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: {}, resolveServerFeaturesSnapshot: () => undefined,
         resolveRouteOwners: () => ({ designRender }) }), resolveCurrentMachineId: () => home.machineId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }),
@@ -3828,23 +3828,42 @@ it.each(['full', 'restricted'] as const)('inspects an Office file as the encrypt
     ],
   } })).toMatchObject({ status: 'updated' });
   const installation = readInstallationIdentityIfExistsSync()!;
-  const selectedGrant = await sealMachineSessionSecretGrantV1({
-    issuer: { homeId: home.serverId, accountId: guest.accountId }, sessionCipher: createSessionDataKeyCipher(key),
-    subject: { v: 1, kind: 'session', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
-      credential: { kind: 'startProject', workspaceRef: selectedRef } },
-    installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url'),
-    content: { kind: 'startProject', project: { rows: { workspaceRefs: [changedWorkspace] } } }, randomBytes,
-  });
-  const selected = await axios.post(`${home.baseUrl}/v1/sessions/${actions.sessionId}/machine-secret-grants`, {
-    operation: 'set', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
-    project: selectedRef, grants: [selectedGrant],
-  }, { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
-  expect(selected.data, JSON.stringify(selected.data)).toMatchObject({ ok: true });
+  const installationXWingPublicKey = decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url');
+  const selectProject = async (sessionKey: Uint8Array) => {
+    const grant = await sealMachineSessionSecretGrantV1({
+      issuer: { homeId: home.serverId, accountId: guest.accountId }, sessionCipher: createSessionDataKeyCipher(sessionKey),
+      subject: { v: 1, kind: 'session', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
+        credential: { kind: 'startProject', workspaceRef: selectedRef } },
+      installationXWingPublicKey,
+      content: { kind: 'startProject', project: { rows: { workspaceRefs: [changedWorkspace] } } }, randomBytes,
+    });
+    const selected = await axios.post(`${home.baseUrl}/v1/sessions/${actions.sessionId}/machine-secret-grants`, {
+      operation: 'set', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
+      project: selectedRef, grants: [grant],
+    }, { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
+    expect(selected.data, JSON.stringify(selected.data)).toMatchObject({ ok: true });
+  };
+  await selectProject(key);
   expect.soft(await opened?.readProjectWorkspace()).toMatchObject({ resolution: { kind: 'resolved', ref: changedWorkspace } });
   expect.soft(await inspect({ workspaceId: changedWorkspace.id }), 'the currently selected Project').toMatchObject({
     ok: true, result: { kind: 'inspected', pptxText: { text: 'Slide one' } },
   });
   expect.soft(await inspect(), 'the former Project').toMatchObject({ ok: false, errorCode: 'project_not_part_of_session' });
+
+  // Home accepts the exact Project and recipient, but the computer cannot open this stale grant.
+  await selectProject(randomBytes(32));
+  const unopened = {
+    ok: false, errorCode: 'project_session_grant_authentication_failed',
+    error: "This computer couldn't verify the Project grant. Open the Session in the App to bring it again.",
+  };
+  openFilesystem.mockClear();
+  expect.soft(await inspect({ workspaceId: changedWorkspace.id }), 'Project grant refusal from checkout').toMatchObject(unopened);
+  expect.soft(openFilesystem).not.toHaveBeenCalled();
+  expect.soft(await actions.run(ACTION_INVOKE_ACTION_ID_V1, {
+    action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) },
+    input: { scope: { kind: 'worktree', accountId: guest.accountId, installationId: home.installationId, projectKey: changedWorkspace.projectKey,
+      workspace: { serverId: home.serverId, machineId: home.machineId, workspaceId: changedWorkspace.id, rootPath: changedWorkspace.rootPath } } },
+  }), 'Project grant refusal from dotenv').toMatchObject(unopened);
 
   const cleared = await axios.post(`${home.baseUrl}/v1/sessions/${actions.sessionId}/machine-secret-grants`, {
     operation: 'set', sessionId: actions.sessionId, machineId: home.machineId, installationId: home.installationId,
