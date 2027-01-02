@@ -307,6 +307,9 @@ export const DesignRepoFrameEditResultSchema = DesignRepoSaveResultSchema.extend
         ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, frameId: designId,
         frameRevision, viewportId: designId, modeId: designId,
     }) }).optional(),
+    designCheckRead: z.strictObject({ action: z.literal(DESIGN_ACTION_IDS.read), input: z.strictObject({
+        ref: DesignRepoRefSchema, includeAssets: z.literal('scene'), renderTarget: DesignReadRenderTargetSchema,
+    }) }).optional(),
 });
 
 export const DesignRepoListResultSchema = z.strictObject({ works: z.array(z.union([

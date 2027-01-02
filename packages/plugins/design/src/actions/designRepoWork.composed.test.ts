@@ -186,7 +186,10 @@ it.each([false, true])('admits one checkout to save a UI frame edit and preserve
     const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
     try {
         const sibling = folder + manifest.frames.CON!.file;
-        const originalSibling = await readFile(join(root, sibling));
+        const beforePeer = await readFile(join(root, sibling), 'utf8');
+        const originalSibling = Buffer.from(beforePeer.replace('Launch', 'Peer change'));
+        expect(originalSibling.toString()).not.toBe(beforePeer);
+        await writeFile(join(root, sibling), originalSibling);
         const input = { ref, repoSaveBasis: opened.repoSaveBasis, frameId: 'Frame',
             expectedFrameRevision: opened.work.frames.Frame!.frameRevision, mutationId: 'repo-text-change',
             operations: [{ op: 'set_text', nodeId: 'title', text: 'Ready to publish' }] };

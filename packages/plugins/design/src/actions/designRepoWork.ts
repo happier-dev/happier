@@ -20,6 +20,7 @@ import {
 } from '../artifacts/designWorkV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes } from '../render/resolveDesignRenderScene.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { applyDesignFrameOperations, checksAfterEdit } from './designFrameEditing.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import {
@@ -514,10 +515,21 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     }, manifest, source);
     const frameRevision = saved.frameRevisions[frameId]!;
     updated.data.frames[frameId] = { ...updated.data.frames[frameId]!, frameRevision };
-    const [designCheck] = await checksAfterEdit({ ref, repoSaveBasis: saved.repoSaveBasis }, updated.data, [frameId],
-        () => readBreakpoints(updated.data), opened.repoTokenModes);
+    // Keep the editor's admitted observations in the receipt. Check uses the checkout
+    // scene already read for the edit, plus the hashes for the files this edit wrote.
+    const files = { ...saved.repoSaveBasis.files };
+    for (const [id, entry] of Object.entries(manifest.value.frames)) {
+        if (saved.frameRevisions[id] !== before.frames[id]?.frameRevision) continue;
+        for (const file of frameFiles(entry)) files[file] = opened.repoSaveBasis.files[file]!;
+    }
+    const [designCheck] = manifest.value.designSystemRef && !opened.repoSaveBasis.systemFiles
+        ? []
+        : await checksAfterEdit({ ref, repoSaveBasis: { ...saved.repoSaveBasis, files } }, updated.data, [frameId],
+            () => readBreakpoints(updated.data), opened.repoTokenModes);
     return { ...saved, frameRevision, result: { inverse: next.inverse },
-        ...(designCheck ? { designCheck } : {}) };
+        ...(designCheck ? { designCheck } : { designCheckRead: {
+            action: DESIGN_ACTION_IDS.read, input: { ref, includeAssets: 'scene' as const, renderTarget: { frameId } },
+        } }) };
 }
 
 export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input: z.output<typeof DesignRepoPagesInputSchema>) {
