@@ -1,7 +1,7 @@
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal, readScopedRunSignIns, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows, retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
@@ -837,6 +837,10 @@ export function createCliActionHost(params: CliActionExecutorParams):
         if (projected.token !== originalAuthorization.token
           || !sameStrictJsonValue(projected.binding, originalAuthorization.binding)) return null;
         authorization = retainVerifiedExternalActionRequester({ ...retainedRequester, authorization: projected });
+        if (originalAuthorization.binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
+          const runSignIns = readScopedRunSignIns(originalAuthorization);
+          if (runSignIns) retainScopedRunSignIns(authorization, runSignIns);
+        }
         rebindRequestPluginCollectionQuery(originalAuthorization, authorization);
       }
       copyAdmittedStart(originalAuthorization, authorization);

@@ -20,6 +20,7 @@
     "src/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset.test.ts",
     "src/session/services/sendSessionMessage.resumeFailure.test.ts",
     "src/daemon/computer/windowRetirement.composed.test.ts",
+    "src/daemon/externalActions/executeExternalAction.scopedRunStart.composed.test.ts",
     "src/machines/managed/restrictedMachineEnrollment.composed.integration.spec.ts",
     "src/machines/managed/brokerAgentPermission.testkit.ts",
     "src/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support.ts",
