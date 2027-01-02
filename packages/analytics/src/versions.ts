@@ -273,8 +273,9 @@ export function createDeploymentVersions(options: Readonly<{
             try { inside = new URL(referrer).origin === page?.location.origin; } catch { /* An invalid referrer is unknown. */ }
         }
         const navigation = globalThis.performance?.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
-        const continuing = inside || navigation?.type === 'reload' || navigation?.type === 'back_forward';
-        // A continuation with no saved entry is unknown, even when storage cannot be read.
+        const reloaded = navigation?.type === 'reload';
+        const continuing = inside || reloaded || navigation?.type === 'back_forward';
+        // A continuation is unknown until storage answers.
         const direct = referrer === '' && !continuing ? { source: ANALYTICS_DIRECT_SOURCE_KEY } : undefined;
         entryFacts = campaignFacts(campaign, direct, inside ? undefined : referrer);
         try {
@@ -283,6 +284,8 @@ export function createDeploymentVersions(options: Readonly<{
             if (continuing || (referrer === '' && !campaign?.utm_campaign)) {
                 const saved: unknown = JSON.parse(storage?.getItem(attributionKey) ?? 'null');
                 if (isRecord(saved)) entryFacts = campaignFacts(campaign, saved);
+                // A reload keeps the page's referrer. With nothing saved, consent came after the page first opened.
+                else if (reloaded && referrer === '') entryFacts = campaignFacts(campaign, { source: ANALYTICS_DIRECT_SOURCE_KEY });
             }
             if (Object.keys(entryFacts).length) storage?.setItem(attributionKey, JSON.stringify(entryFacts));
             else storage?.removeItem(attributionKey);

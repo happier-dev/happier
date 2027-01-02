@@ -191,6 +191,43 @@ describe('Deployment version client', () => {
         }
     });
 
+    it('counts a direct visit when the site reloads the page after consent, and keeps it inside', async () => {
+        const storage = new Map<string, string>();
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => storage.set(key, value),
+            removeItem: (key: string) => storage.delete(key),
+        });
+        let navigation: NavigationTimingType = 'navigate';
+        vi.stubGlobal('performance', { getEntriesByType: () => [{ type: navigation }] });
+        const facts: unknown[] = [];
+        try {
+            const load = (path: string, referrer: string, consent: 'allowed' | 'unknown') => Analytics.createDeploymentVersions({
+                endpoint: 'https://home.example.test/answer',
+                document: { location: new URL(path, 'https://site.example/'), referrer },
+                fetch: async (_, options) => {
+                    facts.push(JSON.parse(String(options?.body)).facts);
+                    return Response.json({ versions: [] });
+                },
+            }).load({ path, consent });
+            await load('/', '', 'unknown');
+            navigation = 'reload';
+            await load('/', '', 'allowed');
+            navigation = 'navigate';
+            await load('/next', 'https://site.example/', 'allowed');
+            expect(facts).toEqual([undefined, { source: ANALYTICS_DIRECT_SOURCE_KEY }, { source: ANALYTICS_DIRECT_SOURCE_KEY }]);
+
+            storage.clear();
+            facts.length = 0;
+            await load('/inside', 'https://site.example/', 'unknown');
+            navigation = 'reload';
+            await load('/inside', 'https://site.example/', 'allowed');
+            expect(facts).toEqual([undefined, undefined]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('keeps a no-referrer campaign with Direct and sends no attribution without consent', async () => {
         const requests: unknown[] = [];
         const client = Analytics.createDeploymentVersions({

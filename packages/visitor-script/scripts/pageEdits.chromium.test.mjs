@@ -350,6 +350,11 @@ test('installed tag sends entry attribution across documents and reload', async 
         return response.request().postDataJSON().facts?.source;
       };
       assert.equal(await sourceAfter(() => page.goto(origin + '/attribution-entry?installed', { referer: entry.referrer })), entry.source);
+      if (!entry.blocked) {
+        // Sites that reload after consent have nothing saved from the first load.
+        await page.evaluate(() => sessionStorage.clear());
+        assert.equal(await sourceAfter(() => page.reload()), entry.source);
+      }
       const hidesReferrer = entry.source === 'google.com' && !entry.blocked;
       await page.evaluate(hideReferrer => {
         const link = document.createElement('a');
