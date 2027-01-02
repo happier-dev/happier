@@ -279,10 +279,10 @@ export type DesignEditorMountInput = Readonly<{
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** The page is in front again after another tab or page was; returns the unsubscribe. */
   watchReturn?(listener: () => void): () => void;
-  /** Follow this Work's own saved revision, so a change made elsewhere arrives while the Work is open. */
+  /** Follow this Work's own saved revision, so a change made elsewhere arrives while the Work is open. Without a revision, the change was announced but not read. */
   watchRevision?(
     artifactId: string,
-    onRevision: (revision: ArtifactRevisionV1) => void,
+    onRevision: (revision?: ArtifactRevisionV1) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** Follow the revision of a System referenced by this Work. */
@@ -5154,7 +5154,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!sameDesignContent(snapshot, entry.restore.work)) {
           // Going back a version would also take out what somebody else, or a step outside this history, changed since.
           layerHistory.invalidate(found => found === entry);
-          throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
+          throw new Error(say('plugins.design.ui.undoWouldTakeOutNewer', 'This step can no longer be undone, because that would also take out newer changes.'));
         }
         const { bodyVersion } = artifactBasis().revision;
         const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
@@ -5808,8 +5808,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     listenOnEditorWindow('online', retryWhenReachable);
   }
   if (artifact && !input.frozenPreview && (!input.retainSavedRevision || input.refinement) && input.watchRevision) {
-    void input.watchRevision(artifact.ref.artifactId, revision => {
-      const behind = () => !observationSignal.aborted && revisionAhead(revision, artifact.revision);
+    const follow = (revision?: ArtifactRevisionV1): void => {
+      const behind = () => !observationSignal.aborted && (!revision || revisionAhead(revision, artifact.revision));
       // This editor's own save reports its revision first.
       void pending.then(failure => {
         if (!behind()) return;
@@ -5819,17 +5819,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             if (!behind()) return;
             const wasEditable = canEdit;
             await reopen(undefined, undefined, 'revision-watch');
+            if (unreadChange) {
+              unreadChange = false;
+              input.onStatus('');
+            }
             if (!wasEditable && canEdit && failure?.retry) showSaveRetry(failure.retry);
-          }, false, async () => {}, { retainRetry: true });
+          }, false, async error => {
+            // A save that still waits for its own Retry reads the newer version with it.
+            if (failure?.retry) return;
+            const message = await failureText(error, say('plugins.design.ui.theWorkCouldNotBe', 'The design could not be reopened.'), input.presentFailure, input.signal);
+            if (!behind() || stopped()) return;
+            unreadChange = true;
+            input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: async () => follow(revision) });
+          }, { retainRetry: true });
           return;
         }
         // Refine keeps its chosen drawing and compares proposals with the Home's current revision.
-        if (observedRevision && !revisionAhead(revision, observedRevision)) return;
+        if (!revision || observedRevision && !revisionAhead(revision, observedRevision)) return;
         observedRevision = revision;
         for (const discussion of discussions.values()) projectDiscussion(discussion);
         render();
       });
-    }, { signal: observationSignal }).catch(() => undefined);
+    };
+    let unreadChange = false;
+    void input.watchRevision(artifact.ref.artifactId, follow, { signal: observationSignal }).catch(() => undefined);
   }
   if (!input.frozenPreview && (artifact || linkReviewDemand.openLinkReview) && input.watchDiscussions) {
     void input.watchDiscussions(artifact?.ref.artifactId, () => {

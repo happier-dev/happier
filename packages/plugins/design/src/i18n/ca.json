@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "El rebut de la imatge desada no està disponible.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "L’historial de versions de Design no està disponible.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "Aquesta versió de Design no està disponible.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "Aquest pas ja no es pot desfer, perquè també es perdrien canvis més recents.",
   "plugins.design.ui.backCouldNotLeaveThis": "El botó «Enrere» no ha pogut sortir d’aquesta pàgina.",
   "plugins.design.ui.theProjectsCouldNotBe": "No s’han pogut obrir els projectes.",
   "plugins.design.ui.theMachinePickerCouldNot": "No s’ha pogut obrir el selector de màquines.",

@@ -194,8 +194,9 @@ export async function mountDesignPage(context: RenderContext) {
         const resource = { hostRead: 'artifact.get' as const, input: { artifactId } };
         return hostApi.watchResource(resource, event => {
             if (event.kind === 'invalidated') void hostApi.readResource(resource, watchOptions)
-                .then(({ bytes }) => onRevision(ArtifactRevisionV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes)))))
-                .catch(() => undefined);
+                .then(({ bytes }) => ArtifactRevisionV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes))))
+                .catch(() => undefined)
+                .then(onRevision);
         }, watchOptions);
     };
     const watchLibrary: DesignEditorMountInput['watchLibrary'] = (artifactId, onRevision, watchOptions) =>

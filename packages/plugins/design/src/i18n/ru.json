@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "Подтверждение сохранения изображения недоступно.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "История версий Design недоступна.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "Эта версия Design недоступна.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "Этот шаг больше нельзя отменить: при этом пропали бы и более новые изменения.",
   "plugins.design.ui.backCouldNotLeaveThis": "Не удалось уйти с этой страницы кнопкой «Назад».",
   "plugins.design.ui.theProjectsCouldNotBe": "Не удалось открыть проекты.",
   "plugins.design.ui.theMachinePickerCouldNot": "Не удалось открыть выбор машины.",

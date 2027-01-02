@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "O recibo da imagem salva não está disponível.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "O histórico de versões do Design não está disponível.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "Esta versão do Design não está disponível.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "Esta etapa não pode mais ser desfeita, porque isso também removeria alterações mais recentes.",
   "plugins.design.ui.backCouldNotLeaveThis": "“Voltar” não conseguiu sair desta página.",
   "plugins.design.ui.theProjectsCouldNotBe": "Não foi possível abrir os projetos.",
   "plugins.design.ui.theMachinePickerCouldNot": "Não foi possível abrir o seletor de máquinas.",

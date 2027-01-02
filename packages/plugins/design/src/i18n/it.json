@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "La ricevuta dell’immagine salvata non è disponibile.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "La cronologia delle versioni di Design non è disponibile.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "Questa versione di Design non è disponibile.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "Questo passaggio non si può più annullare, perché si perderebbero anche modifiche più recenti.",
   "plugins.design.ui.backCouldNotLeaveThis": "«Indietro» non ha potuto lasciare questa pagina.",
   "plugins.design.ui.theProjectsCouldNotBe": "Impossibile aprire i progetti.",
   "plugins.design.ui.theMachinePickerCouldNot": "Impossibile aprire il selettore delle macchine.",

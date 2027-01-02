@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "保存した画像の受領情報は利用できません。",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "Design のバージョン履歴は利用できません。",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "この Design バージョンは利用できません。",
+  "plugins.design.ui.undoWouldTakeOutNewer": "この手順は元に戻せなくなりました。元に戻すと、より新しい変更も失われます。",
   "plugins.design.ui.backCouldNotLeaveThis": "「戻る」でこのページを離れられませんでした。",
   "plugins.design.ui.theProjectsCouldNotBe": "プロジェクトを開けませんでした。",
   "plugins.design.ui.theMachinePickerCouldNot": "マシンの選択画面を開けませんでした。",

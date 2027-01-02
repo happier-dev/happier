@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "Le reçu de l’image enregistrée est indisponible.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "L’historique des versions de Design est indisponible.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "Cette version de Design est indisponible.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "Cette étape ne peut plus être annulée, car cela supprimerait aussi des modifications plus récentes.",
   "plugins.design.ui.backCouldNotLeaveThis": "« Retour » n’a pas pu quitter cette page.",
   "plugins.design.ui.theProjectsCouldNotBe": "Impossible d’ouvrir les projets.",
   "plugins.design.ui.theMachinePickerCouldNot": "Impossible d’ouvrir le sélecteur de machine.",

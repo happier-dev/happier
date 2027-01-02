@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "Der Beleg für das gespeicherte Bild ist nicht verfügbar.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "Der Design-Versionsverlauf ist nicht verfügbar.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "Diese Design-Version ist nicht verfügbar.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "Dieser Schritt lässt sich nicht mehr rückgängig machen, weil dabei auch neuere Änderungen verloren gingen.",
   "plugins.design.ui.backCouldNotLeaveThis": "„Zurück“ konnte diese Seite nicht verlassen.",
   "plugins.design.ui.theProjectsCouldNotBe": "Die Projekte konnten nicht geöffnet werden.",
   "plugins.design.ui.theMachinePickerCouldNot": "Die Rechnerauswahl konnte nicht geöffnet werden.",

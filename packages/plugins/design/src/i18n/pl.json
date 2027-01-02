@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "Potwierdzenie zapisania obrazu jest niedostępne.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "Historia wersji Design jest niedostępna.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "Ta wersja Design jest niedostępna.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "Tego kroku nie można już cofnąć, ponieważ przepadłyby też nowsze zmiany.",
   "plugins.design.ui.backCouldNotLeaveThis": "Przycisk „Wstecz” nie mógł opuścić tej strony.",
   "plugins.design.ui.theProjectsCouldNotBe": "Nie udało się otworzyć projektów.",
   "plugins.design.ui.theMachinePickerCouldNot": "Nie udało się otworzyć wyboru maszyny.",

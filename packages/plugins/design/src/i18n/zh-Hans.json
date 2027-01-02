@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "已保存图片的回执不可用。",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "Design 版本历史不可用。",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "此 Design 版本不可用。",
+  "plugins.design.ui.undoWouldTakeOutNewer": "此步骤无法再撤销，因为这也会移除较新的更改。",
   "plugins.design.ui.backCouldNotLeaveThis": "“返回”无法离开此页面。",
   "plugins.design.ui.theProjectsCouldNotBe": "无法打开项目。",
   "plugins.design.ui.theMachinePickerCouldNot": "无法打开机器选择器。",

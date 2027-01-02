@@ -6917,6 +6917,8 @@ describe('Studio editing commands', () => {
         return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, historical,
             waitingEdits: createDesignWaitingEdits({ request: deviceState, key: 'designWaitingEdits:["home","work"]' }),
             publishRevision: () => revisionListener?.(head.revision),
+            /** The Home announced a newer revision whose read failed. */
+            announceUnread: () => revisionListener?.(),
             saveObservedEdit, approveDirectAgentText, publishCurrentUiContext,
             saveObservedText: (nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy'], targetFrameId = frameId) =>
                 saveObservedEdit([{ op: 'set_text', nodeId, text }], author, targetFrameId),
@@ -7658,6 +7660,23 @@ describe('Studio editing commands', () => {
         }
         expect(f.nodes()[textOf(id)]).toMatchObject({ text: 'Typed here' });
         expect(f.waitingEditCount()).toBe(0);
+    });
+
+    it('says that somebody else’s change could not be read, and Retry brings it in', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const shown = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!.textContent;
+        await f.saveObservedText(textId, 'Saved by somebody else', { kind: 'person', accountId: 'collaborator' });
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'server_unreachable' }));
+        await act(async () => f.announceUnread());
+        expect(shown()).not.toBe('Saved by somebody else');
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(f.status.mock.lastCall?.[0]).toBeTruthy();
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await act(async () => vi.waitFor(() => expect(shown()).toBe('Saved by somebody else')));
+        expect(f.status.mock.lastCall?.[0]).toBe('');
     });
 
     it('reopens a saved rebased text edit without overwriting newer text', async () => {

@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "已儲存圖片的回條無法使用。",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "Design 版本歷史記錄無法使用。",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "此 Design 版本無法使用。",
+  "plugins.design.ui.undoWouldTakeOutNewer": "此步驟無法再還原，因為這也會移除較新的變更。",
   "plugins.design.ui.backCouldNotLeaveThis": "「返回」無法離開此頁面。",
   "plugins.design.ui.theProjectsCouldNotBe": "無法開啟專案。",
   "plugins.design.ui.theMachinePickerCouldNot": "無法開啟機器選擇器。",

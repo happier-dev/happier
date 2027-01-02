@@ -1612,6 +1612,7 @@
   "plugins.design.ui.theSavedImageReceiptIs": "The saved image receipt is unavailable.",
   "plugins.design.ui.designVersionHistoryIsUnavailable": "Design version history is unavailable.",
   "plugins.design.ui.thisDesignVersionIsUnavailable": "This Design version is unavailable.",
+  "plugins.design.ui.undoWouldTakeOutNewer": "This step can no longer be undone, because that would also take out newer changes.",
   "plugins.design.ui.backCouldNotLeaveThis": "Back could not leave this page.",
   "plugins.design.ui.theProjectsCouldNotBe": "The Projects could not be opened.",
   "plugins.design.ui.theMachinePickerCouldNot": "The Machine picker could not open.",
