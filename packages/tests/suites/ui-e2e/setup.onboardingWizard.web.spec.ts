@@ -198,8 +198,9 @@ test.describe('ui e2e: web onboarding wizard', () => {
         await expect(page.getByTestId('onboarding-wizard-desktop-handoff-terminal')).toHaveCount(1, { timeout: 120_000 });
         await expect(page.getByTestId('onboarding-wizard-desktop-handoff-download-desktop')).toHaveCount(1, { timeout: 120_000 });
 
-        await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-primary').click();
+        const homeAddress = page.getByTestId('onboarding-wizard-desktop-handoff-address');
+        await expect(homeAddress).toBeEnabled({ timeout: 120_000 });
+        await homeAddress.click();
         await page.getByTestId('already-use-happier.home-address').fill(home);
         await page.getByTestId('already-use-happier.home-connect').click();
         const homeSignIn = page.getByTestId('already-use-happier.pane.home-sign-in');
