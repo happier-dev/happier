@@ -47,6 +47,7 @@ import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
 
 import { FEATURE_PAGES } from './ReviewTryItSpecimen';
+import { readTryItFeaturePageFace } from '@/components/reviews/tryIt/ReviewTryItFeatures';
 
 /**
  * Dev-only specimen of the Reviews start sheet (Presets & Crews r16 `review-a`; Reviews lab rounds 8–12 `start-rounds`,
@@ -192,7 +193,10 @@ const SPECIMEN_FEATURE_PAGES = [
   { name: 'budget', title: 'Set a budget', worksWhen: 'The category says how much is left of the new amount.' },
   { name: 'signin', title: 'Sign in', worksWhen: 'You type your email and password, and your payments open.' },
 ].map(page => ({ ...page, way: [], tests: [] }));
-const specimenFeatureFace = (name: string) => FEATURE_PAGES.get(name) ?? SPECIMEN_FEATURE_PAGES.find(page => page.name === name) ?? null;
+const specimenFeatureFace = (name: string) => {
+  const page = SPECIMEN_FEATURE_PAGES.find(candidate => candidate.name === name);
+  return FEATURE_PAGES.get(name) ?? (page ? readTryItFeaturePageFace(page, null) : null);
+};
 const SPECIMEN_SUGGESTED = [
   { name: 'filter', title: 'Keep a filter', reason: 'This change is about it' },
   { name: 'find', title: 'Find a payment', reason: 'Uses the same list' },

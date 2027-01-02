@@ -129,14 +129,14 @@ function AddingScene(props: Readonly<{ missed: boolean }>) {
 }
 
 /** A page of the app's map as its picture: a list, or a window over it. */
-const page = (title: string, rows: readonly string[], over?: string) => ({ uri: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" font-family="sans-serif" font-size="11"><rect width="320" height="200" fill="#fff"/><text x="10" y="26" font-size="15" font-weight="700" fill="#1d1d1f">${title}</text>${
+const page = (title: string, rows: readonly string[], over?: string) => ({ kind: 'fresh' as const, uri: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" font-family="sans-serif" font-size="11"><rect width="320" height="200" fill="#fff"/><text x="10" y="26" font-size="15" font-weight="700" fill="#1d1d1f">${title}</text>${
   rows.map((row, index) => `<path d="M10 ${50 + index * 30}h300" stroke="#e8e8ea"/><text x="10" y="${70 + index * 30}" fill="#1d1d1f">${row}</text>`).join('')}${over
   ? `<rect width="320" height="200" opacity=".3"/><rect x="40" y="20" width="240" height="160" rx="10" fill="#fff"/><rect x="115" y="38" width="90" height="52" rx="5" fill="#bfe0cd"/><text x="160" y="118" text-anchor="middle" font-weight="700" fill="#1d1d1f">${over}</text>` : ''}</svg>`)}` });
 export const FEATURE_PAGES: NonNullable<ReviewTryItReportProps['featurePages']> = new Map<string, TryItFeatureFace>([
   ['filter', page('Big dining', ['Dec 9   Nori Sushi Bar', 'Dec 8   Lula’s Kitchen', 'Dec 6   Harbor Grill', 'Dec 4   Saigon Corner'])],
   ['find', page('3 results for “sushi”', ['Dec 9   Sushi Bar Nori', 'Oct 21   Sushi Bar Nori', 'Aug 2   Sushi Bar Nori'])],
   ['export', page('Transactions', ['Dec 10', 'Dec 10', 'Dec 9'], 'transactions-december.csv')],
-  ['signin', { worksWhen: 'You type your email and password, and your payments open.' }],
+  ['signin', { kind: 'unavailable', worksWhen: 'You type your email and password, and your payments open.' }],
 ]);
 const CHOSEN_FEATURES = projectTryItRound(CHOSEN['qa-map-changed']!).features.map(({ reason, scenarioId, title }) => ({ id: scenarioId, title, reason, face: FEATURE_PAGES.get(scenarioId) }));
 const chosenRound = (during: boolean): React.ComponentProps<typeof ReviewDetailView>['rounds'][number] => ({ ordinal: 1, state: during ? 'running' : 'completed', groups: [{
