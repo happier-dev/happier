@@ -215,7 +215,7 @@ describe('useWorkflowRunComposerModal', () => {
                 definition,
                 workflowName: 'Improve checkout',
                 reuseReview: {
-                    choice: 'repeat', onChangeChoice: () => {}, repeatAvailable: true,
+                    choice: 'repeat', onChangeChoice: () => {}, repeatAvailable: true, stepsChanged: false,
                     runId: 'finished-experiment', ranAt: Date.UTC(2026, 2, 5),
                     acceptedInputs: {}, acceptedAudience: { visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [] },
                     changedSessionIds: () => [], effects: [], artifactReplacements: {}, onReplaceArtifacts: () => {},
