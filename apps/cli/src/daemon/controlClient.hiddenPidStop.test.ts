@@ -73,7 +73,7 @@ describe('confirmed stop across a hidden daemon PID namespace', () => {
         // Retired control routing is network evidence, never proof either live PID has exited.
         const probe = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 404 }));
         restoreProbe = () => { probe.mockRestore(); };
-        const observation = controlClient.observePublishedDaemonOwner(published);
+        const observation = controlClient.observePublishedDaemonOwner(published, configuration.daemonLockFile);
         await Promise.all([
           controlClient.inspectDaemonRunningStateAndCleanupStaleState(),
           (async () => { expect(await observation.isPresent()).toBe(false); await observation.reclaimIfDead(); })(),

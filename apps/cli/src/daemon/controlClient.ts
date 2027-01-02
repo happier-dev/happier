@@ -13,7 +13,6 @@ import type {
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
 export type { SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachinePoolWorkerStartV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { Metadata, SessionCreationOutcome } from '@/api/types';
@@ -21,8 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
-import { configuration } from '@/configuration';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type {
   BirthResult,
@@ -67,7 +65,6 @@ import type {
   PersistedTakeoverAdmissionPhase,
   TakeoverAdmissionMode,
 } from './spawn/persistedTakeoverAdmission';
-import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, isDaemonControlConnectionLost, resolveDaemonControlState, resolveDaemonPingTimeoutMs, type DaemonControlRequestOptions } from './controlHttp';
 export type { DaemonControlRequestOptions } from './controlHttp';
 import {
@@ -227,6 +224,7 @@ async function sendDaemonExecutionRunAdmission(
   if ('wait' in response.data) {
     const { wait } = response.data;
     const reason = wait.blockers[0].reason;
+    const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
     throw createActionExecuteFailureError({ ok: false, errorCode: reason, error: reason, details: { machinePoolCapacityWait: wait } });
   }
   throw Object.assign(new Error(response.data.reason), { code: response.data.reason });
@@ -1271,7 +1269,7 @@ export async function recoverExecutionRunConnectedServiceRuntimeFailure(
   const parsed = ConnectedServiceRunRuntimeFailureRecoveryResultSchema.safeParse(frame.success && frame.data.type === 'result' ? frame.data.result : response);
   if (parsed.success) return parsed.data;
   if (showedWait && (frame.data?.type === 'waiting' || response.transportErrorCode === 'network'
-    || isNetworkConnectionErrorCode(response.transportErrorCode))) return null;
+    || (await import('@/api/client/classifyServerEndpointError')).isNetworkConnectionErrorCode(response.transportErrorCode))) return null;
   return { status: 'failed', reason: 'runtime_recovery_unavailable' };
 }
 
@@ -1330,7 +1328,7 @@ export async function checkExecutionRunConnectedServicesGenerationCurrent(
 /** Stop captures exact publication ownership before requesting shutdown. */
 export function observePublishedDaemonOwner(
   state: Readonly<{ pid: number; httpPort: number; startedAt?: number; controlToken?: string }>,
-  lockFile = configuration.daemonLockFile,
+  lockFile: string,
   options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {},
 ): PublishedDaemonOwnerObservation {
   return createPublishedDaemonOwnerObservation(state, lockFile, options);
