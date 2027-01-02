@@ -170,7 +170,7 @@ it("says before asking that the owner of a borrowed session reads it too", async
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.otherAccount')));
     // Its computer refuses an answer from somebody else's session, so the choice is closed before asking.
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.stays.borrowed', { name: t('session.untitled') })));
-    expect(askButton(screen)?.props.disabled).toBe(false);
+    await vi.waitFor(() => expect(askButton(screen)?.props.disabled).toBe(false));
     await act(async () => Modal.hideAll());
 });
 
