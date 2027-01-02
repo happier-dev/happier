@@ -81,6 +81,7 @@ describe('original Session input reply custody', () => {
     afterAll(async () => { await harness?.close(); });
 
     it.each([
+        { scenario: 'twice while running', encryptionMode: 'plain', nested: false },
         { scenario: 'source stopped', encryptionMode: 'plain', nested: false },
         { scenario: 'both stopped', encryptionMode: 'e2ee', nested: false },
         { scenario: 'ended starter', encryptionMode: 'plain', nested: true },
@@ -102,6 +103,7 @@ describe('original Session input reply custody', () => {
         const keys = tweetnacl.box.keyPair();
         const sharedRunner = scenario === 'shared Runner E2EE' || scenario === 'shared Runner plain';
         const scopedRunner = scenario === 'scoped Runner plain';
+        const twice = scenario === 'twice while running' || scenario === 'both stopped';
         const accountMode = scenario === 'plain Account' ? 'plain' : encryptionMode;
         const account = await db.account.create({ data: {
             encryptionMode: accountMode,
@@ -153,16 +155,20 @@ describe('original Session input reply custody', () => {
             }
             const binding = { accountId: machine.accountId, machineId: machine.id, sessionId: session.id };
             if (!existingSessionId) await db.accessKey.create({ data: { ...binding, data: 'fixture-key' } });
-            const presence = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+            const presence = createSessionPublisherPresence();
+            const socket = {};
+            const publisher = await presence.registerPublisher({ socket, binding,
                 completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
-            if (presence.status !== 'registered') throw new Error(JSON.stringify(presence));
-            return { session, publisherAuthority: { ...binding, committedFence: presence.committedFence }, ctx };
+            if (publisher.status !== 'registered') throw new Error(JSON.stringify(publisher));
+            return { session, publisherAuthority: { ...binding, committedFence: publisher.committedFence }, ctx,
+                closePublisher: () => presence.closePublisher({ socket }) };
         };
         const [origin, successor, foreign] = await Promise.all([
             makeSession(originMachine, encryptionMode, runner?.sessionId),
             makeSession(sharedRunner ? originMachine : successorMachine, scenario === 'readable successor' ? 'plain' : encryptionMode),
             makeSession(foreignMachine),
         ]);
+        const firstSuccessor = twice ? await makeSession(successorMachine) : null;
         const serveSuccessorKey = async (key: Uint8Array) => {
             await db.sessionDataKeyEnvelope.updateMany({
                 where: { sessionId: successor.session.id, recipientAccountId: account.id }, data: { encryptedDataKey: envelope(key) },
@@ -365,10 +371,23 @@ describe('original Session input reply custody', () => {
                 running.delete(run.runId);
                 return;
             }
+            if (firstSuccessor) {
+                expect(await choose(first, firstSuccessor.session.id)).toMatchObject({ ok: true });
+                if (scenario === 'twice while running') {
+                    expect(await choose(first, origin.session.id, firstSuccessor.session.id)).toMatchObject({ ok: true });
+                    expect((await readRetainedExecutionRunRecord(run.runId))?.resultRecipientSessionId).toBeUndefined();
+                    expect(await choose(first, firstSuccessor.session.id)).toMatchObject({ ok: true });
+                }
+            }
             if (!nested) {
-                const selections = await Promise.all([choose(first, successor.session.id), choose(first, successor.session.id)]);
+                const expected = firstSuccessor?.session.id ?? origin.session.id;
+                const selections = await Promise.all([choose(first, successor.session.id, expected), choose(first, successor.session.id, expected)]);
                 expect(selections.filter(result => result.ok), JSON.stringify(selections)).toHaveLength(1);
                 expect(selections.find(result => !result.ok)).toMatchObject({ errorCode: 'currentness_conflict' });
+            }
+            if (firstSuccessor) {
+                expect(await firstSuccessor.closePublisher()).toMatchObject({ status: 'closed' });
+                expect(await db.session.findUnique({ where: { id: firstSuccessor.session.id } })).toMatchObject({ active: false });
             }
             // The test replaces the host at the checkpoint with the same Run, without an explicit Stop.
             running.delete(run.runId);
@@ -465,6 +484,9 @@ describe('original Session input reply custody', () => {
                 .toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
 
             expect(await db.sessionPendingMessage.count({ where: { sessionId: origin.session.id } })).toBe(0);
+            if (firstSuccessor) {
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: firstSuccessor.session.id } })).toBe(0);
+            }
             expect(await db.sessionPendingMessage.count({ where: { sessionId: successor.session.id } })).toBe(1);
             const retained = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
                 sessionId_localId: { sessionId: successor.session.id, localId: request.localId },

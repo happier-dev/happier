@@ -5985,7 +5985,7 @@ describe("workflowRunService (integration)", () => {
         expect(settledObservation).toMatchObject({ observation: "terminal", run: { id: settledRunId } });
     });
 
-    it.each(["plain", "e2ee"] as const)("delivers a handed-over Workflow to the successor without an origin publisher (%s)", async mode => {
+    it.each(["plain", "e2ee"] as const)("delivers a twice-handed-over Workflow once to the last successor without an origin publisher (%s)", async mode => {
         const owner = await seed();
         const privateAccount = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
         if (privateAccount) {
@@ -6029,21 +6029,34 @@ describe("workflowRunService (integration)", () => {
         const readWork = (workSessionId: string) => request({ operation: "list",
             request: { workSessionId, includeActiveWaits: true }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         const installationId = await readMachineInstallationId(owner.machineId);
-        const complete = async (id: string) => {
+        const claim = async (id: string) => {
+            const claimed = await claimAutomationRun({ accountId: owner.accountId, machineId: owner.machineId, scope: "workflow",
+                leaseDurationMs: 30_000, claimRequest: { machineInstallationId: installationId,
+                    nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+            expect(claimed?.run?.id).toBe(id);
+            if (!claimed?.run) throw new Error("expected claimed Workflow");
+            return claimed.run;
+        };
+        const complete = async (id: string, attempt: number) => {
             if (!privateAccount) {
                 await workflowRunService.recordWorkflowRequesterCustodyUnavailable({ runId: id, machineId: owner.machineId, installationId });
                 return;
             }
-            const claim = await claimAutomationRun({ accountId: owner.accountId, machineId: owner.machineId, scope: "workflow",
-                leaseDurationMs: 30_000, claimRequest: { machineInstallationId: installationId,
-                    nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
-            expect(claim?.run?.id).toBe(id);
-            if (!claim?.run) throw new Error("expected claimed Workflow");
             await expect(workflowRunService.failUninitializedWorkflowRunForPrivateRefusal({ accountId: owner.accountId,
-                runId: id, machineId: owner.machineId, installationId, attempt: claim.run.attempt,
+                runId: id, machineId: owner.machineId, installationId, attempt,
                 accountCurrentness: witness, errorCode: "waiting_for_keys" })).resolves.toBe(true);
         };
         try {
+            const { attempt, revision } = await claim(runId);
+            const rootId = randomUUID();
+            const checkpoint = checkpointEnvelope(owner.accountId, runId, rootId, 1n);
+            if (mode === "plain") {
+                const initialized = await initializeWorkflowRunExecution({ ...owner, runId, parentAttempt: attempt, expectedRevision: revision,
+                    checkpointEnvelope: checkpoint, rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({
+                        ...owner, runId, id: rootId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+                    }) } });
+                expect(initialized.run.state).toBe("running");
+            }
             const beforeMove = await db.accountChange.findFirstOrThrow({ where: {
                 accountId: owner.accountId, kind: "account", entityId: `workflow-run:${runId}`,
             } });
@@ -6065,11 +6078,13 @@ describe("workflowRunService (integration)", () => {
             const moves = await Promise.all(successors.map(({ id }) => move(runId, id)));
             expect(moves.map(response => response.statusCode).sort()).toEqual([200, 409]);
             expect(moves.find(response => response.statusCode === 409)?.json()).toMatchObject({ error: "currentness_conflict" });
-            const successorId = moves.findIndex(response => response.statusCode === 200) === 0 ? successors[0]!.id : successors[1]!.id;
-            expect(moves.find(response => response.statusCode === 200)?.json()).toEqual({ runId, recipientSessionId: successorId });
+            const firstIndex = moves.findIndex(response => response.statusCode === 200);
+            const firstSuccessorId = successors[firstIndex]!.id;
+            const successorId = successors[1 - firstIndex]!.id;
+            expect(moves.find(response => response.statusCode === 200)?.json()).toEqual({ runId, recipientSessionId: firstSuccessorId });
             expect((await readWork(owner.sessionId)).json()).toMatchObject({ runs: [] });
-            expect((await readWork(successorId)).json()).toMatchObject({
-                runs: [{ id: runId, resultRecipientSessionId: successorId }],
+            expect((await readWork(firstSuccessorId)).json()).toMatchObject({
+                runs: [{ id: runId, resultRecipientSessionId: firstSuccessorId }],
             });
             const afterMove = await db.accountChange.findFirstOrThrow({ where: {
                 accountId: owner.accountId, kind: "account", entityId: `workflow-run:${runId}`,
@@ -6077,19 +6092,42 @@ describe("workflowRunService (integration)", () => {
             expect(afterMove.cursor).toBeGreaterThan(beforeMove.cursor);
             expect((await listWorkflowRuns({ accountId: owner.accountId, originSessionId: owner.sessionId,
                 pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES })).runs.find(run => run.id === runId))
-                .toMatchObject({ resultRecipientSessionId: successorId, resultOutstanding: true });
+                .toMatchObject({ resultRecipientSessionId: firstSuccessorId, resultOutstanding: true });
             if (mode === "e2ee") {
                 await db.session.update({ where: { id: owner.sessionId }, data: { encryptionMode: "plain" } });
-                expect((await move(runId, owner.sessionId, successorId)).json()).toEqual({ runId, recipientSessionId: owner.sessionId });
-                expect((await move(runId, successorId)).json()).toEqual({ runId, recipientSessionId: successorId });
+                expect((await move(runId, owner.sessionId, firstSuccessorId)).json()).toEqual({ runId, recipientSessionId: owner.sessionId });
+                expect((await readWork(owner.sessionId)).json()).toMatchObject({ runs: [{ id: runId, resultRecipientSessionId: owner.sessionId }] });
+                expect((await move(runId, firstSuccessorId)).json()).toEqual({ runId, recipientSessionId: firstSuccessorId });
             }
-            await complete(runId);
+            const second = await move(runId, successorId, firstSuccessorId);
+            expect(second.statusCode).toBe(200);
+            expect(second.json()).toEqual({ runId, recipientSessionId: successorId });
+            expect((await move(runId, successorId, firstSuccessorId)).statusCode).toBe(409);
+            expect((await readWork(firstSuccessorId)).json()).toMatchObject({ runs: [] });
+            expect((await readWork(successorId)).json()).toMatchObject({
+                runs: [{ id: runId, resultRecipientSessionId: successorId }],
+            });
+            if (mode === "plain") {
+                const { run } = await getWorkflowRun({ accountId: owner.accountId, runId });
+                await transitionWorkflowRun({ ...owner, runId, parentAttempt: attempt, expectedRevision: run.revision,
+                    state: "succeeded", custodyState: "settled", checkpointEnvelope: checkpoint,
+                    resultEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+                        mode: "plain", binding: { v: 1, purpose: "final_result", accountId: owner.accountId, runId },
+                        finalResult: { kind: "happier.workflow-final-result.v1",
+                            result: { kind: "text", value: "Workflow completed after both moves" },
+                            producerInvocation: { recordId: rootId } },
+                    })),
+                    invocationTransitions: [{ id: rootId, expectedLifecycle: "pending", lifecycle: "completed" }] });
+            } else {
+                await complete(runId, attempt);
+            }
+            expect((await pull(firstSuccessorId)).json()).toMatchObject({ runs: [] });
             const successorChange = await db.accountChange.findFirstOrThrow({ where: {
                 accountId: owner.accountId, kind: "session", entityId: successorId,
             } });
             expect(readSessionWorkflowOriginChangedV1(successorChange, 0)).toBe(true);
             await admit(unselectedId);
-            await complete(unselectedId);
+            await complete(unselectedId, (await claim(unselectedId)).attempt);
             expect((await pull(owner.sessionId)).json()).toMatchObject({ runs: [{ run: { id: unselectedId } }] });
             const ackRevision = (await getWorkflowRun({ accountId: owner.accountId, runId })).run.revision;
             expect((await request({ operation: "delivery.ack", runId, recipientSessionId: owner.sessionId, revision: ackRevision })).json())
@@ -6097,9 +6135,11 @@ describe("workflowRunService (integration)", () => {
             const successorOptions = {
                 accountId: owner.accountId, machineId: randomUUID(), originSessionId: successorId, sessionEncryptionMode: mode,
                 resolveEncryption: async (): Promise<ValidatedAutomationAccountEncryptionV1> => {
-                    if (witness.mode === "plain") return { kind: "available", witness };
-                    if (!privateAccount) throw new Error("expected E2EE fixture Account");
-                    return { kind: "available", witness,
+                    if (witness.mode === "plain") {
+                        return { kind: "available", witness: { ...witness, mode: "plain", contentKeyFingerprint: null } };
+                    }
+                    if (!privateAccount || witness.contentKeyFingerprint === null) throw new Error("expected E2EE fixture Account");
+                    return { kind: "available", witness: { ...witness, mode: "e2ee", contentKeyFingerprint: witness.contentKeyFingerprint },
                         writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: Date.now() }),
                         material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
                             material: privateAccount.cliEncryption, dataKeyPublicKey: privateAccount.content.publicKey }) };
@@ -6109,7 +6149,7 @@ describe("workflowRunService (integration)", () => {
                     const response = await request(operation);
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json();
-                } }, onError: (error: unknown) => { throw error; },
+                } }, onError: (error: unknown): void => { throw error; },
             };
             const { createWorkflowOriginContextInputPort } = await vi.importActual<{
                 createWorkflowOriginContextInputPort: (options: typeof successorOptions) => {
@@ -6135,11 +6175,13 @@ describe("workflowRunService (integration)", () => {
             const read = () => successor.prepareWorkerUpdates({ signal, maxUtf8Bytes: 65536 });
             const updates = await read();
             expect(updates).toHaveLength(1);
-            expect(updates[0]!.update).toMatchObject({ ownerState: "failed", transcriptPointer: { kind: "workflow_run", runId },
-                meantFor: { kind: "session", sessionId: owner.sessionId } });
+            expect(updates[0]!.update).toMatchObject({ ownerState: mode === "plain" ? "succeeded" : "failed",
+                transcriptPointer: { kind: "workflow_run", runId }, meantFor: { kind: "session", sessionId: owner.sessionId } });
+            if (mode === "plain") expect(updates[0]!.update.result).toBe("Workflow completed after both moves");
             await expect(updates[0]!.recheckAdmission(signal)).resolves.toBe(true);
             updates[0]!.acknowledgeAccepted();
             expect(await read()).toEqual([]);
+            expect((await pull(successorId)).json()).toMatchObject({ runs: [] });
             expect((await move(runId, owner.sessionId, successorId)).json()).toMatchObject({ error: "ineligible_state" });
         } finally {
             await app.close();
