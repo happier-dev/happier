@@ -5862,6 +5862,142 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             { kind: 'try', reviewers: [{ kind: 'model' }], tryIt: { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser' }] } },
         ] }]);
     });
+    it.each(['Run QA', 'Start a review'] as const)('retains the unsent Project %s sheet until a start is accepted', async kind => {
+        const { detachedReviewStartSeed } = await import('./prepareExecutionRunLauncherDraft');
+        const { readCurrentServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        if (kind === 'Start a review') {
+            const profileId = 'fixture.codex/review';
+            reviewProfileIds = { codex: profileId };
+            executionRunProfiles = [{
+                id: profileId, intent: 'review', title: 'Review', compatibleAgents: ['codex'], available: true,
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+                defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+                optionsSchema: { type: 'object', additionalProperties: false, properties: {
+                    focus: { type: 'string' }, token: { type: 'string' },
+                } },
+                optionsInputHints: { fields: [
+                    { path: 'focus', title: 'Focus', widget: 'text' },
+                    { path: 'token', title: 'Token', widget: 'secret' },
+                ] },
+            }];
+        }
+        projectWorkspaceRefs = ['a', 'b'].map(key => ({
+            id: 'checkout-' + key, serverId, projectKey: 'project-' + key,
+            machineId: 'machine_1', rootPath: '/project-' + key, createdAtMs: 1,
+        }));
+        let project = 'a';
+        let entry: typeof kind = kind;
+        function ProjectEntry() {
+            const open = useOpenExecutionRunLauncherDraft();
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            return React.createElement('ProjectEntry', { testID: 'project-start-entry', onPress: () => {
+                if (!binding?.isCurrent()) return;
+                const { scope } = binding;
+                const workspace = { machineId: 'machine_1', cwd: '/project-' + project };
+                return open(entry === 'Run QA' ? reviewQaStartSeed({ scope, sessionId: null, workspace })
+                    : detachedReviewStartSeed(scope, workspace));
+            } });
+        }
+        await loadProjectRows();
+        await mount({}, () => <ModalProvider><ProjectEntry /></ModalProvider>);
+        const focusId = 'review-start-step:0:focus';
+        const focus = () => screen.findHostByTestId(focusId);
+        const codex = () => agentRows().find(row => row.testID === 'contextual-start-agent:codex')!;
+        const hasCodex = () => [...whoList().props.selection.selectedIds].some(id => id === codex().id || id.startsWith('who:added:'));
+        const openOptions = async () => {
+            await screen.pressByTestIdAsync('contextual-start-change:' + codex().id);
+            const fields = () => screen.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+                (field: { widget?: string }) => field.widget === 'secret'));
+            await waitFor(() => expect(fields()).toBeDefined());
+            return fields()!;
+        };
+        const open = async () => {
+            await screen.pressByTestIdAsync('project-start-entry');
+            await waitFor(() => expect(focus()).not.toBeNull());
+        };
+        const close = async () => {
+            // The test host renders the sheet body and footer. The header's × calls this same host callback.
+            const config = vi.mocked(Modal.show).mock.lastCall?.[0];
+            expect(config?.onRequestClose).toBeTypeOf('function');
+            await act(async () => { config?.onRequestClose?.(); });
+            await waitFor(() => expect(focus()).toBeNull());
+        };
+        const expectEmpty = () => {
+            expect(focus()?.props.value ?? '').toBe('');
+            expect(hasCodex()).toBe(false);
+        };
+
+        await open();
+        expectEmpty();
+        await act(async () => screen.changeTextByTestId(focusId, 'Check save and reload'));
+        await selectEngine(codex().id);
+        if (kind === 'Run QA') {
+            await act(async () => screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'));
+        } else {
+            const fields = await openOptions();
+            await act(async () => fields.props.onPatch({ focus: 'Storage', token: 'discard this private value' }));
+            expect(fields.props.input).toMatchObject({ focus: 'Storage', token: 'discard this private value' });
+        }
+        expect(hasCodex()).toBe(true);
+        await close();
+
+        project = 'b';
+        await open();
+        expectEmpty();
+        await close();
+        project = 'a';
+        entry = kind === 'Run QA' ? 'Start a review' : 'Run QA';
+        await open();
+        expectEmpty();
+        await close();
+
+        entry = kind;
+        await open();
+        expect(focus()?.props.value).toBe('Check save and reload');
+        expect(hasCodex()).toBe(true);
+        if (kind === 'Run QA') {
+            expect(screen.findByType(ReviewTryItApp).props.appUrl).toBe('http://localhost:5173/');
+        } else {
+            const fields = await openOptions();
+            expect(fields.props.input).toEqual({ focus: 'Storage' });
+            await screen.pressByTestIdAsync('contextual-start-change:' + codex().id);
+        }
+        answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+        await waitFor(() => expect(screen.findByTestId('review-start-footer-start')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('review-start-footer-start');
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('errors.permissionDenied')));
+        await close();
+        await open();
+        expect(focus()?.props.value).toBe('Check save and reload');
+        expect(hasCodex()).toBe(true);
+
+        answerReviewStart = acceptedReviewStart;
+        await waitFor(() => expect(screen.findByTestId('review-start-footer-start')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('review-start-footer-start');
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId })));
+        await open();
+        expectEmpty();
+        await act(async () => screen.changeTextByTestId(focusId, 'Previous sign-in draft'));
+        await close();
+
+        const firstLifetime = readCurrentServerCredentialAccountScopeLifetime(serverId);
+        if (!firstLifetime) throw new Error('Expected the signed-in Account');
+        async function signIn(accountId: string) {
+            await act(async () => { await home.switchAccount('home', accountId); });
+            await waitFor(() => expect(readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope).toEqual({ serverId, accountId }));
+            await loadProjectRows();
+        }
+        await signIn('account_2');
+        expect(firstLifetime.isCurrent()).toBe(false);
+        await open();
+        expect(focus()?.props.value ?? '').toBe('');
+        await close();
+        await signIn('account_1');
+        await open();
+        expect(focus()?.props.value ?? '').toBe('');
+    });
+
     it.each(['accepted', 'refused'] as const)('starts Run QA from a Session in the sheet, beside an unsent ordinary Review (%s)', async outcome => {
         if (outcome === 'refused') answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
         const scope = { serverId, accountId: 'account_1' };

@@ -120,7 +120,7 @@ import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredent
 import { ExecutionRunDraftSelectionContext } from './ExecutionRunDraftSelectionContext';
 import { resolveExecutionRunIntentTitle } from '@/components/sessions/runs/resolveExecutionRunIntentTitle';
 import { useExecutionRunLauncherOptionsModel } from './useExecutionRunLauncherOptionsModel';
-import { applyRememberedReviewOptions, readAcceptedReviewOptionMemory, readRememberedReviewOptions, resolveReviewLauncherProfile } from './reviewLauncherOptionMemory';
+import { applyRememberedReviewOptions, projectUnsentReviewInput, readAcceptedReviewOptionMemory, readRememberedReviewOptions, resolveReviewLauncherProfile } from './reviewLauncherOptionMemory';
 import { isReviewWorkingTreeDraft } from '@/components/reviews/start/readReviewComparisonNames';
 import { useReviewStartFeatures } from '@/components/reviews/start/useReviewStartFeatures';
 import { useReviewStartProjectMemoryKey } from '@/components/reviews/start/useReviewCreationAudience';
@@ -176,7 +176,7 @@ import { ComparisonReviewFailure } from './ComparisonReviewFields';
 import { ReviewStartBody } from './ReviewStartBody';
 import { reviewStartHeadWords, type ReviewStartSheetHead } from './reviewStartSheetChrome';
 import type { ReviewTryItService } from '@/components/reviews/start/ReviewTryItApp';
-import { isReviewTryItStep, isStartedReviewStep } from '@/components/reviews/start/reviewTryItDraft';
+import { isReviewTryItStep, isRunQaReviewInput, isStartedReviewStep } from '@/components/reviews/start/reviewTryItDraft';
 import { reviewLauncherNeedsTryItApp, reviewLauncherRunsOnlyTryIt, settleReviewLauncherTryItApp } from './reviewLauncherSelection';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -462,18 +462,25 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
     const failurePresentation = error && typeof error !== 'string' ? presentActionExecutionFailure(error,
         t('common.requestFailed'), { reviewStart: intent === 'review' }) : null;
+    const projectDraftWorkspace = props.sheet && intent === 'review' && props.sessionId === null && !selectingReviewInput
+        && props.workspace && !readReviewLauncherSteps(props.initialActionInput ?? {}).some(step => isReviewTryItStep(step) && step.tryIt.exploreApp)
+        ? props.workspace : null;
+    const projectDraftKey = useReviewStartProjectMemoryKey(accountLifetime?.scope ?? null, projectDraftWorkspace
+        ? { kind: 'detached', machineId: projectDraftWorkspace.machineId, directory: projectDraftWorkspace.cwd } : null);
+    const retainProjectInput = useEventCallback((draft: Record<string, unknown>) => projectUnsentReviewInput(draft, resolveReviewProfile));
     const launcherDraftKey = executionRunLauncherDraftKey({
         intent,
         roleId: props.roleId,
         crewRowId: props.crewRowId,
         discussionCorrelationId: props.launchOrigin?.draftCorrelationId,
         comparisonReview: props.comparisonReview ?? undefined,
-        runQa: props.runQa,
+        runQa: props.runQa ?? (projectDraftWorkspace !== null && !props.comparisonReview && isRunQaReviewInput(props.initialActionInput)),
     });
     const launcherDraft = useExecutionRunLauncherDraft({
         lifetime: accountLifetime,
         sessionId: selectingReviewInput ? null : props.sessionId,
         draftKey: launcherDraftKey,
+        projectDraft: projectDraftKey ? { projectKey: projectDraftKey, retainInput: retainProjectInput } : undefined,
         actionId: resolveExecutionRunLauncherActionId(optionsIntent),
         comparisonReview: props.comparisonReview ?? undefined,
         correlationId: props.launchOrigin?.draftCorrelationId,
@@ -581,9 +588,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
     });
     const reviewProjectDirectory = workspace?.cwd ?? (session ? readSessionOwnerMetadataView(session)?.path : null);
-    const reviewProjectKey = useReviewStartProjectMemoryKey(accountLifetime?.scope ?? null,
-        intent !== 'review' || selectingReviewInput ? null : props.sessionId !== null ? { kind: 'session', session }
+    const sharesProjectDraftKey = projectDraftWorkspace !== null
+        && projectDraftWorkspace.machineId === machineId && projectDraftWorkspace.cwd === reviewProjectDirectory;
+    const selectedReviewProjectKey = useReviewStartProjectMemoryKey(accountLifetime?.scope ?? null,
+        intent !== 'review' || selectingReviewInput || sharesProjectDraftKey ? null : props.sessionId !== null ? { kind: 'session', session }
             : machineId && reviewProjectDirectory ? { kind: 'detached', machineId, directory: reviewProjectDirectory } : null);
+    const reviewProjectKey = sharesProjectDraftKey ? projectDraftKey : selectedReviewProjectKey;
     const reviewMemoryScope = accountLifetime?.scope;
     const rememberedReviewOptions = React.useMemo(() => reviewMemoryScope && reviewProjectKey
         ? readLastReviewOptions(reviewMemoryScope, reviewProjectKey) : undefined, [reviewMemoryScope, reviewProjectKey]);

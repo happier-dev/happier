@@ -7,11 +7,11 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { resolveDeclaredInputLeaves } from '@happier-dev/protocol/plugins/actions/v2';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { embedProtocolJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { projectReviewRunnerOptionContextV1, ReviewEngineInputSchema, reviewReviewerIdForSelectionV1, type ReviewEngineInput, type ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { projectReviewRunnerOptionContextV1, ReviewEngineInputSchema, reviewReviewerIdForSelectionV1, type ReviewEngineInput, type ReviewEngineReviewerSelectionV1, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 
-import { readReviewInventoryItemForReviewer, readReviewLauncherSteps } from './reviewLauncherSelection';
+import { readReviewInventoryItemForReviewer, readReviewLauncherReviewers, readReviewLauncherSteps } from './reviewLauncherSelection';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import type { ExecutionRunLauncherProfileChoice } from './resolveExecutionRunLauncherProfileChoices';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -82,6 +82,21 @@ export function applyRememberedReviewOptions(input: Record<string, unknown>,
         return { ...reviewer, options };
     }) }));
     return changed ? { ...input, reviewers: steps[0]?.reviewers, ...(Array.isArray(input.steps) ? { steps } : {}) } : input;
+}
+
+/** The draft may be incomplete. Only declared, visible, non-secret reviewer options can outlive the sheet. */
+export function projectUnsentReviewInput(input: Record<string, unknown>,
+    resolve: (reviewer: ReviewEngineReviewerSelectionV1) => ReviewProfileResolution): Record<string, unknown> {
+    const safeReviewer = (reviewer: ReviewReviewerSelectionV1) =>
+        reviewer.kind === 'engine' && reviewer.options !== undefined
+            ? { ...reviewer, options: safeOptions(reviewer.options, resolve(reviewer)) } : reviewer;
+    const { engines: _legacyOptions, options: _options, ...form } = input;
+    return {
+        ...form,
+        ...(Array.isArray(input.reviewers) ? { reviewers: readReviewLauncherReviewers(input).map(safeReviewer) } : {}),
+        ...(Array.isArray(input.steps) ? { steps: readReviewLauncherSteps(input)
+            .map(step => ({ ...step, reviewers: step.reviewers.map(safeReviewer) })) } : {}),
+    };
 }
 
 export function readAcceptedReviewOptionMemory(input: Record<string, unknown>, acceptance: ReviewStartActionResultV1,

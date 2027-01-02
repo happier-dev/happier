@@ -22,7 +22,6 @@ import {
     getSessionDraftSnapshot,
     subscribeSessionDraft,
     writeExistingSessionDraft,
-    type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 /** Both retained draft selections and Details resources cross the same persistence boundary. */
@@ -48,6 +47,9 @@ type LauncherSelection = Omit<z.infer<typeof SelectionSchema>, 'comparisonReview
     selectionSnapshot: object;
 }>;
 
+// These drafts live with the credential owner so closing the sheet releases only its mounted reader.
+const projectSelections = new WeakMap<ServerAccountScopeLifetime, Map<string, Pick<LauncherSelection, 'identity' | 'actionInput'>>>();
+
 /** Reopening Work consumes the context held by the same selection as its captured comparison id. */
 export function readExecutionRunLauncherComparisonReview(
     document: SessionDraftDocumentV2 | null, draftKey: string,
@@ -67,11 +69,12 @@ export function readRetainedRunQaWords(document: SessionDraftDocumentV2 | null):
         .map(step => step.instructions?.trim() ?? '').filter(Boolean).join(' ').replace(/\s+/g, ' ');
 }
 
-/** Session launchers reuse their Session draft; detached launchers retain only mounted state. */
+/** Session launchers reuse their Session draft. Project sheets keep their authored selection in App memory. */
 export function useExecutionRunLauncherDraft(input: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     sessionId: string | null;
     draftKey: string;
+    projectDraft?: Readonly<{ projectKey: string; retainInput: (draft: Record<string, unknown>) => Record<string, unknown> }>;
     actionId?: ActionId;
     correlationId?: string;
     comparisonReview?: ComparisonReviewDraftInput;
@@ -80,7 +83,9 @@ export function useExecutionRunLauncherDraft(input: Readonly<{
     const { lifetime, sessionId, draftKey } = input;
     const acceptedLifetime = lifetime ? readServerAccountScopeOwnerLifetime(lifetime) : null;
     const address = sessionId === null ? null : { kind: 'session' as const, sessionId };
-    const key = JSON.stringify([lifetime?.scope.serverId ?? null, lifetime?.scope.accountId ?? null, sessionId, draftKey]);
+    const projectKey = sessionId === null ? input.projectDraft?.projectKey : undefined;
+    const key = JSON.stringify([lifetime?.scope.serverId ?? null, lifetime?.scope.accountId ?? null, sessionId, draftKey, projectKey]);
+    const retainProjectInput = input.projectDraft?.retainInput;
     const selectionPath = executionRunLauncherDraftFieldPath(draftKey, 'selection');
     const selectionFieldId = `extensions.happier.${selectionPath.fieldId}`;
     const currentRef = React.useRef<LauncherSelection | null>(null);
@@ -111,14 +116,15 @@ export function useExecutionRunLauncherDraft(input: Readonly<{
     const createState = (): LauncherSelection => {
         const document = lifetime && address ? getSessionDraftSnapshot(lifetime.scope, address)?.document : null;
         const saved = SelectionSchema.safeParse(getSessionDraftDocumentField(document ?? null, selectionPath)?.value);
-        const actionInput = saved.success
+        const project = projectKey && acceptedLifetime?.isCurrent() ? projectSelections.get(acceptedLifetime)?.get(key) : undefined;
+        const actionInput = project?.actionInput ?? (saved.success
             ? input.actionId === 'review.start'
                 ? decodeLegacyReviewStartInput(saved.data.actionInput) as Record<string, unknown>
                 : saved.data.actionInput
-            : input.createDefaultInput();
-        return { key, selectionSnapshot, identity: saved.success ? saved.data.identity : {
+            : input.createDefaultInput());
+        return { key, selectionSnapshot, identity: project?.identity ?? (saved.success ? saved.data.identity : {
             correlationId: input.correlationId ?? randomUUID(), inputLocalId: randomUUID(),
-        }, actionInput,
+        }), actionInput,
             ...(input.comparisonReview ? { comparisonReview: input.comparisonReview } : {}) };
     };
     const [stored, setStored] = React.useState(createState);
@@ -145,9 +151,21 @@ export function useExecutionRunLauncherDraft(input: Readonly<{
         setStored(currentRef.current);
     }, [key]);
     const setUserActionInput = React.useCallback<React.Dispatch<React.SetStateAction<Record<string, unknown>>>>((update) => {
+        const previous = currentRef.current;
         setActionInput(update);
-        persistSelection();
-    }, [persistSelection, setActionInput]);
+        const current = currentRef.current;
+        if (projectKey && retainProjectInput && current && current !== previous && acceptedLifetime?.isCurrent()) {
+            let drafts = projectSelections.get(acceptedLifetime);
+            if (!drafts) {
+                drafts = new Map();
+                projectSelections.set(acceptedLifetime, drafts);
+                acceptedLifetime.onRetire(() => { projectSelections.delete(acceptedLifetime); });
+            }
+            drafts.set(key, { identity: current.identity, actionInput: retainProjectInput(current.actionInput) });
+        } else {
+            persistSelection();
+        }
+    }, [acceptedLifetime, key, persistSelection, projectKey, retainProjectInput, setActionInput]);
     return {
         identity: current.identity,
         actionInput: current.actionInput,
@@ -160,11 +178,23 @@ export function useExecutionRunLauncherDraft(input: Readonly<{
             setStored(currentRef.current);
             persistSelection();
         },
-        captureSelection: (): SessionDraftCurrentness | null => lifetime?.isCurrent() && address
-            ? captureSessionDraftCurrentness({ scope: lifetime.scope, address, fieldIds: [selectionFieldId] }) : null,
-        clearAcceptedSelection: (capture: SessionDraftCurrentness | null, residual: ParticipantComposerDocument) => {
-            if (!capture || !address || !acceptedLifetime?.isCurrent() || residual.text || residual.mentions.length || residual.attachments.length) return;
-            clearSessionDraftCurrentnessLocal({ scope: acceptedLifetime.scope, address, currentness: capture, fieldIds: [selectionFieldId] });
+        captureSelection: (): (() => void) | null => {
+            if (!acceptedLifetime?.isCurrent()) return null;
+            if (address && lifetime?.isCurrent()) {
+                const currentness = captureSessionDraftCurrentness({ scope: lifetime.scope, address, fieldIds: [selectionFieldId] });
+                return currentness ? () => {
+                    clearSessionDraftCurrentnessLocal({ scope: acceptedLifetime.scope, address, currentness, fieldIds: [selectionFieldId] });
+                } : null;
+            }
+            const captured = projectKey ? projectSelections.get(acceptedLifetime)?.get(key) : undefined;
+            return captured ? () => {
+                const drafts = projectSelections.get(acceptedLifetime);
+                if (drafts?.get(key) === captured) drafts.delete(key);
+            } : null;
+        },
+        clearAcceptedSelection: (clear: (() => void) | null, residual: ParticipantComposerDocument) => {
+            if (!acceptedLifetime?.isCurrent() || residual.text || residual.mentions.length || residual.attachments.length) return;
+            clear?.();
         },
     };
 }
