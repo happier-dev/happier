@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, writeFile, chmod, readdir, readFile, cp, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -186,10 +188,12 @@ describe('scripts/run-maestro-with-heartbeat.mjs', () => {
         // fake repository has to carry that module and the closure it imports.
         const fakeProcessDir = join(fakeRepoRoot, 'scripts', 'testing', 'process');
         const fakeWorkspacesDir = join(fakeRepoRoot, 'scripts', 'workspaces');
+        const fakeCliCommonDir = join(fakeRepoRoot, 'packages', 'cli-common');
         await mkdir(fakeScriptsDir, { recursive: true });
         await mkdir(fakeCliDir, { recursive: true });
         await mkdir(fakeProcessDir, { recursive: true });
         await mkdir(fakeWorkspacesDir, { recursive: true });
+        await mkdir(fakeCliCommonDir, { recursive: true });
         await writeFile(join(fakeRepoRoot, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
 
         await cp(
@@ -209,13 +213,18 @@ describe('scripts/run-maestro-with-heartbeat.mjs', () => {
             join(fakeWorkspacesDir, 'execPnpmCommand.mjs'),
         );
 
+        await cp(
+            join(repoRoot, 'packages', 'cli-common', 'windowsCommandInvocation.mjs'),
+            join(fakeCliCommonDir, 'windowsCommandInvocation.mjs'),
+        );
+
         const fakeNodeModulesDir = join(fakeRepoRoot, 'node_modules');
         await mkdir(join(fakeNodeModulesDir, '.bin'), { recursive: true });
-        await cp(join(repoRoot, 'node_modules', 'tsx'), join(fakeNodeModulesDir, 'tsx'), { recursive: true });
-        await cp(join(repoRoot, 'node_modules', 'get-tsconfig'), join(fakeNodeModulesDir, 'get-tsconfig'), { recursive: true });
-        await cp(join(repoRoot, 'node_modules', 'resolve-pkg-maps'), join(fakeNodeModulesDir, 'resolve-pkg-maps'), { recursive: true });
-        await cp(join(repoRoot, 'node_modules', 'esbuild'), join(fakeNodeModulesDir, 'esbuild'), { recursive: true });
-        await cp(join(repoRoot, 'node_modules', '@esbuild'), join(fakeNodeModulesDir, '@esbuild'), { recursive: true });
+        const tsxRoot = dirname(createRequire(import.meta.url).resolve('tsx/package.json'));
+        const tsxHook = pathToFileURL(join(tsxRoot, 'dist', 'esm', 'index.mjs')).href;
+        const fakeHookDir = join(fakeNodeModulesDir, 'tsx', 'dist', 'esm');
+        await mkdir(fakeHookDir, { recursive: true });
+        await writeFile(join(fakeHookDir, 'index.mjs'), `import ${JSON.stringify(tsxHook)};\n`, 'utf8');
         await symlink('../tsx/dist/cli.mjs', join(fakeNodeModulesDir, '.bin', 'tsx'));
         await writeFile(
             join(fakeNodeModulesDir, 'tsx', 'dist', 'cli.mjs'),
