@@ -72,9 +72,7 @@ import {
     readDeploymentEnvironmentInTx,
     readDeploymentReceiptInTx,
 } from './deploymentReadService';
-import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
 import { loadDeploymentEnvironmentForReadInTx } from './deploymentEnvironmentService';
-import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import * as artifactAccessService from '@/app/artifacts/artifactAccessService';
 
 describe('Q020 standalone Link View grant admission & carryover across Unlink -> Link and Move (real SQLite)', () => {
@@ -1116,15 +1114,16 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                     ...receipt2Content.ref,
                 },
             });
-            const link1Row = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link1.id }, include: { machines: true } });
-            const completeCleanupIds = await inTx(tx => readCompleteTeardownTargetLinkIdsInTx(
-                tx,
-                environment.id,
-                [link2Row],
-                link2Row.id,
-                [projectDeploymentTargetHeader(link1Row), projectDeploymentTargetHeader(link2Row)],
-            ));
-            expect(completeCleanupIds).toContain(link2Row.id);
+            const cleanup = await app.inject({
+                method: 'GET',
+                url: `/v1/deployments/environments/${environment.id}?serverId=${encodeURIComponent(serverId)}&includeRetainedTargetLinkCleanup=true`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+            });
+            expect(cleanup.statusCode, cleanup.body).toBe(200);
+            expect(cleanup.json()).toMatchObject({
+                ok: true,
+                retainedTargetLinkCleanupCompleteIds: expect.arrayContaining([link2Row.id]),
+            });
 
             // Wake repair seals E2EE keys for Guest on Link 2, new receipt, and historical receipt 1!
             await createWake(app, owner)();
