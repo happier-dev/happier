@@ -212,8 +212,11 @@ const routedAnswers: ReadonlyArray<{
 }> = [
   { actionId: 'session.spawn_new', case: 'started Session', current: spawnedSession,
     newer: { ...spawnedSession, newerField: 'newer computer' }, expected: spawnedSession },
-  { actionId: 'session.spawn_new', case: 'unknown execution target identity field', current: spawnedSession,
-    newer: { ...spawnedSession, executionTarget: { ...spawnedSession.executionTarget, newerIdentity: 'different' } } },
+  { actionId: 'session.spawn_new', case: 'additive execution target field', current: spawnedSession,
+    newer: { ...spawnedSession, executionTarget: { ...spawnedSession.executionTarget, newerIdentity: 'different' } },
+    expected: spawnedSession },
+  { actionId: 'session.spawn_new', case: 'invalid execution target identity value', current: spawnedSession,
+    newer: { ...spawnedSession, executionTarget: { ...spawnedSession.executionTarget, machineId: 123 } } },
   { actionId: 'execution.run.start', case: 'started Run', current: runStarted,
     newer: { ...runStarted, resolvedSelection: { ...runSelection, newerField: true } }, expected: runStarted },
   { actionId: 'session.message.send', case: 'accepted input', current: sentMessage,
