@@ -345,9 +345,16 @@ describe('signed Account Discussion HTTP admission', () => {
             });
             expect.soft(await call(namedTool, { ...input, machineId }),
                 'Named and generic tools open the same exact message on the selected Machine').toEqual(generic);
-            const targetless = await call('action_execute', { actionId, input });
-            expect(targetless).toMatchObject({ isError: true, value: { errorCode: 'target_required' } });
-            expect.soft(await call(namedTool, input)).toEqual(targetless);
+            const targetRequired = z.strictObject({
+                error: z.literal('target_required'), errorCode: z.literal('target_required'),
+                retryWith: z.literal('machineId'), requestId: z.uuid(),
+            });
+            const genericRefusal = await call('action_execute', { actionId, input });
+            const namedRefusal = await call(namedTool, input);
+            expect(genericRefusal.isError).toBe(true);
+            expect(namedRefusal.isError).toBe(true);
+            expect(targetRequired.parse(namedRefusal.value).requestId)
+                .not.toBe(targetRequired.parse(genericRefusal.value).requestId);
 
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             const outsiderToken = await auth.createToken(outsider.id, undefined, {
