@@ -54,7 +54,8 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
   const requestId = 'request-qa-map';
   const target = { kind: 'machine', machineId, project: { machineId, directory: checkoutRoot, workspaceRefId: workspaceId } } as const;
   const action = { pluginId: qaManifest.id, localId: APP_MAP_ACTION_IDS.read };
-  const input = { action, input: { workspaceId, machineId, pictures: ['import'] } };
+  const catalogInput = { action, input: { workspaceId, machineId } };
+  const pictureInput = { action, input: { workspaceId, machineId, pictures: ['import', 'broken'] } };
   const cipher = createProjectAccountRowCipherV1({
     mode: 'e2ee', material: { type: 'contentRoot', contentRoot: randomBytes(32) },
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }), randomBytes,
@@ -72,7 +73,7 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
       ? projectAccountRowsReadHttpResponse(rows, String(url), body)
       : { status: 200, data: availability };
   });
-  const proof = ExternalActionExecutionAuthorizationV1Schema.parse({
+  const authorize = (input: typeof catalogInput) => ExternalActionExecutionAuthorizationV1Schema.parse({
     v: 1, token: 'verified-fixture',
     binding: {
       accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
@@ -81,8 +82,8 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
     },
   });
-  const authorization = {
-    ...proof,
+  const authorization = (input: typeof catalogInput) => ({
+    ...authorize(input),
     requesterAccountProjection: {
       serverId, accountId, accountEncryptionMode: 'e2ee' as const, projectAccountRowCipher: cipher,
       isCurrent: async () => true, readArtifact: async () => null,
@@ -91,7 +92,7 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
       serverId, serverIdentityId: serverId, serverHttpBaseUrl, accountId,
       isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: 'Bearer requester-fixture' }),
     },
-  };
+  });
 
   const qaSource = resolve(import.meta.dirname, '../../../../../packages/plugins/qa');
   const pluginRoot = join(root, 'qa');
@@ -138,12 +139,20 @@ it('reads real QA app pages through a mounted Action on an encrypted Account Pro
     surface: 'plugin', mountedHostedUiAction: true, authority: 'present_user',
     actionCaller: { kind: 'plugin', pluginId: manifest.id, contributionLocalId: 'qa', originSurface: 'ui' },
     serverId, serverIdentityId: serverId, actionRequestId: requestId,
-    externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+    externalActionTarget: target,
     signExternalActionApprovalInput: () => { throw new Error('Read-only QA should not create an approval'); },
   };
-  const outcome = await executor.execute('action.invoke', input, context);
-  expect(outcome, JSON.stringify(outcome)).toMatchObject({
-    ok: true, result: { state: 'ready', unreadable: 1, pages: [{ name: 'import', title: 'Import payments' }],
+  const catalog = await executor.execute('action.invoke', catalogInput, {
+    ...context, externalActionExecutionAuthorization: authorization(catalogInput),
+  });
+  expect(catalog, JSON.stringify(catalog)).toMatchObject({
+    ok: true, result: { state: 'ready', unreadable: 1, pages: [{ name: 'import', title: 'Import payments' }] },
+  });
+  const pictures = await executor.execute('action.invoke', pictureInput, {
+    ...context, externalActionExecutionAuthorization: authorization(pictureInput),
+  });
+  expect(pictures, JSON.stringify(pictures)).toMatchObject({
+    ok: true, result: { state: 'ready', unreadable: 0, pages: [],
       pictures: [{ name: 'import', pngBase64: 'iVBORw0KGgo=' }] },
   });
 }, 90_000);
