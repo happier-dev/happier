@@ -1451,9 +1451,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             await Promise.resolve();
         });
 
-        expect(hook.getCurrent().statusBadges).toEqual([
-            expect.objectContaining({ key: 'connected-services-auth-switch-restarting' }),
-        ]);
+        expect(hook.getCurrent().restartState?.status).toBe('restarting');
 
         // Refreshed session evidence carries the requested qualified binding.
         await hook.rerender({ sessionActive: true, sessionMetadata: connectedMetadata });
@@ -3308,89 +3306,44 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledOnce();
     });
 
-    it('shows a restarting status badge until the switched session is active with the requested binding', async () => {
-
-        type HookProps = Readonly<{
-            sessionActive: boolean;
-            sessionMetadata: unknown;
-        }>;
-        const nativeSessionMetadata: unknown = {
-            connectedServices: {
-                v: 1,
-                bindingsByServiceId: { [CLAUDE_SERVICE_KEY]: { source: 'native' } },
-            },
-        };
-        const connectedSessionMetadata: unknown = {
-            connectedServices: {
-                v: 1,
-                bindingsByServiceId: {
-                    [CLAUDE_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'work' },
-                },
-            },
-        };
-        const buildHookProps = (props: HookProps) => ({
-                applyBinding: setSessionConnectedServiceAuthBindingMock,
-            sessionId: 'session-1',
-            agentId: 'claude',
-            machineId: 'machine-1',
-            serverId: 'server-1',
-            connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS,
-            sessionMetadata: props.sessionMetadata,
-            settings: {
-                connectedServicesDefaultProfileByServiceId: {},
-            },
-            switchingDisabledReason: null,
-            sessionActive: props.sessionActive,
-        } as const);
-
-        const hook = await renderHook(
-            (props: HookProps) => useSessionConnectedServicesAuthSwitch(buildHookProps(props)),
-            {
-                initialProps: {
-                    sessionActive: false,
-                    sessionMetadata: nativeSessionMetadata,
-                },
-            },
-        );
-
-        const props = renderChipPopover(hook);
-        await act(async () => {
-            props.setBindingForService(CLAUDE_SERVICE_KEY, {
-                source: 'connected',
-                selection: 'profile',
-                profileId: 'work',
+    it('says once that the Session restarts while an account change waits for the running answer', async () => {
+        const { SessionInstrumentStrip } = await import('@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip');
+        const { resolveSessionViewConnectionStatus } = await import('@/components/sessions/shell/view/resolveSessionViewConnectionStatus');
+        const metadataOn = (binding: object): unknown => ({ connectedServices: { v: 1, bindingsByServiceId: { [CLAUDE_SERVICE_KEY]: binding } } });
+        const work = { source: 'connected', selection: 'profile', profileId: 'work' } as const;
+        const settings = { connectedServicesDefaultProfileByServiceId: {} };
+        const restartingText = t('connectedServices.authSwitch.status.restarting');
+        let current: ReturnType<typeof useSessionConnectedServicesAuthSwitch> | null = null;
+        // What stands above the field: the Session's status line, with the badges of this switch beside it.
+        function StatusLine(props: Readonly<{ sessionActive: boolean; sessionMetadata: unknown }>) {
+            const authSwitch = useSessionConnectedServicesAuthSwitch({
+                applyBinding: setSessionConnectedServiceAuthBindingMock, sessionId: 'session-1', agentId: 'claude', machineId: 'machine-1',
+                serverId: 'server-1', connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS, settings, switchingDisabledReason: null, ...props,
             });
-            await Promise.resolve();
-        });
+            current = authSwitch;
+            return <SessionInstrumentStrip statusBadges={authSwitch.statusBadges} connectionStatus={resolveSessionViewConnectionStatus({
+                connectedServicesRestartState: authSwitch.restartState, restartingText, switchFailedText: 'Switch failed',
+                inactiveStatusText: null, sessionStatusResuming: false, sessionStatusState: 'thinking', sessionStatusText: 'Working',
+                sessionStatusColor: '#000', sessionStatusDotColor: '#000', sessionStatusPulsing: true,
+            })} />;
+        }
+        const screen = await renderScreen(<StatusLine sessionActive={false} sessionMetadata={metadataOn({ source: 'native' })} />);
+        const said = () => screen.getTextContent().split(restartingText).length - 1;
+        expect(said()).toBe(0);
 
-        expect(hook.getCurrent().statusBadges).toEqual([
-            expect.objectContaining({
-                key: 'connected-services-auth-switch-restarting',
-                label: 'Restarting session',
-                tone: 'active',
-            }),
-        ]);
+        const popover = renderChipPopover({ getCurrent: () => current! });
+        await act(async () => { popover.setBindingForService(CLAUDE_SERVICE_KEY, work); await Promise.resolve(); });
+        expect(said()).toBe(1);
 
-        await hook.rerender({
-            sessionActive: true,
-            sessionMetadata: nativeSessionMetadata,
-        });
+        await screen.update(<StatusLine sessionActive sessionMetadata={metadataOn({ source: 'native' })} />);
+        expect(said()).toBe(1);
 
-        expect(hook.getCurrent().statusBadges).toEqual([
-            expect.objectContaining({
-                key: 'connected-services-auth-switch-restarting',
-            }),
-        ]);
-
-        await hook.rerender({
-            sessionActive: true,
-            sessionMetadata: connectedSessionMetadata,
-        });
-
-        expect(hook.getCurrent().statusBadges).toEqual([]);
+        await screen.update(<StatusLine sessionActive sessionMetadata={metadataOn(work)} />);
+        expect(said()).toBe(0);
+        await screen.unmount();
     });
 
-    it('clears the restarting badge when daemon materializes the selected group with its active profile id', async () => {
+    it('stops restarting when daemon materializes the selected group with its active profile id', async () => {
 
         profileState.current = {
             connectedAccountsV4: [
@@ -3506,11 +3459,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             },
         }));
 
-        expect(hook.getCurrent().statusBadges).toEqual([
-            expect.objectContaining({
-                key: 'connected-services-auth-switch-restarting',
-            }),
-        ]);
+        expect(hook.getCurrent().restartState?.status).toBe('restarting');
 
         await hook.rerender({
             sessionActive: true,
@@ -3619,11 +3568,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(modalAlertMock).not.toHaveBeenCalled();
         expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label)
             .toContain('Work');
-        expect(hook.getCurrent().statusBadges).toEqual([
-            expect.objectContaining({
-                key: 'connected-services-auth-switch-restarting',
-            }),
-        ]);
+        expect(hook.getCurrent().restartState?.status).toBe('restarting');
     });
 
     it('exits a timed-out restart when active session evidence still has the old binding', async () => {
@@ -3677,11 +3622,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             await Promise.resolve();
         });
 
-        expect(hook.getCurrent().statusBadges).toEqual([
-            expect.objectContaining({
-                key: 'connected-services-auth-switch-restarting',
-            }),
-        ]);
+        expect(hook.getCurrent().restartState?.status).toBe('restarting');
 
         await hook.rerender({
             sessionActive: true,

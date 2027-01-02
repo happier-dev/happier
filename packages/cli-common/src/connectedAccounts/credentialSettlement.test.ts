@@ -93,7 +93,7 @@ describe('Connected Account credential settlement', () => {
             mutateCredentialHealth: async (patch: ReturnType<typeof QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse>) => {
                 healthPatches.push(patch);
                 expect(patch).toEqual({ ref: account, expectedCredentialRevision: afterRevision,
-                    expectedConfigurationRevision: null, health: { v: 1, status: 'connected', reconnectRequired: false } });
+                    expectedConfigurationRevision: null, health: { v: 1, status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: 1 } });
                 if (outcome === 'health-conflict') throw Object.assign(new Error('health_revision_conflict'), { code: 'revision_conflict' });
                 if (outcome === 'health-unknown') throw new Error('health_ack_lost');
                 credential = { ...credential, health: patch.health };

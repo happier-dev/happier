@@ -166,7 +166,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
     });
     const mutateCredentialHealth = vi.fn(async ({ patch }: Readonly<{ patch: unknown }>) => {
       expect(patch).toEqual({ ref: account, expectedCredentialRevision: nextRevision, expectedConfigurationRevision: null,
-        health: { v: 1, status: 'connected', reconnectRequired: false } });
+        health: { v: 1, status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: expect.any(Number) } });
       return { success: true as const, credentialRevision: nextRevision, configurationRevision: null };
     });
     const persistence = createQualifiedConnectedAccountDaemonPersistence({
@@ -1133,7 +1133,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
         mutateCredentialHealth: async input => {
           expect(input).toEqual({ token: 'token-1', patch: { ref: account,
             expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', expectedConfigurationRevision: configurationRevision,
-            health: { v: 1, status: 'connected', reconnectRequired: false } } });
+            health: { v: 1, status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: expect.any(Number) } } });
           recovered = true;
           return { success: true, credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationRevision };
         },
@@ -1543,7 +1543,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
       mutateCredentialHealth: async input => {
         expect(input.patch).toEqual({ ref: account,
           expectedCredentialRevision: committedCredential.credentialRevision, expectedConfigurationRevision: null,
-          health: { v: 1, status: 'connected', reconnectRequired: false } });
+          health: { v: 1, status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: expect.any(Number) } });
         recovered = true;
         return { success: true, credentialRevision: 'csr_1234567890123456789012', configurationRevision: null };
       },

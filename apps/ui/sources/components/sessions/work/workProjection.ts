@@ -7,6 +7,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import type { MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ExecutionRunError, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionConnectedAccount } from '@/components/sessions/transcript/events/ConnectedAccountReconnect';
 import { shallow } from 'zustand/shallow';
 import type { SessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 
@@ -341,6 +342,8 @@ export const readWorkSessionId = (key: string): string | undefined =>
 
 export type WorkReportSessionSource = Readonly<{
     sessionId: string;
+    /** The reader's own Session: the accounts its record names are theirs too. */
+    owned?: true;
     personExplicitStopAtMs?: number;
     origin?: SessionAwarenessOriginV1;
     /** The Session it reports to (`manager.sessionId`), or null for a root. */
@@ -408,6 +411,8 @@ export type WorkProjectionInput = Readonly<{
     reportSessions: readonly WorkReportSessionSource[];
     pieceSessions?: readonly WorkReportSessionSource[];
     readReportFailureDiagnostic?: (source: WorkReportSessionSource) => SessionRuntimeIssueV1 | undefined;
+    /** Whether a connected account that stopped work is usable again (`useConnectedAccountsSignedInAgain`). */
+    isAccountSignedInAgain?: (account: SessionConnectedAccount) => boolean;
     runStops?: ReadonlyMap<string, Readonly<{ sideQuestion?: true }>>;
     canSendAgentMessages?: boolean;
     agentEntries: readonly AgentActivityEntry[];
@@ -520,7 +525,7 @@ function projectSessionWorkItem(
     };
     const workflowStepRunId = readSessionWorkflowStepRunId(source);
     const cause = source.failureIssue
-        ? readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source), { machineId: source.machineId, serverId: input.serverId, sessionId: source.sessionId })
+        ? readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source), { machineId: source.machineId, serverId: input.serverId, sessionId: source.sessionId, isAccountSignedInAgain: input.isAccountSignedInAgain })
         : readWorkSessionWait(source, key, status, input.serverId);
     return {
         key,
@@ -796,7 +801,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         const changeAddress = entry.kind === 'execution_run' && runId && takesMessages === true && input.canSendAgentMessages
             ? createWorkChangeAddress(input, input.sessionId, runId) : undefined;
         const failure = entry.kind === 'execution_run' && entry.status === 'failed' ? input.readExecutionRunFailure?.(entry.id) : undefined;
-        const cause = failure && readWorkExecutionRunFailure(failure, { serverId: input.serverId, sessionId: input.sessionId });
+        const cause = failure && readWorkExecutionRunFailure(failure, { serverId: input.serverId, sessionId: input.sessionId, isAccountSignedInAgain: input.isAccountSignedInAgain });
         const result = entry.kind === 'execution_run' ? input.readExecutionRunResult?.(entry.id) : undefined;
         const machine = result?.resultHostMachineId ? input.runMachines?.get(result.resultHostMachineId) : undefined;
         const item: WorkItem = {

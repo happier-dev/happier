@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { formatUsageLimitAccountLabel } from '@/components/sessions/usageLimitRecovery/useUsageLimitAccountLabel';
 import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
@@ -10,12 +9,12 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { useProjectedQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
-import { connectedAccountNeedsSignIn } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
-import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { connectedAccountNeedsSignIn, isConnectedAccountSignedInAgain, resolveRecordedConnectedAccountRef } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type SessionConnectedAccount = Readonly<{
     sessionId: string;
@@ -38,29 +37,27 @@ export function ConnectedAccountReconnect(props: SessionConnectedAccount) {
 export function useConnectedAccountReconnect({ sessionId, serverId, serviceId, accountId, refusedAtMs }: SessionConnectedAccount) {
     const owned = useSessionSelector(sessionId, serverId,
         session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
-    const account = React.useMemo(() => {
-        const key = owned ? resolveQualifiedConnectedAccountServiceKey(serviceId) : null;
-        const service = key ? parseQualifiedPluginContributionKey(key) : null;
-        return service ? { service, accountId } : null;
-    }, [accountId, owned, serviceId]);
+    const account = React.useMemo(() => owned ? resolveRecordedConnectedAccountRef(serviceId, accountId) : null, [accountId, owned, serviceId]);
     const targets = React.useMemo(() => account ? [{ key: 'account', target: { kind: 'account' as const, account } }] : [], [account]);
-    const { presentationsByKey, serviceTitleByKey, accounts } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets);
+    const { presentationsByKey, serviceTitleByKey, accounts, refresh } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets);
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const presentation = presentationsByKey.account;
     const label = formatUsageLimitAccountLabel(presentation);
     if (!account || !label) return null;
     const known = accounts.find(candidate => candidate.ref.accountId === accountId
         && candidate.ref.service.pluginId === account.service.pluginId && candidate.ref.service.localId === account.service.localId);
-    const refused = known?.status === 'connected' && refusedAtMs !== undefined
-        && Math.max(known.lastRefreshSuccessAt ?? 0, known.authenticationProvenance?.authenticatedAt ?? 0) <= refusedAtMs;
-    const needsSignIn = refused || connectedAccountNeedsSignIn(known?.status);
+    const connected = isConnectedAccountSignedInAgain(known, refusedAtMs);
+    const needsSignIn = !connected && (known?.status === 'connected' || connectedAccountNeedsSignIn(known?.status));
     const signedOut = needsSignIn ? presentConnectedAccountSignedOut(known) : undefined;
     return {
-        connected: known?.status === 'connected' && !needsSignIn,
+        connected,
         name: joinHappierFacts(presentation?.serviceFallback ? null : serviceTitleByKey.account, label, signedOut?.retired?.title),
         actionLabel: signedOut?.retired ? signedOut.action : undefined,
         onReconnect: needsSignIn && binding ? () => {
-            if (binding.isCurrent()) void presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope });
+            if (!binding.isCurrent()) return;
+            // A key replaced on an account that read as connected all along changes only its time, which no push tells.
+            fireAndForget(presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope })
+                .then(result => { if (result.kind === 'connected') refresh(); }), { tag: 'ConnectedAccountReconnect.reconnect' });
         } : undefined,
     };
 }

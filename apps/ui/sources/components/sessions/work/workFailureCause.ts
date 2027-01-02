@@ -62,7 +62,13 @@ function causeKey(source: string, code: string, issue?: SessionRuntimeIssueV1 | 
     return JSON.stringify([source, code, diagnosticCode, ...issueKey(issue)]);
 }
 
-type CauseHome = Readonly<{ machineId?: string | null; serverId?: string | null; sessionId?: string }>;
+type CauseHome = Readonly<{
+    machineId?: string | null;
+    serverId?: string | null;
+    sessionId?: string;
+    /** The account works again, so nothing is left to sign in and what failed reads as any other failure. */
+    isAccountSignedInAgain?: (account: SessionConnectedAccount) => boolean;
+}>;
 
 /** Work that ran on a connected account waits for that account's sign-in, on whichever computer or Agent it ran. */
 function readConnectedAccountSignIn(issue: SessionRuntimeIssueV1 | null | undefined, { serverId, sessionId }: CauseHome): WorkFailureCause | undefined {
@@ -84,9 +90,15 @@ function readConnectedAccountSignIn(issue: SessionRuntimeIssueV1 | null | undefi
     };
 }
 
+/** The connected account whose refusal stopped it, where its Session may name that account. */
+export const readRefusedConnectedAccount = (issue: SessionRuntimeIssueV1 | null | undefined, home: CauseHome): SessionConnectedAccount | undefined =>
+    readConnectedAccountSignIn(issue, home)?.account;
+
+const isOver = ({ account }: WorkFailureCause, home: CauseHome) => account !== undefined && home.isAccountSignedInAgain?.(account) === true;
+
 export function readWorkSessionFailure(issue: SessionRuntimeIssueV1, diagnostic?: SessionRuntimeIssueV1, home: CauseHome = {}): WorkFailureCause | undefined {
     const account = readConnectedAccountSignIn(issue, home);
-    if (account) return account;
+    if (account) return isOver(account, home) ? undefined : account;
     const generalKey = causeKey('session_turn', issue.code, issue);
     if (!generalKey) return undefined;
     // An Agent's own sign-in is one for each Agent and computer.
@@ -155,7 +167,7 @@ export const readWorkPieceWait = (key: string, name: string): WorkFailureCause =
 
 export function readWorkExecutionRunFailure(error: ExecutionRunError, home: CauseHome = {}): WorkFailureCause | undefined {
     const account = readConnectedAccountSignIn(error.runtimeIssueV1, home);
-    if (account) return account;
+    if (account) return isOver(account, home) ? undefined : account;
     const key = causeKey('execution_run', error.code, error.runtimeIssueV1, error.failureCause?.errorCode);
     if (!key) return undefined;
     const { summary, reset } = presentExecutionRunFailureSummary(error);

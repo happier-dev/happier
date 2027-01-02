@@ -27555,7 +27555,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         title: 'Рабочее пространство',
         inherit: 'Рабочее пространство процесса',
         projectCheckout: 'Папка проекта',
-        fromStep: ({ block }) => `Продолжить в рабочем пространстве: ${block}`,
+        fromStep: ({ block }) => `Папка, в которой завершился шаг «${block}»`,
         newWorktreeOriginal: 'Новое рабочее дерево из исходной папки',
         newWorktreeWorkflow: 'Новое рабочее дерево из рабочего пространства процесса',
         newWorktreeStep: ({ block }) => `Новое рабочее дерево из: ${block}`,

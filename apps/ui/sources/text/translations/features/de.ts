@@ -27024,7 +27024,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         title: 'Arbeitsbereich',
         inherit: 'Arbeitsbereich des Workflows',
         projectCheckout: 'Projektordner',
-        fromStep: ({ block }) => `Arbeitsbereich von ${block} fortsetzen`,
+        fromStep: ({ block }) => `Der Ordner, in dem „${block}“ geendet hat`,
         newWorktreeOriginal: 'Neuer Worktree aus dem ursprünglichen Ordner',
         newWorktreeWorkflow: 'Neuer Worktree aus dem Arbeitsbereich des Workflows',
         newWorktreeStep: ({ block }) => `Neuer Worktree aus ${block}`,

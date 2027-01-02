@@ -74,9 +74,10 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
         if (intent === 'reconnect') {
             // Credential CAS retains prior health. Only a verified reconnect
             // settles its new revision as recovered before reporting success.
+            // The time tells its readers that whatever was refused before it concerned the earlier credential.
             await params.mutateCredentialHealth({ ref: input.account, expectedCredentialRevision: input.credentialRevision,
                 expectedConfigurationRevision: input.configurationRevision,
-                health: { v: 1, status: 'connected', reconnectRequired: false } });
+                health: { v: 1, status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: params.now() } });
         }
     };
     const publish = async (input: SettledAccount, request: ConnectedAccountAttemptSettlementRequest): Promise<SettlementResult> => {

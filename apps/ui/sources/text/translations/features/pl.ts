@@ -27544,7 +27544,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         title: 'Obszar roboczy',
         inherit: 'Obszar roboczy przepływu pracy',
         projectCheckout: 'Folder projektu',
-        fromStep: ({ block }) => `Kontynuuj w obszarze roboczym: ${block}`,
+        fromStep: ({ block }) => `Folder, w którym zakończył się krok „${block}”`,
         newWorktreeOriginal: 'Nowy worktree z pierwotnego folderu',
         newWorktreeWorkflow: 'Nowy worktree z obszaru roboczego przepływu pracy',
         newWorktreeStep: ({ block }) => `Nowy worktree z: ${block}`,

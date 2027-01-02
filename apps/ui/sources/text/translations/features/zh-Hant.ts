@@ -27413,7 +27413,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         title: '工作區',
         inherit: '工作流程的工作區',
         projectCheckout: '專案資料夾',
-        fromStep: ({ block }) => `繼續使用 ${block} 的工作區`,
+        fromStep: ({ block }) => `「${block}」結束時所在的資料夾`,
         newWorktreeOriginal: '從原始資料夾建立新的工作樹',
         newWorktreeWorkflow: '從工作流程的工作區建立新的工作樹',
         newWorktreeStep: ({ block }) => `從 ${block} 建立新的工作樹`,

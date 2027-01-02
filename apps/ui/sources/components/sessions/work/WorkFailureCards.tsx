@@ -109,7 +109,7 @@ function WorkWaitCard({ first, group: { behind, cause, column, helpers, pieces }
     return (
         <View testID="session-work-waiting-together" style={[styles.card, asks ? styles.asks : null]}>
             {asks ? <View style={styles.askMark}><Icon name="chat-dots" size={21} color={theme.colors.state.attention.textForeground} /></View> : null}
-            <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.title}>{signIn?.connected ? t('connectedServices.detail.profiles.connected') : cause.summary}</Text>
+            <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.title}>{cause.summary}</Text>
             {signIn?.name ? <Text variant="body" testID="session-work-cause-account" style={[styles.cause, asks ? styles.askingCause : null]}>{signIn.name}</Text> : null}
             {helpers.map(helper => <Text key={helper.key} variant="body" style={[styles.cause, asks ? styles.askingCause : null]}>{helper.title}</Text>)}
             {pieces.length > 0 ? <Text variant="body" style={[styles.cause, asks ? styles.askingCause : null]}>{[cause.reset, t('sessionWork.waitingTogether.pieces', { count: pieces.length, behind })].filter(Boolean).join(' ')}</Text> : null}

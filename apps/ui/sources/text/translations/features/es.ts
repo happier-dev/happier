@@ -27455,7 +27455,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         title: 'Espacio de trabajo',
         inherit: 'Espacio de trabajo del flujo',
         projectCheckout: 'Carpeta del proyecto',
-        fromStep: ({ block }) => `Continuar en el espacio de trabajo de ${block}`,
+        fromStep: ({ block }) => `La carpeta donde terminó «${block}»`,
         newWorktreeOriginal: 'Nuevo worktree a partir de la carpeta original',
         newWorktreeWorkflow: 'Nuevo worktree a partir del espacio de trabajo del flujo',
         newWorktreeStep: ({ block }) => `Nuevo worktree a partir de ${block}`,

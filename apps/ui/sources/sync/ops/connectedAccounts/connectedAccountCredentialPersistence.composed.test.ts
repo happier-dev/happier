@@ -110,7 +110,7 @@ it.each([['plain', 'healthy'], ['e2ee', 'healthy'], ['e2ee', 'lost-ack'], ['plai
             if (incoming.pathname === '/v4/connect/qualified/credential/health' && init?.method === 'PATCH') {
                 const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(await new Response(init.body).json());
                 expect(patch).toEqual({ ref, expectedCredentialRevision: nextRevision, expectedConfigurationRevision: configurationRevision,
-                    health: { v: 1, status: 'connected', reconnectRequired: false } });
+                    health: { v: 1, status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: expect.any(Number) } });
                 if (!saved) throw new Error('Health cannot precede credential settlement');
                 saved = { ...saved, health: patch.health };
                 healthWrites += 1;
@@ -143,7 +143,7 @@ it.each([['plain', 'healthy'], ['e2ee', 'healthy'], ['e2ee', 'lost-ack'], ['plai
             return;
         }
         expect(result).toEqual({ status: 'connected', account: ref });
-        expect(saved?.health).toEqual({ v: 1, status: 'connected', reconnectRequired: false });
+        expect(saved?.health).toEqual({ v: 1, status: 'connected', reconnectRequired: false, lastRefreshSuccessAt: expect.any(Number) });
         expect(saved?.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
         expect(healthWrites).toBe(1);
     } finally { account.dispose(); }

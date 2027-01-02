@@ -27452,7 +27452,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         title: 'ワークスペース',
         inherit: 'ワークフローのワークスペース',
         projectCheckout: 'プロジェクトフォルダー',
-        fromStep: ({ block }) => `${block} のワークスペースを続ける`,
+        fromStep: ({ block }) => `「${block}」が終了したフォルダー`,
         newWorktreeOriginal: '元のフォルダーから新しいワークツリー',
         newWorktreeWorkflow: 'ワークフローのワークスペースから新しいワークツリー',
         newWorktreeStep: ({ block }) => `${block} から新しいワークツリー`,

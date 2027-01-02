@@ -1553,34 +1553,25 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     : {}),
             }];
         }
-        return pendingRestart !== null
+        // A restart that is asked for is said once, by the Session's own status line (`restartState`).
+        return restartRetryState !== null
             ? [{
-                key: 'connected-services-auth-switch-restarting',
-                label: t('connectedServices.authSwitch.status.restarting'),
-                accessibilityLabel: t('connectedServices.authSwitch.status.restarting'),
-                testID: 'session-connected-services-auth-switch-restarting-status',
-                tone: 'active',
+                key: 'connected-services-auth-switch-retry',
+                label: t('connectedServices.authSwitch.status.retry'),
+                accessibilityLabel: t('connectedServices.authSwitch.status.retry'),
+                testID: 'session-connected-services-auth-switch-retry-status',
+                tone: 'warning',
                 emphasis: 'prominent',
             }]
-            : restartRetryState !== null
-                ? [{
-                    key: 'connected-services-auth-switch-retry',
-                    label: t('connectedServices.authSwitch.status.retry'),
-                    accessibilityLabel: t('connectedServices.authSwitch.status.retry'),
-                    testID: 'session-connected-services-auth-switch-retry-status',
-                    tone: 'warning',
-                    emphasis: 'prominent',
-                }]
-                : buildPartialAuthSwitchApplicationStatusBadges(
-                    partialApplicationNotice,
-                    handlePartialApplicationReconcile,
-                    resolveServiceTitle,
-                );
+            : buildPartialAuthSwitchApplicationStatusBadges(
+                partialApplicationNotice,
+                handlePartialApplicationReconcile,
+                resolveServiceTitle,
+            );
     }, [
         actionableState,
         handlePartialApplicationReconcile,
         partialApplicationNotice,
-        pendingRestart,
         providerSessionDiagnosticActionState,
         openConnectSheet,
         restartRetryState,

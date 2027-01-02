@@ -1,7 +1,10 @@
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from './parseDisplayableCredentialHealthStatus';
 import type { ConnectedAccountUiNegotiation } from './resolveConnectedAccountUiNegotiation';
 import {
     getLegacyConnectedServiceRegistryEntry,
+    resolveQualifiedConnectedAccountServiceKey,
     type ConnectedServiceRegistryEntry,
 } from './connectedServiceRegistry';
 import { resolveQualifiedConnectedAccountLabel } from './connectedServiceProfilePreferences';
@@ -37,6 +40,26 @@ export type ConnectedAccountNeedingSignIn = Readonly<{
 
 export function connectedAccountNeedsSignIn(status: unknown): boolean {
     return isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(status));
+}
+
+/** The account a Session's record names by its service and id; null when no such service is known. */
+export function resolveRecordedConnectedAccountRef(serviceId: string, accountId: string): Readonly<{ service: ServiceIdentity; accountId: string }> | null {
+    const key = resolveQualifiedConnectedAccountServiceKey(serviceId);
+    const service = key ? parseQualifiedPluginContributionKey(key) : null;
+    return service ? { service, accountId } : null;
+}
+
+/**
+ * Whether an account that stopped work is usable again. A key that was refused can still read as connected, so
+ * then only a sign-in newer than the refusal says so.
+ */
+export function isConnectedAccountSignedInAgain(account: Readonly<{
+    status?: unknown;
+    lastRefreshSuccessAt?: number | null;
+    authenticationProvenance?: Readonly<{ authenticatedAt?: number | null }> | null;
+}> | undefined, refusedAtMs: number | undefined): boolean {
+    return account?.status === 'connected' && (refusedAtMs === undefined
+        || Math.max(account.lastRefreshSuccessAt ?? 0, account.authenticationProvenance?.authenticatedAt ?? 0) > refusedAtMs);
 }
 
 /**

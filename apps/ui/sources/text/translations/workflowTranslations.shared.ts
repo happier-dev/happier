@@ -846,7 +846,7 @@ export const en = {
         title: 'Workspace',
         inherit: 'Workflow workspace',
         projectCheckout: 'Project folder',
-        fromStep: ({ block }: { block: string }) => `Continue ${block}'s workspace`,
+        fromStep: ({ block }: { block: string }) => `The folder where “${block}” finished`,
         newWorktreeOriginal: 'New worktree from the original folder',
         newWorktreeWorkflow: 'New worktree from the workflow workspace',
         newWorktreeStep: ({ block }: { block: string }) => `New worktree from ${block}`,

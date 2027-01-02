@@ -27392,7 +27392,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         title: '工作区',
         inherit: '工作流的工作区',
         projectCheckout: '项目文件夹',
-        fromStep: ({ block }) => `继续使用 ${block} 的工作区`,
+        fromStep: ({ block }) => `“${block}”结束时所在的文件夹`,
         newWorktreeOriginal: '从原始文件夹新建工作树',
         newWorktreeWorkflow: '从工作流的工作区新建工作树',
         newWorktreeStep: ({ block }) => `从 ${block} 新建工作树`,

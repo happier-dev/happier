@@ -27501,7 +27501,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         title: 'Espaço de trabalho',
         inherit: 'Espaço de trabalho do fluxo',
         projectCheckout: 'Pasta do projeto',
-        fromStep: ({ block }) => `Continuar no espaço de trabalho de ${block}`,
+        fromStep: ({ block }) => `A pasta onde “${block}” terminou`,
         newWorktreeOriginal: 'Novo worktree a partir da pasta original',
         newWorktreeWorkflow: 'Novo worktree a partir do espaço de trabalho do fluxo',
         newWorktreeStep: ({ block }) => `Novo worktree a partir de ${block}`,

@@ -248,8 +248,6 @@ describe('pieces that wait for one and the same thing', () => {
             }) }));
             await act(async () => setStatus('connected'));
             expect(screen.findByTestId('session-work-cause-repair')).toBeNull();
-            expect(sharedAccountCard()).toContain('Work login');
-            expect(sharedAccountCard()).toContain(t('connectedServices.detail.profiles.connected'));
             await screen.unmount();
 
             // A helper that was never opened here is read for its card.

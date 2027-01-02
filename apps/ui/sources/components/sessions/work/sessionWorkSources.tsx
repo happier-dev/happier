@@ -92,7 +92,10 @@ import { useSessionLedReports, type SessionReportsMembership } from './useSessio
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { readSessionAwarenessPresentationV1, SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { useConnectedAccountsSignedInAgain } from './useConnectedAccountsSignedInAgain';
 import { useWorkReportFailureDiagnostics } from './useWorkReportFailureDiagnostics';
+import { readRefusedConnectedAccount } from './workFailureCause';
 import { WorkStopsProvider } from './workStops';
 import { WorkTasksPressProvider } from './workTasksPress';
 import {
@@ -289,6 +292,7 @@ export function toWorkReportSessionSource(
         : undefined;
     return {
         sessionId: session.id,
+        ...(isSessionAccessOwner(session.access, session.accessLevel) ? { owned: true as const } : {}),
         personExplicitStopAtMs,
         createdAt: session.createdAt,
         origin: session.origin,
@@ -524,6 +528,10 @@ function useWorkReportSessionSources(params: Readonly<{
     return useStorage(selectReports, reportSourcesScope, areSnapshotProjectionsEquivalent);
 }
 
+/** The connected accounts that refused the reader's own Sessions; somebody else's is never theirs to judge. */
+const readRefusedAccounts = (sources: readonly WorkReportSessionSource[], serverId: string | null) => sources.flatMap(source =>
+    source.owned ? readRefusedConnectedAccount(source.failureIssue, { serverId, sessionId: source.sessionId }) ?? [] : []);
+
 export function useFolderWorkSourcesOwner(serverId: string, sessionIds: readonly string[], presented: boolean): FolderWorkSources {
     const profilesGeneration = useServerProfilesGeneration();
     const activeServerId = useActiveServerSnapshot().serverId;
@@ -553,12 +561,14 @@ export function useFolderWorkSourcesOwner(serverId: string, sessionIds: readonly
         serverId: home.id, reportIds, enabled, effectiveHomeKeys: home.keys, targetsActiveServer: home.active,
         operationBinding, folder: true,
     });
+    const refusedAccounts = React.useMemo(() => readRefusedAccounts(reportSessions, home.id), [home.id, reportSessions]);
+    const isAccountSignedInAgain = useConnectedAccountsSignedInAgain(operationBinding, refusedAccounts);
     const projectMembers = React.useCallback((leadId?: string, previous?: WorkProjection) => projectWork({
         sessionId: null, serverId: home.id, accountId: enabled ? operationBinding?.accountId : null,
         reportSessions: leadId ? reportSessions.filter(row => row.sessionId !== leadId) : reportSessions,
         agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
-        ownTriggerRunIds: NO_WORK_TRIGGER_RUNS, describeAgentStatus, describeProgress,
-    }, previous), [enabled, home.id, operationBinding, reportSessions]);
+        ownTriggerRunIds: NO_WORK_TRIGGER_RUNS, describeAgentStatus, describeProgress, isAccountSignedInAgain,
+    }, previous), [enabled, home.id, isAccountSignedInAgain, operationBinding, reportSessions]);
     const previous = React.useRef<{ binding: typeof operationBinding; projection: WorkProjection } | null>(null);
     const projection = React.useMemo(() => {
         const next = projectMembers(undefined, previous.current?.binding === operationBinding ? previous.current?.projection : undefined);
@@ -702,6 +712,11 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         const input = readLead(state);
         return input ? deriveTranscriptInteractionFromSession(readSessionPresentationRecord(input)).canSendMessages : false;
     }, leadSessionScope);
+    const leadOwned = useStorage((state) => {
+        const input = readLead(state);
+        const record = input && readSessionPresentationRecord(input);
+        return record ? isSessionAccessOwner(record.access, record.accessLevel) : false;
+    }, leadSessionScope);
     const transcriptScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [enabled, params.sessionId],
@@ -768,6 +783,12 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const readFailureDiagnostic = useWorkReportFailureDiagnostics(reportSources, operationBinding, namedSessionsDemandActive);
 
     const { entries, readSubagentForEntry, subagents } = params.agentActivity;
+    const refusedAccounts = React.useMemo(() => [
+        ...readRefusedAccounts([...reportSources, ...pieceSessionSources], operationServerId),
+        ...(leadOwned ? entries.flatMap(entry => entry.kind === 'execution_run' && entry.status === 'failed'
+            ? readRefusedConnectedAccount(readSubagentForEntry(entry.id)?.executionRunFailure?.runtimeIssueV1, { serverId: operationServerId, sessionId: params.sessionId }) ?? [] : []) : []),
+    ], [entries, leadOwned, operationServerId, params.sessionId, pieceSessionSources, readSubagentForEntry, reportSources]);
+    const isAccountSignedInAgain = useConnectedAccountsSignedInAgain(operationBinding, refusedAccounts);
     // Resolve retained activity by Run id, including references older than the open list page.
     const transcriptRunIds = React.useMemo(() => entries.flatMap(entry =>
         entry.kind === 'workflow_run' && entry.runId ? [entry.runId] : [],
@@ -806,6 +827,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             reportSessions: reportSources,
             pieceSessions: pieceSessionSources,
             readReportFailureDiagnostic: readFailureDiagnostic,
+            isAccountSignedInAgain,
             agentEntries: entries,
             handedOverTranscriptRunIds,
             runMachines,
@@ -832,7 +854,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         }, previous);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, handedOverTranscriptRunIds, leadCanWrite, managedRunSources, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, pieceSessionSources, readFailureDiagnostic, readSubagentForEntry, reportSources, runMachines, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, handedOverTranscriptRunIds, isAccountSignedInAgain, leadCanWrite, managedRunSources, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, pieceSessionSources, readFailureDiagnostic, readSubagentForEntry, reportSources, runMachines, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({

@@ -27533,7 +27533,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         title: 'Espai de treball',
         inherit: 'Espai de treball del flux',
         projectCheckout: 'Carpeta del projecte',
-        fromStep: ({ block }) => `Continua a l’espai de treball de ${block}`,
+        fromStep: ({ block }) => `La carpeta on va acabar «${block}»`,
         newWorktreeOriginal: 'Arbre de treball nou a partir de la carpeta original',
         newWorktreeWorkflow: 'Arbre de treball nou a partir de l’espai de treball del flux',
         newWorktreeStep: ({ block }) => `Arbre de treball nou a partir de ${block}`,

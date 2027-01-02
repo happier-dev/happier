@@ -27593,7 +27593,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         title: 'Espace de travail',
         inherit: 'Espace de travail du flux',
         projectCheckout: 'Dossier du projet',
-        fromStep: ({ block }) => `Continuer dans l’espace de travail de ${block}`,
+        fromStep: ({ block }) => `Le dossier où l’étape « ${block} » s’est arrêtée`,
         newWorktreeOriginal: 'Nouveau worktree à partir du dossier d’origine',
         newWorktreeWorkflow: 'Nouveau worktree à partir de l’espace de travail du flux',
         newWorktreeStep: ({ block }) => `Nouveau worktree à partir de ${block}`,
