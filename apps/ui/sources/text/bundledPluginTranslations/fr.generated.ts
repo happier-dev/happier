@@ -12318,7 +12318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "Cette tâche n’a pas pu être confiée. Rien n’a été envoyé.",
   "plugins.triage.tasks.give.refused.paused": "Le nouveau travail est en pause sur cette tâche. Rien n’a été envoyé.",
   "plugins.triage.tasks.give.refused.waiting": "Cette tâche en attend encore une autre. Rien n’a été envoyé.",
-  "plugins.triage.tasks.give.started": "{session} s’y est mis.",
+  "plugins.triage.tasks.give.started": "Le travail a commencé dans {session}.",
   "plugins.triage.tasks.give.undo": "Annuler",
   "plugins.triage.tasks.give.undoFailed": "L’annulation n’a pas pu être confirmée. Réessayez.",
   "plugins.triage.tasks.give.undoTooLate": "Le travail a avancé, ce n’est plus annulable.",

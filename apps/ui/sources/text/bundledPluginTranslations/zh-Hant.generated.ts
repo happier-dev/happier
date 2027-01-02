@@ -12318,7 +12318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "無法指派此任務。未傳送任何內容。",
   "plugins.triage.tasks.give.refused.paused": "此任務已暫停新工作。未傳送任何內容。",
   "plugins.triage.tasks.give.refused.waiting": "此任務仍在等待另一項任務。未傳送任何內容。",
-  "plugins.triage.tasks.give.started": "{session} 已開始處理。",
+  "plugins.triage.tasks.give.started": "工作已在{session}中開始。",
   "plugins.triage.tasks.give.undo": "復原",
   "plugins.triage.tasks.give.undoFailed": "無法確認已復原。請再試一次。",
   "plugins.triage.tasks.give.undoTooLate": "工作已有進展，無法再復原。",

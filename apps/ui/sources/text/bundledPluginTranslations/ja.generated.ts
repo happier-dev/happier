@@ -12318,7 +12318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "このタスクを任せられませんでした。何も送信していません。",
   "plugins.triage.tasks.give.refused.paused": "このタスクの新しい作業は一時停止中です。何も送信していません。",
   "plugins.triage.tasks.give.refused.waiting": "このタスクは別のタスクを待っています。何も送信していません。",
-  "plugins.triage.tasks.give.started": "{session} が作業を始めました。",
+  "plugins.triage.tasks.give.started": "作業が始まりました（{session}）。",
   "plugins.triage.tasks.give.undo": "元に戻す",
   "plugins.triage.tasks.give.undoFailed": "取り消しを確認できませんでした。もう一度お試しください。",
   "plugins.triage.tasks.give.undoTooLate": "作業が進んだため、元に戻せません。",

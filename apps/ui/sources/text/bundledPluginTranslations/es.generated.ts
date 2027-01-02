@@ -12318,7 +12318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.give.refused.other": "No se pudo asignar esta tarea. No se envió nada.",
   "plugins.triage.tasks.give.refused.paused": "El trabajo nuevo está en pausa en esta tarea. No se envió nada.",
   "plugins.triage.tasks.give.refused.waiting": "Esta tarea aún espera a otra. No se envió nada.",
-  "plugins.triage.tasks.give.started": "{session} ha empezado.",
+  "plugins.triage.tasks.give.started": "El trabajo comenzó en {session}.",
   "plugins.triage.tasks.give.undo": "Deshacer",
   "plugins.triage.tasks.give.undoFailed": "No se pudo confirmar que se deshizo. Inténtalo de nuevo.",
   "plugins.triage.tasks.give.undoTooLate": "Ya ha avanzado, así que no se puede deshacer.",
