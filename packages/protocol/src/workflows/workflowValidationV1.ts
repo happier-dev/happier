@@ -1,3 +1,5 @@
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '../discussions/actionIds.js';
 import { readWorkflowShellCommandInputV1 } from './workflowMachineCommandInputV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
@@ -957,20 +959,32 @@ function validateMetricReaction(
     const notify = blocks[position - 1];
     const condition = notify?.kind === 'action' ? notify.onlyWhen : undefined;
     const series = isWorkflowSeriesCondition(condition) ? condition.series : undefined;
-    const producer = series?.kind === 'result' && series.producer.scope.kind === 'current' && series.path.length === 0
+    const producer = series?.kind === 'result' && series.producer.scope.kind === 'current'
       ? blocks.slice(0, position - 1).find(block => block.id === series.producer.blockId) : undefined;
-    const source = producer?.kind === 'action' && producer.actionId === formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1)
-      && producer.input.viewRef?.kind === 'literal' && isRecord(producer.input.viewRef.value) ? producer.input.viewRef.value : null;
-    const revision = isRecord(source?.revision) ? source.revision : null;
-    const open = notify?.kind === 'action' && notify.input.open?.kind === 'literal'
-      ? NotificationsDataViewOpenV1Schema.safeParse(notify.input.open.value).data : undefined;
+    const openBinding = notify?.kind === 'action' ? notify.input.open : undefined;
+    let matchesReading = false;
+    if (producer?.kind === 'action' && series?.kind === 'result') {
+      if (producer.actionId === formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1)) {
+        const source = producer.input.viewRef?.kind === 'literal' && isRecord(producer.input.viewRef.value)
+          ? producer.input.viewRef.value : null;
+        const revision = isRecord(source?.revision) ? source.revision : null;
+        const open = openBinding?.kind === 'literal'
+          ? NotificationsDataViewOpenV1Schema.safeParse(openBinding.value).data : undefined;
+        matchesReading = series.path.length === 0 && open !== undefined
+          && open.artifactId === source?.artifactId && open.revision === revision?.bodyVersion;
+      } else {
+        matchesReading = (producer.actionId === ACTION_INVOKE_ACTION_ID_V1 || producer.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1)
+          && declaresWorkflowReadingReportV1(producer)
+          && series.path.length === 1 && series.path[0] === WORKFLOW_READING_RESULT_FIELD_V1
+          && openBinding === undefined && !Object.values(step.metricReaction.crossingInputs ?? {}).includes('view');
+      }
+    }
     if (state.levels.length !== 1 || blocks[position] !== step || step.onlyWhen || step.runWhen !== 'always'
       || (step.kind === 'step' && step.inputMode === 'none') || notify?.kind !== 'action' || notify.id !== step.metricReaction.notifyBlockId
       || notify.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID || !isWorkflowSeriesCondition(condition)
-      || !usesOrderedWorkflowMetricAlert(condition) || !open || open.artifactId !== source?.artifactId
-      || open.revision !== revision?.bodyVersion) {
+      || !usesOrderedWorkflowMetricAlert(condition) || !matchesReading) {
       state.issues.push(issue('invalid_condition', joinPath(path, 'metricReaction'),
-        'A metric investigation must follow the ordered notification for the same saved Data View.', step.id));
+        'A metric investigation must follow the ordered notification for the same reading.', step.id));
     }
   }
 }

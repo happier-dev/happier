@@ -47,14 +47,15 @@ type CrossingSource = (typeof WORKFLOW_METRIC_CROSSING_INPUT_SOURCES_V1)[number]
 /** In the order a person thinks of them. */
 const SOURCE_WORDS = { value: 'viewChecks.fromNumber', limit: 'viewChecks.fromLimit', period: 'viewChecks.fromDay', view: 'viewChecks.fromChart' } as const satisfies Record<CrossingSource, string>;
 const SOURCES = Object.keys(SOURCE_WORDS) as readonly CrossingSource[];
+const SOURCES_WITHOUT_VIEW = SOURCES.filter(source => source !== 'view');
 const NUMBER_SOURCES: readonly CrossingSource[] = ['value', 'limit'];
 const NO_SOURCES: readonly CrossingSource[] = [];
 const FIXED = 'fixed';
 
 /** What a check knows that this field can take as it is: a number field a number, a field of any shape everything. */
-function sourcesFor(input: WorkflowInputDefinition): readonly CrossingSource[] {
+function sourcesFor(input: WorkflowInputDefinition, hasView: boolean): readonly CrossingSource[] {
     if (isWorkflowChoiceInput(input) || isWorkflowHostBoundInput(input)) return NO_SOURCES;
-    return input.valueType === 'number' ? NUMBER_SOURCES : input.valueType === 'json' ? SOURCES : NO_SOURCES;
+    return input.valueType === 'number' ? NUMBER_SOURCES : input.valueType === 'json' ? (hasView ? SOURCES : SOURCES_WITHOUT_VIEW) : NO_SOURCES;
 }
 
 const SOURCE_NAMES = {
@@ -66,15 +67,15 @@ const SOURCE_NAMES = {
 const SUGGEST_ORDER: readonly CrossingSource[] = ['limit', 'value', 'view', 'period'];
 
 /** What goes into which field while nobody chose: by the field's name, and the number into the one number the Workflow can't do without. */
-export function suggestCrossingInputs(inputs: readonly WorkflowInputDefinition[]): WorkflowMetricCrossingInputsV1 {
+export function suggestCrossingInputs(inputs: readonly WorkflowInputDefinition[], hasView = true): WorkflowMetricCrossingInputsV1 {
     const suggested: Record<string, CrossingSource> = {};
     const isFree = (source: CrossingSource) => !Object.values(suggested).includes(source);
     for (const input of inputs) {
         const name = input.name.replace(/([a-z0-9])([A-Z])/gu, '$1 $2').replace(/[_-]+/gu, ' ').toLowerCase();
-        const source = SUGGEST_ORDER.find(candidate => sourcesFor(input).includes(candidate) && isFree(candidate) && SOURCE_NAMES[candidate].test(name));
+        const source = SUGGEST_ORDER.find(candidate => sourcesFor(input, hasView).includes(candidate) && isFree(candidate) && SOURCE_NAMES[candidate].test(name));
         if (source) suggested[input.name] = source;
     }
-    const left = inputs.filter(input => input.valueType === 'number' && input.required && input.default === undefined && sourcesFor(input).length > 0 && !suggested[input.name]);
+    const left = inputs.filter(input => input.valueType === 'number' && input.required && input.default === undefined && sourcesFor(input, hasView).length > 0 && !suggested[input.name]);
     if (left.length === 1 && isFree('value')) suggested[left[0]!.name] = 'value';
     return suggested;
 }
@@ -86,7 +87,8 @@ const SCRIPT = 'script';
 const NOTHING_LEFT_OUT = [] as const;
 const NO_VALUES: WorkflowResolvedInputsV1 = {};
 /** A script or a prompt has no fields to choose from, so all a check knows goes along under names of its own. */
-const HANDED_OVER: WorkflowMetricCrossingInputsV1 = Object.fromEntries(SOURCES.map(source => [source, source]));
+const handedOverInputs = (hasView: boolean): WorkflowMetricCrossingInputsV1 =>
+    Object.fromEntries((hasView ? SOURCES : SOURCES_WITHOUT_VIEW).map(source => [source, source]));
 
 /** The check's own project, if the Account knows it as one. */
 function readOwnProject(project: WorkflowTriggerSetV1['project'] | null, lifetime: ServerAccountScopeLifetime | null): WorkspaceAddressV1 | null {
@@ -168,12 +170,13 @@ export function useCheckRunOwn(props: Readonly<{
     /** What the check is called, and who looks, for an Agent that gets a saved prompt. */
     name: string;
     home: boolean;
+    hasView?: boolean;
     /** The project the check already has, which a script starts from. */
     project: WorkflowTriggerSetV1['project'] | null;
     /** Answered instead of the Account's own Workflows, to look at each state. */
     reads?: CheckOwnReads;
 }>) {
-    const { enabled, onConfigure, onSaved: configureSaved } = props;
+    const { enabled, onConfigure, onSaved: configureSaved, hasView = true } = props;
     // A script is two choices, and until both are made nothing else has been chosen instead.
     const [started, setStarted] = React.useState<Readonly<{ workspace: WorkspaceAddressV1 | null }> | null>(null);
     const own = started ? null : props.own;
@@ -195,19 +198,19 @@ export function useCheckRunOwn(props: Readonly<{
         if (fresh === null) return;
         if (own && definition && own.workflowRef === fresh) {
             setFresh(null);
-            onConfigure({ ...own, crossingInputs: suggestCrossingInputs(definition.inputs) });
+            onConfigure({ ...own, crossingInputs: suggestCrossingInputs(definition.inputs, hasView) });
         } else if (automation && automationInputs && AUTOMATION + automation.id === fresh) {
             setFresh(null);
             // What it was saved with stays until somebody chooses otherwise.
-            const suggested = suggestCrossingInputs(automationInputs.inputs.filter(({ name }) => automation.values[name] === undefined));
+            const suggested = suggestCrossingInputs(automationInputs.inputs.filter(({ name }) => automation.values[name] === undefined), hasView);
             if (Object.keys(suggested).length > 0) configureSaved({ kind: 'automation', automationId: automation.id, crossingInputs: suggested });
         }
-    }, [fresh, definition, own, onConfigure, automation, automationInputs, configureSaved]);
+    }, [fresh, definition, own, onConfigure, automation, automationInputs, configureSaved, hasView]);
     const crossing = own?.crossingInputs ?? ofAutomation?.crossingInputs;
     const fields = React.useMemo(() => own ? !definition ? [] : projectWorkflowRunInputFields({ inputs: definition.inputs, definition, values: own.inputs, rawTextValues: rawText })
         // Only what a check knows can be set here; its other fields stay as the Automation has them.
-        : automation && automationInputs ? projectWorkflowRunInputFields({ inputs: automationInputs.inputs, values: automation.values }).filter(field => sourcesFor(field.definition).length > 0) : [],
-    [own, definition, rawText, automation, automationInputs]);
+        : automation && automationInputs ? projectWorkflowRunInputFields({ inputs: automationInputs.inputs, values: automation.values }).filter(field => sourcesFor(field.definition, hasView).length > 0) : [],
+    [own, definition, rawText, automation, automationInputs, hasView]);
     const open = React.useMemo(() => fields.filter(field => field.blocking && !crossing?.[field.definition.name]), [fields, crossing]);
     const prompt = saved?.kind === 'prompt' ? prompts.items.find(({ id }) => id === saved.promptArtifactId) : undefined;
     // Only a list that was read to its end says that something isn't there.
@@ -216,7 +219,7 @@ export function useCheckRunOwn(props: Readonly<{
             : script?.name && isProjectScriptGone(scripts, { kind: 'named', name: script.name }) ? t('viewChecks.scriptGone') : null;
     const agent = saved?.kind === 'prompt' ? saved.step.execution : undefined;
     const onSaved = (next: CheckSavedResponse) => { if (configureSaved(next)) setStarted(null); };
-    const handedOver = saved && saved.kind !== 'automation' ? saved.crossingInputs : HANDED_OVER;
+    const handedOver = saved && saved.kind !== 'automation' ? saved.crossingInputs : handedOverInputs(hasView);
     const update = (name: string, next: Readonly<{ source?: CrossingSource; value?: JsonValue }>) => {
         if (!own || !definition) return;
         // A field the Workflow has no longer goes with the next change.
@@ -225,7 +228,7 @@ export function useCheckRunOwn(props: Readonly<{
             crossingInputs: { ...kept(own.crossingInputs), ...(next.source ? { [name]: next.source } : {}) } });
     };
     return {
-        own, crossing, savedValues: automation?.values ?? null, options, automations, prompts, script, scripts, status, retry, fields, rawText, gone, handedOver,
+        own, crossing, savedValues: automation?.values ?? null, options, automations, prompts, script, scripts, status, retry, fields, rawText, gone, handedOver, hasView,
         /** The picker's own id for what is chosen. */
         chosen: own?.workflowRef ?? (started ? SCRIPT : saved === null ? null : saved.kind === 'automation' ? AUTOMATION + saved.automationId : saved.kind === 'prompt' ? PROMPT + saved.promptArtifactId : SCRIPT),
         name: automation?.title ?? prompt?.title ?? (script?.name || null) ?? chosen?.title ?? title ?? null,
@@ -293,7 +296,7 @@ export function CheckRunOwnFields(props: Readonly<{
     beneath: boolean;
 }>) {
     const { choice, computer, lifetime, beneath } = props;
-    const { own, crossing, savedValues, options, automations, prompts, script, chosen, status, fields, gone } = choice;
+    const { own, crossing, savedValues, options, automations, prompts, script, chosen, status, fields, gone, hasView } = choice;
     const styles = stylesheet;
     // One group for each kind of thing that can run.
     const items = React.useMemo(() => [...options.map(option => ({ id: option.ref, title: option.title,
@@ -302,7 +305,7 @@ export function CheckRunOwnFields(props: Readonly<{
         ...automations.map(({ id, title, subtitle }) => ({ id: AUTOMATION + id, title, category: t('settingsAccount.encryptionMigrationItemKinds.automationPlural'), ...(subtitle ? { subtitle } : {}) })),
         { id: SCRIPT, title: t('viewChecks.ownScript'), category: t('viewChecks.scripts') },
         ...prompts.items.map(({ id, title }) => ({ id: PROMPT + id, title, category: t('promptLibrary.prompts') }))], [options, automations, prompts.items]);
-    const mapped = fields.filter(({ definition }) => sourcesFor(definition).length > 0);
+    const mapped = fields.filter(({ definition }) => sourcesFor(definition, hasView).length > 0);
     const written = own ? fields.filter(({ definition }) => crossing?.[definition.name] === undefined && isWorkflowPersonInput(definition)) : [];
     return <View style={styles.part}>
         <WorkflowAccountLifetimeProvider value={lifetime}><ItemGroup header="none" testID="view-check.own">
@@ -326,9 +329,9 @@ export function CheckRunOwnFields(props: Readonly<{
             {mapped.length === 0 ? null : <ItemGroup header="none">{mapped.map(({ definition }) => {
                 const { name } = definition;
                 return <BesideSelect key={name} beneath={beneath} testID={`view-check.own.from.${name}`} title={resolveWorkflowInputTitle(definition)} selectedId={crossing?.[name] ?? FIXED}
-                    items={[...sourcesFor(definition).map(source => ({ id: source, title: t(SOURCE_WORDS[source]) })),
+                    items={[...sourcesFor(definition, hasView).map(source => ({ id: source, title: t(SOURCE_WORDS[source]) })),
                         { id: FIXED, title: savedValues?.[name] !== undefined ? t('viewChecks.savedValue') : own && isWorkflowPersonInput(definition) ? t('viewChecks.fixedValue') : t('workflows.page.blocks.notSet') }]}
-                    onSelect={id => choice.setSource(name, SOURCES.find(source => source === id) ?? null)} />;
+                    onSelect={id => choice.setSource(name, sourcesFor(definition, hasView).find(source => source === id) ?? null)} />;
             })}</ItemGroup>}
             {!own || written.length === 0 ? null : <React.Suspense fallback={null}><WorkflowAccountLifetimeProvider value={lifetime}>
                 <RunInputs flush fields={written} values={own.inputs} rawTextValues={choice.rawText} optionsConsumer={{ kind: 'workflow', workflow: own.workflowRef }}

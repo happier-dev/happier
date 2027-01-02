@@ -73,18 +73,20 @@ function readCheckStart(run: WorkflowRunSummaryV1, view: ExperimentView, opened:
 }
 
 const readRun = (runId: string): Promise<OpenedRun | null> => workflowRunDetailActions.getRun(runId, undefined, { includeUsage: false }).catch(() => null);
-const readBeganWithView = (inputs: Inputs | undefined) => WorkflowMetricInvestigationEvidenceV1Schema.safeParse(inputs?.crossing).data;
+const readCrossing = (inputs: Inputs | undefined) => WorkflowMetricInvestigationEvidenceV1Schema.safeParse(inputs?.crossing).data;
 
 /** The number of the check this experiment began with; else the person picks one, because a measurement's own command can't be read again. */
 async function openExperimentCheck(run: WorkflowRunSummaryV1, view: ExperimentView, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     const opened = await readRun(run.id);
     if (!accountLifetime.isCurrent()) return;
     const start = readCheckStart(run, view, opened);
-    const crossing = readBeganWithView(opened?.acceptedContext?.inputs);
-    if (crossing) {
+    const crossing = readCrossing(opened?.acceptedContext?.inputs);
+    if (crossing?.link) {
         const { showViewCheckSheet } = await import('@/components/workflows/checks/ViewCheckSheet');
         // The experiment began with this very number, and a View may not say its unit.
         showViewCheckSheet({ artifactId: crossing.link.artifactId, name: crossing.name, start: start.rule ? { ...start, rule: { ...start.rule, unit: undefined } } : start });
+    } else if (crossing && run.origin.kind === 'automation' && run.origin.cause?.kind === 'trigger') {
+        await openMonitoringMetricCheck({ automationId: run.origin.automationId, triggerId: run.origin.cause.triggerId }, accountLifetime, start);
     } else {
         const { addNumberCheck } = await import('@/components/workflows/checks/addNumberCheck');
         await addNumberCheck(accountLifetime, start);
@@ -158,12 +160,12 @@ function NumberTellMe({ run, view, experiment, accountLifetime, inputs, waits, i
 
 /** The saved View whose check started this Run; null for none, undefined while that is being read. Only a Run that an automation started can have one. */
 function useBeganWithView(run: WorkflowRunSummaryV1, inputs: Inputs | undefined): string | null | undefined {
-    const known = inputs ? readBeganWithView(inputs)?.link.artifactId ?? null : run.origin.kind === 'automation' ? undefined : null;
+    const known = inputs ? readCrossing(inputs)?.link?.artifactId ?? null : run.origin.kind === 'automation' ? undefined : null;
     const [read, setRead] = React.useState<Readonly<{ runId: string; artifactId: string | null }> | null>(null);
     React.useEffect(() => {
         if (known !== undefined) return;
         let current = true;
-        void readRun(run.id).then((opened) => { if (current) setRead({ runId: run.id, artifactId: readBeganWithView(opened?.acceptedContext?.inputs)?.link.artifactId ?? null }); });
+        void readRun(run.id).then((opened) => { if (current) setRead({ runId: run.id, artifactId: readCrossing(opened?.acceptedContext?.inputs)?.link?.artifactId ?? null }); });
         return () => { current = false; };
     }, [known, run.id]);
     return known !== undefined ? known : read?.runId === run.id ? read.artifactId : undefined;

@@ -22,8 +22,8 @@ import { readHomeLookSource, type HomeCheckLook, type HomeCheckLookEdit } from '
 import type { CheckThen } from './CheckLookInto';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
-import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readCheckSourceUnit, readCheckImproveInvestigation, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
-    type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type CheckPeriod, type CheckSide, type CheckStart, type HomeCheckTelegramDelivery, type ViewCheckInvestigation, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckNumberPath, readCheckGranularity, readCheckSourceUnit, readCheckImproveInvestigation, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
+    type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type CheckPeriod, type CheckSide, type CheckSource, type CheckStart, type HomeCheckTelegramDelivery, type ViewCheckInvestigation, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 /** The one further place the Home writes to itself. */
 export const HOME_CHANNEL = buildQualifiedPluginContributionKey(HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1);
@@ -49,15 +49,16 @@ export function defaultCheckTexts(name: string, side: CheckSide, limit: number |
 }
 
 /** The number leads the message; the words after it are the person's to change. */
-export const checkMessageWith = (words: string) => buildCheckMessage(value => t('viewChecks.message', { value, words }), t('viewChecks.value'));
+export const checkMessageWith = (words: string, source?: CheckSource | null) =>
+    buildCheckMessage(value => t('viewChecks.message', { value, words }), t('viewChecks.value'), readCheckNumberPath(source));
 
 /**
  * What an Agent is asked while nobody wrote it: the number the check read, and to say why without changing anything.
  * For the Home the number is read again when the Agent starts and stands below these words, so they hold none.
  */
-export function createCheckLookStep(name: string, home = false): CheckLookStep {
+export function createCheckLookStep(name: string, home = false, source?: CheckSource | null): CheckLookStep {
     const { document, input } = home ? { document: { text: t('viewChecks.lookPromptHome', { name }), references: [] }, input: [] }
-        : buildCheckMessage(value => t('viewChecks.lookPrompt', { name, value }), t('viewChecks.value'));
+        : buildCheckMessage(value => t('viewChecks.lookPrompt', { name, value }), t('viewChecks.value'), readCheckNumberPath(source));
     return { kind: 'step', id: CHECK_LOOK_STEP_ID, execution: { permissionMode: 'read-only' },
         document: { ...document, references: [...document.references], attachments: [] }, input, result: { kind: 'text' } };
 }
@@ -165,10 +166,10 @@ export function useCheckEdit(props: Readonly<{
     const keptComputer = chosenComputer ?? homeLook?.machineId ?? start?.improve?.project.machineId ?? null;
     const { target: usualPlace } = useDiscussionWorkflowProject(accountLifetime ?? lifetime, home && homeLook !== undefined && keptComputer === null && machineId === null);
     const workMachineId = home ? keptComputer ?? machineId ?? usualPlace?.machineId ?? null : machineId;
-    // An Agent needs a computer, whoever looks at the number, and reads the numbers of a saved View.
+    // An Agent needs a computer. The Home only reads a saved View.
     const homeSource = React.useMemo(() => home && source && 'viewRef' in source ? readHomeLookSource(source) : null, [home, source]);
     const improveSetup = React.useMemo(() => readHomeCheckImproveSetup({ name, side, limit, unit }), [name, side, limit, unit]);
-    const canLookInto = workMachineId !== null && (home ? homeLook !== undefined && homeSource !== null : source !== null && 'viewRef' in source);
+    const canLookInto = workMachineId !== null && (home ? homeLook !== undefined && homeSource !== null : source !== null);
     const then: CheckThen = chosenThen ?? (start?.improve && canLookInto ? 'improve' : 'tell');
     const keepsExperiment = then === 'improve';
     const savedImprove = homeLook?.improve ?? (storedWorkflow?.project ? { project: storedWorkflow.project, inputs: storedWorkflow.inputs } : start?.improve);
@@ -195,7 +196,7 @@ export function useCheckEdit(props: Readonly<{
     };
     const storedStep = storedLook && 'step' in storedLook ? storedLook.step : undefined;
     const lookStep = React.useMemo(() => written?.home === home ? written.step : storedStep
-        ?? { ...createCheckLookStep(name, home), ...(written ? { execution: written.step.execution } : {}) }, [written, home, storedStep, name]);
+        ?? { ...createCheckLookStep(name, home, source), ...(written ? { execution: written.step.execution } : {}) }, [written, home, storedStep, name, source]);
     const onLookStepChange = React.useCallback((step: CheckLookStep) => setWritten({ home, step }), [home]);
     const configureSavedResponse = (choice: CheckSavedResponse) => {
         if (!canRunOwn) return false;
@@ -220,8 +221,8 @@ export function useCheckEdit(props: Readonly<{
     const [pending, setPending] = React.useState<'save' | 'stop' | 'undo' | 'improve' | null>(null);
 
     const value = React.useMemo<ViewCheckValue>(() => ({ side, limit, title: own.title?.trim() ? own.title : texts.title,
-        message: own.kept ?? checkMessageWith(own.words?.trim() ? own.words : texts.words), sendTo, when, care,
-        notifyOnMissingUpdates, investigation }), [side, limit, own, texts, sendTo, when, care, notifyOnMissingUpdates, investigation]);
+        message: own.kept ?? checkMessageWith(own.words?.trim() ? own.words : texts.words, source), sendTo, when, care,
+        notifyOnMissingUpdates, investigation }), [side, limit, own, texts, sendTo, when, care, notifyOnMissingUpdates, investigation, source]);
     const byComputer = React.useMemo(() => source ? buildViewCheckWrite(source, value, machineId) : null, [source, value, machineId]);
     const homeViewRef = source && 'viewRef' in source ? source.viewRef : null;
     const homeChannel = home && homeDestination ? { destination: homeDestination, credential: telegram?.credential ?? null,

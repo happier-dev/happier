@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { buildScriptCheckMessage, buildScriptCheckWrite, readScriptCheck, scriptCheckDraft } from './scriptCheck';
+import { buildScriptCheckMessage, buildScriptCheckWrite, readScriptCheck } from './scriptCheck';
 import { AT_ONCE, defaultCheckSchedule, renderCheckMessage } from './viewCheck';
 
 const source = { workspace: { serverId: 'home', workspaceId: 'checkout', machineId: 'source', rootPath: '/project' },
@@ -25,9 +25,7 @@ it('reopens the notice when the reference label is stored only in its inline tok
     const { label: _label, ...referenceWithInlineLabel } = reference;
     const message = { ...value.message, document: { ...value.message.document, references: [referenceWithInlineLabel] } };
 
-    const draft = scriptCheckDraft({ ...value, message });
-
-    expect(renderCheckMessage(draft.message, 4)).toBe('Checkout: 4 seconds');
+    expect(renderCheckMessage(message, 4)).toBe('Checkout: 4 seconds');
 });
 
 it('reopens a scheduled script check with missing-reading notices enabled', () => {

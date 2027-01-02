@@ -22,7 +22,7 @@ import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
-import { AT_ONCE, buildViewCheckWrite, splitCheckLookStep, type CheckLookStep, type ViewCheckSource, type ViewCheckValue } from './viewCheck';
+import { AT_ONCE, buildViewCheckWrite, splitCheckLookStep, type CheckLookStep, type CheckSource, type ViewCheckValue } from './viewCheck';
 
 const TEST_ID = 'view-check-look';
 const nothing = () => {};
@@ -41,7 +41,7 @@ function readAgentBlocks(investigation: ViewCheckValue['investigation']): CheckL
  * It stands in the check as it would be saved, so the number the check read can be put into the words.
  */
 export function CheckLookAgent(props: Readonly<{
-    source: ViewCheckSource;
+    source: CheckSource;
     /** The Home looks at the number, so this step stands in a Workflow of its own. */
     home: boolean;
     value: ViewCheckValue;

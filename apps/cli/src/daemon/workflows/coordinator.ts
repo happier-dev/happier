@@ -4228,7 +4228,8 @@ async function executeBlockBody(
           if (numeric) {
             // The producer and adjacent Notify literal were checked at ordinary Workflow admission.
             const binding = block.kind === 'action' ? block.input.open : undefined;
-            const link = NotificationsDataViewOpenV1Schema.parse(binding?.kind === 'literal' ? binding.value : undefined);
+            const link = binding === undefined && usesAddressedMetricReading(condition) ? undefined
+              : NotificationsDataViewOpenV1Schema.parse(binding?.kind === 'literal' ? binding.value : undefined);
             const saved = prior?.reaction?.runId === context.runId ? prior.reaction : undefined;
             // Settling a notice across a gap does not establish a comparable crossing.
             const investigationComparison = prior?.reaction?.comparable === false && prior.reaction.untold
@@ -4239,7 +4240,7 @@ async function executeBlockBody(
             const comparison = saved ?? {
               comparable: investigationComparison?.comparable ?? false,
               ...(crossing && measured ? { evidence: {
-                ...crossing, name: investigation.name, link,
+                ...crossing, name: investigation.name, ...(link ? { link } : {}),
                 readings: series.periods.filter(point => point.period.to >= measured.from && point.period.to <= crossing.period.to)
                   .map(({ period, value }) => ({ period, value })),
               } satisfies WorkflowMetricInvestigationEvidenceV1 } : {}),
@@ -5851,7 +5852,7 @@ async function executeActionBlock(
         threshold: { side: leaf.metricReaction.homeThreshold.direction,
           limit: new Intl.NumberFormat('en', workflowCheckNumberFormatOptions(limit)).format(limit) },
       }).body;
-      input.open = crossing.link;
+      if (crossing.link) input.open = crossing.link;
     }
     const noticeCopy = alertNotice?.copy;
     if (noticeCopy && !heldInput) {
@@ -6957,8 +6958,10 @@ function bindCheckCrossing(
   crossing: WorkflowMetricInvestigationEvidenceV1,
   bindings: WorkflowMetricCrossingInputsV1,
 ): Record<string, WorkflowJsonValue> {
-  return Object.fromEntries(Object.entries(bindings).map(([name, source]) =>
-    [name, source === 'view' ? { ...crossing.link, ...(crossing.chart ? { chart: crossing.chart } : {}) } : crossing[source]]));
+  return Object.fromEntries(Object.entries(bindings).flatMap<[string, WorkflowJsonValue]>(([name, source]) => {
+    if (source !== 'view') return [[name, crossing[source]]];
+    return crossing.link ? [[name, { ...crossing.link, ...(crossing.chart ? { chart: crossing.chart } : {}) }]] : [];
+  }));
 }
 
 async function executeWorkflowBlock(

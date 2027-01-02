@@ -12,6 +12,7 @@ import { HOSTED_DATA_VIEW_MIN_INTERVAL_MS } from '@happier-dev/protocol/automati
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
@@ -246,9 +247,13 @@ export function isSecondLimitFurther(side: CheckSide, limit: number, secondLimit
     return isWorkflowMetricSevereThresholdStricter({ kind: 'threshold', direction: side, threshold: limit, severeThreshold: secondLimit });
 }
 
+export function readCheckNumberPath(source?: CheckSource | null): readonly string[] {
+    return source && !('viewRef' in source) ? [WORKFLOW_READING_RESULT_FIELD_V1, 'value'] : ['periods', 'last', 'value'];
+}
+
 /** The message's words around the number the check read; `write` puts the number's token where its language wants it. */
 export function buildCheckMessage(write: (value: string) => string, valueLabel: string,
-    valuePath: readonly (string | number)[] = ['periods', 'last', 'value']) {
+    valuePath: readonly (string | number)[] = readCheckNumberPath()) {
     const value = seriesResult(valuePath);
     const { ref, token } = bindWorkflowValueToken([], value, valueLabel);
     return { kind: 'text', document: { text: write(token), references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: valueLabel, token }] },
@@ -374,7 +379,7 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
     const condition = buildViewCheckCondition(value.side, value.limit, value.care, cooldownMs, value.notifyOnMissingUpdates);
     const range = { kind: 'metric_series_range', granularity: 'kind' in source ? source.binding.granularity : source.granularity,
         seasonality: 'none', previewDays: PREVIEW_DAYS } as const;
-    if ('kind' in source) return buildMachineCheckWrite(value.when, machineId, [
+    if ('kind' in source) return buildComputerNumberCheckWrite(value, machineId,
         { kind: 'action', id: SERIES_STEP_ID, actionId: ACTION_INVOKE_ACTION_ID_V1,
             report: { kind: 'reading', ...('previousSampleInput' in source.binding ? { previousSampleInput: source.binding.previousSampleInput } : {}) },
             input: {
@@ -387,8 +392,21 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
                 } },
             },
         },
-        buildNoticeStep(value, { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) }),
-    ]);
+        { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) });
+    return buildComputerNumberCheckWrite(value, machineId, {
+        kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
+            viewRef: { kind: 'literal', value: source.viewRef }, range,
+        },
+    }, condition, source);
+}
+
+export function buildComputerNumberCheckWrite(
+    value: ViewCheckValue,
+    machineId: string | null,
+    reader: WorkflowActionLeafV1,
+    condition: WorkflowSeriesCondition,
+    source?: ViewCheckSource,
+) {
     const investigation = value.investigation
         ? 'savedResponse' in value.investigation
             ? writeCheckSavedResponse(value.investigation.savedResponse, { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID })
@@ -400,14 +418,12 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
                     ...(value.investigation.crossingInputs ? { crossingInputs: value.investigation.crossingInputs } : {}) } }
         : null;
     const built = buildMachineCheckWrite(value.when, machineId, [
-        { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
-            viewRef: { kind: 'literal', value: source.viewRef }, range,
-        } },
-        buildNoticeStep(value, condition, buildCheckOpenBinding(source)),
+        reader,
+        buildNoticeStep(value, condition, source ? buildCheckOpenBinding(source) : undefined),
         ...(investigation ? [investigation] : []),
     ]);
     if (!built.ready) return built;
-    const trigger: typeof built.write.trigger = { ...built.write.trigger, chartRef: source.viewRef };
+    const trigger = source ? { ...built.write.trigger, chartRef: source.viewRef } : built.write.trigger;
     const project = value.investigation && 'project' in value.investigation ? value.investigation.project : undefined;
     return { ...built, write: { ...built.write, trigger, project: project ?? built.write.project } };
 }
@@ -506,6 +522,30 @@ function readViewCheckWorkflowInvestigation(workflow: WorkflowNestedLeafV1, noti
     return { ...authored, ...(target.success && target.data.directory !== WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 ? { project: target.data } : {}) };
 }
 
+export function readCheckInvestigation(
+    followup: WorkflowBlock | undefined,
+    noticeId: string,
+    project: WorkflowTriggerSetV1['project'],
+): ViewCheckInvestigation | undefined {
+    if (followup?.kind === 'workflow') return readViewCheckWorkflowInvestigation(followup, noticeId, project);
+    if (followup?.kind !== 'step' && followup?.kind !== 'action') return undefined;
+    const { metricReaction } = followup;
+    if (!metricReaction || !('notifyBlockId' in metricReaction) || metricReaction.notifyBlockId !== noticeId) return undefined;
+    const savedResponse = readCheckSavedResponse(followup);
+    return savedResponse ? { name: metricReaction.name, savedResponse }
+        : followup.kind === 'step' ? readViewCheckInvestigation(followup) : undefined;
+}
+
+/** The saved Action and operands, before its installed declaration supplies the reading's basis. */
+export function readQualifiedCheckOperands(set: WorkflowTriggerSetV1) {
+    const reader = set.target?.kind === 'inline' ? set.target.definition.blocks[0] : undefined;
+    if (reader?.kind !== 'action' || reader.id !== SERIES_STEP_ID || reader.actionId !== ACTION_INVOKE_ACTION_ID_V1
+        || reader.report?.kind !== 'reading' || reader.input.action?.kind !== 'literal' || reader.input.input?.kind !== 'object') return undefined;
+    const action = PluginContributionIdentityV1Schema.safeParse(reader.input.action.value);
+    return action.success ? { action: action.data, inputs: Object.fromEntries(Object.entries(reader.input.input.fields)
+        .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : [])) } : undefined;
+}
+
 function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
     const [, notice, followup] = set.target?.kind === 'inline' ? set.target.definition.blocks : [];
@@ -517,13 +557,7 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource)
     const condition = notice.onlyWhen;
     const { direction, threshold, cooldownMs, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
-    const reaction = followup?.kind === 'step' || followup?.kind === 'action' ? followup.metricReaction : undefined;
-    const savedResponse = followup && (followup.kind === 'step' || followup.kind === 'action')
-        && reaction && 'notifyBlockId' in reaction && reaction.notifyBlockId === notice.id ? readCheckSavedResponse(followup) : undefined;
-    const investigation = savedResponse && reaction ? { name: reaction.name, savedResponse }
-        : followup?.kind === 'step' && reaction && 'notifyBlockId' in reaction && reaction.notifyBlockId === notice.id
-            ? readViewCheckInvestigation(followup)
-            : followup?.kind === 'workflow' ? readViewCheckWorkflowInvestigation(followup, notice.id, set.project) : undefined;
+    const investigation = readCheckInvestigation(followup, notice.id, set.project);
     const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
         ...(investigation ? { investigation } : {}),
         sendTo: readCheckNoticeDestinations(notice.input) };

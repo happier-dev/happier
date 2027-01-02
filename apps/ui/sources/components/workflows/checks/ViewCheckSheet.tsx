@@ -98,6 +98,7 @@ type QualifiedCheckSheetProps = Readonly<{
     source: QualifiedCheckSource;
     name: string;
     lifetime: ServerAccountScopeLifetime;
+    record?: WindowCheckRecord;
     start?: CheckStart;
 }>;
 
@@ -107,7 +108,7 @@ function QualifiedCheckSheet(props: QualifiedCheckSheetProps & CustomModalInject
         const retirement = lifetime.onRetire(onClose);
         return () => retirement.dispose();
     }, [lifetime, onClose]);
-    return <CheckWindow {...props} record={null} />;
+    return <CheckWindow {...props} record={props.record ?? null} />;
 }
 
 /** An existing check from the Home where the person selected it. */
@@ -266,7 +267,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const phone = useDeviceType() === 'phone';
     const { source } = read;
     const periods = read.kind === 'ready' ? read.preview.series.periods : null;
-    const accountLifetime = props.existing?.accountLifetime ?? (props.source ? lifetime ?? undefined : undefined);
+    const accountLifetime = props.existing?.accountLifetime ?? (props.source || (source && 'write' in source) ? lifetime ?? undefined : undefined);
     const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, workMachineId, enabled, setEnabled, value, byComputer, built,
         asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, start: props.start, homeLook, canApprove,
         startSide: props.source && 'kind' in props.source && 'previousSampleInput' in props.source.binding ? 'above' : undefined });
@@ -278,7 +279,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
         ? <CheckChangeComputer computer={workName} machineId={workMachineId} lifetime={lifetime} onChange={edit.onWorkComputerChange} /> : null;
     const runsOwn = edit.canLookInto && edit.then === 'run_own';
     const ownChoice = useCheckRunOwn({ own: edit.ownWorkflow, saved: edit.savedResponse, enabled: runsOwn, lifetime, onConfigure: edit.configureOwnWorkflow, onSaved: edit.configureSavedResponse,
-        reads: props.ownReads, checkId: record?.set.automationId, name, home, project: record?.set.project ?? null });
+        reads: props.ownReads, checkId: record?.set.automationId, name, home, hasView: source !== null && 'viewRef' in source, project: record?.set.project ?? null });
     const [asked, setAsked] = React.useState(false);
     const setUpImprove = (answerFrom?: ExperimentAnswerSource) => void act('improve', async () => {
         const saved = await edit.readImproveForEdit();
@@ -381,7 +382,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                     {edit.canLookInto ? <CheckThenChoice value={edit.then} phone={phone} canRunOwn={edit.canRunOwn} onChange={edit.onThenChange} /> : null}
                     {edit.canLookInto && edit.then === 'improve' ? <CheckImproveSetup saved={edit.selectedImprove} apart={bare} computer={improveMachine} asked={asked} busy={pending === 'improve'}
                         noVisitors={props.visitorSubject ? props.visitorSubject.site.away ?? null : 'no_site'} onSuggest={() => edit.onThenChange('look')} onSetUp={setUpImprove} />
-                    : value.investigation && 'step' in value.investigation && source && 'viewRef' in source && workMachineId !== null
+                    : value.investigation && 'step' in value.investigation && source && workMachineId !== null
                         ? <CheckLooksInto key={home ? 'home' : 'computer'} home={home} apart={bare} source={source} value={value} stepId={value.investigation.step.id} machineId={workMachineId} computer={workName} change={changeComputer} lifetime={lifetime} onChange={edit.onLookStepChange} />
                         : <View style={phone ? styles.stack : styles.beside}>
                             {limit === null ? null : <CheckMessagePreview title={notice.title} text={notice.message && renderCheckMessage(notice.message, example ? formatCheckNumber(example.value) : '…')}
@@ -407,7 +408,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                                 <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
                             </FieldCardRowsContext.Provider>}</View>
                         </View>}
-                    {runsOwn && ownChoice.prompt && source && 'viewRef' in source && workMachineId !== null
+                    {runsOwn && ownChoice.prompt && source && workMachineId !== null
                         ? <CheckAgentCard key={`${home}:${ownChoice.prompt.promptArtifactId}`} home={home} source={source} value={value} stepId={CHECK_LOOK_STEP_ID} machineId={workMachineId} lifetime={lifetime} onChange={ownChoice.setAgent} /> : null}
                     {homeSecret ? <FieldCardRowsContext.Provider value>{homeSecret}</FieldCardRowsContext.Provider> : null}
                     {record && lifetime ? <TextLinkButton testID="view-check.workflow" size="body" icon="tree-structure" trailingIcon="caret-right" label={t('viewChecks.openWorkflow')} onPress={() => {

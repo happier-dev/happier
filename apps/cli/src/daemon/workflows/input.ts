@@ -672,7 +672,7 @@ function describeWorkflowMetricCrossing(crossing: WorkflowMetricCrossingV1 | Wor
       if (point.period.to < crossing.period.to) lines.push(reading(point.value, point.period.from, point.period.to));
     }
   }
-  if ('link' in crossing) lines.push(`Chart: ${crossing.link.artifactId}.`);
+  if ('link' in crossing && crossing.link) lines.push(`Chart: ${crossing.link.artifactId}.`);
   return lines.join('\n');
 }
 

@@ -841,7 +841,7 @@ const WorkflowMetricInvestigationReadingV1Schema = lazyZodSchema(() => z.strictO
 export const WorkflowMetricInvestigationEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkflowMetricInvestigationReadingV1Schema.shape,
   name: z.string().check(z.minLength(1)),
-  link: NotificationsDataViewOpenV1Schema,
+  link: z.optional(NotificationsDataViewOpenV1Schema),
   limit: z.nullable(z.number()),
   readings: z.array(WorkflowMetricInvestigationReadingV1Schema),
   chart: z.optional(WorkflowMetricNoticeCurveV1Schema),

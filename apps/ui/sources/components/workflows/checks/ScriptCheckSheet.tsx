@@ -13,7 +13,7 @@ import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { formatCheckNumber, sayWithComputer } from './checkFormat';
 import { readMonitoringMetricCheckPage } from './monitoringMetricChecks';
-import { readScriptCheck, scriptCheckDraft, scriptCheckSource, type ScriptCheckSource } from './scriptCheck';
+import { readScriptCheck, scriptCheckSource, type ScriptCheckSource } from './scriptCheck';
 import type { CheckPreviewRead } from './useCheckPreview';
 import type { CheckPeriod, CheckStart } from './viewCheck';
 import { CheckForm, VIEW_CHECK_SHEET } from './ViewCheckSheet';
@@ -28,6 +28,7 @@ type ScriptCheckSheetProps = Readonly<{
     /** Null for a saved check, which has its own earlier looks. */
     once: ScriptCheckReading | null;
     existing?: ExistingScriptCheck;
+    machineId?: string;
     lifetime: ServerAccountScopeLifetime;
     start?: CheckStart;
 }>;
@@ -42,7 +43,7 @@ export function ScriptCheckSheet(props: ScriptCheckSheetProps & CustomModalInjec
     const { source, ...form } = props;
     const { once, existing, lifetime, onClose } = form;
     const { measure, unit } = source.expectedReading;
-    const machineId = existing?.check.machineId ?? source.workspace.machineId;
+    const machineId = existing?.check.machineId ?? props.machineId ?? source.workspace.machineId;
     const computer = useServerScopedMachineLabel(lifetime.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
     const [openedAt] = React.useState(Date.now);
     React.useEffect(() => {
@@ -52,15 +53,15 @@ export function ScriptCheckSheet(props: ScriptCheckSheetProps & CustomModalInjec
     const { looks, retry } = useEarlierLooks(existing, lifetime);
     const read = React.useMemo((): CheckPreviewRead => {
         const known = { source: scriptCheckSource(source), machineId, homeCanLook: false };
-        const periods = once ? [{ period: once.reading.period, value: once.reading.value }] : looks;
+        const periods = once ? [{ period: once.reading.period, value: once.reading.value }] : existing ? looks : [];
         if (periods === 'loading') return { ...known, kind: 'loading' };
         if (periods === 'failed') return { ...known, kind: 'failed', message: null };
         const previewRange = { from: periods[0]?.period.from ?? openedAt, to: periods.at(-1)?.period.to ?? openedAt };
         return { ...known, kind: 'ready', preview: { previewRange, series: { periods: [...periods],
             provenance: { queryRef: source.name, completeness: { complete: true } } } } };
-    }, [source, once, looks, machineId, openedAt]);
+    }, [source, once, existing, looks, machineId, openedAt]);
     const record = React.useMemo(() => existing ? { kind: 'window' as const, looker: 'computer' as const, set: existing.set,
-        triggerId: existing.check.triggerId, machineId, value: scriptCheckDraft(existing.check.value) } : null, [existing, machineId]);
+        triggerId: existing.check.triggerId, machineId, value: existing.check.value } : null, [existing, machineId]);
     return <>
         <CheckForm {...form} artifactId="" name={`${measure} (${unit})`} record={record} read={read} retry={retry} sealed={false} canApprove={false}
             existing={existing ? { automationId: existing.set.automationId, triggerId: existing.check.triggerId, accountLifetime: lifetime } : undefined} />

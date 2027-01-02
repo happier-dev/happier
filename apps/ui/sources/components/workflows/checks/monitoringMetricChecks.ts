@@ -5,9 +5,13 @@ import type { AutomationTriggerId } from '@happier-dev/protocol/automations/auto
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { isWorkflowSeriesCondition, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
+
+import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { readStoredHostedViewTitle } from '@/components/workflows/library/workflowLibraryCollection';
@@ -31,7 +35,8 @@ import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNo
 import { isFollowedEvent, readEventCheck } from './eventCheck';
 import { deleteUnusedCheckCompanion, findHomeCheckLookCompanion, prepareHomeCheckLookRemoval } from './homeCheckLook';
 import { buildNumberCheckHref } from './numberCheckRoute';
-import { CHECK_LOOK_STEP_ID, readCheckImproveInvestigation, readCheckedViewId, readViewChecks, readPausedUntil } from './viewCheck';
+import { listPluginCheckReadings } from './checkPluginReadings';
+import { CHECK_LOOK_STEP_ID, readCheckImproveInvestigation, readCheckedViewId, readQualifiedCheckOperands, readViewChecks, readPausedUntil, type CheckStart } from './viewCheck';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
 export type MetricCheckStopResult =
@@ -399,7 +404,7 @@ async function readMonitoringTrigger(row: MetricCheckIdentity, lifetime: ServerA
     return { set, trigger };
 }
 
-export async function openMonitoringMetricCheck(row: MetricCheckIdentity & Partial<Pick<MetricCheckRow, 'destination' | 'name'>>, lifetime: ServerAccountScopeLifetime): Promise<void> {
+export async function openMonitoringMetricCheck(row: MetricCheckIdentity & Partial<Pick<MetricCheckRow, 'destination' | 'name'>>, lifetime: ServerAccountScopeLifetime, start?: CheckStart): Promise<void> {
     if (!lifetime.isCurrent()) return;
     const destination = row.destination;
     if (destination?.kind === 'data_view') {
@@ -420,8 +425,25 @@ export async function openMonitoringMetricCheck(row: MetricCheckIdentity & Parti
     const check = readScriptCheck(resolvedSet);
     if (check) {
         const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
-        if (lifetime.isCurrent()) showScriptCheckSheet({ source: check.source, once: null, existing: { set: resolvedSet, check }, lifetime });
+        if (lifetime.isCurrent()) showScriptCheckSheet({ source: check.source, once: null, lifetime,
+            ...(start ? { start, machineId: check.machineId } : { existing: { set: resolvedSet, check } }) });
         return;
+    }
+    const operands = readQualifiedCheckOperands(resolvedSet);
+    const machineId = resolvedSet.project?.machineId;
+    if (operands && machineId) {
+        const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId: lifetime.scope.serverId,
+            accountLifetime: lifetime, sections: WORKFLOW_STEP_ACTION_CATALOG_SECTIONS });
+        if (!lifetime.isCurrent()) return;
+        const reading = listPluginCheckReadings(Object.values(inputs?.pluginUiProjection?.actionsById ?? {}), machineId)
+            .find(({ action }) => buildQualifiedPluginContributionKey(action) === buildQualifiedPluginContributionKey(operands.action));
+        const source = reading?.select(operands.inputs);
+        const record = source ? readViewChecks([resolvedSet], source)[0] : undefined;
+        if (source && record?.kind === 'window' && record.looker === 'computer') {
+            const { showQualifiedCheckSheet } = await import('./ViewCheckSheet');
+            showQualifiedCheckSheet({ source, name: resolvedSet.name ?? record.value.title, lifetime, ...(start ? { start } : { record }) });
+            return;
+        }
     }
     const { readDiscussionCheck } = await import('./discussionCheck');
     const discussionCheck = readDiscussionCheck(resolvedSet);
