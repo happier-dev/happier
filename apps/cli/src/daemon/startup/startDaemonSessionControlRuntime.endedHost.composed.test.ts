@@ -20,6 +20,7 @@ import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { resolveRestrictedDaemonSessionAttach } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
+import { logger } from '@/ui/logger';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -550,6 +551,7 @@ it('starts nothing after a person stopped the Session, though its host ends the 
 it('takes each returned input once after one shared runner exits during reconnect', async () => {
     const daemon = await daemonWithWorkingHost(options => ({ type: 'success', sessionId: options.scopedSessionReopen!.sessionId }),
         false, 2147482911, true, true);
+    const warn = vi.spyOn(logger, 'warn');
     const reconnect = daemon.recoverAfterReconnect();
     try {
         await daemon.reconnectReading;
@@ -563,10 +565,8 @@ it('takes each returned input once after one shared runner exits during reconnec
         await reconnect;
         await Promise.all(daemon.checks.mock.results.map(result => result.value));
         expect(daemon.consumed.toSorted()).toEqual([sessionId, 'also-returned', 'previously-returned'].toSorted());
-        expect(daemon.starts.map(start => start.scopedSessionReopen?.sessionId).toSorted()).toEqual(
-            [sessionId, 'also-returned', 'previously-returned'].toSorted(),
-        );
-        expect(daemon.refusals).toEqual([]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Scoped Session hand-stopped could not be reopened'),
+            expect.objectContaining({ refusal: 'held_by_person' }));
     } finally {
         daemon.finishReconnectRead();
         await reconnect;

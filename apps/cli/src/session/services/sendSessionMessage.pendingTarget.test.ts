@@ -250,9 +250,8 @@ describe('ordinary Session Send selected pending target', () => {
   it.each([
     { given: 'a stopped Session', kind: 'enqueue', active: false, resumeInactiveSession: undefined, asks: true },
     { given: 'a stopped Session, as an Agent sends it', kind: 'steer_if_active', active: false, resumeInactiveSession: undefined, asks: true },
-    { given: 'a stopped Session it should not start', kind: 'enqueue', active: false, resumeInactiveSession: false, asks: false },
+    { given: 'a stopped Session it should not start', kind: 'enqueue', active: false, resumeInactiveSession: false, asks: undefined },
     { given: 'a running Session', kind: 'enqueue', active: true, resumeInactiveSession: undefined, asks: undefined },
-    { given: 'a running Session it should only queue for', kind: 'enqueue', active: true, resumeInactiveSession: false, asks: false },
   ] as const)('asks the Home for the start of somebody else\u2019s Session with a message to $given: $asks', async ({ kind, active, resumeInactiveSession, asks }) => {
     const app = fastify();
     const sessionId = 'c123456789012345678901237';

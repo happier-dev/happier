@@ -632,15 +632,8 @@ async function enqueuePending(
     const resumeEnqueueAtHome = opts.homeKeepsMessage === true && !isExecutionRun && requestedAction.kind === 'enqueue';
     // "Never automatically" also holds while the Session still looks running: its runner may already be gone.
     const onlyQueues = !isExecutionRun && !resumeEnqueueAtHome && decision !== undefined && inactiveResumePolicy === null
-        && (requestedAction.kind === 'enqueue' && (!isSessionRuntimeRunning(opts.session)
-            || decision.intent === 'explicit_pending' || opts.requestedAction?.kind === 'enqueue')
+        && (requestedAction.kind === 'enqueue' && !isSessionRuntimeRunning(opts.session)
             || opts.sessionInactiveResumePolicy === 'manual' && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active'));
-
-    // The exact Home can already see a stopped runner that this App still sees as active.
-    const foregroundOnly = inactiveResumePolicy === 'online_only'
-        || (!isExecutionRun && inactiveResumePolicy === null && decision?.intent === 'default'
-            && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active')
-            && (opts.sessionInactiveResumePolicy ?? DEFAULT_SESSION_INACTIVE_RESUME_POLICY) === 'online_only');
 
     let enqueueResult: PendingMessageSubmitResult;
     let handoffLocalId: string | undefined;
@@ -666,10 +659,10 @@ async function enqueuePending(
                 ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
                 requestedAction,
                 ...(resumeEnqueueAtHome || wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true }
-                    : onlyQueues || foregroundOnly ? { resumeWhenAvailable: false } : {}),
-                ...(inactiveResumePolicy === 'when_available' ? { homeResume: 'when_available' as const }
-                    : onlyQueues ? { homeResume: 'queue_only' as const }
-                    : foregroundOnly ? { homeResume: 'while_reachable' as const } : {}),
+                    : onlyQueues ? { resumeWhenAvailable: false } : {}),
+                ...(inactiveResumePolicy ? { homeResume: inactiveResumePolicy === 'when_available'
+                    ? 'when_available' as const : 'while_reachable' as const }
+                    : onlyQueues ? { homeResume: 'queue_only' as const } : {}),
                 onLocalPendingProjectionCreated: opts.onOutboundHandoff
                     ? ({ localId }) => {
                         handoffLocalId = localId;

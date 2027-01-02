@@ -238,7 +238,6 @@ export const PENDING_ACTIVATION_ARMING_SESSION_SELECT = {
     accountId: true,
     active: true,
     runtimeActivityState: true,
-    runtimeActivityObservedAt: true,
     lastActiveAt: true,
     pendingActivationRequestId: true,
     pendingActivationRequestedAt: true,
@@ -391,20 +390,12 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     // The sender of a new message sees a running Session and asks for no start. It still needs one
     // when a cloud computer is powering off, or already gone, under its own wake rule, or when the
     // runner's connection has ended.
-    const enqueueSession = params.admittedInTransaction?.session;
-    if (!resumeRequested && requestedAction.kind === 'reset_start') return undefined;
+    if (!resumeRequested && (requestedAction.kind === 'reset_start' || !params.admittedInTransaction?.session.active)) return undefined;
     const inputAdmissionReceipt = readStoredSessionInputAdmissionReceipt(eligible.inputAdmissionReceipt);
     if (
         !inputAdmissionReceipt
         || (inputAdmissionReceipt.issuer !== 'authenticatedAccount' && inputAdmissionReceipt.issuer !== 'authenticatedMachine')
     ) return undefined;
-    // A publisher can close after its owner's App observed it running. The last activity
-    // is not a timestamp for that close. The sender must expressly opt out when only queuing.
-    const ownerSendAfterPublisherClosed = targetExecutionRunId === null && params.currentAccess.level === 'owner'
-        && inputAdmissionReceipt.verifiedPresentUser === true && params.resumeWhenAvailable !== false
-        && enqueueSession?.active === false && enqueueSession.runtimeActivityObservedAt !== null
-        && (enqueueSession.runtimeActivityState === 'idle' || enqueueSession.runtimeActivityState === 'unknown');
-    if (!resumeRequested && !enqueueSession?.active && !ownerSendAfterPublisherClosed) return undefined;
     if (!params.admittedInTransaction) {
         const controllerAccountIds = await readPendingActivationControllerAccountIdsInTx(
             params.tx, inputAdmissionReceipt.admittedTarget?.machineId,
@@ -454,7 +445,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     const priorTarget = retained.success && retained.data.origin.kind === 'session-input'
         && retained.data.origin.session.sessionId === params.sessionId && retained.data.origin.pendingRequestId === params.requestId
         && session.pendingActivationRequestId === params.requestId ? retained.data : undefined;
-    const managedTarget = admittedTarget && (resumeRequested || session.active)
+    const managedTarget = admittedTarget
         ? await resolveManagedWakeTargetInTx(params.tx, { actorAccountId,
             requireAcceptedInputWake: params.currentAccess.level !== 'owner' || !resumeRequested,
             acceptWhilePoweringOff: true,
@@ -466,7 +457,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     // while that runner still lives, and the message clears this request when it is taken. A cloud
     // computer keeps its own wake rule.
     const runnerGone = !resumeRequested && params.resumeWhenAvailable !== false && !managedTarget && admittedTarget !== undefined
-        && (session.runtimeActivityState === 'unknown' || ownerSendAfterPublisherClosed) && params.currentAccess.level === 'owner'
+        && session.runtimeActivityState === 'unknown' && params.currentAccess.level === 'owner'
         && await readManagedPendingActivationHoldReasonInTx(params.tx, { actorAccountId,
             machineId: admittedTarget.machineId, homeId: admittedTarget.homeId, resumeRequested: false }) === undefined;
     // Somebody the owner lets steer asks with their own message only. The owner's computer decides: it starts a Session

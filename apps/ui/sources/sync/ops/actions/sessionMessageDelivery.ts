@@ -110,14 +110,13 @@ export function readSessionMessageStartDecision(
     || machine != null && isMachineAwayUntilOwnDeviceStartsIt(scope, machine))
     && requestedAction?.kind !== 'reset_start';
   const reachability = machine ? resolveMachineReachability(scope, machine) : 'unknown';
-  const waitsWithoutAuthorization = homeResume === 'queue_only' || homeResume === 'while_reachable';
-  const triesForegroundStart = homeResume === 'while_reachable' && stopped && reachability === 'reachable';
   // Guests may not see the owner's computer. Home decides whether it answers.
-  const asksForStart = pendingForManagedStart ? !waitsWithoutAuthorization
-    : requestedAction?.kind === 'enqueue' ? homeResume === 'when_available'
+  const asksForStart = pendingForManagedStart ? homeResume !== 'queue_only'
+    : requestedAction?.kind === 'enqueue'
+      ? homeResume === 'when_available' || homeResume === 'while_reachable' && (isRecipient || reachability === 'reachable')
       : stopped && requestedAction?.kind !== 'reset_start';
-  return { machine, pendingForManagedStart, reachability, asksForStart, triesForegroundStart,
-    defaultResumeWhenAvailable: waitsWithoutAuthorization ? false : undefined };
+  return { machine, pendingForManagedStart, reachability, asksForStart,
+    defaultResumeWhenAvailable: homeResume === 'queue_only' ? false : undefined };
 }
 
 type AuthoredStructuredInput = Extract<Parameters<SessionMessageDelivery>[0]['authoredInput'], { message: string }>['structuredInput'];
@@ -324,7 +323,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         resumedOnReplacement = true;
       }
       const { machineId, isRecipient, hostOccurrence } = target;
-      const { machine, pendingForManagedStart, reachability, asksForStart, triesForegroundStart, defaultResumeWhenAvailable } =
+      const { machine, pendingForManagedStart, reachability, asksForStart, defaultResumeWhenAvailable } =
         readSessionMessageStartDecision(account.accountLifetime.scope, target, args.requestedAction, homeResume, resumedOnReplacement);
       // An ordinary message waits for a Machine that is away, unless the Home itself starts that Machine.
       // One that would join the running turn when it can is as ordinary: without that turn it waits too.
@@ -364,7 +363,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The Home keeps the original Send if the computer disconnects before answering.
       const pendingForStoppedSession = authoredByPerson && target.stopped
         && mayWaitForMachine && !requiresTargetInputSchema
-        && (homeResume === 'when_available' || homeResume === 'while_reachable');
+        && (homeResume === 'when_available' || homeResume === 'while_reachable' && reachability === 'reachable');
       // A finished approval's answer may wait at its own Home for an away computer, a cloud computer included.
       const isApprovalResult = isHostApprovalResultInputV1({ authority: args.context.authority,
         actionCaller: args.actionCaller, localId });
@@ -437,8 +436,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       };
       const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,
         options?: Readonly<{ retainForRetry?: true; inputAdmission?: typeof homeAdmission; dispatchScopedAttachments?: true }>) => {
-        const resume = defaultResumeWhenAvailable ?? resumeWhenAvailable;
-        if (resume) {
+        if (resumeWhenAvailable) {
           const refusal = await renewBeforeHomeStart();
           if (refusal) return refusal;
         }
@@ -454,7 +452,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, messageMeta, serverId: account.serverId, signal: pendingSignal,
             inputAdmission: options?.inputAdmission ?? homeAdmission },
-          resume, { retainForRetry: options?.retainForRetry,
+          resumeWhenAvailable ?? defaultResumeWhenAvailable, { retainForRetry: options?.retainForRetry,
             reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined,
             ...(options?.dispatchScopedAttachments ? {
               prepareComposerAttachmentsForDispatch: async attachments => {
@@ -474,7 +472,7 @@ export function createSessionMessageDelivery(params: Readonly<{
               if (refusal) return refusal;
               throw error;
             });
-        if (resume && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
+        if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
         }
         if (authoredByPerson && pendingWithoutSignIn) tellSessionElsewhere(account.accountOnlyLifetime, sessionId);
@@ -570,7 +568,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       const canDispatchScopedAttachments = (placement: Parameters<typeof isMachineStartedByWaitingInput>[0]) =>
         isMachineStartedByWaitingInput(placement)
         && (!pendingTriageReferences || placement?.access?.custodian.accountId === account.accountId);
-      const resumeAfterRenewal = defaultResumeWhenAvailable !== false;
+      const resumeAfterRenewal = homeResume !== 'queue_only';
       const waitWithScopedAttachments = () => waitAtHome(
         renewal ? resumeAfterRenewal : asksForStart ? true : undefined, undefined, { dispatchScopedAttachments: true });
       if (!isRecipient && scopedAttachmentsCanWait && canDispatchScopedAttachments(stoppedMachineAtHome ? stoppedMachineAtHome.machine : machine)) {
@@ -599,22 +597,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn
           || pendingForStoppedSession || onlyQueued)) {
         if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
+        if (pendingWithoutSignIn) return await waitAtHome(asksForStart ? true : undefined);
         const waiting = waitsWithSharedTask ? await waitWithScopedAttachments()
-          : await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForStoppedSession || pendingWithoutSignIn)
+          : await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForStoppedSession)
             && asksForStart ? true : undefined);
-        if (triesForegroundStart && !pendingWithoutSignIn && 'status' in waiting
-          && (waiting.status === 'accepted' || waiting.status === 'alreadyAccepted')) {
-          const stopped = opened ?? await readAccountSessionControlTarget(account, sessionId, signal);
-          const refused = await params.startStoppedSession(account, stopped, { ...actionContext, signal }, waiting.localId);
-          if (!refused) return waiting;
-          onAdmittedStartRefusal?.(refused);
-          const errorDetail = normalizeSpawnSessionErrorDetail(
-            refused.details && typeof refused.details === 'object' && 'errorDetail' in refused.details
-              ? refused.details.errorDetail : undefined,
-          ) ?? normalizeSpawnSessionErrorDetail({ kind: 'launch_error', code: refused.errorCode, message: refused.error });
-          return { status: 'failed', localId: waiting.localId, code: 'resume_failed', admissionResult: waiting,
-            ...(errorDetail ? { errorDetail } : {}) };
-        }
         const start = args.context.hostReviewedChild?.preparedChildren?.find(child => child.role === 'managed-wake');
         if (start && pendingForManagedStart && asksForStart && 'status' in waiting && waiting.status === 'accepted') {
           // The Home has the message. A start that fails here leaves it waiting, and the computer's page says why.
