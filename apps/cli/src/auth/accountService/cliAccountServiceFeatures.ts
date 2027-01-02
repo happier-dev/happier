@@ -35,7 +35,7 @@ export function fetchExactCliAccountServiceFeatures(input: Pick<
 >) {
   return fetchServerFeaturesSnapshot({
     ...input,
-    fetchImpl: input.fetchImpl ?? createAccountServiceTransportFetch(),
+    fetchImpl: input.fetchImpl ?? createAccountServiceTransportFetch({ endpoint: input.serverUrl }),
     redirect: 'error',
   });
 }

@@ -108,6 +108,7 @@ export async function requestCliPrivateLabelRecipientCensus(params: Readonly<{
   try {
     const client = params.certificateScope === 'accountService' ? accountServiceCredentialAxios : axios;
     response = await client.post<unknown>(censusUrl(params.endpoint, params.recipientCensusPath), request.data, {
+      ...(params.certificateScope === 'accountService' ? { baseURL: params.endpoint } : {}),
       headers: {
         ...(params.authorizationHeaders ?? { Authorization: `Bearer ${params.token}` }),
         'Content-Type': 'application/json',

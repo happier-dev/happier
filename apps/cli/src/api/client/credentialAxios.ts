@@ -103,7 +103,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
     await assertSavedHttpHomeAnswering(url, { signal, timeoutMs: config?.timeout, token: String(authorization[1]).replace(/^Bearer /u, '') });
   }
   const homeTransport = purpose === 'accountService'
-    ? await resolveConfiguredAccountServiceTransportForUrl(url, { signal })
+    ? await resolveConfiguredAccountServiceTransportForUrl(url, { endpoint: config?.baseURL ?? client.defaults.baseURL, signal })
     : await resolveConfiguredHomeTransportForUrl(url, signal);
   let carrierAdmission: Readonly<Record<string, string>> | undefined;
   const managedHome = homeTransport && 'managed' in homeTransport ? homeTransport : undefined;

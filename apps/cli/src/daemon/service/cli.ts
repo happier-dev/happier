@@ -796,6 +796,7 @@ function writeStandingByLines(serverId: string, services: readonly DaemonService
 }
 
 async function assertExpectedDaemonServiceOwnership(params: Readonly<{
+  canObserveDaemonOwner: boolean;
   action: 'install' | 'start' | 'restart';
   platform: SupportedPlatform;
   commandPath: string;
@@ -814,6 +815,12 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
    */
   windowsLaunchDiagnostics?: WindowsLaunchDiagnostics | null;
 }>): Promise<void> {
+  const nativeFailure = !params.canObserveDaemonOwner && params.startupObservation
+    ? readBackgroundServiceStartupFailure({
+        platform: params.platform, ...params.startupObservation, deadlineMs: params.deadlineMs,
+      })
+    : null;
+  if (!params.canObserveDaemonOwner && !nativeFailure) return;
   const waitTimeoutOverrideRaw = String(process.env.HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_TIMEOUT_MS ?? '').trim();
   const defaultTimeoutMs = params.platform === 'win32' ? 120_000 : 15_000;
   const timeoutMs = params.deadlineMs === undefined
@@ -841,9 +848,11 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
     stableMs,
     windowsLaunchDiagnostics: launcherActionToVerify,
   };
-  let result: ServiceOwnershipWaitResult = timeoutMs > 0
-    ? await waitForExpectedDaemonServiceOwnership({ ...waitOptions, timeoutMs })
-    : { status: 'timed-out' };
+  let result: ServiceOwnershipWaitResult = nativeFailure
+    ? { status: 'failed', reason: nativeFailure }
+    : timeoutMs > 0
+      ? await waitForExpectedDaemonServiceOwnership({ ...waitOptions, timeoutMs })
+      : { status: 'timed-out' };
   if (result.status === 'observed') return;
 
   // A launcher query can time out while the scheduled task is still converging.
@@ -1314,6 +1323,22 @@ export async function resolveDaemonServiceListEntries(
   });
 }
 
+// The owner probe and its keyring are scoped to this process's Home and OS user.
+function canObserveDaemonOwnerForScope(
+  scope: Readonly<{ platform: SupportedPlatform; uid: number | null; activeServerId: string; happierHomeDir: string }>,
+): boolean {
+  return (scope.platform !== 'darwin' || scope.uid === process.getuid?.())
+    && scope.activeServerId === configuration.activeServerId
+    && happierHomeDirsMatch(scope.happierHomeDir, configuration.happyHomeDir, scope.platform);
+}
+
+function isLocalDaemonServiceEntry(entry: DaemonServiceListEntry): boolean {
+  return entry.happierHomeDir != null && happierHomeDirsMatch(
+    entry.happierHomeDir, configuration.happyHomeDir, entry.platform,
+  ) && (entry.targetMode === 'default-following'
+    || (entry.activeServerId ?? entry.serverId) === configuration.activeServerId);
+}
+
 function mapDaemonServiceListEntriesToInventory(
     entries: readonly DaemonServiceListEntry[],
     options: Readonly<{
@@ -1336,7 +1361,7 @@ function mapDaemonServiceListEntriesToInventory(
   };
 
   const ownerCandidates = activeServiceLabel
-    ? entries.filter((entry) => entry.installed && resolveDaemonServiceOwnerLabels(entry).includes(activeServiceLabel))
+    ? entries.filter((entry) => entry.installed && isLocalDaemonServiceEntry(entry) && resolveDaemonServiceOwnerLabels(entry).includes(activeServiceLabel))
     : [];
   const activeOwnerEntry = ownerCandidates.length === 1 ? ownerCandidates[0] : undefined;
 
@@ -1524,7 +1549,9 @@ export async function resolveDaemonServiceInventoryEntries(params: Readonly<{
     includeAllModes: params.includeAllModes,
     deadlineMs: params.deadlineMs,
   });
-  const ownership = await evaluateCurrentDaemonOwner();
+  const ownership = canObserveDaemonOwnerForScope(params.runtime) && entries.some(entry => entry.installed && isLocalDaemonServiceEntry(entry))
+    ? await evaluateCurrentDaemonOwner()
+    : { kind: 'none' } as const;
   return mapDaemonServiceListEntriesToInventory(entries, {
     deadlineMs: params.deadlineMs,
     activeServiceLabel: ownership.kind !== 'none' && ownership.owner.serviceManaged === true
@@ -1608,6 +1635,9 @@ export async function runDaemonServiceCliCommand(params: Readonly<{
   }
   const paths = resolveDaemonServicePaths(runtime, { mode });
   const commandPath = params.commandPath ?? `${resolveInvokerName() ?? 'happier'} service`;
+  const canObserveDaemonOwner = canObserveDaemonOwnerForScope(runtime);
+  const readSelectedDaemonOwner = async (ring?: PublicReleaseRingId): Promise<DaemonOwnerEvaluation> =>
+    canObserveDaemonOwner ? await evaluateCurrentDaemonOwner(ring) : { kind: 'none' };
 
   if (!flags.help && action !== 'list' && action !== 'paths') {
     const homeTarget = relay?.selection.homeTarget ?? await resolveCurrentCliHomeTarget();
@@ -1711,7 +1741,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       nodePath: installRuntimeTarget.nodePath,
       entryPath: installRuntimeTarget.entryPath,
     };
-    const ownership = await evaluateCurrentDaemonOwner(installRuntime.channel);
+    const ownership = await readSelectedDaemonOwner(installRuntime.channel);
     // RV3-C1: a default-following service whose selected Home has its own running pinned service
     // stands by (its daemon yields at startup), so that Home's lock owner is no conflict and its
     // daemon never becomes this service's; the lifecycle reports the stand-by instead.
@@ -1932,6 +1962,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           // A stopped disabled service is not started, so no daemon of it is waited for.
           if (standingByFor.length > 0 || (enablement === 'disabled' && !preserveRunningWhenDisabled)) return;
           await assertExpectedDaemonServiceOwnership({
+            canObserveDaemonOwner,
             action: 'install',
             deadlineMs: ownershipDeadlineMs,
             startupObservation: { label: paths.serviceManagerName, uid: installRuntime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
@@ -2190,7 +2221,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       return;
     }
 
-    const ownership = await evaluateCurrentDaemonOwner(runtime.channel);
+    const ownership = await readSelectedDaemonOwner(runtime.channel);
     const stopOwnershipNote = action === 'stop'
       ? renderDaemonServiceStopOwnershipNote({
         ownership,
@@ -2280,7 +2311,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       mode,
     });
     const runningDefaultFollowingServiceNeedsRelayRestart =
-      await shouldRestartRunningDefaultFollowingServiceForSelectedRelay({
+      canObserveDaemonOwner && await shouldRestartRunningDefaultFollowingServiceForSelectedRelay({
         action,
         deadlineMs: ownershipDeadlineMs,
         runtime,
@@ -2410,6 +2441,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           runDaemonServiceCommands(plan.commands, { failureMode: 'strict', deadlineMs: ownershipDeadlineMs });
           if (standingByFor.length > 0) return;
           await assertExpectedDaemonServiceOwnership({
+            canObserveDaemonOwner,
             action,
             deadlineMs: ownershipDeadlineMs,
             startupObservation: { label: paths.serviceManagerName, uid: runtime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
@@ -2449,11 +2481,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         });
         return;
       }
-      // By this point the ownership wait has succeeded (see
-      // assertExpectedDaemonServiceOwnership above) — the service IS the
-      // active daemon, or it stands by for the selected Home's pinned service.
-      // Use past-tense so users see the real outcome, not a vague "requested"
-      // that implies async completion.
+      // For an observable Home, the ownership wait above has confirmed that the
+      // service owns the active daemon or stands by for the selected Home's pinned
+      // service. Use past tense for the completed command.
       const pastTense = action === 'start' ? 'started' : action === 'restart' ? 'restarted' : `${action}ed`;
       process.stdout.write(`✓ Background service ${pastTense}.\n`);
       if (lingerNotice) process.stderr.write(`${lingerNotice}\n`);
@@ -2534,13 +2564,13 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       happierHomeDir: runtime.happierHomeDir,
     });
     if (installed && flags.desktopBundleId && !flags.dryRun) await recordDesktopResourceUse({ resourcePath: installedDefinitionPath, bundleId: flags.desktopBundleId, created: false });
-    const ownership = await evaluateCurrentDaemonOwner();
+    const ownership = await readSelectedDaemonOwner();
     const services = await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime, ownershipDeadlineMs);
 
     const currentOwner = ownership.kind === 'none' ? null : ownership.owner;
     const state = currentOwner?.source === 'state' ? currentOwner.state : null;
     const pid = currentOwner?.state.pid ?? null;
-    const running = currentOwner?.status === 'running';
+    const running = canObserveDaemonOwner ? currentOwner?.status === 'running' : installed ? null : false;
 
     const systemPlan = planDaemonServiceLifecycle({
       platform: runtime.platform,
@@ -2594,7 +2624,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     if (currentOwner) {
       process.stdout.write(`Daemon: ${currentOwner.status} (pid ${pid})\n`);
     } else {
-      process.stdout.write('Daemon: not running\n');
+      process.stdout.write(`Daemon: ${running === null ? 'unknown' : 'not running'}\n`);
     }
     const inventory = renderDaemonServiceInventory(services);
     process.stdout.write(`${inventory.title}\n`);

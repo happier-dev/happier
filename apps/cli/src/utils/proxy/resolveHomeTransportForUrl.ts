@@ -94,6 +94,7 @@ function readHomeProxyUrl(resolution: ProxyResolution, protectedHome: boolean): 
 type CertificateRoute = {
   origin: string;
   serverId: string | undefined;
+  accountServiceEndpoint: string | undefined;
   association: unknown;
   identity: Promise<HomeIdentity>;
   revisions: ReturnType<typeof readHomeClientCertificateFileRevisions>;
@@ -115,14 +116,14 @@ function retireCertificate(key: string, entry: CertificateRoute): void {
 function readManagedReference(
   targetUrl: string,
   scope: CertificateScope,
-  personalFiles = scope === 'home' && configuration.readHomeClientCertificateForUrl(targetUrl, 'home', readInvocationServerProfileId()) !== undefined,
+  personalFiles = scope === 'home' && configuration.readHomeClientCertificateForUrl(targetUrl, readInvocationServerProfileId()) !== undefined,
 ): string | undefined {
   const selector = getOrganizationPolicyClientCertificateSelector(configuration.organizationPolicy, scope, targetUrl);
   return selector && (selector.locked || !personalFiles) ? selector.reference : undefined;
 }
 
 export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
-  return configuration.readHomeClientCertificateForUrl(targetUrl, 'home', readInvocationServerProfileId()) !== undefined
+  return configuration.readHomeClientCertificateForUrl(targetUrl, readInvocationServerProfileId()) !== undefined
     || readManagedReference(targetUrl, 'home', false) !== undefined;
 }
 
@@ -189,33 +190,41 @@ async function resolveConfiguredCertificateFilesTransportForUrl(
   targetUrl: string,
   signal?: AbortSignal,
   env = process.env,
-  scope: CertificateScope = 'home',
+  accountServiceEndpoint?: string,
 ) {
   const readCertificate = configuration.readHomeClientCertificateForUrl;
   if (readCertificate !== readLastCertificate) {
     readLastCertificate = readCertificate;
     for (const [key, entry] of activeCertificates) {
-      if (entry.association !== readCertificate(entry.origin, 'home', entry.serverId)
-        && (entry.serverId !== undefined || entry.association !== readCertificate(entry.origin, 'accountService'))) {
+      const association = entry.accountServiceEndpoint === undefined
+        ? readCertificate(entry.origin, entry.serverId)
+        : readCertificate.accountServiceCertificate(entry.accountServiceEndpoint);
+      if (entry.association !== association) {
         retireCertificate(key, entry);
       }
     }
   }
 
-  const serverId = scope === 'home' ? readInvocationServerProfileId() : undefined;
-  const association = readCertificate(targetUrl, scope, serverId);
+  const serverId = accountServiceEndpoint === undefined ? readInvocationServerProfileId() : undefined;
+  const association = accountServiceEndpoint === undefined
+    ? readCertificate(targetUrl, serverId)
+    : readCertificate.accountServiceCertificate(accountServiceEndpoint);
   const files = parseHomeClientCertificateFiles(association);
   if (!files) return undefined;
   const { origin } = files;
-  const routeKey = certificateRouteKey(origin, serverId);
+  if (accountServiceEndpoint !== undefined && readHomeHttpsOrigin(targetUrl) !== origin) return undefined;
+  const routeKey = accountServiceEndpoint === undefined
+    ? certificateRouteKey(origin, serverId)
+    : `accountService:${accountServiceEndpoint}`;
   let held = activeCertificates.get(routeKey);
   let revisions: ReturnType<typeof readHomeClientCertificateFileRevisions> | undefined;
+  if (held && held.association !== association) held = undefined;
   if (held) {
     // A renewal replaces these files while Sessions run, and an open socket may outlive the old certificate.
     revisions = readHomeClientCertificateFileRevisions(files);
     const [previous, current] = await Promise.all([held.revisions, revisions]);
     signal?.throwIfAborted();
-    if (activeCertificates.get(routeKey) !== held) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, scope);
+    if (activeCertificates.get(routeKey) !== held) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, accountServiceEndpoint);
     if (previous.some((value, index) => {
       const observed = current[index];
       return !value || !observed || !sameFileRevision(value, observed);
@@ -228,6 +237,7 @@ async function resolveConfiguredCertificateFilesTransportForUrl(
     held = {
       origin,
       serverId,
+      accountServiceEndpoint,
       association,
       // Sample before reading so a replacement cannot label old PEM bytes with new file revisions.
       identity: observedRevisions.then(() => readHomeClientCertificateIdentity(files)),
@@ -239,7 +249,7 @@ async function resolveConfiguredCertificateFilesTransportForUrl(
   try {
     const identity = await entry.identity;
     signal?.throwIfAborted();
-    if (activeCertificates.get(routeKey) !== entry) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, scope);
+    if (activeCertificates.get(routeKey) !== entry) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, accountServiceEndpoint);
     assertHomeClientCertificateValidity(identity);
     const target = new URL(targetUrl);
     if (target.protocol === 'wss:') target.protocol = 'https:';
@@ -386,16 +396,21 @@ export function createHomeConnectionObservationFetch(
 
 export const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true);
 
-/** The separate Account Service uses only its scoped managed identity or the files saved for this exact HTTPS origin. */
+/** The Account Service uses its scoped managed identity or the files on its exact saved endpoint. */
 export async function resolveConfiguredAccountServiceTransportForUrl(
   targetUrl: string,
-  options: Readonly<{ signal?: AbortSignal; recheck?: boolean }> = {},
+  options: Readonly<{ endpoint?: string; signal?: AbortSignal; recheck?: boolean }>,
 ) {
   const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'accountService', options);
-  return managed ?? resolveConfiguredCertificateFilesTransportForUrl(targetUrl, options.signal, process.env, 'accountService');
+  if (managed || !options.endpoint) return managed;
+  return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, options.signal, process.env, options.endpoint);
 }
 
-export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTransport?: boolean; recheck?: boolean }> = {}): typeof fetch {
+export function createAccountServiceTransportFetch(
+  options: Readonly<
+    ({ endpoint: string; useHomeTransport?: false } | { useHomeTransport: true }) & { recheck?: boolean }
+  >,
+): typeof fetch {
   return async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
@@ -409,7 +424,7 @@ export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTr
     // The shared redirect executor marks a cross-origin replay as omitting credentials.
     if (credentials === 'omit') return fetch(input, init);
 
-    const transport = await resolveConfiguredAccountServiceTransportForUrl(url, certificateOptions);
+    const transport = await resolveConfiguredAccountServiceTransportForUrl(url, { ...certificateOptions, endpoint: options.endpoint });
     return transport ? transport.fetch(input, init) : fetch(input, init);
   };
 }

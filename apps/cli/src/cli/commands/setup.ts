@@ -1,3 +1,4 @@
+import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { PersonalHomeCreateProgressReporter } from '@happier-dev/cli-common/systemTasks';
 import { AUTHENTICATION_DECLINED_EXIT_CODE } from './auth/exitCodes';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
@@ -39,6 +40,7 @@ import {
     resolveServerSelectionFromArgs,
     runWithResolvedServerSelection,
     runWithServerProfileSelection,
+    type EphemeralResolvedServerSelection,
 } from '@/server/serverSelection';
 import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import {
@@ -291,9 +293,33 @@ async function listInstalledAgentIds(): Promise<readonly string[]> {
     }).map((agent) => agent.id);
 }
 
+function isPlainSetupArgument(value: string): boolean {
+    return /^[a-zA-Z0-9._:/-]+$/u.test(value);
+}
+
+function buildSetupRetryCommand(
+    args: readonly string[],
+    selection?: EphemeralResolvedServerSelection,
+    profileId?: string | null,
+): [invoker: string, ...args: string[]] {
+    const targetId = profileId ?? selection?.homeTarget.profileId;
+    const prefix = selection
+        ? targetId
+            ? ['--server', targetId]
+            : ['--server-url', selection.serverUrl,
+                ...(selection.localServerUrl ? ['--local-server-url', selection.localServerUrl] : []),
+                ...(selection.webappUrlIsDefault ? [] : ['--webapp-url', selection.webappUrl])]
+        : [];
+    const target = !selection && targetId ? ['--home', targetId] : [];
+    return [
+        readCliToolName(), ...prefix, 'setup', ...target,
+        ...args.filter(argument => !['--yes', '--json', '--non-interactive'].includes(argument)),
+    ];
+}
+
 function renderSetupCommand(invoker: string, ...args: string[]): string {
     const argv = [invoker, ...args];
-    if (argv.every(value => /^[a-zA-Z0-9._/-]+$/u.test(value))) return cmd(argv.join(' '));
+    if (argv.every(isPlainSetupArgument)) return cmd(argv.join(' '));
     if (process.platform !== 'win32') return cmd(buildPosixShellCommand(argv));
     return `PowerShell: ${cmd(buildPowerShellCommand(argv))} or cmd.exe: ${cmd(buildWindowsCmdCommand(argv))}`;
 }
@@ -394,14 +420,15 @@ type SetupContinuationOutcome =
 
 function describeBackgroundServiceGuidanceCancellation(
     reason: BackgroundServiceSetupGuidanceCancellationReason | null,
+    retryCommand: string,
 ): string {
     if (reason === 'declined_manual_relay_takeover') {
-        return 'The temporary relay process was left running. Re-run setup and approve the takeover, or pass --skip-daemon to leave background services unchanged.';
+        return `The temporary relay process was left running. Run ${retryCommand} and approve the takeover, or pass --skip-daemon to leave background services unchanged.`;
     }
     if (reason === 'declined_service_replacement') {
-        return 'Existing background services were left unchanged. Re-run setup and approve their replacement or pass --replace-services, or pass --skip-daemon to keep them as they are.';
+        return `Existing background services were left unchanged. Run ${retryCommand} and approve their replacement or pass --replace-services, or pass --skip-daemon to keep them as they are.`;
     }
-    return 'Background-service setup was cancelled. Re-run setup, or pass --skip-daemon to leave background services unchanged.';
+    return `Background-service setup was cancelled. Run ${retryCommand}, or pass --skip-daemon to leave background services unchanged.`;
 }
 
 async function continueSetupForSelectedHome(input: Readonly<{
@@ -425,6 +452,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
     listInstalledAgentIdsFn: () => Promise<readonly string[]>;
     initialInstalledAgentIds?: readonly string[];
     onAuthCompleted?: () => Promise<void>;
+    retryCommand: () => string;
     onHomeCreateProgress?: PersonalHomeCreateProgressReporter;
     signal?: AbortSignal;
 }>): Promise<SetupContinuationOutcome> {
@@ -473,7 +501,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
         });
 
         if (guidanceDecision.cancelled) {
-            const cancellationMessage = describeBackgroundServiceGuidanceCancellation(guidanceDecision.cancellationReason);
+            const cancellationMessage = describeBackgroundServiceGuidanceCancellation(guidanceDecision.cancellationReason, input.retryCommand());
             if (input.authenticatedHomeCreateContinuation) {
                 throw Object.assign(new Error(`Created Home service reconciliation was cancelled. ${cancellationMessage}`), {
                     code: 'home_create_reconciliation_failed',
@@ -557,7 +585,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
             if (input.json) {
                 await printJsonEnvelope({ ok: false, kind: 'setup', error: { code: 'setup_failed', message: `${display} failed (exit ${exitCode}).` } });
             } else if (exitCode !== AUTHENTICATION_DECLINED_EXIT_CODE) {
-                console.error(warn('Setup is not finished. Run the same command again to continue.'));
+                console.error(warn(`Setup is not finished. Run ${input.retryCommand()} to continue.`));
             }
             return { kind: 'failed', exitCode };
         }
@@ -643,6 +671,7 @@ export async function handleSetupCommand(
     args: string[],
     deps: SetupCommandDeps = {},
     signal?: AbortSignal,
+    invocationSelection?: EphemeralResolvedServerSelection,
 ): Promise<void> {
     signal?.throwIfAborted();
     const readCredentialsFn = deps.readCredentialsFn ?? readStoredCredentials;
@@ -687,6 +716,7 @@ export async function handleSetupCommand(
     const planMode = String(args[0] ?? '').trim() === 'plan';
     const kind = planMode ? 'setup_plan' : 'setup';
     const argsForRun = planMode ? args.slice(1) : args;
+    const originalRetry = () => renderSetupCommand(...buildSetupRetryCommand(argsForRun, invocationSelection));
     const assumeYesFlag = argsForRun.includes('--yes');
     // Under --yes a step can't wait for an answer. With --json its output leaves stdout to the one JSON result.
     const stepStdio: StdioOptions = quiet ? ['ignore', 'ignore', 'pipe']
@@ -703,7 +733,7 @@ export async function handleSetupCommand(
     // descriptor stdin merely to report that setup requires interaction.
     if (!planMode && forcedNonInteractive) {
         const out = createOutputBuilder();
-        out.line(neutral(`Non-interactive setup changes nothing. Run \`${readCliToolName()} setup\` in a terminal, or name a Home and pass \`--yes\`.`));
+        out.line(neutral(`Non-interactive setup changes nothing. Run ${originalRetry()} in a terminal, or name a Home and pass \`--yes\`.`));
         if (json) {
             await printJsonEnvelope({ ok: false, kind, error: { code: 'interactive_required', state: 'incomplete', mutated: false } });
         } else {
@@ -715,7 +745,7 @@ export async function handleSetupCommand(
 
     if (!planMode && !assumeYesFlag && !isInteractiveTerminalFn()) {
         const out = createOutputBuilder();
-        out.line(neutral(`Setup needs an interactive terminal and changed nothing. Re-run \`${readCliToolName()} setup\`, or name a Home and pass \`--yes\`.`));
+        out.line(neutral(`Setup needs an interactive terminal and changed nothing. Re-run ${originalRetry()}, or name a Home and pass \`--yes\`.`));
         console.log(out.render());
         process.exitCode = 1;
         return;
@@ -727,6 +757,13 @@ export async function handleSetupCommand(
             ? { readDescriptorText: async (source) => await deps.readHomeDescriptorTextFn!(source) }
             : undefined,
     );
+    const prefixSelection = parsedHomeTargetArgs.target === null ? invocationSelection : undefined;
+    const prefixTarget: HomeTargetInput | null = prefixSelection
+        ? prefixSelection.homeTarget.profileId
+            ? { kind: 'saved_profile', profileRef: prefixSelection.homeTarget.profileId }
+            : { kind: 'https_url', url: prefixSelection.serverUrl }
+        : null;
+    if (prefixTarget) parsedHomeTargetArgs = { ...parsedHomeTargetArgs, target: prefixTarget };
     const currentRelayUrl = normalizeRelayUrl(configuration.serverUrl);
 
     // Settled before anything else mutates state, because credentials are stored
@@ -742,7 +779,7 @@ export async function handleSetupCommand(
     if (!planMode && assumeYesFlag && !relayNamedOnCommandLine) {
         const out = createOutputBuilder();
         out.line(warn('Setup needs you to choose a Home before it can continue.'));
-        out.line(`Run ${cmd(`${readCliToolName()} setup`)} in a terminal, or name the Home explicitly and pass ${cmd('--yes')}.`);
+        out.line(`Run ${originalRetry()} in a terminal, or name the Home explicitly and pass ${cmd('--yes')}.`);
         if (json) {
             await printJsonEnvelope({ ok: false, kind, error: { code: 'target_required', state: 'incomplete', mutated: false } });
         } else {
@@ -822,7 +859,7 @@ export async function handleSetupCommand(
             if (initialDecision.kind === 'home-unavailable') {
                 const retryOut = createOutputBuilder();
                 retryOut.line(warn(`Home at ${currentRelayUrl} still did not answer.`));
-                retryOut.line(neutral(`Stored sign-in was kept. Run \`${readCliToolName()} setup\` to retry later.`));
+                retryOut.line(neutral(`Stored sign-in was kept. Run ${originalRetry()} to retry later.`));
                 console.log(retryOut.render());
                 process.exitCode = 1;
                 return;
@@ -918,6 +955,7 @@ export async function handleSetupCommand(
     const onHomeAdvertisedWebappUrl = (webappUrl: string) => { advertisedWebappUrl = webappUrl; };
     let accountServiceContinuationCompleted = false;
     let accountServiceHomeAuthRecoveryRequired = false;
+    let committedHomeProfileId: string | null = null;
     const targetedAccountServiceContext = !findLinkedHomes
         && (parsedHomeTargetArgs.target?.kind === 'descriptor'
             || parsedHomeTargetArgs.target?.kind === 'https_url')
@@ -934,6 +972,7 @@ export async function handleSetupCommand(
         }
         let result: AccountServiceEntryOutcome = await runAccountServiceHomeEntryFn({
             context: targetedAccountServiceContext ?? { kind: 'none' },
+            ...(prefixSelection ? { leaveHomeFocusUnchanged: true } : {}),
             ...(targetedAccountServiceContext
                 ? {}
                 : { intent: { kind: 'enter' as const, target: { kind: 'automatic' as const } } }),
@@ -961,6 +1000,7 @@ export async function handleSetupCommand(
                     writeDefaultManagedReleaseChannelFn,
                     syncInstalledFirstPartyShimsFn,
                     listInstalledAgentIdsFn,
+                    retryCommand: () => renderSetupCommand(...buildSetupRetryCommand(parsedHomeTargetArgs.rest, prefixSelection, profileId)),
                 });
                 if (continuation.kind === 'continued') {
                     accountServiceContinuationCompleted = true;
@@ -1010,6 +1050,10 @@ export async function handleSetupCommand(
                 },
             );
             if (choice === 'exit') {
+                if (result.profileId) {
+                    const retry = renderSetupCommand(...buildSetupRetryCommand(parsedHomeTargetArgs.rest, prefixSelection, result.profileId));
+                    console.log(neutral(`Stored sign-in was kept. Run ${retry} to retry.`));
+                }
                 process.exitCode = 1;
                 return;
             }
@@ -1191,12 +1235,12 @@ export async function handleSetupCommand(
             // The Home credential is committed; only machine registration (or
             // its material check) is missing. Retarget that exact Home so the
             // direct path repairs it instead of re-running Home selection.
-            const committedProfileId = result.profileId;
+            committedHomeProfileId = result.profileId;
             const out = createOutputBuilder();
             out.line(warn('This Home is connected. Finishing machine registration for it now.'));
             console.log(out.render());
             parsedHomeTargetArgs = {
-                target: { kind: 'saved_profile', profileRef: committedProfileId },
+                target: { kind: 'saved_profile', profileRef: committedHomeProfileId },
                 source: '--home',
                 rest: parsedHomeTargetArgs.rest,
             };
@@ -1212,7 +1256,8 @@ export async function handleSetupCommand(
         } else {
             if (accountServiceContinuationCompleted) return;
             const out = createOutputBuilder();
-            out.line(warn(`Setup entered the Home without completing machine and service setup. Run \`${readCliToolName()} setup\` to retry.`));
+            const retry = renderSetupCommand(...buildSetupRetryCommand(parsedHomeTargetArgs.rest, prefixSelection, result.profileId));
+            out.line(warn(`Setup entered the Home without completing machine and service setup. Run ${retry} to retry.`));
             console.log(out.render());
             process.exitCode = 1;
             return;
@@ -1237,7 +1282,10 @@ export async function handleSetupCommand(
     let plannedHomeTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
     let plannedSelection: Parameters<typeof runWithResolvedServerSelection>[0] | null = null;
     let pendingHomeProfileId: string | null = null;
-    if (explicitDescriptor) {
+    if (prefixSelection && explicitHomeTarget === prefixTarget) {
+        plannedRelayUrl = prefixSelection.serverUrl;
+        plannedHomeTarget = prefixSelection.homeTarget;
+    } else if (explicitDescriptor) {
         const descriptor = explicitDescriptor;
         const resolved = await resolveHomeTargetFn({
             kind: 'descriptor',
@@ -1318,6 +1366,12 @@ export async function handleSetupCommand(
     } = execution;
 
     deps.onHomeCreateProgress?.({ type: 'progress', stepId: 'personal_home.register_computer', tsMs: Date.now() });
+    const retryProfileId = committedHomeProfileId ?? pendingHomeProfileId
+        ?? (explicitHomeTarget?.kind === 'saved_profile' ? explicitHomeTarget.profileRef : null);
+    const retryArgs = () => buildSetupRetryCommand(
+        retryProfileId ? parsedHomeTargetArgs.rest : argsForRun, prefixSelection, retryProfileId,
+    );
+    const renderRetry = () => renderSetupCommand(...retryArgs());
     const readSelectedHomeReadiness = async () => await resolveActiveServerAuthReadiness({
         readCredentialsFn,
         readMachineRegistrationFn: deps.readMachineRegistrationFn,
@@ -1343,7 +1397,7 @@ export async function handleSetupCommand(
         }
         const unavailable = createOutputBuilder();
         unavailable.line(warn(`Home at ${relayUrl} did not answer.`));
-        unavailable.line(neutral(`Stored sign-in was kept. Run \`${readCliToolName()} setup\` to retry or choose another Home.`));
+        unavailable.line(neutral(`Stored sign-in was kept. Run ${renderRetry()} to retry.`));
         console.log(unavailable.render());
         process.exitCode = 1;
         return;
@@ -1400,7 +1454,9 @@ export async function handleSetupCommand(
     if (yesFlag && !authenticatedHomeCreateContinuation && readiness.credentialState !== 'valid') {
         const selection = await resolveCurrentCliHomeTargetWithProfile().catch(() => null);
         const gateway = selection?.keptEnrollment?.kind === 'public_only' ? selection.keptEnrollment.gatewayUrl : undefined;
-        const continuation = `${readCliToolName()} setup ${argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ')}`;
+        const continuationArgs = retryArgs();
+        const continuation = continuationArgs.every(isPlainSetupArgument) ? continuationArgs.join(' ')
+            : process.platform === 'win32' ? buildPowerShellCommand(continuationArgs) : buildPosixShellCommand(continuationArgs);
         if (json) {
             await printJsonEnvelope({
                 ok: false,
@@ -1416,7 +1472,7 @@ export async function handleSetupCommand(
                 ? certificateGatewayNeeded(gateway)
                 : 'Setup needs you for the last step — signing in has to be approved on a device.'));
             out.blank();
-            out.line(`  ${cmd(continuation)}`);
+            out.line(`  ${renderRetry()}`);
             console.log(out.render());
         }
         process.exitCode = 1;
@@ -1457,7 +1513,7 @@ export async function handleSetupCommand(
 
     let pendingHomeFocused = false;
     const focusPendingHome = async (): Promise<void> => {
-        if (!pendingHomeProfileId || pendingHomeFocused) return;
+        if (prefixSelection || !pendingHomeProfileId || pendingHomeFocused) return;
         await useHomeProfileFn(pendingHomeProfileId);
         reloadConfiguration();
         pendingHomeFocused = true;
@@ -1486,13 +1542,14 @@ export async function handleSetupCommand(
         listInstalledAgentIdsFn,
         initialInstalledAgentIds,
         onAuthCompleted: focusPendingHome,
+        retryCommand: renderRetry,
         onHomeCreateProgress: deps.onHomeCreateProgress,
         ...(signal ? { signal } : {}),
     });
 }
 
 export async function handleSetupCliCommand(context: CommandContext): Promise<void> {
-    await handleSetupCommand(context.args.slice(1), {}, context.signal);
+    await handleSetupCommand(context.args.slice(1), {}, context.signal, context.explicitServerSelection);
 }
 
 async function promptForSetupReleaseChannelSwitch(params: Readonly<{

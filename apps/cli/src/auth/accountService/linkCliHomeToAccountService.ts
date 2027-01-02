@@ -163,7 +163,7 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
     return { kind: 'failed' };
   }
   await prepareConfiguredManagedCertificateForUrl(selection.endpoint, 'accountService', { signal: input.signal });
-  const accountServiceFetch = createAccountServiceTransportFetch();
+  const accountServiceFetch = createAccountServiceTransportFetch({ endpoint: selection.endpoint });
   let accountServiceCredential: CliAccountServiceRestrictedCredential | null;
   try {
     accountServiceCredential = await session.readCredential(selection);
@@ -193,7 +193,7 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
 
   const renewal = await renewAccountServiceCredential({
     requestOrigin: selection.endpoint,
-    fetchImpl: createAccountServiceTransportFetch({ recheck: true }),
+    fetchImpl: createAccountServiceTransportFetch({ endpoint: selection.endpoint, recheck: true }),
     credential: accountServiceCredential,
     ...(input.signal ? { signal: input.signal } : {}),
   });

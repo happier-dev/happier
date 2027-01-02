@@ -160,7 +160,7 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     await expect(credentialAxios.get(`${endpoint}/expired`)).rejects.toMatchObject({ code: 'client_certificate_unavailable', reason: 'expired' });
     const { createAccountServiceTransportFetch } = await import('./resolveHomeTransportForUrl');
     const readCertificate = configuration.readHomeClientCertificateForUrl;
-    const accountFetch = createAccountServiceTransportFetch({ recheck: true });
+    const accountFetch = createAccountServiceTransportFetch({ endpoint: `${origin}/account`, recheck: true });
     Object.defineProperty(configuration, 'readHomeClientCertificateForUrl', {
       value: () => ({ origin, certificatePath: '/missing-client.pem', keyPath: '/missing-key.pem' }),
     });

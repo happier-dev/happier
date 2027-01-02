@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { buildWindowsScheduledTaskLauncherAction, buildLaunchdPlistXml, HAPPIER_CRITICAL_SLICE_NAME, parseSystemdUnit, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
 import { startDaemonControlFixture, withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { withTempDir } from '@/testkit/fs/tempDir';
+import { createTempDir, removeTempDir, withTempDir } from '@/testkit/fs/tempDir';
 import { putSystemctlOnPath } from '@/testkit/process/serviceManagerCommand';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { captureStderr, captureStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
@@ -4843,14 +4843,17 @@ describe('runDaemonServiceCliCommand', () => {
   });
 
   it('passes the discovered installed path into uninstall --all execution', async () => {
+    const userHomeDir = await createTempDir('happier-uninstall-runtime-home-');
+    onTestFinished(() => removeTempDir(userHomeDir));
+    const happierHomeDir = join(userHomeDir, '.happier');
     envScope.patch({
       HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
-      HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: '/tmp/happier-uninstall-runtime-home',
-      HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: '/tmp/happier-uninstall-runtime-home/.happier',
+      HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: userHomeDir,
+      HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir,
     });
     vi.resetModules();
 
-    const legacyUserUnitPath = '/tmp/happier-uninstall-runtime-home/.config/systemd/user/happier-daemon.default.legacy.service';
+    const legacyUserUnitPath = join(userHomeDir, '.config', 'systemd', 'user', 'happier-daemon.default.legacy.service');
     const discoverInstalledDaemonServiceEntriesMock = vi.fn(async () => [{
       serverId: 'cloud',
       name: 'Default background service',
@@ -4858,7 +4861,7 @@ describe('runDaemonServiceCliCommand', () => {
       path: legacyUserUnitPath,
       platform: 'linux' as const,
       mode: 'user' as const,
-      happierHomeDir: '/tmp/happier-uninstall-runtime-home/.happier',
+      happierHomeDir,
       releaseChannel: 'stable' as const,
       label: 'happier-daemon.default',
       targetMode: 'default-following' as const,

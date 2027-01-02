@@ -43,6 +43,38 @@ async function expectForeignHomeRefusal(run: () => Promise<void>): Promise<void>
 afterEach(() => { envScope.restore(); vi.resetModules(); spawnSyncMock.mockReset(); });
 
 describe('service definition home attribution', () => {
+  it('reports ownership as unknown when status selects a different service home', async () => {
+    await withTempDir('happier-service-status-scope-', async (userHomeDir) => {
+      const callerHomeDir = join(userHomeDir, 'caller');
+      const serviceHomeDir = join(userHomeDir, 'service');
+      envScope.patch({
+        HAPPIER_HOME_DIR: callerHomeDir,
+        HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
+        HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: userHomeDir,
+        HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: serviceHomeDir,
+        HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
+        HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+        HAPPIER_DAEMON_SERVICE_INSTANCE_ID: 'cloud',
+      });
+      const cli = await import('./cli');
+      const runtime = cli.resolveDaemonServiceCliRuntimeFromEnv();
+      const definition = planDaemonServiceInstall({
+        ...runtime, mode: 'user', uid: runtime.uid ?? undefined, autostart: 'at-login',
+        nodePath: process.execPath, entryPath: '/opt/happier/index.mjs',
+      }).files[0]!;
+      mkdirSync(dirname(definition.path), { recursive: true });
+      writeFileSync(definition.path, definition.content);
+      spawnSyncMock.mockReturnValue({ status: 0, stdout: 'active', stderr: '' });
+      const output = captureStdoutJsonOutput();
+      try {
+        await cli.runDaemonServiceCliCommand({ argv: ['status', '--json'] });
+        expect(output.json()).toMatchObject({ installed: true, daemon: { pid: null, running: null }, owner: null, system: { ok: true } });
+      } finally {
+        output.restore();
+      }
+    });
+  });
+
   it.each(['darwin', 'linux', 'win32'] as const)('refuses foreign default definitions on %s', async (platform) => {
     await withTempDir('w23-foreign-service-', async (userHomeDir) => {
       const happierHomeDir = join(userHomeDir, 'qa-home');

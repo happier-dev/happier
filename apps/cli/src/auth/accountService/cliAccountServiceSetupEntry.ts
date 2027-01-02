@@ -140,6 +140,7 @@ export type CliAccountServiceSetupEntryInput = Readonly<{
   onHomeAdvertisedWebappUrl?: (webappUrl: string) => void;
   /** Setup has already offered the service and the person chose a Home directly. */
   directHomeOnly?: true;
+  leaveHomeFocusUnchanged?: true;
   /**
    * `sign_in` commits the service credential and reports content access.
    * It leaves the active Home unchanged.
@@ -523,9 +524,12 @@ export async function runCliAccountServiceSetupEntry(
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
   let observedContextHomeIdentity: string | undefined;
   let keptEnrollment: CliKeptHomeEnrollment | null = null;
-  const acquireContextTransport = (target: NonNullable<typeof contextTarget>) => keptEnrollment?.kind === 'https'
-    ? acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, input.signal, 'standard_only', keptEnrollment.redirect)
-    : acquireTerminalAuthEnrollmentRuntime(target.descriptor ?? target, target.preferredTransport, input.signal);
+  const withHomeProfile = <T>(target: NonNullable<typeof contextTarget>, serverApiUrl: string, run: () => T): T =>
+    target.profileId ? runWithServerHttpBaseUrl({ serverId: target.profileId, serverApiUrl }, run) : run();
+  const acquireContextTransport = (target: NonNullable<typeof contextTarget>) =>
+    withHomeProfile(target, target.applicationUrl, () => keptEnrollment?.kind === 'https'
+      ? acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, input.signal, 'standard_only', keptEnrollment.redirect)
+      : acquireTerminalAuthEnrollmentRuntime(target.descriptor ?? target, target.preferredTransport, input.signal));
   let selfTransport: CliHomeEnrollmentTransport | null = null;
   let freshRecoveryKey: Uint8Array | undefined;
   let setupProgress: ReturnType<typeof createStepPrinter> | undefined;
@@ -548,12 +552,13 @@ export async function runCliAccountServiceSetupEntry(
         selfTransport = acquired;
         const origin = publicOrigin ?? acquired?.runtime.runtimeOrigin;
         if (!origin) return { kind: 'account_service_unavailable' };
-        const snapshot = acquired?.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+        const publicFeaturesRedirect = keptEnrollment?.publicFeaturesRedirect;
+        const snapshot = acquired?.publicFeaturesSnapshot ?? await withHomeProfile(contextTarget, origin, () => fetchServerFeaturesSnapshot({
           serverUrl: origin,
-          redirect: keptEnrollment?.publicFeaturesRedirect,
+          redirect: publicFeaturesRedirect,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
-        });
+        }));
         if (snapshot.status !== 'ready') {
           await acquired?.close();
           selfTransport = null;
@@ -568,13 +573,14 @@ export async function runCliAccountServiceSetupEntry(
           const webappUrl = readServerAdvertisedUrls(snapshot)?.webappUrl;
           if (webappUrl) input.onHomeAdvertisedWebappUrl(webappUrl);
         }
-        const entry = await fetchCliHomeAuthEntry({
+        const redirect = keptEnrollment?.redirect;
+        const entry = await withHomeProfile(contextTarget, origin, () => fetchCliHomeAuthEntry({
           serverUrl: origin,
           purpose: 'home',
-          redirect: keptEnrollment?.redirect,
+          redirect,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
-        });
+        }));
         if (entry.kind === 'ready') {
           contextPolicy = entry.projection.signInService;
           if (namedPrivateHome) {
@@ -688,8 +694,14 @@ export async function runCliAccountServiceSetupEntry(
     selfTransport = null;
   }
   const requestOrigin = useHomeTransport ? selfTransport!.runtime.runtimeOrigin : effectiveService.endpoint;
-  const accountServiceFetch = createAccountServiceTransportFetch({ useHomeTransport });
-  const accountServiceRenewalFetch = createAccountServiceTransportFetch({ useHomeTransport, recheck: true });
+  const serviceFetch = (recheck?: boolean): typeof fetch => {
+    if (!selfTarget) return createAccountServiceTransportFetch({ endpoint: requestOrigin, recheck });
+    const target = selfTarget;
+    const fetchAtHome = createAccountServiceTransportFetch({ useHomeTransport: true, recheck });
+    return (request, init) => withHomeProfile(target, requestOrigin, () => fetchAtHome(request, init));
+  };
+  const accountServiceFetch = serviceFetch();
+  const accountServiceRenewalFetch = serviceFetch(true);
   const canonicalEndpoint = effectiveService.kind === 'self'
     ? selfTarget!.canonicalAuthUrl
     : effectiveService.endpoint;
@@ -837,6 +849,7 @@ export async function runCliAccountServiceSetupEntry(
   };
   showStage(currentStage);
   const openSelectedHome: CliAccountServiceHomeEntryPorts['openSelectedHome'] = async ({ profileId }) => {
+    if (input.leaveHomeFocusUnchanged) return { kind: 'opened' };
     try { await useServerProfile(profileId); return { kind: 'opened' }; } catch { return { kind: 'home_unavailable' }; }
   };
   // Enrollment commits the credential and machine registration while its

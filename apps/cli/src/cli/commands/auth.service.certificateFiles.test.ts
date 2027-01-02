@@ -40,6 +40,7 @@ import { writeStoredCredentialsForServerId } from '@/persistence';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, listServerProfiles, removeServerProfile } from '@/server/serverProfiles';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils/proxy/homeCarrierAdmission';
@@ -146,6 +147,7 @@ async function withCertificateGateway(
     }
     if (path === '/probe') return response.writeHead(204).end();
     if (request.headers.authorization !== `Bearer ${homeAccess}`) return response.writeHead(403).end();
+    if (path === '/v1/account/profile?projection=self') return json({ id: 'account-fixture' });
     if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
     if (path === homeLinkPath && request.method === 'PUT') {
       const { relink: _relink, ...link } = AccountDirectoryLinkPutRequestV1Schema.parse(body);
@@ -195,6 +197,8 @@ async function withCertificateGateway(
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown : null;
+      const refusal = options.refuse?.(requestPath);
+      if (refusal) return response.writeHead(refusal.status, { 'Content-Type': 'application/json' }).end(refusal.body);
       return replyMountedHome(requestPath.slice('/other'.length), body, otherOrigin, homeServerIdentityId, request, response);
     }
     const mount = replacement ? '' : (options.mount ?? '');
@@ -414,9 +418,156 @@ it('keeps the proven service Home certificate through directory setup and later 
       await setupThroughDirectory();
       expect(process.exitCode).toBeUndefined();
       expect((await getActiveServerProfile()).id).toBe(other.id);
+      reloadConfiguration();
+      await handleAuthServiceCommand(['status'], undefined, {
+        isInteractiveTerminal: () => true, promptInput: async () => '',
+      });
+      expect(process.exitCode).toBeUndefined();
+      await handleAuthServiceCommand(['use', origin], undefined, {
+        isInteractiveTerminal: () => true, promptInput: async () => '',
+      });
+      expect(process.exitCode).toBeUndefined();
+      await expect(linkCliHomeToAccountService({ homeServerIdentityId, relink: false }))
+        .resolves.toMatchObject({ kind: 'linked' });
+      expect((await getActiveServerProfile()).id).toBe(other.id);
       expect(otherRequests.length).toBeGreaterThan(1);
       expect(otherRequests).not.toContain(true);
     });
+}, 60_000);
+
+it.each(['registration', 'material'] as const)('prints the saved Home in the setup retry after a committed %s failure', async stage => {
+  let failing = true;
+  let registrationFailed = false;
+  let redemptionCount = 0;
+  let completedRegistrations = 0;
+  let modeFailures = 0;
+  await withCertificateGateway({
+    mount: '/service',
+    preferredMountedHome: () => homeServerIdentityId,
+    refuse: path => {
+      if (path === '/other/v1/auth/home-login') redemptionCount += 1;
+      if (!failing) {
+        if (path === '/other/v1/machines') completedRegistrations += 1;
+        return undefined;
+      }
+      if (stage === 'material' && path === '/other/v1/account/encryption') {
+        modeFailures += 1;
+        return { status: 503 };
+      }
+      if (stage === 'registration' && path === '/other/v1/machines') {
+        registrationFailed = true;
+        return { status: 503 };
+      }
+      if (registrationFailed && path === '/other/v1/features') return { status: 503 };
+      return undefined;
+    },
+  }, async ({ origin, otherOrigin }) => {
+    const focused = await getActiveServerProfile();
+    await handleAuthServiceCommand(['use', origin], undefined, {
+      isInteractiveTerminal: () => true, promptInput: async () => '',
+    });
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { handleSetupCommand } = await import('./setup');
+    let retryPrompts = 0;
+    await handleSetupCommand(['--skip-daemon', '--skip-providers'], {
+      isInteractiveTerminalFn: () => true,
+      listInstalledAgentIdsFn: async () => [],
+      promptInputFn: async prompt => {
+        if (prompt.includes('How would you like to set up this computer?')) return 'f';
+        if (prompt.includes('encryption mode could not be checked') && retryPrompts++ === 0) return 'r';
+        return 'x';
+      },
+    });
+    const saved = (await listServerProfiles()).find(profile => profile.serverUrl === otherOrigin);
+    if (!saved) throw new Error('Expected the committed Home profile');
+    expect(process.exitCode).toBe(1);
+    expect((await getActiveServerProfile()).id).toBe(focused.id);
+    expect(redemptionCount).toBe(1);
+    expect(stage === 'registration' ? registrationFailed : modeFailures > 1).toBe(true);
+    const messages = output.mock.calls.flat().join(' ').replace(/\x1b\[[0-9;]*m/gu, '');
+    const profileRef = /happier(?:-[a-z]+)? setup --home ([a-z0-9_.-]+)/u.exec(messages)?.[1];
+    expect(profileRef).toBe(saved.id);
+    if (!profileRef) throw new Error('Expected the setup retry to specify a Home');
+    failing = false;
+    process.exitCode = undefined;
+    reloadConfiguration();
+    const { captureStdoutJsonOutput } = await import('@/testkit/logger/captureOutput');
+    const plan = captureStdoutJsonOutput();
+    try {
+      await handleSetupCommand(['plan', '--home', profileRef, '--json', '--skip-daemon', '--skip-providers']);
+      expect(plan.json()).toMatchObject({ ok: true, data: { relayUrl: otherOrigin } });
+      expect(redemptionCount).toBe(1);
+    } finally {
+      plan.restore();
+    }
+    const authEnv = createEnvKeyScope(['HAPPIER_AUTH_METHOD', 'HAPPIER_AUTH_WAIT_TIMEOUT_MS']);
+    try {
+      await handleSetupCommand(['--home', profileRef, '--skip-daemon', '--skip-providers'], {
+        isInteractiveTerminalFn: () => true,
+        listInstalledAgentIdsFn: async () => [],
+        promptInputFn: async () => { throw new Error('Stored sign-in should resume without a selection prompt'); },
+        runHappyCliStepFn: async (argv) => {
+          expect(argv.slice(0, 2)).toEqual(['auth', 'login']);
+          expect(argv).toContain('--no-daemon-start');
+          const { handleAuthLogin } = await import('./auth/login');
+          await handleAuthLogin([...argv.slice(2)]);
+          return 0;
+        },
+      });
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(completedRegistrations).toBe(1);
+      expect(redemptionCount).toBe(1);
+    } finally {
+      authEnv.restore();
+    }
+  });
+}, 60_000);
+
+it('contacts the named Home using its own certificate selection before setup chooses a sign-in route', async () => {
+  await withCertificateGateway({ mount: '/service', preferredMountedHome: () => homeServerIdentityId },
+    async ({ otherOrigin, otherRequests }) => {
+      const focused = await getActiveServerProfile();
+      const named = await addServerProfile({
+        name: 'Other Home', serverUrl: otherOrigin, webappUrl: otherOrigin, use: false,
+      });
+      const { handleSetupCommand } = await import('./setup');
+      await handleSetupCommand(['--home', named.id, '--skip-daemon', '--skip-providers'], {
+        isInteractiveTerminalFn: () => true,
+        promptInputFn: async () => { throw new Error('Cancel before authentication'); },
+        listInstalledAgentIdsFn: async () => [],
+      }).catch(error => {
+        if (!(error instanceof Error) || error.message !== 'Cancel before authentication') throw error;
+      });
+      expect(otherRequests.length).toBeGreaterThan(0);
+      expect(otherRequests).not.toContain(true);
+      expect((await getActiveServerProfile()).id).toBe(focused.id);
+    });
+}, 60_000);
+
+it('honors a global named Home during setup planning and deterministic setup', async () => {
+  await withCertificateGateway({}, async ({ otherOrigin }) => {
+    const named = await getActiveServerProfile();
+    const focused = await addServerProfile({ name: 'Other Home', serverUrl: otherOrigin, webappUrl: otherOrigin, use: true });
+    const { dispatchCli } = await import('@/cli/dispatch');
+    const run = async (args: string[]) => {
+      const output = captureStdoutJsonOutput<unknown>();
+      const exitCode = process.exitCode;
+      try {
+        await dispatchCli({ args, rawArgv: args, terminalRuntime: null });
+        return output.json();
+      } finally {
+        output.restore();
+        process.exitCode = exitCode;
+      }
+    };
+    expect(await run(['--server', named.name, 'setup', 'plan', '--json', '--skip-daemon', '--skip-providers']))
+      .toMatchObject({ ok: true, data: { relayUrl: named.serverUrl } });
+    expect(await run(['--server', named.name, 'setup', '--yes', '--json', '--skip-daemon', '--skip-providers']))
+      .toMatchObject({ ok: false, error: {
+        code: 'interactive_approval_required', continuation: expect.stringContaining(`--server ${named.id} setup`),
+      } });
+    expect((await getActiveServerProfile()).id).toBe(focused.id);
+  });
 }, 60_000);
 
 it('finds Homes through the retained sign-in service when the build has no default', async () => {
@@ -664,6 +815,72 @@ it.each([
     });
 }, 60_000);
 
+it.each([true, false])('uses files at the exact service address when an entry without files shares it (files active: %s)', async active => {
+  await withCertificateGateway({}, async ({ origin }) => {
+    const withFiles = await getActiveServerProfile();
+    const duplicate = await addServerProfile({
+      name: 'Same Address', serverUrl: origin, webappUrl: origin, use: !active,
+    });
+    reloadConfiguration();
+    expect((await getActiveServerProfile()).id).toBe(active ? withFiles.id : duplicate.id);
+    expect(duplicate.clientCertificate).toBeUndefined();
+    const fetch = createAccountServiceTransportFetch({ endpoint: origin });
+    expect((await fetch(`${origin}/probe`)).status).toBe(204);
+  });
+}, 60_000);
+
+it.each([true, false])('follows the printed setup retry without changing focus (saved target: %s)', async savedTarget => {
+  let unavailable = true;
+  await withCertificateGateway({
+    mount: '/service',
+    preferredMountedHome: () => homeServerIdentityId,
+    refuse: path => unavailable && path === '/other/v1/features' ? { status: 503 } : undefined,
+  }, async ({ otherOrigin }) => {
+    const focused = await getActiveServerProfile();
+    const named = savedTarget ? await addServerProfile({
+      name: 'Retry Home', serverUrl: otherOrigin, webappUrl: otherOrigin, use: false,
+    }) : undefined;
+    const { handleSetupCommand } = await import('./setup');
+    const { applyEphemeralServerSelectionFromPrefixArgs } = await import('@/server/serverSelection');
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const run = async (argv: string[], terminal: boolean) => {
+      const { selection, rest } = await applyEphemeralServerSelectionFromPrefixArgs(argv);
+      expect(rest[0]).toBe('setup');
+      return handleSetupCommand(rest.slice(1), {
+        isInteractiveTerminalFn: () => terminal,
+        listInstalledAgentIdsFn: async () => [],
+        runHappyCliStepFn: async args => {
+          expect(args.slice(0, 2)).toEqual(['auth', 'login']);
+          expect(configuration.serverUrl).toBe(otherOrigin);
+          return unavailable ? 1 : 0;
+        },
+        promptInputFn: async () => { throw new Error('Named setup must keep its target'); },
+      }, undefined, selection ?? undefined);
+    };
+    await run([
+      ...(named ? ['--server', named.name] : ['--server-url', otherOrigin]),
+      'setup', '--skip-daemon', '--skip-providers',
+    ], !named);
+    expect(process.exitCode).toBe(1);
+    expect((await getActiveServerProfile()).id).toBe(focused.id);
+    expect((await listServerProfiles()).some(profile => profile.serverUrl === otherOrigin)).toBe(savedTarget);
+
+    const messages = [...logs.mock.calls, ...errors.mock.calls].flat().join('\n').replace(/\x1b\[[0-9;]*m/gu, '');
+    const command = /happier(?:-[a-z]+)? ((?:(?:--server|--server-url) [^\s`]+ )?setup(?: --[a-z-]+)*)/u.exec(messages)?.[1];
+    if (!command) throw new Error('Expected a retry command in setup output');
+    expect(command.split(' ').slice(0, 3)).toEqual(named
+      ? ['--server', named.id, 'setup']
+      : ['--server-url', otherOrigin, 'setup']);
+    unavailable = false;
+    process.exitCode = undefined;
+    reloadConfiguration();
+    await run(command.split(' '), true);
+    expect(process.exitCode ?? 0).toBe(0);
+    expect((await getActiveServerProfile()).id).toBe(focused.id);
+  });
+}, 60_000);
+
 it('uses saved files for Account Service sign-in after the active Home is removed', async () => {
   await withCertificateGateway({}, async ({ origin, otherOrigin, homeDir, calls, tlsFailures }) => {
     expect((await fetchWithConfiguredHomeTransport(`${origin}/probe`)).status).toBe(204);
@@ -711,7 +928,7 @@ it('uses files for the exact port without using the Home grant or forwarding a c
       home: { url: origin, locked: true, clientCertificate: { reference: 'home-only', locked: true } },
     }) } }) });
     try {
-      const atService = createAccountServiceTransportFetch({ recheck: true });
+      const atService = createAccountServiceTransportFetch({ endpoint: origin, recheck: true });
       expect((await fetchWithCredentialRedirectRefusal(`${origin}/redirect`, undefined, atService)).status).toBe(204);
       expect(otherRequests).toEqual([false]);
       expect((await atService(otherOrigin)).status).toBe(204);
@@ -755,7 +972,7 @@ it('uses the separate service files with a different Home locked at startup', as
       expect(calls.some(call => call.path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toBe(true);
       expect(configuration.apiServerUrl).toBe(otherOrigin);
       expect(configuration.readHomeClientCertificateForUrl(origin)).toBeUndefined();
-      expect((await createAccountServiceTransportFetch()(otherOrigin)).status).toBe(204);
+      expect((await createAccountServiceTransportFetch({ endpoint: otherOrigin })(otherOrigin)).status).toBe(204);
       expect(otherRequests).toEqual([false]);
     } finally {
       Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
@@ -795,7 +1012,7 @@ it('follows same-origin 307 and 308 responses with the service certificate', asy
   await withCertificateGateway({}, async ({ origin, calls }) => {
     const result = await fetchWithCredentialRedirectRefusal(`${origin}/same-origin-307`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fixture: true }),
-    }, createAccountServiceTransportFetch());
+    }, createAccountServiceTransportFetch({ endpoint: origin }));
     expect(result.status).toBe(204);
     expect(calls).toEqual(['/same-origin-307', '/same-origin-308', '/probe'].map(path => ({ path, body: { fixture: true } })));
   });

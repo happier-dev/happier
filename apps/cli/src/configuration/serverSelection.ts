@@ -109,6 +109,26 @@ export function createServerSelectionCertificateReader(
   const activeOrigin = association === undefined ? undefined
     : readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(apiServerUrl);
   const savedByOrigin = new Map<string, PersistedServerProfile | undefined>();
+  const savedByEndpoint = new Map<string, PersistedServerProfile | undefined>();
+  for (const profile of Object.values(persisted?.servers ?? {})) {
+    if (profile.clientCertificate === undefined) continue;
+    const endpoint = normalizeAccountServiceEndpoint(resolveServerProfileApiUrl(profile));
+    if (!endpoint) continue;
+    const origin = readHomeHttpsOrigin(endpoint);
+    if (!origin || (profile !== active && !useOtherSavedOrigins && origin !== separateServiceOrigin)) continue;
+    if (profile === active || !savedByEndpoint.has(endpoint)) {
+      savedByEndpoint.set(endpoint, profile);
+    } else if (savedByEndpoint.get(endpoint)?.id !== activeServerId) {
+      savedByEndpoint.set(endpoint, undefined);
+    }
+  }
+  const exactServiceProfile = (endpoint: string) => {
+    const normalized = normalizeAccountServiceEndpoint(endpoint);
+    const profile = normalized ? savedByEndpoint.get(normalized) : undefined;
+    if (!profile || profile.clientCertificate === undefined) return undefined;
+    const origin = profile === active ? activeOrigin : readDeclaredHomeCertificateOrigin(profile.clientCertificate);
+    return origin === readHomeHttpsOrigin(endpoint) ? profile : undefined;
+  };
   if (persisted && (useOtherSavedOrigins || separateServiceOrigin)) {
     // Resolve the original sign-in address without applying the announced route.
     // Removing that address's certificate must leave it without a personal binding.
@@ -124,10 +144,10 @@ export function createServerSelectionCertificateReader(
       savedByOrigin.set(origin, savedByOrigin.has(origin) ? undefined : profile);
     }
   }
-  const selectProfile = (targetUrl: string, scope: 'home' | 'accountService', serverId?: string) => {
+  const selectHomeProfile = (targetUrl: string, serverId?: string) => {
     const origin = readHomeHttpsOrigin(targetUrl);
     if (!origin) return undefined;
-    if (scope === 'home' && serverId !== undefined) {
+    if (serverId !== undefined) {
       if (homeLocked && serverId !== activeServerId) return undefined;
       const profile = persisted?.servers[serverId];
       if (!profile || profile.clientCertificate === undefined) return undefined;
@@ -136,20 +156,19 @@ export function createServerSelectionCertificateReader(
       return origin === profileOrigin ? profile : undefined;
     }
     if (origin === activeOrigin) return active;
-    if (useOtherSavedOrigins || (scope === 'accountService' && origin === separateServiceOrigin)) return savedByOrigin.get(origin);
+    if (useOtherSavedOrigins) return savedByOrigin.get(origin);
     return undefined;
   };
   return Object.assign(
-    (targetUrl: string, scope: 'home' | 'accountService' = 'home', serverId?: string) =>
-      selectProfile(targetUrl, scope, serverId)?.clientCertificate,
+    (targetUrl: string, serverId?: string) => selectHomeProfile(targetUrl, serverId)?.clientCertificate,
     {
+      accountServiceCertificate(endpoint: string) {
+        return exactServiceProfile(endpoint)?.clientCertificate;
+      },
       exactAccountServiceProfileId(endpoint: string, homeServerIdentityId: string): string | undefined {
-        const profile = selectProfile(endpoint, 'accountService');
-        if (!profile || !readHomeHttpsOrigin(endpoint)) return undefined;
-        const identity = profile.homeConnectionDescriptor?.homeServerIdentityId;
-        if (identity && identity !== homeServerIdentityId) return undefined;
-        return normalizeAccountServiceEndpoint(resolveServerProfileApiUrl(profile)) === normalizeAccountServiceEndpoint(endpoint)
-          ? profile.id : undefined;
+        const profile = exactServiceProfile(endpoint);
+        const identity = profile?.homeConnectionDescriptor?.homeServerIdentityId;
+        return identity && identity !== homeServerIdentityId ? undefined : profile?.id;
       },
     },
   );

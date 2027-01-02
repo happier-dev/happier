@@ -140,7 +140,7 @@ export async function refreshCliDesignCloudPublication(params: Readonly<{
     if (matched !== destination.accountId) throw failure('cloud_link_destination_changed');
     const renewal = await renewAccountServiceCredential({
       requestOrigin: selected.endpoint, credential, signal,
-      fetchImpl: createAccountServiceTransportFetch({ recheck: true }),
+      fetchImpl: createAccountServiceTransportFetch({ endpoint: selected.endpoint, recheck: true }),
     });
     if (renewal.kind === 'cancelled') throw failure('approval_canceled');
     if (renewal.kind === 'unavailable') throw failure('cloud_link_destination_unavailable');
@@ -151,7 +151,7 @@ export async function refreshCliDesignCloudPublication(params: Readonly<{
     if (renewal.credential !== credential && !await session.settleCredentialRefresh({
       service: selected, previous: credential, credential: renewal.credential,
     })) throw failure('cloud_link_sign_in_required');
-    const transport = { endpoint: selected.endpoint, token: renewal.credential.token, signal, fetchImpl: createAccountServiceTransportFetch() };
+    const transport = { endpoint: selected.endpoint, token: renewal.credential.token, signal, fetchImpl: createAccountServiceTransportFetch({ endpoint: selected.endpoint }) };
     const account = await requestJson({ ...transport, path: ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, schema: AccountDirectoryMeResponseV1Schema });
     if (account?.accountId !== matched) throw failure('cloud_link_destination_changed');
     if (account.encryptionMode !== 'e2ee' || !accountContentPrivateKey) throw failure('artifact_encryption_material_unavailable');

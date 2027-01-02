@@ -50,7 +50,7 @@ export async function executeCliConnectedCommunityIndexPublisher(input: Readonly
       },
     });
     if (!subject) return refusal('directory_identity_not_linked');
-    const fetchAtService = createAccountServiceTransportFetch();
+    const fetchAtService = createAccountServiceTransportFetch({ endpoint: service.endpoint });
     const mint = await fetchWithCredentialRedirectRefusal(`${service.endpoint}${COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1}`, {
       method: 'POST', headers: { Authorization: `Bearer ${credential.token}`, Accept: 'application/json' }, signal: input.signal,
     }, fetchAtService);
