@@ -37,7 +37,7 @@ Select a component placed from a library and open **Parameters**. Changed fields
 
 Start with a design that has parameters. The **Fill** switch appears on designs with parameters.
 
-1. Open the design in Studio and switch from **Design** to **Fill**.
+1. Open the design in Studio and switch from **Design** to **Fill**. Each field starts with what the canvas shows now.
 2. Enter the values the template exposes. Each format previews the same values. On your phone, swipe across the formats above the form.
 3. Choose **Create design**. Studio creates a new design from a template stored in Happier. For a design backed by a repository, the same command fills the existing frames in the checkout and keeps the design’s title and page layout.
 
@@ -50,7 +50,7 @@ Choose **Send to Social** to review the filled formats in the Social Composer. D
 ## Create slides in bulk
 
 1. In **Fill**, choose **Bulk**. Choose **Add row** to start a list, open a CSV or JSON file, or choose **Paste rows**. Include a header row for CSV. For JSON, use an array of objects with one object per slide.
-2. Studio matches source columns to parameter keys. On desktop, you can review or change the mapping and set extra columns to **Not used**.
+2. Studio matches source columns to parameter keys. On desktop, you can review or change the mapping and set extra columns to **Not used**. Parameters without a column keep what the design shows. An empty text cell leaves that text empty on its slide.
 3. Choose the format if the design has multiple formats. Select any row to see its slide. On desktop, press a cell to edit it. On your phone, select a row in the **Rows** sheet to edit its values.
 4. Fix flagged values, then choose **Create slides**. With multiple rows, Studio creates a new design for the slides. Choose **One design per row** if each slide should open as its own design. For repository templates, new designs are saved beside the original in the same checkout. A single row combined in one design fills the selected format in place. Studio points to the row and parameter when a value is missing or invalid.
 

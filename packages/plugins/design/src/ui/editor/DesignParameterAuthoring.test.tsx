@@ -160,9 +160,12 @@ it.each(['studio', 'touch'] as const)('preserves multiline defaults through labe
         await type('Label in Fill', 'Brand title');
         await press('Save parameter');
         latest = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(latest)));
+        expect(latest.parameters).toContainEqual(expect.objectContaining({
+            key: 'brandName', label: 'Brand title', defaultValue: defaultText,
+        }));
         await act(async () => root.render(<Editor key="reopened" />));
         await press('Fill');
-        expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Brand title"]')?.value).toBe(defaultText);
+        expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Brand title"]')?.value).toBe('Acme');
         await act(async () => root.render(<Editor key="renaming" />));
         if (chrome === 'touch') await press('Style');
         await type('Parameter key', 'companyName');

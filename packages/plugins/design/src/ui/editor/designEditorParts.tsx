@@ -663,6 +663,7 @@ export function DesignLiveRange(props: DesignTokenRange & {
   label: string;
   /** Shown after the readout's number (`%`, `°`) when the committed value carries no unit of its own. */
   suffix?: string;
+  initialReadout?: string | undefined;
   onPreview: (value: string) => void;
   onCommit: (value: string) => void;
 }) {
@@ -670,15 +671,15 @@ export function DesignLiveRange(props: DesignTokenRange & {
   const readout = useRef<HTMLSpanElement>(null);
   const latest = useRef(props);
   latest.current = props;
-  const paint = (value: number) => {
+  const paint = (value: number, readoutText?: string) => {
     const { min, max } = latest.current;
     input.current?.style.setProperty('--fill', `${((value - min) / (max - min || 1)) * 100}%`);
-    if (readout.current) readout.current.textContent = `${tokenNumber(value)}${latest.current.suffix ?? ''}`;
+    if (readout.current) readout.current.textContent = readoutText ?? `${tokenNumber(value)}${latest.current.suffix ?? ''}`;
   };
   useLayoutEffect(() => {
     if (input.current) input.current.value = String(props.value);
-    paint(props.value);
-  }, [props.value, props.min, props.max]); // eslint-disable-line react-hooks/exhaustive-deps -- paint reads the latest props
+    paint(props.value, props.initialReadout);
+  }, [props.value, props.min, props.max, props.initialReadout]); // eslint-disable-line react-hooks/exhaustive-deps -- paint reads the latest props
   useEffect(() => {
     const element = input.current;
     if (!element) return;
@@ -716,7 +717,7 @@ export function DesignLiveRange(props: DesignTokenRange & {
         step={props.step}
         defaultValue={props.value}
       />
-      <span ref={readout} className="v mono">{`${tokenNumber(props.value)}${props.suffix ?? ''}`}</span>
+      <span ref={readout} className="v mono">{props.initialReadout ?? `${tokenNumber(props.value)}${props.suffix ?? ''}`}</span>
     </>
   );
 }

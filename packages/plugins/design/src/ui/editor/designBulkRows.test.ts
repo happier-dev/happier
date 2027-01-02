@@ -96,6 +96,9 @@ describe('Bulk rows', () => {
     expect(
       applyDesignParameters(work, FILL_TEMPLATE_MEDIA, { rows: [first!] }),
     ).toHaveLength(1);
+    // An empty text cell is an answer: this slide has no subhead, whatever the design shows.
+    expect(designBulkRow({ Headline: 'No subhead', subhead: '' }, mapping, work).values)
+      .toEqual({ headline: 'No subhead', subhead: '' });
     // An empty required cell is the owner's refusal, with the row and key it names.
     expect(() =>
       applyDesignParameters(work, FILL_TEMPLATE_MEDIA, { rows: [first!, second!] }),

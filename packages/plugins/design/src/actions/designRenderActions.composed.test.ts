@@ -102,17 +102,17 @@ it('lints rendered repo geometry, unmeasured contrast, and a retained parameter 
 });
 
 it.each([
-    { id: ids.lint, answeredOnly: false }, { id: ids.screenshot, answeredOnly: false },
-    { id: ids.lint, answeredOnly: true }, { id: ids.screenshot, answeredOnly: true },
-])('renders a checkout Fill mode through $id (answers only: $answeredOnly)', async ({ id, answeredOnly }) => {
+    { id: ids.lint, useCanvas: false }, { id: ids.screenshot, useCanvas: false },
+    { id: ids.lint, useCanvas: true }, { id: ids.screenshot, useCanvas: true },
+])('renders a checkout Fill mode through $id (use canvas: $useCanvas)', async ({ id, useCanvas }) => {
     const effects = renderFixture();
     const filledEffects: DesignRenderEffects = {
         ...effects,
         openRepo: async () => ({
             work: { ...work,
-                ...(answeredOnly ? { frames: { story: { ...frame, modeId: 'dark' } } } : {}),
+                ...(useCanvas ? { frames: { story: { ...frame, modeId: 'dark' } } } : {}),
                 parameters: [{ key: 'appearance', kind: 'mode', label: 'Appearance', required: true,
-                    ...(answeredOnly ? { defaultModeId: 'light' } : {}) }],
+                    ...(useCanvas ? { defaultModeId: 'light' } : {}) }],
             },
             repoTokenModes: [
                 { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
@@ -129,7 +129,7 @@ it.each([
         },
     };
     const input = { ...repoTarget, modeId: 'light',
-        ...(answeredOnly ? { filledValues: {}, filledAnswersOnly: true } : { filledValues: { appearance: 'dark' } }),
+        ...(useCanvas ? { filledValues: {} } : { filledValues: { appearance: 'dark' } }),
     } as const;
     await expect(runDesignRenderAction(id, input, filledEffects)).resolves.toMatchObject({
         placement: 'daemon', ...(id === ids.screenshot ? screenshot : { issues: expect.any(Array) }),

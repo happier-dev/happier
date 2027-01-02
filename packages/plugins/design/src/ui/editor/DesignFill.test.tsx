@@ -179,6 +179,144 @@ async function chooseBulkFile(kit: Awaited<ReturnType<typeof mountKit>>, name: s
 }
 
 describe('Design Fill', () => {
+  it.each([
+    { kind: 'Single', peer: false },
+    { kind: 'Bulk', peer: false },
+    { kind: 'Single', peer: true },
+  ] as const)('$kind previews, exports and reopens canvas captions from a Home design (peer during save: $peer)', async ({ kind, peer }) => {
+    const source = createFillTemplate();
+    source.assets = [];
+    source.parameters = [
+      { kind: 'text', key: 'headline', label: 'Headline', required: true, defaultValue: 'Declared headline' },
+      { kind: 'text', key: 'caption', label: 'Caption', defaultValue: 'Declared caption' },
+      { kind: 'text', key: 'note', label: 'Note', defaultValue: 'Fallback note' },
+    ];
+    source.frames.og!.layerTree = importDesignHtml(
+      '<h1 data-design-param="headline">First headline</h1>'
+      + '<p data-design-param="caption">Current caption</p>'
+      + '<p data-design-param="caption">Second caption <em>emphasis</em></p><p data-design-param="note"></p>',
+    );
+    source.frames.portrait!.layerTree = importDesignHtml(
+      '<h1 data-design-param="headline">Portrait headline</h1><p data-design-param="caption">Portrait caption</p>',
+    );
+    const original = JSON.stringify(source);
+    const bodies = new Map([['kit', original]]);
+    let current = revision;
+    const [headlineId, captionId] = source.frames.og!.layerTree.roots;
+    const editLayerId = (peer ? headlineId : captionId)!;
+    const expectedCaption = peer ? 'Peer canvas caption' : kind === 'Single' ? 'My canvas caption' : 'Current caption';
+    const saveStarted = Promise.withResolvers<void>();
+    const acknowledgeSave = Promise.withResolvers<void>();
+    const versions = new Map([[revision.bodyVersion, original]]);
+    let notify: ((value: typeof revision) => void) | undefined;
+    onTestFinished(acknowledgeSave.resolve);
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: {
+        async execute(id: string, value: unknown) {
+          if (id === 'artifact.get') {
+            const read = ArtifactActionInputSchemasV1[id].parse(value);
+            const readRevision = read.artifactId === 'kit'
+              ? { ...current, bodyVersion: read.revision?.bodyVersion ?? current.bodyVersion } : revision;
+            const body = read.artifactId === 'kit' ? versions.get(readRevision.bodyVersion) : bodies.get(read.artifactId);
+            return { artifact: { artifactId: read.artifactId, revision: readRevision, access: 'owner', body,
+              header: { kind: source.kind, title: 'Launch kit' } } };
+          }
+          if (id === 'artifact.update') {
+            const update = ArtifactActionInputSchemasV1[id].parse(value);
+            if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected inline design');
+            bodies.set('kit', update.body);
+            const saved = { ...current, bodyVersion: current.bodyVersion + 1 };
+            versions.set(saved.bodyVersion, update.body);
+            current = saved;
+            saveStarted.resolve();
+            if (peer) await acknowledgeSave.promise;
+            return { artifactId: 'kit', revision: saved };
+          }
+          if (id === 'artifact.create') {
+            const { body } = ArtifactActionInputSchemasV1[id].parse(value);
+            if (typeof body !== 'string') throw new Error('Expected inline design');
+            bodies.set('saved', body);
+            return { artifactId: 'saved', revision };
+          }
+          throw new Error(id);
+        },
+      } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', work => Object.assign(work, source), {
+      initialSelection: { frameId: 'og', layerId: editLayerId },
+      templateApply: true,
+      refresh: { watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; } },
+      dispatch(id, input) {
+        if (id === DESIGN_ACTION_IDS.templateApply || id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.read) {
+          return designActions[id].run(input, context) as Promise<JsonValue>;
+        }
+        if (id === DESIGN_ACTION_IDS.exportCode) return Promise.resolve(designExportActions[id].run(input, context));
+        throw new Error(id);
+      },
+    });
+    if (kind === 'Single') {
+      const canvas = kit.host.querySelector('[data-dce-placement^="og:"]');
+      const layer = canvas?.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${editLayerId}"]`);
+      expect(layer).toBeDefined();
+      await act(async () => {
+        layer!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        expect(layer!.getAttribute('contenteditable')).toBe('plaintext-only');
+        layer!.textContent = peer ? 'Local canvas headline' : expectedCaption;
+        layer!.dispatchEvent(new FocusEvent('blur'));
+      });
+      await saveStarted.promise;
+      if (peer) {
+        const latest = DesignWorkV1Schema.parse(JSON.parse(bodies.get('kit')!));
+        const frame = latest.frames.og!;
+        const placement = frame.layerTree.nodes[captionId!];
+        if (placement?.kind !== 'element') throw new Error('Expected the caption placement');
+        const text = frame.layerTree.nodes[placement.children[0]!];
+        if (text?.kind !== 'text') throw new Error('Expected a caption');
+        text.text = expectedCaption;
+        current = { ...current, bodyVersion: current.bodyVersion + 1 };
+        frame.frameRevision = current.bodyVersion;
+        const body = JSON.stringify(latest);
+        bodies.set('kit', body);
+        versions.set(current.bodyVersion, body);
+        await act(async () => notify!(current));
+        await act(async () => acknowledgeSave.resolve());
+        await vi.waitFor(() => expect(kit.host.querySelector('[data-dce-placement^="og:"]')
+          ?.shadowRoot?.textContent).toContain(expectedCaption));
+      }
+      expect(bodies.get('kit')).toContain(expectedCaption);
+    }
+    const beforeFill = bodies.get('kit');
+    await kit.press('Fill');
+    if (kind === 'Single') {
+      expect.soft(kit.host.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe(peer ? 'Local canvas headline' : 'First headline');
+      expect.soft(kit.host.querySelector<HTMLInputElement>('input[aria-label="Caption"]')?.value.trim()).toBe(expectedCaption);
+      expect.soft(kit.host.querySelector<HTMLInputElement>('input[aria-label="Note"]')?.value).toBe('Fallback note');
+      // Answering with exactly the old declaration is an edit.
+      await kit.type(kit.host.querySelector<HTMLInputElement>('input[aria-label="Headline"]')!, 'Declared headline');
+    } else {
+      await kit.press('Bulk');
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
+        'headline\nDeclared headline');
+      await kit.press('Use rows');
+    }
+    const content = ['Declared headline', expectedCaption, 'Second caption', 'emphasis', 'Fallback note'];
+    for (const word of content) expect.soft(kit.drawn().join()).toContain(word);
+    await kit.press('Export / Code');
+    const code = () => kit.host.querySelector('pre.dce-code')?.textContent ?? '';
+    await vi.waitFor(() => expect(code()).toContain('Declared headline'));
+    for (const word of content) expect.soft(code()).toContain(word);
+    await kit.press('Export / Code');
+    await kit.press(kind === 'Single' ? 'Create design' : 'Create 1 slide');
+    await vi.waitFor(() => expect(bodies.has('saved')).toBe(true));
+    const saved = await openDesignWorkRevision(context, { serverId: 'home', artifactId: 'saved' }, revision);
+    const savedFrame = Object.values(saved.work.frames).find(frame => frame.viewportId === 'og');
+    for (const word of content) expect.soft(JSON.stringify(savedFrame)).toContain(word);
+    expect(bodies.get('kit')).toBe(beforeFill);
+  });
+
   it('Bulk: keeps and applies the latest file when an earlier read finishes last', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
@@ -1759,7 +1897,8 @@ describe('Design Fill', () => {
     const source = createFillTemplate();
     source.assets = [];
     source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
-    const markup = (footer: string) => importDesignHtml(`<h1 data-design-param="headline">Before</h1><p>${footer}</p>`);
+    source.parameters?.push({ kind: 'text', key: 'footer', label: 'Footer', defaultValue: 'Declared footer' });
+    const markup = (footer: string) => importDesignHtml(`<h1 data-design-param="headline">Before</h1><p data-design-param="footer">${footer}</p>`);
     source.frames.og!.layerTree = markup('Before the peer edit');
     const latest = { ...source, frames: { ...source.frames, og: {
       ...source.frames.og!, frameRevision: next.bodyVersion, layerTree: markup('After the peer edit'),
@@ -1767,12 +1906,24 @@ describe('Design Fill', () => {
     let notify: ((value: typeof revision) => void) | undefined;
     const updatedRead = Promise.withResolvers<void>();
     onTestFinished(updatedRead.resolve);
+    let resultBody: string | undefined;
     const context = {
       signal: new AbortController().signal,
       accountScope: { serverId: 'home', accountId: 'designer' },
       services: { storage: { account: { kv: { async get() { return null; } } } }, actions: {
         async execute(id: string, value: { revision: typeof revision }) {
+          if (id === 'artifact.create') {
+            const result = ArtifactActionInputSchemasV1[id].parse(value);
+            if (typeof result.body !== 'string') throw new Error('Expected inline design');
+            resultBody = result.body;
+            return { artifactId: 'peer-fill', revision };
+          }
           if (id !== 'artifact.get') throw new Error(id);
+          const read = ArtifactActionInputSchemasV1[id].parse(value);
+          if (read.artifactId === 'peer-fill') {
+            return { artifact: { artifactId: 'peer-fill', revision, body: resultBody, access: 'owner',
+              header: { kind: source.kind, title: 'Filled headline' } } };
+          }
           const fresh = value.revision.bodyVersion === next.bodyVersion;
           if (fresh) await updatedRead.promise;
           return { artifact: { artifactId: 'kit', revision: value.revision, body: JSON.stringify(fresh ? latest : source),
@@ -1796,7 +1947,9 @@ describe('Design Fill', () => {
         watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
         reopen: async () => ({ artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true }),
       },
+      templateApply: true,
       dispatch: (id, value) => {
+        if (id === DESIGN_ACTION_IDS.templateApply) return Promise.resolve(designActions[id].run(value, context));
         if (id !== DESIGN_ACTION_IDS.exportCode) throw new Error(id);
         return Promise.resolve(designExportActions[id].run(value, context));
       },
@@ -1808,11 +1961,14 @@ describe('Design Fill', () => {
     const html = document.querySelector<HTMLButtonElement>('[role="menuitemradio"][data-format="html-css"]')!;
     await act(async () => html.click());
     const code = () => kit.host.querySelector('pre.dce-code')?.textContent ?? '';
+    const footer = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Footer"]')?.value;
+    expect(footer()).toBe('Before the peer edit');
     await vi.waitFor(() => expect(code()).toContain('Before the peer edit'));
     await kit.press('Copy');
     expect(copied.mock.lastCall?.[0]).toContain('Before the peer edit');
     await act(async () => notify!(next));
     expect(kit.drawn().join()).toContain('After the peer edit');
+    expect(footer()).toBe('After the peer edit');
     const copy = [...kit.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Copy');
     expect(copy?.disabled).toBe(true);
     await act(async () => updatedRead.resolve());
@@ -1832,6 +1988,14 @@ describe('Design Fill', () => {
       reader.readAsText(savedFile.mock.lastCall![0]);
     });
     expect(downloaded).toBe(code());
+    const authored = JSON.stringify(latest);
+    await kit.press('Export / Code');
+    await kit.press('Create design');
+    await vi.waitFor(() => expect(resultBody).toBeDefined());
+    const saved = await openDesignWorkRevision(context, { serverId: 'home', artifactId: 'peer-fill' }, revision);
+    expect(JSON.stringify(saved.work)).toContain('After the peer edit');
+    expect(JSON.stringify(saved.work)).toContain('Filled headline');
+    expect(JSON.stringify(latest)).toBe(authored);
   });
 
   it.each([
@@ -1980,6 +2144,15 @@ describe('Design Fill', () => {
         if (parameter.kind !== 'text' || parameter.key !== 'badge') return parameter;
         return { kind: 'text', label: parameter.label, key: 'badge', required: true, showWhen: 'showBadge' };
       });
+      for (const frame of Object.values(work.frames)) {
+        const nodes = frame.layerTree.nodes;
+        for (const layer of Object.values(nodes)) {
+          if (layer.kind === 'element' && layer.attributes['data-design-param'] === 'badge') {
+            for (const child of layer.children) delete nodes[child];
+            layer.children = [];
+          }
+        }
+      }
       latest = structuredClone(work);
       latest.parameters = latest.parameters!.filter(parameter => parameter.key !== 'badge');
       for (const frame of Object.values(latest.frames)) {

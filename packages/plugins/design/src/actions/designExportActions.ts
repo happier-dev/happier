@@ -13,7 +13,6 @@ const codeInput = z.strictObject({
     format: z.enum(DESIGN_CODE_EXPORT_FORMATS),
     /** Reads the frame as Fill shows it, before a design is made of it. */
     filledValues: DesignParameterBatchInputSchema.shape.rows.element.shape.values.optional(),
-    filledAnswersOnly: z.literal(true).optional(),
 });
 
 const tokenInput = z.strictObject({

@@ -3267,8 +3267,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       work: saved.scene.work,
       media: saved.scene.rasterMedia,
       fonts: saved.scene.rasterMedia ? readFonts(saved.scene.rasterMedia) : undefined,
-      filledExports: (values, frameIds, answeredOnly) =>
-        filledExports(values, frameIds, answeredOnly, () => Promise.resolve(saved)),
+      filledExports: (values, frameIds) =>
+        filledExports(values, frameIds, () => Promise.resolve(saved)),
     };
   }
   async function addFillFormat(sourceFrameId: string, viewport: DesignWorkV1['viewports'][number]) {
@@ -3301,7 +3301,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
       draft: fillDraft,
       onCreate: createFromTemplate,
-      singleInPlace: Boolean(repo),
       filledExports,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
@@ -3309,7 +3308,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (source !== saved.scene.work && !pluginJsonValuesEqual(source, saved.scene.work)) {
           throw new PluginError({ code: 'stale_renderer', message: say('plugins.design.ui.theSelectedFrameIsUnavailable', 'The selected frame is unavailable.') });
         }
-        await sendFormatsToSocial(saved, formats, { filledValues: values, ...(repo ? { filledAnswersOnly: true } : {}) });
+        await sendFormatsToSocial(saved, formats, { filledValues: values });
       } } : {}),
       canCreatePerRow: true,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
@@ -3449,7 +3448,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
   type PreparedExports = Awaited<ReturnType<RenderExports['prepare']>>;
   /** The Actions fill their own read of the saved version with the same answers as the preview. */
-  type FilledExportAnswers = { filledValues: DesignBulkRow['values']; filledAnswersOnly?: true };
+  type FilledExportAnswers = { filledValues: DesignBulkRow['values'] };
   type ExportBasis = Pick<Awaited<ReturnType<typeof exportBasis>>, 'work' | 'exportTarget' | 'scene'> & { fill?: FilledExportAnswers };
   type ExportTarget = Parameters<PreparedExports['preflight']>[0];
   const readCodeAtBasis = (saved: ExportBasis): PreparedExports['readCode'] => async (frameId, format, modeId, viewportId, nodeId) => {
@@ -3579,12 +3578,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       sendFormatsToSocial(saved, targets.map(target => ({ target })), saved.fill) } : {}),
   });
   /** Export of what Fill shows: the same panel and Actions over the saved version, filled and not yet created. */
-  const filledExports = (values: DesignBulkRow['values'], frameIds?: readonly string[], answeredOnly = false,
+  const filledExports = (values: DesignBulkRow['values'], frameIds?: readonly string[],
     readBasis: () => Promise<ExportBasis> = exportBasis): ReturnType<DesignFillControls['filledExports']> => {
     const basis = async (): Promise<ExportBasis> => {
       const saved = await readBasis();
-      const { work, media } = fillDesignFrames(saved.scene.work, saved.scene.rasterMedia, values, frameIds, answeredOnly);
-      return { ...saved, work, fill: { filledValues: values, ...(answeredOnly ? { filledAnswersOnly: true } : {}) },
+      const { work, media } = fillDesignFrames(saved.scene.work, saved.scene.rasterMedia, values, frameIds);
+      return { ...saved, work, fill: { filledValues: values },
         scene: { ...saved.scene, work, rasterMedia: media } };
     };
     return {

@@ -23,7 +23,6 @@ const repoInput = DesignRepoRenderTargetSchema;
 const renderTargetInput = z.union([artifactInput, repoInput]);
 const fillFields = {
     filledValues: DesignParameterBatchInputSchema.shape.rows.element.shape.values.optional(),
-    filledAnswersOnly: z.literal(true).optional(),
 };
 const lintFields = { scale: z.literal(DESIGN_RASTER_SCALES).optional(), ...fillFields };
 const lintInput = z.union([artifactInput.extend(lintFields), repoInput.extend(lintFields)]);
@@ -55,16 +54,16 @@ function workTarget(input: z.output<typeof renderTargetInput>) {
 }
 
 export const renderInput = {
-    [DESIGN_ACTION_IDS.screenshot]: captureInput.transform(({ format, destination, pages, filledValues, filledAnswersOnly, reportUnavailable, ...target }) => {
+    [DESIGN_ACTION_IDS.screenshot]: captureInput.transform(({ format, destination, pages, filledValues, reportUnavailable, ...target }) => {
         const draftScene = 'draftScene' in target ? target.draftScene : undefined;
         const preferManaged = 'preferManaged' in target ? target.preferManaged : undefined;
-        return { ...workTarget(target), destination, pages, filledValues, filledAnswersOnly, reportUnavailable, preferManaged, operation: format === 'pdf'
+        return { ...workTarget(target), destination, pages, filledValues, reportUnavailable, preferManaged, operation: format === 'pdf'
             ? { kind: 'pdf' } as const : { kind: 'screenshot', ...(draftScene ? { draftScene } : {}) } as const };
     }),
     [DESIGN_ACTION_IDS.stylesRead]: stylesInput.transform(({ nodeIds, properties, ...target }) =>
         ({ ...artifactTarget(target), operation: { kind: 'styles', nodeIds, properties } as const })),
-    [DESIGN_ACTION_IDS.lint]: lintInput.transform(({ scale, filledValues, filledAnswersOnly, ...target }) =>
-        ({ ...workTarget(target), scale, filledValues, filledAnswersOnly, operation: { kind: 'lint/geometry' } as const })),
+    [DESIGN_ACTION_IDS.lint]: lintInput.transform(({ scale, filledValues, ...target }) =>
+        ({ ...workTarget(target), scale, filledValues, operation: { kind: 'lint/geometry' } as const })),
 } satisfies Record<RenderActionId, z.ZodType>;
 
 function declaration(title: PluginActionDeclaration['title'], cli: string[], input: typeof lintInput | typeof stylesInput | typeof captureInput) {

@@ -94,10 +94,10 @@ it('declares parameters on an existing Work and creates validated copies for a S
             .toMatchObject({ 'data-design-lock': 'full', 'data-design-target': copiedStory });
         expect(copies[0]).toContain('"text":"After"');
         expect(copies[0]).toContain('"text":"Legal text"');
-        expect(copies[0]).toContain('"text":"Declared caption"');
+        expect(copies[0]).toContain('"text":"Source caption"');
         expect(body).toContain('"text":"Source caption"');
         expect(body).toContain('"text":"Before"');
-        await expect(kit.invokeAction(ids.templateApply, { ...input, rows: [...input.rows, { values: {} }] }, context))
+        await expect(kit.invokeAction(ids.templateApply, { ...input, rows: [...input.rows, { values: { headline: '' } }] }, context))
             .rejects.toMatchObject({ code: 'design_template_invalid_values', details: { rowIndex: 1, key: 'headline' } });
         await expect(kit.invokeAction(ids.templateApply, { ...input, ref: { ...ref, serverId: 'other-home' } }, context))
             .rejects.toMatchObject({ code: 'design_content_unavailable' });

@@ -24,7 +24,7 @@ import { errorMessage, refusalText, readableDesignMessage } from '../designMessa
 import {
   applyDesignParameters,
   designFillParameters,
-  designParameterBatchUpdatesWork,
+  projectDesignFill,
   fillDesignFrames,
   designParameterIsShown,
   designParameterDefaultValue as defaultOf,
@@ -91,12 +91,11 @@ export type DesignFillControls = Readonly<{
   draft: DesignFillDraft;
   media?: DesignParameterMedia;
   canCreatePerRow?: boolean;
-  singleInPlace?: boolean;
   onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
   onSendToSocial?(source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<void>;
   onAskAgent?(frameId: string): void;
   /** What the Export panel reads for these values; `frameIds` are the filled frames, all of them when left out. */
-  filledExports(values: DesignBulkRow['values'], frameIds?: readonly string[], answeredOnly?: boolean): FilledExports;
+  filledExports(values: DesignBulkRow['values'], frameIds?: readonly string[]): FilledExports;
   onCreate(request: DesignFillCreateRequest): Promise<DesignFillBatch | void>;
 }>;
 
@@ -146,13 +145,12 @@ function applyRow(
   media: DesignParameterMedia | undefined,
   row: DesignBulkRow,
   frameIds?: readonly string[],
-  inPlace = false,
 ): Applied {
   try {
     const [result] = applyDesignParameters(work, media, {
       rows: [row],
       ...(frameIds ? { frameIds: [...frameIds] } : {}),
-    }, undefined, undefined, { inPlace });
+    });
     return {
       ok: true,
       work: result!.work,
@@ -186,13 +184,9 @@ function applyRow(
  * template's words there would read as the row's. A row refused for anything else has no such picture.
  */
 function applyBlankRow(work: DesignWorkV1, media: DesignParameterMedia | undefined, row: DesignBulkRow, frameId: string) {
-  const values = { ...row.values };
-  const parameters = work.parameters?.map(parameter => {
-    if (parameter.kind !== 'text' || !parameter.required) return parameter;
-    if (!Object.hasOwn(values, parameter.key) && defaultOf(parameter) === undefined) values[parameter.key] = '';
-    return { ...parameter, required: false };
-  });
-  const applied = applyRow({ ...work, parameters }, media, { ...row, values }, [frameId]);
+  const parameters = work.parameters?.map(parameter => parameter.kind === 'text' && parameter.required
+    ? { ...parameter, required: false } : parameter);
+  const applied = applyRow({ ...work, parameters }, media, row, [frameId]);
   return applied.ok ? applied : null;
 }
 
@@ -213,10 +207,11 @@ type FillPlacement = ReturnType<typeof fillPlacements>[number];
 function rowTitle(
   parameters: readonly DesignParameterV1[],
   values: Readonly<Record<string, DesignParameterValue>>,
+  start: ReturnType<typeof projectDesignFill>['values'],
 ) {
   for (const parameter of parameters) {
     if (parameter.kind !== 'text') continue;
-    const value = values[parameter.key] ?? parameter.defaultValue;
+    const value = values[parameter.key] ?? start.get(parameter.key);
     if (typeof value === 'string' && value.trim()) return value.trim();
   }
   return undefined;
@@ -259,14 +254,13 @@ function FramePreview(props: {
 }
 
 /** The design Fill shows, in the Export panel of the Studio. In Bulk it is the selected row's one format. */
-function FilledExport({ work, media, values, frameId, viewportId, oneFrame, answeredOnly, filledExports, modeId, resolveAsset, fonts, copyText }: {
+function FilledExport({ work, media, values, frameId, viewportId, oneFrame, filledExports, modeId, resolveAsset, fonts, copyText }: {
   work: DesignWorkV1;
   media: DesignParameterMedia | undefined;
   values: DesignBulkRow['values'];
   frameId: string;
   viewportId: string;
   oneFrame: boolean;
-  answeredOnly: boolean;
   copyText?: ((text: string) => Promise<void>) | undefined;
   filledExports: DesignFillControls['filledExports'];
   modeId: string | null;
@@ -274,13 +268,13 @@ function FilledExport({ work, media, values, frameId, viewportId, oneFrame, answ
   fonts?: readonly DesignFontFace[] | undefined;
 }) {
   const filled = useMemo(() => {
-    const result = fillDesignFrames(work, media, values, oneFrame ? [frameId] : undefined, answeredOnly);
+    const result = fillDesignFrames(work, media, values, oneFrame ? [frameId] : undefined);
     if (!oneFrame) return result;
     return { ...result, work: { ...result.work, roots: [frameId],
       nodes: { [frameId]: result.work.nodes[frameId]! }, frames: { [frameId]: result.work.frames[frameId]! } } };
-  }, [work, media, values, oneFrame, frameId, answeredOnly]);
-  const exports = useMemo(() => filledExports(values, oneFrame ? [frameId] : undefined, answeredOnly),
-    [filledExports, values, oneFrame, frameId, answeredOnly]);
+  }, [work, media, values, oneFrame, frameId]);
+  const exports = useMemo(() => filledExports(values, oneFrame ? [frameId] : undefined),
+    [filledExports, values, oneFrame, frameId]);
   const filledAsset = useMemo(() => filled.media && filled.media !== media ? designImageResolver(() => filled.media!.assets) : resolveAsset,
     [filled, media, resolveAsset]);
   const placement = filled.work.roots.flatMap(page => designFramePlacements(filled.work, page))
@@ -408,7 +402,8 @@ export function DesignParameterField(props: {
       const current = typeof value === 'string' ? value : undefined;
       // Two to four short options stay visible; more, or long ones, open a menu.
       const segmented =
-        options.length <= 4 && options.every(([, text]) => text.length <= 12);
+        options.length <= 4 && options.every(([, text]) => text.length <= 12)
+        && (current === undefined || options.some(([id]) => id === current));
       return (
         <div className="dcf-fld">
           <span className="l">{label}{note}</span>
@@ -422,13 +417,13 @@ export function DesignParameterField(props: {
           ) : (
             <DesignMenu
               label={label}
-              triggerLabel={`${label}: ${options.find(([id]) => id === current)?.[1] ?? say('plugins.design.ui.none', 'None')}`}
+              triggerLabel={`${label}: ${options.find(([id]) => id === current)?.[1] ?? current ?? say('plugins.design.ui.none', 'None')}`}
               triggerClassName="dce-f dce-fmtpick"
               menuClassName="dce-fmtmenu"
               trigger={
                 <>
                   <span className="v">
-                    {options.find(([id]) => id === current)?.[1] ?? say('plugins.design.ui.none', 'None')}
+                    {options.find(([id]) => id === current)?.[1] ?? current ?? say('plugins.design.ui.none', 'None')}
                   </span>
                   <DesignIcon name="chevD" size={12} />
                 </>
@@ -459,12 +454,15 @@ export function DesignParameterField(props: {
     }
     case 'color': {
       const colour = typeof value === 'string' ? value : '';
+      const declaredSwatches = parameter.swatches;
+      const swatches = colour && declaredSwatches?.length && !declaredSwatches.includes(colour)
+        ? [colour, ...declaredSwatches] : declaredSwatches;
       return (
         <div className="dcf-fld">
           <span className="l">{label}{note}</span>
-          {parameter.swatches?.length ? (
+          {swatches?.length ? (
             <div className="dcf-acc" role="radiogroup" aria-label={label}>
-              {parameter.swatches.map((swatch) => (
+              {swatches.map((swatch) => (
                 <button
                   key={swatch}
                   type="button"
@@ -508,6 +506,7 @@ export function DesignParameterField(props: {
             <DesignLiveRange
               label={label}
               value={typeof value === 'number' ? value : parameter.min}
+              initialReadout={typeof value === 'string' ? value : undefined}
               min={parameter.min}
               max={parameter.max}
               step={parameter.step ?? 1}
@@ -1296,6 +1295,7 @@ function bulkRowResult(outcomes: BulkOutcomes | undefined, index: number, leftOu
 
 /** The rows table, windowed: a cell press edits it in place; Enter or leaving it writes the row. */
 type BulkPictureControls = Readonly<{
+  fillStart: ReturnType<typeof projectDesignFill>['values'];
   work: DesignWorkV1;
   resolveAsset?: ((assetId: string) => string | null) | undefined;
   replacePicture: (index: number, column: string, file: File) => void;
@@ -1317,7 +1317,7 @@ function BulkPictureCell(props: BulkPictureControls & {
     <DesignParameterField
       parameter={{ ...parameter, label }}
       work={props.work}
-      value={props.value ?? defaultOf(parameter)}
+      value={props.value ?? props.fillStart.get(parameter.key)}
       {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
       {...(own ? own.failed ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') } : { readingImage: 'here' } : {})}
       onValue={() => {}}
@@ -1651,7 +1651,7 @@ export function DesignFill(props: {
   onShare?: (() => void) | undefined;
 }) {
   const { work, controls } = props;
-  const { draft, singleInPlace = false } = controls;
+  const { draft } = controls;
   const media = controls.media;
   const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
   const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead, sendingSocial, socialError } = fill;
@@ -1699,15 +1699,15 @@ export function DesignFill(props: {
   const parameters = bulk.parameters;
   const singleParameters = work.parameters;
   const byKey = useMemo(() => new Map(singleParameters?.map(parameter => [parameter.key, parameter])), [singleParameters]);
-  const fillParameters = useMemo(() => designFillParameters(work), [work]);
-  const formatParameters = useMemo(() => designFillParameters(bulkWork, [formatFrameId]), [formatFrameId, bulkWork]);
-  const visibleParameters = fillParameters.filter(parameter => designParameterIsShown(parameter, byKey, values));
+  const singleFill = useMemo(() => projectDesignFill(work), [work]);
+  const bulkFill = useMemo(() => projectDesignFill(bulkWork, [formatFrameId]), [formatFrameId, bulkWork]);
+  const visibleParameters = singleFill.parameters.filter(parameter => designParameterIsShown(parameter, byKey, values, singleFill.values));
 
   // Single: the typed row through the owner, deferred so typing stays ahead of the preview.
   const deferred = useDeferredValue(values);
   const single = useMemo(
-    () => applyRow(work, media, { values: { ...deferred } }, undefined, singleInPlace),
-    [work, media, deferred, singleInPlace],
+    () => applyRow(work, media, { values: { ...deferred } }),
+    [work, media, deferred],
   );
   const lastGood = useRef<Extract<Applied, { ok: true }> | null>(null);
   if (single.ok) lastGood.current = single;
@@ -1722,14 +1722,14 @@ export function DesignFill(props: {
     void controls.onCreate(request).finally(() => draft.set({ creating: false }));
   };
   const createSingle = () => {
-    const title = rowTitle(singleParameters ?? [], values);
+    const title = rowTitle(visibleParameters, values, singleFill.values);
     create({
       title: title ?? props.title,
       rows: [{ ...(title ? { title } : {}), values: { ...values } }],
     });
   };
   const sendFilledFormats = () => {
-    const result = applyRow(work, media, { values: { ...values } }, undefined, singleInPlace);
+    const result = applyRow(work, media, { values: { ...values } });
     if (!result.ok) return;
     void draft.sendToSocial(async () => {
       const formats = fillPlacements(work, result.frames).map(({ sourceFrameId, frameId, viewport }) => {
@@ -1764,18 +1764,7 @@ export function DesignFill(props: {
     };
     draft.cancelBulkFileRead();
     draft.set({ creating: true });
-    // A one-row Bulk save can update the source. It still uses the defaults shown in Bulk's preview.
-    const save = singleInPlace && designParameterBatchUpdatesWork(request)
-      ? { ...request, rows: request.rows.map(row => {
-        const values = { ...row.values };
-        for (const parameter of formatParameters) {
-          const value = defaultOf(parameter);
-          if (value !== undefined && !Object.hasOwn(values, parameter.key)) values[parameter.key] = value;
-        }
-        return { ...row, values };
-      }) }
-      : request;
-    void controls.onCreate(save).then(settled => {
+    void controls.onCreate(request).then(settled => {
       if (!settled || draft.getSnapshot().bulk?.source !== inputRows.source) return;
       const outcomes: (DesignBulkRowOutcome | undefined)[] = rows.map(() => undefined);
       for (const outcome of settled.outcomes) {
@@ -1849,7 +1838,7 @@ export function DesignFill(props: {
       key={parameter.key}
       parameter={parameter}
       work={work}
-      value={values[parameter.key] ?? defaultOf(parameter)}
+      value={values[parameter.key] ?? singleFill.values.get(parameter.key)}
       readingImage={readingImage ? imageRead?.key === parameter.key ? 'here' : 'elsewhere' : undefined}
       {...(imageRead?.key === parameter.key && imageRead.status === 'failed'
         ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') }
@@ -1901,6 +1890,7 @@ export function DesignFill(props: {
     <button type="button" className="dce-btn ghost" disabled={creating} onClick={bulk.addRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>
   );
   const bulkPictureControls: BulkPictureControls = {
+    fillStart: bulkFill.values,
     work: bulkWork, resolveAsset: bulkResolveAsset, replacePicture: bulk.replacePicture,
     pictureStatus: bulk.pictureStatus, readingPicture: bulk.readingPicture,
   };
@@ -1963,7 +1953,6 @@ export function DesignFill(props: {
     const sourceBatch = exportsRow ? batch : undefined;
     return format ? <FilledExport work={exportsRow ? bulkWork : work} media={exportsRow ? bulkMedia : media}
       values={values} frameId={format.sourceFrameId} viewportId={format.viewport.id} oneFrame={exportsRow}
-      answeredOnly={!exportsRow && singleInPlace}
       filledExports={sourceBatch?.filledExports ?? controls.filledExports} copyText={props.copyText} modeId={props.modeId}
       resolveAsset={exportsRow ? bulkResolveAsset : props.resolveAsset} fonts={exportsRow ? bulkFonts : props.fonts} /> : null;
   };
@@ -2300,7 +2289,7 @@ export function DesignFill(props: {
             recordAt={bulk.recordAt}
             entryAt={bulk.entryAt}
             parameters={parameters}
-            formatParameters={formatParameters}
+            formatParameters={bulkFill.parameters}
             selected={selected}
             onSelect={setSelected}
             onCellChange={draft.cancelBulkFileRead}

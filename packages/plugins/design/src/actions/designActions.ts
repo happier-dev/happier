@@ -521,7 +521,7 @@ export function readWorkBreakpoints(
 }
 
 export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof designCodeFrameAddress>>
-    & { format: DesignCodeExportFormat; filledAnswersOnly?: true | undefined; filledValues?: DesignParameterBatchInput['rows'][number]['values'] },
+    & { format: DesignCodeExportFormat; filledValues?: DesignParameterBatchInput['rows'][number]['values'] },
     context: PluginAccountActionContext) {
     const basis = await openSelectedWork(context, input.ref, input.revision, {
         repoAssetDemand: 'scene', repoSaveBasis: input.repoSaveBasis,
@@ -529,11 +529,12 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
     });
     const repoTokenModes = 'repoSaveBasis' in basis ? basis.repoTokenModes : undefined;
     const { work, media } = input.filledValues
-        ? fillDesignFrames(designWorkWithEffectiveTokens(basis.work, repoTokenModes), basis.media, input.filledValues, [input.frameId], input.filledAnswersOnly)
+        ? fillDesignFrames(designWorkWithEffectiveTokens(basis.work, repoTokenModes), basis.media, input.filledValues, [input.frameId])
         : basis;
     const frame = readDesignFrame(work, input.frameId);
     const projection = frame.viewportId === undefined ? await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis) : undefined;
-    const scene = resolveDesignRenderScene(work, { ...input, frameRevision: frame.frameRevision }, projection, repoTokenModes);
+    const scene = resolveDesignRenderScene(work, { ...input, frameRevision: frame.frameRevision,
+        modeId: input.filledValues ? frame.modeId ?? input.modeId : input.modeId }, projection, repoTokenModes);
     if (!scene.ok) fail(scene.code, 'The selected Design viewport or mode is unavailable.');
     return exportDesignCode(input.format, {
         frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...media, nodeId: input.nodeId,

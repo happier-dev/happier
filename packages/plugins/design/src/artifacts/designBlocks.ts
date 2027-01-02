@@ -367,7 +367,7 @@ export function directParameterTextIds(tree: DesignLayerTreeV1, layer: Element):
     return layer.children.filter(child => tree.nodes[child]?.kind === 'text');
 }
 
-function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
+export function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
     const textIds: string[] = [];
     const pending = [...node.children].reverse();
     while (pending.length) {

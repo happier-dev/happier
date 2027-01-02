@@ -5159,6 +5159,8 @@ it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk
   const studio = await fixture.mount();
   const csv = 'headline,other\nFirst offer,one' + (multiple ? '\n,two' : '');
   await prepareRepoBulk(studio.root, false, 'Hero · Desktop', csv);
+  expect([...studio.root.querySelectorAll('.dcf-strip .dpc-host')].some(element =>
+    element.shadowRoot?.textContent?.includes('Current caption'))).toBe(true);
   await act(async () => button(studio.root, 'Create 1 slide').click());
   await vi.waitFor(() => expect(studio.executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.templateApply)).toBe(true));
   const index = studio.executeAction.mock.calls.findIndex(([id]) => id === DESIGN_ACTION_IDS.templateApply);
@@ -5167,7 +5169,7 @@ it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk
     expect(result).toMatchObject({ works: [{ ref: REPO }] });
     const { work } = await fixture.open();
     expect(filledHeadline(work)).toBe('First offer');
-    expect(work.frames[FRAME]!.layerTree.nodes['caption-text']).toMatchObject({ text: 'Declared caption' });
+    expect(work.frames[FRAME]!.layerTree.nodes['caption-text']).toMatchObject({ text: 'Current caption' });
     expect(studio.replacePageLocation).not.toHaveBeenCalled();
     return;
   }
@@ -5190,7 +5192,7 @@ it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk
   await vi.waitFor(() => {
     const placement = reopened.root.querySelector('[data-dce-placement]');
     expect(placement?.shadowRoot?.querySelector('h1')?.textContent).toBe('First offer');
-    expect(placement?.shadowRoot?.querySelector('[data-sc-layer="caption"]')?.textContent).toBe('Declared caption');
+    expect(placement?.shadowRoot?.querySelector('[data-sc-layer="caption"]')?.textContent).toBe('Current caption');
   });
 });
 
@@ -5411,6 +5413,12 @@ it.each([
     const canvas = studio.root.querySelector(`[data-dce-placement^="${FRAME}:"]`);
     expect(canvas?.shadowRoot?.querySelector('[data-sc-layer="caption"]')?.textContent).toBe('Peer caption');
   }
+  const headline = studio.root.querySelector(`[data-dce-placement^="${FRAME}:"]`)?.shadowRoot?.querySelector('[data-sc-layer="headline"]');
+  expect(headline).toBeDefined();
+  await act(async () => {
+    headline!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1, clientX: 5, clientY: 5 }));
+    headline!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
+  });
   await press('Fill');
   await press('Single');
   await setFillHeadline(studio.root, 'Local headline');
@@ -5418,6 +5426,8 @@ it.each([
     .map(element => element.shadowRoot?.querySelector(`[data-sc-layer="${id}"]`))
     .find(layer => layer)?.textContent;
   await vi.waitFor(() => expect(previewLayer('headline')).toBe('Local headline'));
+  const captionValue = () => studio.root.querySelector<HTMLInputElement>('input[aria-label="Caption"]')?.value;
+  expect.soft(captionValue()).toBe(queued ? 'Declared caption' : 'Peer caption');
   const previewCaption = previewLayer('caption');
   const previewOtherCaption = previewLayer('caption-copy');
   await press('Create design');
@@ -5437,7 +5447,13 @@ it.each([
   expect.soft(saved).toContain('Local headline');
   expect.soft(notice()).toBeUndefined();
   await vi.waitFor(() => expect(previewLayer('caption')).toBe('Peer caption'));
+  expect(captionValue()).toBe('Peer caption');
+  await press('Export / Code');
+  const code = () => studio.root.querySelector('pre.dce-code')?.textContent ?? '';
+  await vi.waitFor(() => expect(code()).toContain('Peer caption'));
+  expect(code()).toContain('Local headline');
   if (!queued) {
+    expect(code()).toContain('Other peer caption');
     expect.soft(saved).toContain('Other peer caption');
     expect.soft(previewCaption).toBe('Peer caption');
     expect(previewOtherCaption).toBe('Other peer caption');
@@ -5482,6 +5498,46 @@ it('leaves an unanswered checkout picture, visibility and theme alone', async ()
   expect.soft(frame.layerTree.nodes.badge).toMatchObject({ styles: { display: 'none' } });
   expect.soft(frame.modeId).toBe('dark');
   expect(studio.root.querySelector('#work [role="alert"]')).toBeNull();
+});
+
+it('fills a checkout with the caption I edited on its canvas', async () => {
+  const fixture = await mountCheckoutFill(false, work => {
+    checkoutCaption(work);
+    work.frames[FRAME]!.layerTree.nodes.note = { kind: 'element', namespace: 'html', tag: 'p',
+      attributes: { 'data-design-param': 'note' }, styles: {}, children: [] };
+    work.frames[FRAME]!.layerTree.roots.push('note');
+    work.parameters!.push({ kind: 'text', key: 'note', label: 'Note', defaultValue: 'Fallback note' });
+  });
+  const studio = await fixture.mount();
+  const canvas = studio.root.querySelector(`[data-dce-placement^="${FRAME}:"]`);
+  const caption = canvas?.shadowRoot?.querySelector<HTMLElement>('[data-sc-layer="caption"]');
+  expect(caption).toBeDefined();
+  await act(async () => {
+    caption!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1, clientX: 5, clientY: 5 }));
+    caption!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
+  });
+  await setRepoLayerText(caption!, 'My canvas caption');
+  const press = (label: string) => act(async () => button(studio.root, label).click());
+  await press('Fill');
+  await press('Single');
+  expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Caption"]')?.value).toBe('My canvas caption');
+  expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Note"]')?.value).toBe('Fallback note');
+  await setFillHeadline(studio.root, 'My Fill headline');
+  const preview = () => [...studio.root.querySelectorAll('.dcf-frb *')]
+    .map(element => element.shadowRoot?.textContent).join();
+  await vi.waitFor(() => expect(preview()).toContain('My canvas caption'));
+  expect(preview()).toContain('Fallback note');
+  await press('Export / Code');
+  const code = () => studio.root.querySelector('pre.dce-code')?.textContent ?? '';
+  await vi.waitFor(() => expect(code()).toContain('My canvas caption'));
+  expect(code()).toContain('Fallback note');
+  expect(code()).toContain('My Fill headline');
+  await press('Export / Code');
+  await press('Create design');
+  await act(async () => vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('My Fill headline')));
+  const saved = await readFile(await fixture.currentFrameFile(FRAME), 'utf8');
+  expect(saved).toContain('My canvas caption');
+  expect(saved).toContain('Fallback note');
 });
 
 it.each(['Declared caption', ''])('saves an explicit checkout caption answer: %j', async answer => {
@@ -5667,6 +5723,7 @@ it('undoes and redoes a Single Fill that changes only a default', async () => {
   const fill = async (value: string) => {
     await press('Fill');
     await press('Single');
+    if (value === 'Original') await setFillHeadline(studio.root, 'Temporary answer');
     await setFillHeadline(studio.root, value);
     await press('Create design');
     await expectSaved(value);

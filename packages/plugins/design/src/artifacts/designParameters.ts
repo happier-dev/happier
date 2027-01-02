@@ -3,12 +3,12 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
-import { designBlockParameterKey, directParameterTextIds, readDesignBlockBaseline, readDesignBlockProvenance, readLocallyRenamedTextParameter } from './designBlocks.js';
+import { designBlockParameterKey, directParameterTextIds, readDesignBlockBaseline, readDesignBlockProvenance, readLocallyRenamedTextParameter, slotTextNodes } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue, remapDesignFrameLink } from './designMarkup.js';
 import { DesignParameterV1Schema, isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
-import { designMediaAttributionPatch, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
+import { designCutoutAttribution, designMediaAttributionPatch, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
 import {
     collectDesignLayerSubtree, copyDesignLayerParameters, designImageBindingEdit, designLayerLocks, designPlacementScopedKey,
     isDesignLayerEditLocked, isDesignParameterRangeValue, remapDesignFrameParameter, remapDesignLayerCopy,
@@ -147,22 +147,19 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
     };
 }
 
-function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParameterAssets | undefined, row: ParameterRow, rowIndex: number,
-    parameters: ReadonlyMap<string, DesignParameterV1>, applicable: readonly DesignParameterV1[], modes: ReadonlySet<string>, answeredOnly: boolean) {
+function resolveFrameRow(workAssets: ReadonlySet<string>, existingAssets: DesignParameterAssets | undefined,
+    row: ParameterRow, rowIndex: number, parameters: ReadonlyMap<string, DesignParameterV1>, modes: ReadonlySet<string>,
+    start: ReturnType<typeof planFrameFill>, added: Map<string, DesignPackageAssetV1>, filled: Map<string, DesignParameterV1>,
+    resolvedBindings: Map<string, Binding>) {
     const bindings = new Map<string, Binding>();
-    const added = new Map<string, DesignPackageAssetV1>();
-    const filled = new Map<string, DesignParameterV1>();
-    for (const key of Object.keys(row.values)) {
-        if (!parameters.has(key)) invalidValue(rowIndex, key, 'The parameter is undeclared.');
-    }
+    const fallbackKeys = new Set<string>();
     let modeId = row.modeId;
-    if (modeId !== undefined && !modes.has(modeId)) invalidValue(rowIndex, 'modeId', 'The theme mode is missing.');
-    for (const parameter of applicable) {
-        if (!designParameterIsShown(parameter, parameters, row.values)) continue;
-        const { key } = parameter;
+    for (const [key, field] of start.fields) {
+        const { parameter, missing } = field;
+        if (!designParameterIsShown(parameter, parameters, row.values, start.values)) continue;
         const supplied = Object.hasOwn(row.values, key);
         const rowMode = parameter.kind === 'mode' ? row.modeId : undefined;
-        if (answeredOnly && !supplied && rowMode === undefined) continue;
+        if (!supplied && rowMode === undefined && !missing) continue;
         const value = supplied ? row.values[key] : rowMode ?? designParameterDefaultValue(parameter);
         if (value === undefined) {
             if ('required' in parameter && parameter.required) invalidValue(rowIndex, key, 'A value is required.');
@@ -171,17 +168,22 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
         if (parameter.kind === 'mode') {
             if (typeof value !== 'string' || !modes.has(value)) invalidValue(rowIndex, key, 'The theme mode is missing.');
             modeId = value;
-            filled.set(key, withDefaultValue(parameter, value));
+            if (supplied || rowMode !== undefined) filled.set(key, withDefaultValue(parameter, value));
         } else {
-            const binding = resolveBinding(parameter, value, existingAssets, added, rowIndex);
-            if (binding.kind === 'image' && !added.has(binding.assetId) && !workAssets.has(binding.assetId)) {
-                invalidValue(rowIndex, key, 'The raster image is absent from the template assets.');
+            let binding = resolvedBindings.get(key);
+            if (!binding) {
+                binding = resolveBinding(parameter, value, existingAssets, added, rowIndex);
+                if (binding.kind === 'image' && !added.has(binding.assetId) && !workAssets.has(binding.assetId)) {
+                    invalidValue(rowIndex, key, 'The raster image is absent from the template assets.');
+                }
+                resolvedBindings.set(key, binding);
             }
             bindings.set(key, binding);
-            filled.set(key, withDefaultValue(parameter, binding.kind === 'image' ? binding.assetId : value));
+            if (supplied) filled.set(key, withDefaultValue(parameter, binding.kind === 'image' ? binding.assetId : value));
+            else fallbackKeys.add(key);
         }
     }
-    return { bindings, modeId, added, filled };
+    return { bindings, modeId, fallbackKeys };
 }
 
 type DesignElement = Extract<DesignLayerTreeV1['nodes'][string], { kind: 'element' }>;
@@ -367,19 +369,30 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
     return { operations };
 }
 
-function readPlacementValue(tree: DesignLayerTreeV1, layer: DesignElement, parameter: PlacementParameter) {
-    const readText = () => directParameterTextIds(tree, layer).map(id => {
-        const node = tree.nodes[id];
-        return node?.kind === 'text' ? node.text : '';
-    }).join('');
+function readPlacementValue(tree: DesignLayerTreeV1, layer: DesignElement, parameter: PlacementParameter, includeRichText = false) {
+    const readText = () => {
+        const direct = directParameterTextIds(tree, layer);
+        const ids = includeRichText && !direct.length ? slotTextNodes(tree, layer) : direct;
+        if (includeRichText && !ids.length) return undefined;
+        return ids.map(id => {
+            const node = tree.nodes[id];
+            return node?.kind === 'text' ? node.text : '';
+        }).join('');
+    };
     if (parameter.kind === 'text') return readText();
     if (parameter.kind === 'image') return layer.assetId ? { kind: 'asset' as const, assetId: layer.assetId } : undefined;
     if (parameter.kind === 'boolean') return layer.styles.display !== 'none';
     const raw = layer.styles[parameter.token ?? `--param-${parameter.key}`]
         ?? (parameter.kind === 'color' ? undefined : readText());
+    return readParameterStyle(parameter, raw, includeRichText);
+}
+
+function readParameterStyle(parameter: Extract<PlacementParameter, { kind: 'range' | 'color' | 'enum' }>,
+    raw: string | undefined, readCanvas: boolean) {
     if (parameter.kind !== 'range') return raw || undefined;
     const unit = parameter.unit ?? '';
     const number = raw && raw.endsWith(unit) ? Number(unit ? raw.slice(0, -unit.length) : raw) : NaN;
+    if (readCanvas) return Number.isFinite(number) ? number : raw || undefined;
     return isDesignParameterRangeValue(parameter, number) ? number : undefined;
 }
 
@@ -494,8 +507,12 @@ type TemplateFramePlan = Readonly<{
 
 function planTemplateFrame(source: DesignFrameV1): TemplateFramePlan {
     const activeNodeIds: string[] = [];
-    for (const [id, layer] of Object.entries(source.layerTree.nodes)) {
+    const pending = [...source.layerTree.roots].reverse();
+    while (pending.length) {
+        const id = pending.pop()!;
+        const layer = source.layerTree.nodes[id]!;
         if (layer.kind !== 'element') continue;
+        for (let index = layer.children.length - 1; index >= 0; index--) pending.push(layer.children[index]!);
         if (layer.attributes[DESIGN_TARGET_ATTRIBUTE] !== undefined || layer.attributes['data-design-param'] !== undefined) {
             activeNodeIds.push(id);
         }
@@ -505,12 +522,13 @@ function planTemplateFrame(source: DesignFrameV1): TemplateFramePlan {
 
 /** A condition reads the controlling switch's value or its declared default. */
 export function designParameterIsShown(parameter: DesignParameterV1,
-    parameters: ReadonlyMap<string, DesignParameterV1>, values: Readonly<Record<string, unknown>>): boolean {
+    parameters: ReadonlyMap<string, DesignParameterV1>, values: Readonly<Record<string, unknown>>,
+    start?: ReadonlyMap<string, unknown>): boolean {
     if (!parameter.showWhen) return true;
     const controller = parameters.get(parameter.showWhen);
     // A component or copied selection can omit the controller from its original Work.
     return controller?.kind !== 'boolean'
-        || (Object.hasOwn(values, controller.key) ? values[controller.key] : controller.defaultValue) === true;
+        || (Object.hasOwn(values, controller.key) ? values[controller.key] : start?.get(controller.key) ?? controller.defaultValue) === true;
 }
 
 function selectTemplateParameters(parameters: readonly DesignParameterV1[], framePlans: ReadonlyMap<string, TemplateFramePlan>,
@@ -547,16 +565,96 @@ function selectTemplateParameters(parameters: readonly DesignParameterV1[], fram
         ))) applicable.add(parameter.key);
     }
     return {
+        targets,
+        otherBindings,
+        controllers: new Set(parameters.flatMap(parameter => applicable.has(parameter.key) && parameter.showWhen ? [parameter.showWhen] : [])),
+        imageAndVisibility: new Set(parameters.filter(parameter => applicable.has(parameter.key)
+            && (parameter.kind === 'image' || parameter.kind === 'boolean')).map(parameter => parameter.key)),
         applicable: includeDesignParameterControllers(parameters, applicable),
         retained: includeDesignParameterControllers(parameters, retained),
     };
 }
 
+type FillValue = ReturnType<typeof designParameterDefaultValue>;
+
+function planFrameFill(work: DesignWorkV1, frame: TemplateFramePlan, selection: ReturnType<typeof selectTemplateParameters>) {
+    const { source } = frame;
+    const baselines = readFrameBindingBaselines(frame, selection.imageAndVisibility);
+    const values = new Map<string, FillValue>();
+    const fields = new Map<string, { parameter: DesignParameterV1; missing: boolean; hasFrameStyle: boolean }>();
+    const presentNodes = new Set<string>();
+    const declaredMode = selection.applicable.find(parameter => parameter.kind === 'mode')?.defaultModeId;
+    const modeId = source.modeId ?? declaredMode ?? work.themeModes[0]?.id;
+    const tokens = work.themeModes.find(mode => mode.id === modeId)?.tokens;
+    for (const parameter of selection.applicable) {
+        const { key } = parameter;
+        const fallback = designParameterDefaultValue(parameter);
+        if (parameter.kind === 'mode') {
+            fields.set(key, { parameter, missing: source.modeId === undefined, hasFrameStyle: false });
+            values.set(key, source.modeId ?? fallback ?? modeId);
+            continue;
+        }
+        const bound = selection.targets.get(key);
+        const isStyle = parameter.kind === 'color' || parameter.kind === 'enum' || parameter.kind === 'range';
+        const implicit = `--param-${key}`;
+        const property = isStyle ? parameter.token ?? implicit : undefined;
+        const global = isStyle && parameter.token !== undefined && parameter.token !== implicit;
+        const frameStyle = property === undefined ? undefined : source.styles[property] ?? tokens?.[property];
+        const fromStyle = parameter.kind === 'color' || parameter.kind === 'enum' || parameter.kind === 'range'
+            ? readParameterStyle(parameter, frameStyle, true) : undefined;
+        let hasPlacement = false;
+        let missing = false;
+        for (const target of bound ?? []) {
+            if (target.frame !== frame) continue;
+            const { nodeId } = target;
+            const node = source.layerTree.nodes[nodeId] as DesignElement;
+            const canvas = readPlacementValue(source.layerTree, node, parameter, true) ?? fromStyle;
+            const authored = baselines.get(nodeId);
+            // Library Fill has an existing restore path for credited derivatives of its original picture.
+            const restored = parameter.kind === 'image' && node.assetId !== undefined && authored?.kind === 'element'
+                && authored.assetId === parameter.defaultAssetId && authored.assetId !== node.assetId
+                ? designCutoutAttribution(authored, node.assetId) : undefined;
+            const value = restored && Object.entries(restored).every(([key, attribute]) => node.attributes[key] === (attribute ?? undefined))
+                ? undefined : canvas;
+            if (value !== undefined) presentNodes.add(nodeId);
+            if (isDesignLayerEditLocked(frame.locks.get(nodeId), isContentParameter(parameter))) continue;
+            if (!hasPlacement) values.set(key, value ?? fallback);
+            hasPlacement = true;
+            missing ||= value === undefined;
+        }
+        if (!hasPlacement) {
+            const elsewhere = !global && (bound !== undefined || selection.otherBindings.has(key));
+            if (elsewhere && !selection.controllers.has(key)) continue;
+            values.set(key, fromStyle ?? fallback);
+            missing = !elsewhere && fromStyle === undefined;
+        }
+        fields.set(key, { parameter, missing, hasFrameStyle: fromStyle !== undefined });
+    }
+    return { values, fields, presentNodes, baselines };
+}
+
 /** Fill and template/apply share the selected formats' lock and binding decision. */
+function selectFillFrames(work: DesignWorkV1, frameIds: readonly string[]) {
+    const plans = new Map(frameIds.flatMap(id => {
+        const frame = work.frames[id];
+        return frame ? [[id, planTemplateFrame(frame)] as const] : [];
+    }));
+    return { plans, selection: selectTemplateParameters(work.parameters ?? [], plans, work.frames) };
+}
+
 export function designFillParameters(work: DesignWorkV1, frameIds: readonly string[] = Object.keys(work.frames)): readonly DesignParameterV1[] {
-    const plans = new Map(Object.entries(work.frames).filter(([id]) => frameIds.includes(id))
-        .map(([id, frame]) => [id, planTemplateFrame(frame)]));
-    return selectTemplateParameters(work.parameters ?? [], plans, work.frames).applicable;
+    return selectFillFrames(work, frameIds).selection.applicable;
+}
+
+export function projectDesignFill(work: DesignWorkV1, frameIds: readonly string[] = Object.keys(work.frames)) {
+    const { plans, selection } = selectFillFrames(work, frameIds);
+    const values = new Map<string, FillValue>();
+    for (const plan of plans.values()) {
+        for (const [key, value] of planFrameFill(work, plan, selection).values) {
+            if (!values.has(key)) values.set(key, value);
+        }
+    }
+    return { parameters: selection.applicable, values };
 }
 
 /** Copy the selected frames' declarations, including bindings that can be unlocked after insertion. */
@@ -622,8 +720,8 @@ function readFrameBindingBaselines(plan: TemplateFramePlan, keys: ReadonlySet<st
     return baselines;
 }
 
-function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typeof resolveRow>, rowIndex: number,
-    copiedFrameIds: ReadonlyMap<string, string> | undefined, baselines: ReturnType<typeof readFrameBindingBaselines>): DesignFrameV1 {
+function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typeof resolveFrameRow>, rowIndex: number,
+    start: ReturnType<typeof planFrameFill>, copiedFrameIds: ReadonlyMap<string, string> | undefined): DesignFrameV1 {
     const { source, locks, activeNodeIds } = plan;
     const nodes: DesignLayerTreeV1['nodes'] = { ...source.layerTree.nodes };
     const tree: DesignLayerTreeV1 = { roots: [...source.layerTree.roots], nodes };
@@ -662,14 +760,18 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
         if (key === undefined) continue;
         const binding = row.bindings.get(key);
         if (binding === undefined) continue;
-        if (binding.kind === 'style' && !binding.placementScoped && binding.replaceText
-            && directParameterTextIds(tree, original).length > 0) textBindings.add(key);
-        const effect = layerBindingEffect(tree, original, binding, lock, key, rowIndex, baselines.get(id));
+        const fallback = row.fallbackKeys.has(key);
+        const text = binding.kind === 'style' && !binding.placementScoped && binding.replaceText
+            && (directParameterTextIds(tree, original).length > 0 || fallback);
+        if (text) textBindings.add(key);
+        if (fallback && start.presentNodes.has(id)) continue;
+        const localBinding = text && fallback ? { kind: 'text' as const, text: binding.value } : binding;
+        const effect = layerBindingEffect(tree, original, localBinding, lock, key, rowIndex, start.baselines.get(id));
         if (effect?.kind === 'text') replaceText(tree, mutable(), effect.text);
         else if (effect?.kind === 'image') {
             const nextLayer = mutable();
             if (effect.assetId !== original.assetId) {
-                setDesignMediaAttribution(nextLayer, imageBindingAttribution(effect.assetId, baselines.get(id)));
+                setDesignMediaAttribution(nextLayer, imageBindingAttribution(effect.assetId, start.baselines.get(id)));
                 nextLayer.assetId = effect.assetId;
             }
             if (effect.alt !== undefined) nextLayer.attributes.alt = effect.alt;
@@ -685,7 +787,8 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
         }
     }
     for (const [key, binding] of row.bindings) {
-        if (binding.kind !== 'style' || binding.placementScoped || textBindings.has(key)) continue;
+        if (binding.kind !== 'style' || binding.placementScoped || textBindings.has(key)
+            || (row.fallbackKeys.has(key) && start.fields.get(key)?.hasFrameStyle)) continue;
         if (!isDesignCssProperty(binding.property) || !isDesignCssValue(binding.value)) {
             invalidValue(rowIndex, key, 'The frame does not support this CSS property or value.');
         }
@@ -759,7 +862,7 @@ export function copyCollidingDesignPlacementFields(frame: DesignFrameV1, declara
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
     input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets,
-    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false, answeredOnly = inPlace }: { inPlace?: boolean; answeredOnly?: boolean } = {}): DesignParameterWork[] {
+    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false }: { inPlace?: boolean } = {}): DesignParameterWork[] {
     const { rows, frameIds, viewportId: selectedViewportId, output } = DesignParameterBatchInputSchema.parse(input);
     const selected = frameIds === undefined ? Object.keys(work.frames) : [...new Set(frameIds)];
     if (!selected.length || selected.some(id => !Object.hasOwn(work.frames, id))) {
@@ -778,11 +881,9 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
     const modes = new Set(work.themeModes.map(mode => mode.id));
     const workAssets = new Set(work.assets);
-    const framePlans = new Map(selected.map(id => [id, planTemplateFrame(work.frames[id]!)] as const));
-    const { applicable, retained } = selectTemplateParameters(work.parameters ?? [], framePlans, work.frames);
-    const baselineKeys = new Set(applicable.filter(parameter => parameter.kind === 'image' || parameter.kind === 'boolean')
-        .map(parameter => parameter.key));
-    const frameBaselines = new Map([...framePlans].map(([id, plan]) => [id, readFrameBindingBaselines(plan, baselineKeys)]));
+    const { plans: framePlans, selection } = selectFillFrames(work, selected);
+    const { retained } = selection;
+    const starts = new Map([...framePlans].map(([id, plan]) => [id, planFrameFill(work, plan, selection)]));
     const perRow = output === 'per-row';
     const group = !perRow && rows.length > 1;
     const retainedFields = new Map(retained.map(parameter => [parameter.key, parameter]));
@@ -805,18 +906,14 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     }
     const combined = perRow ? undefined : newWork(rows.length === 1 ? rows[0]!.title : undefined);
     for (const [rowIndex, row] of rows.entries()) {
-        const resolved = resolveRow(workAssets, existingAssets, row, rowIndex, parameters, applicable, modes, answeredOnly);
+        for (const key of Object.keys(row.values)) {
+            if (!parameters.has(key)) invalidValue(rowIndex, key, 'The parameter is undeclared.');
+        }
+        if (row.modeId !== undefined && !modes.has(row.modeId)) invalidValue(rowIndex, 'modeId', 'The theme mode is missing.');
+        const added = new Map<string, DesignPackageAssetV1>();
+        const filled = new Map<string, DesignParameterV1>();
+        const resolvedBindings = new Map<string, Binding>();
         const result = combined ?? newWork(row.title);
-        // Reopened, a Work made from one row shows its own values in Fill, not the template's.
-        if (!group && work.parameters) {
-            result.work.parameters = (inPlace ? work.parameters : retained).map(parameter => resolved.filled.get(parameter.key) ?? parameter);
-        }
-        if (resolved.added.size > 0) {
-            const assets = new Map(result.media?.assets);
-            for (const [id, asset] of resolved.added) assets.set(id, asset);
-            result.media = { assets, fontFaces: result.media?.fontFaces ?? [] };
-            result.work.assets = [...new Set([...result.work.assets, ...resolved.added.keys()])];
-        }
         const copiedFrameIds = inPlace ? undefined : new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
         if (copiedFrameIds) {
             const children = [...copiedFrameIds.values()];
@@ -830,10 +927,12 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
         }
         for (const sourceFrameId of selected) {
             const frameId = copiedFrameIds?.get(sourceFrameId) ?? sourceFrameId;
-            let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, copiedFrameIds, frameBaselines.get(sourceFrameId)!);
+            const start = starts.get(sourceFrameId)!;
+            const resolved = resolveFrameRow(workAssets, existingAssets, row, rowIndex, parameters, modes, start, added, filled, resolvedBindings);
+            let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, start, copiedFrameIds);
             const placements = bulkPlacements?.get(sourceFrameId);
             if (placements?.length) {
-                frame = copyPlacementFields(frame, placements, retainedFields, resolved.filled, copiedKeys, copiedFields);
+                frame = copyPlacementFields(frame, placements, retainedFields, filled, copiedKeys, copiedFields);
             }
             if (!inPlace && viewport) frame.viewportId = viewport.id;
             const { frameRevision, viewportId, modeId } = frame;
@@ -843,6 +942,15 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             }
             result.frames.push({ rowIndex, sourceFrameId, frameId, frameRevision,
                 ...(viewportId === undefined ? {} : { viewportId }), ...(modeId === undefined ? {} : { modeId }) });
+        }
+        if (!group && work.parameters) {
+            result.work.parameters = (inPlace ? work.parameters : retained).map(parameter => filled.get(parameter.key) ?? parameter);
+        }
+        if (added.size > 0) {
+            const assets = new Map(result.media?.assets);
+            for (const [id, asset] of added) assets.set(id, asset);
+            result.media = { assets, fontFaces: result.media?.fontFaces ?? [] };
+            result.work.assets = [...new Set([...result.work.assets, ...added.keys()])];
         }
     }
     if (combined && copiedFields.length) {
@@ -861,8 +969,8 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
 
 /** The Work with these frames filled under their own ids, before a new design is made of it: what Fill shows. */
 export function fillDesignFrames(work: DesignWorkV1, media: DesignParameterMedia | undefined,
-    values: DesignParameterBatchInput['rows'][number]['values'], frameIds?: readonly string[], answeredOnly = false): DesignParameterWork {
+    values: DesignParameterBatchInput['rows'][number]['values'], frameIds?: readonly string[]): DesignParameterWork {
     const [filled] = applyDesignParameters(work, media, { rows: [{ values }], ...(frameIds ? { frameIds: [...frameIds] } : {}) },
-        undefined, undefined, { inPlace: true, answeredOnly });
+        undefined, undefined, { inPlace: true });
     return filled!;
 }

@@ -3,7 +3,7 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { placeDesignBlock } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { createDesignPackageAssetV1 } from './designPackageV1.js';
-import { applyDesignParameters, designFillParameters, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
+import { applyDesignParameters, designFillParameters, projectDesignFill, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
 
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
@@ -44,6 +44,48 @@ function template() {
 }
 
 describe('applyDesignParameters', () => {
+    it.each([false, true])('projects every field from the canvas and preserves it when omitted (in place: %s)', inPlace => {
+        const source = template();
+        const frame = source.frames.og!;
+        frame.modeId = 'light';
+        frame.styles = { '--sc-accent': '#123456', '--sc-spacing': '0px' };
+        frame.layerTree = importDesignHtml('<h1 data-design-param="headline"><em>Rich text</em></h1>'
+            + '<h2 data-design-param="headline">Different text</h2>'
+            + '<span data-design-param="density">comfortable</span>'
+            + '<span data-design-param="visible" style="display:none">Badge</span>'
+            + '<img data-design-param="hero" alt="Current picture">');
+        // A canvas reorder moves roots; the order of the stored node records stays the same.
+        const [rich, other, ...rest] = frame.layerTree.roots;
+        frame.layerTree.roots = [other!, rich!, ...rest];
+        const image = Object.values(frame.layerTree.nodes).find(node => node.kind === 'element' && node.tag === 'img');
+        if (image?.kind !== 'element') throw new Error('Expected the picture placement');
+        const picture = createDesignPackageAssetV1('image/png', Uint8Array.from([...png, 2]));
+        image.assetId = picture.assetId;
+        source.assets.push(picture.assetId);
+        source.parameters!.push({ kind: 'text', key: 'note', label: 'Note', showWhen: 'visible', defaultValue: 'Hidden note' });
+        source.parameters!.push({ kind: 'text', key: 'credit', label: 'Credit', defaultValue: 'Default credit' });
+        const credit = importDesignHtml('<p data-design-param="credit"></p>');
+        frame.layerTree.roots.push(...credit.roots);
+        Object.assign(frame.layerTree.nodes, credit.nodes);
+
+        expect(Object.fromEntries(projectDesignFill(source, ['og']).values)).toMatchObject({
+            headline: 'Different text', density: 'comfortable', visible: false, mode: 'light', accent: '#123456', spacing: 0,
+            hero: { kind: 'asset', assetId: picture.assetId }, credit: 'Default credit',
+        });
+        const [filled] = applyDesignParameters(source, { ...media, assets: new Map([...media.assets, [picture.assetId, picture]]) },
+            { frameIds: ['og'], rows: [{ values: {} }] }, undefined, undefined, { inPlace });
+        const result = filled!.work.frames[filled!.frames[0]!.frameId]!;
+        expect(result).toMatchObject({ modeId: 'light', styles: frame.styles });
+        const nodes = Object.values(result.layerTree.nodes);
+        expect(nodes).toEqual(expect.arrayContaining([
+            { kind: 'text', text: 'Rich text' }, { kind: 'text', text: 'Different text' }, { kind: 'text', text: 'comfortable' },
+            { kind: 'text', text: 'Default credit' },
+            expect.objectContaining({ assetId: picture.assetId, attributes: expect.objectContaining({ alt: 'Current picture' }) }),
+            expect.objectContaining({ styles: { display: 'none' } }),
+        ]));
+        expect(nodes).not.toContainEqual({ kind: 'text', text: 'Hidden note' });
+    });
+
     it('keeps the filled values as the defaults of a new Work made from one row', () => {
         const added = Uint8Array.from([...png, 1]);
         const values = { headline: 'Ship faster', hero: { kind: 'base64', mime: 'image/png', data: encodeBase64(added) }, visible: false,
@@ -80,13 +122,13 @@ describe('applyDesignParameters', () => {
             expect(frame).toMatchObject({ rowIndex: row, sourceFrameId: viewportId, viewportId, frameRevision: 1, modeId: row ? 'light' : 'dark' });
             expect(frame.frameId).toMatch(/^[a-f0-9-]{36}$/u);
             const output = work.frames[frame.frameId]!;
-            expect(output.styles).toMatchObject({ '--sc-accent': row ? 'green' : 'red', '--sc-spacing': row ? '4px' : '0.3px' });
+            expect(output.styles).toEqual({ ...(row ? { '--sc-accent': 'green' } : {}), '--sc-spacing': row ? '4px' : '0.3px' });
             const layers = Object.values(output.layerTree.nodes);
             expect(layers).toEqual(expect.arrayContaining([
                 expect.objectContaining({ text: row ? 'Follow up' : 'Launch <now>' }),
                 expect.objectContaining({ text: 'emphasis' }),
                 expect.objectContaining({ text: 'Legal' }),
-                expect.objectContaining({ text: 'compact' }),
+                expect.objectContaining({ text: 'Default density' }),
                 expect.objectContaining({ attributes: { 'data-design-target': frames[row * 2 + 1]!.frameId } }),
                 expect.objectContaining({ attributes: expect.objectContaining({ 'data-design-param': 'visible' }), styles: { display: row ? 'grid' : 'none' } }),
                 expect.objectContaining({ assetId: original.assetId, attributes: expect.objectContaining({ alt: 'Original image' }) }),
@@ -183,7 +225,13 @@ describe('applyDesignParameters', () => {
         ['hero', { headline: 'Valid', hero: { kind: 'base64', mime: 'image/png', data: 'dGV4dA==' } }],
         ['typo', { headline: 'Valid', typo: true }],
     ] as const)('reports row index and key %s for invalid inputs', (key, values) => {
-        expect(() => applyDesignParameters(template(), media, {
+        const work = template();
+        if (!Object.hasOwn(values, 'headline')) {
+            for (const frame of Object.values(work.frames)) {
+                frame.layerTree = importDesignHtml('<h1 data-design-param="headline"></h1>');
+            }
+        }
+        expect(() => applyDesignParameters(work, media, {
             rows: [{ values: { headline: 'First row' } }, { values }],
         })).toThrow(expect.objectContaining({ code: 'design_template_invalid_values',
             // The reason travels typed beside the row and key, so Fill and Bulk present it without reading the message.
