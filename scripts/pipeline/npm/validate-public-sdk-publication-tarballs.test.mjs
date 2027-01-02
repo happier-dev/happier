@@ -27,7 +27,11 @@ test('the publication gate clean-installs and executes each selected exported ar
       pluginSdkTarball,
       pluginUiTarball,
       sdkTarball,
-      env: { PATH: '/usr/bin', NODE_AUTH_TOKEN: 'must-not-cross-the-boundary' },
+      env: {
+        PATH: '/usr/bin',
+        NODE_AUTH_TOKEN: 'must-not-cross-the-boundary',
+        NODE_OPTIONS: '--max-old-space-size=4096 --require=caller-hook.cjs',
+      },
       execFileSyncImpl(command, args, options) {
         calls.push({ command, args, options });
       },
@@ -57,7 +61,11 @@ test('the publication gate clean-installs and executes each selected exported ar
         ],
       },
     ]);
-    assert.equal(calls.every(({ options }) => options.env.NODE_AUTH_TOKEN === undefined), true);
+    for (const { options } of calls) {
+      assert.deepEqual(options.env, {
+        PATH: '/usr/bin',
+      });
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

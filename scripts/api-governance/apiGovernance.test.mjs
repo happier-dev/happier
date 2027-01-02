@@ -12,6 +12,7 @@ import {
 } from './apiGovernance.mjs';
 import { parseApiGovernanceCliArgs } from './cli.mjs';
 import { projectPreparedDeclarationSurface } from './emittedDeclarationSurface.mjs';
+import { pluginSdkPreparedScriptEnv } from '../workspaces/pluginSdkPreparedScriptEnv.mjs';
 import { resolveWorkspaceBundleLockPath, withWorkspaceBundleLock } from '../workspaces/workspaceBundleLock.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 
@@ -284,6 +285,36 @@ test('the shared CLI passes one generic publication provenance contract to every
   );
 });
 
+for (const [profile, oldHeapMiB] of [['sdk', 8192], ['plugin-ui', 6144]]) {
+  test(`${profile} governance uses the prepared heap even with the legacy Node limit`, async t => {
+    const root = await createEntrypointFixture(`@happier-dev/${profile}`);
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const heapFile = join(root, 'heap-limits.txt');
+    const observeHeap = [
+      "import { appendFileSync } from 'node:fs';",
+      "import { getHeapStatistics } from 'node:v8';",
+      `appendFileSync(${JSON.stringify(heapFile)}, getHeapStatistics().heap_size_limit + '\\n');`,
+    ].join('\n');
+    const result = spawnSync(process.execPath, [
+      `--max-old-space-size=${oldHeapMiB}`,
+      CLI_PATH, '--profile', profile, '--package-root', root, '--json',
+    ], {
+      env: { ...process.env, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(observeHeap)}` },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).profileId, profile);
+
+    const expected = spawnSync(process.execPath, ['-p', "require('node:v8').getHeapStatistics().heap_size_limit"], {
+      env: pluginSdkPreparedScriptEnv({ ...process.env, NODE_OPTIONS: '' }),
+      encoding: 'utf8',
+    });
+    assert.equal(expected.status, 0, expected.stderr);
+    const projectionHeap = (await readFile(heapFile, 'utf8')).trim().split('\n').at(-1);
+    assert.equal(Number(projectionHeap), Number(expected.stdout));
+  });
+}
+
 test('prepared SDK declarations project identical bytes from repo and package working directories', async t => {
   const { root, packageRoot } = await createBundledDeclarationFixture();
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -389,12 +420,20 @@ test('plugin package scripts prepare declarations and invoke the shared governan
   );
   assert.equal(
     pluginUiPackage.scripts['check:api-governance'],
-    'pnpm --silent run prepare:api-governance && node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile plugin-ui --check',
+    'pnpm --silent run prepare:api-governance && node ../../scripts/api-governance/cli.mjs --profile plugin-ui --check',
   );
   assert.match(pluginUiPackage.scripts.prepack, /check:api-governance/u);
   assert.equal(
+    pluginUiPackage.scripts['api-governance:emit'],
+    'node ../../scripts/api-governance/cli.mjs --profile plugin-ui --write',
+  );
+  assert.equal(
+    sdkPackage.scripts['api-governance:prepared'],
+    'node ../../scripts/api-governance/cli.mjs --profile sdk',
+  );
+  assert.equal(
     pluginUiPackage.scripts['check:api-governance:prepared'],
-    'node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile plugin-ui --check',
+    'node ../../scripts/api-governance/cli.mjs --profile plugin-ui --check',
   );
   assert.deepEqual(
     ['API.md', 'api-surface.json', 'api-declarations.md'].filter((path) => pluginUiPackage.files.includes(path)),

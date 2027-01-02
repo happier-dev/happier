@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { resolveWorkspacePackageSource } from '../../../scripts/testing/vitestWorkspacePackageResolution.ts';
+import { installedAuthorCompilerOptions } from '../../../scripts/workspaces/installedAuthorCompilerOptions.mjs';
 import { bundleWorkspacePackageDependencies } from '../../../scripts/workspaces/bundleWorkspacePackageDependencies.mjs';
 
 const sdkDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -12,6 +12,7 @@ const repoRoot = resolve(sdkDir, '..', '..');
 const consumerApiToken = 'hap_v1_123e4567-e89b-42d3-a456-426614174000_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
 async function sourceConsumerPaths(httpCondition = 'node', { includeWorkspaceSources = false } = {}) {
+  const { resolveWorkspacePackageSource } = await import('../../../scripts/testing/vitestWorkspacePackageResolution.ts');
   const paths = {};
   // The SDK is checked from current public source. Its dependencies retain
   // their package-owned compiler semantics and expose their normal built
@@ -77,8 +78,9 @@ export async function validateNodeNextConsumer({ tarballPath = null } = {}) {
     const paths = sourceMode ? await sourceConsumerPaths() : undefined;
     await writeFile(join(fixture, 'tsconfig.json'), JSON.stringify({
       compilerOptions: {
-        target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true,
-        skipLibCheck: false, lib: ['ES2022', 'DOM'], types: ['node'],
+        target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', noEmit: true,
+        ...(sourceMode ? { strict: true, skipLibCheck: false } : installedAuthorCompilerOptions),
+        lib: ['ES2022', 'DOM'], types: ['node'],
         typeRoots: [join(repoRoot, 'node_modules', '@types')],
         ...(sourceMode ? { paths } : {}),
       },
@@ -194,10 +196,14 @@ export async function validateNodeNextConsumer({ tarballPath = null } = {}) {
 
     const tarball = await assertExactTarball(tarballPath);
     run('npm', ['install', '--ignore-scripts', '--no-package-lock', tarball], fixture);
+    const installedRoot = join(fixture, 'node_modules/@happier-dev/sdk');
+    const installed = JSON.parse(await readFile(join(installedRoot, 'package.json'), 'utf8'));
+    if (installed.name !== '@happier-dev/sdk') throw new Error('Installed SDK package identity mismatch');
+    const { default: ts } = await import('typescript');
+    const { assertInstalledDeclarationImports } = await import('../../../scripts/workspaces/assertInstalledDeclarationImports.mjs');
+    assertInstalledDeclarationImports(ts, installedRoot, installed);
     run(process.execPath, [join(repoRoot, 'scripts/workspaces/runTypeScriptCli.mjs'), '--noEmit', '-p', join(fixture, 'tsconfig.json')], repoRoot);
     run(process.execPath, ['--input-type=module', '--eval', `import { connect } from '@happier-dev/sdk'; const client = connect({ endpoint: 'http://127.0.0.1:3210', token: ${JSON.stringify(consumerApiToken)} }); await client.close();`], fixture);
-    const installed = JSON.parse(await readFile(join(fixture, 'node_modules/@happier-dev/sdk/package.json'), 'utf8'));
-    if (installed.name !== '@happier-dev/sdk') throw new Error('Installed SDK package identity mismatch');
   } finally { await rm(fixture, { recursive: true, force: true }); }
 }
 

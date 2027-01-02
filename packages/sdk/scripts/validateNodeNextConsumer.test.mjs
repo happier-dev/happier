@@ -73,9 +73,10 @@ test('the SDK consumer validator rejects a missing supplied tarball before it ca
   const emptyBin = await mkdtemp(join(tmpdir(), 'happier-sdk-validator-empty-bin-'));
   const missingTarball = join(emptyBin, 'candidate.tgz');
   try {
-    const result = spawnSync(process.execPath, ['--import', 'tsx', scriptPath, '--tarball', missingTarball], {
+    const result = spawnSync(process.execPath, [scriptPath, '--tarball', missingTarball], {
       env: {
         ...process.env,
+        NODE_OPTIONS: '',
         PATH: emptyBin,
       },
       encoding: 'utf8',

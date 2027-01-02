@@ -59,7 +59,7 @@
     "prepare:declarations": "pnpm --silent run generate:actions",
     "prepare:api-governance": "pnpm --silent run prepare:declarations && node ./scripts/bundleWorkspaceDeps.mjs --artifact && pnpm --silent run build:compiled",
     "api-governance": "pnpm --silent run prepare:api-governance && pnpm --silent run api-governance:emit",
-    "api-governance:prepared": "node --max-old-space-size=8192 ../../scripts/api-governance/cli.mjs --profile sdk",
+    "api-governance:prepared": "node ../../scripts/api-governance/cli.mjs --profile sdk",
     "api-governance:emit": "pnpm --silent run api-governance:prepared --write",
     "check:api-governance": "pnpm --silent run prepare:api-governance && pnpm --silent run check:api-governance:prepared",
     "check:api-governance:prepared": "pnpm --silent run api-governance:prepared --check",

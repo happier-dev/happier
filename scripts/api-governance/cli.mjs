@@ -1,10 +1,8 @@
-import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { constants } from 'node:os';
 import { resolve } from 'node:path';
-
-import {
-  renderApiGovernanceSummary,
-  runApiGovernance,
-} from './apiGovernance.mjs';
+import { fileURLToPath } from 'node:url';
+import { pluginSdkPreparedScriptEnv } from '../workspaces/pluginSdkPreparedScriptEnv.mjs';
 
 export function parseApiGovernanceCliArgs(args, cwd = process.cwd()) {
   let profileId;
@@ -82,11 +80,15 @@ export function parseApiGovernanceCliArgs(args, cwd = process.cwd()) {
 
 export async function main(args = process.argv.slice(2)) {
   const options = parseApiGovernanceCliArgs(args);
-  const report = await runApiGovernance(options);
-  process.stdout.write(options.json
-    ? `${JSON.stringify(report, null, 2)}\n`
-    : renderApiGovernanceSummary(report));
-  if (options.check && report.summary.changedFiles > 0) process.exitCode = 1;
+  // Start the declaration projection with the budget shared by the prepared
+  // workspace and publication commands.
+  const worker = fileURLToPath(new URL('./cliWorker.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [worker, JSON.stringify(options)], {
+    env: pluginSdkPreparedScriptEnv(process.env),
+    stdio: 'inherit',
+  });
+  if (result.error) throw result.error;
+  process.exitCode = result.signal ? 128 + constants.signals[result.signal] : result.status;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { installedAuthorCompilerOptions } from '../../../scripts/workspaces/installedAuthorCompilerOptions.mjs';
 import { resolveNpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import { resolveVitestNodeCommand } from '../../../scripts/testing/vitestNodeCommand.mjs';
@@ -775,7 +776,7 @@ function runNpmCommand(args, { cwd, cacheDir, stage }) {
   });
 }
 
-function runTypeScriptConfig(consumerRoot, configName, { emit = false } = {}) {
+function runTypeScriptConfig(consumerRoot, configName, { emit = false, installed = false } = {}) {
   const invocation = resolveTypeScriptCliInvocation({
     repoRoot: repositoryRoot,
     workspaceDir: consumerRoot,
@@ -786,6 +787,8 @@ function runTypeScriptConfig(consumerRoot, configName, { emit = false } = {}) {
     [
       ...invocation.argsPrefix,
       ...(emit ? [] : ['--noEmit']),
+      ...(installed ? Object.entries(installedAuthorCompilerOptions)
+        .flatMap(([option, value]) => [`--${option}`, String(value)]) : []),
       '-p',
       configName,
     ],
@@ -987,6 +990,14 @@ async function runExternalAuthoringFixtureInRoot({ mode = TARBALL_MODE, tarballP
     ],
     basis: mode,
   });
+  const installed = mode === TARBALL_MODE;
+  if (installed) {
+    const installedRoot = join(consumerRoot, 'node_modules', PLUGIN_UI_PACKAGE_NAME);
+    const manifest = JSON.parse(await readFile(join(installedRoot, 'package.json'), 'utf8'));
+    const { default: ts } = await import('typescript');
+    const { assertInstalledDeclarationImports } = await import('../../../scripts/workspaces/assertInstalledDeclarationImports.mjs');
+    assertInstalledDeclarationImports(ts, installedRoot, manifest);
+  }
   await writeFile(join(consumerRoot, 'package.json'), `${JSON.stringify(
     buildExternalAuthoringFixturePackageJson({
       sdkVersion: sdkArtifact.version,
@@ -1034,19 +1045,19 @@ async function runExternalAuthoringFixtureInRoot({ mode = TARBALL_MODE, tarballP
     'tsconfig.voice-native.json',
     'tsconfig.managed-services-native.json',
   ]) {
-    runTypeScriptConfig(consumerRoot, configName);
+    runTypeScriptConfig(consumerRoot, configName, { installed });
   }
 
   // This is the existing 03a/03b target package, physically copied outside
   // the workspace and resolved against the exact top-level SDK/UI archives.
-  runTypeScriptConfig(externalTargetRoot, 'tsconfig.json', { emit: true });
+  runTypeScriptConfig(externalTargetRoot, 'tsconfig.json', { emit: true, installed });
   const externalTargetDeclarations = await assertExternalTargetedPackageDeclarations(externalTargetRoot);
-  runTypeScriptConfig(externalContributorRoot, 'tsconfig.json', { emit: true });
+  runTypeScriptConfig(externalContributorRoot, 'tsconfig.json', { emit: true, installed });
   const externalContributorDeclarations = await assertExternalTargetedContributorPackageDeclarations(
     externalContributorRoot,
   );
 
-  runTypeScriptConfig(consumerRoot, 'tsconfig.runtime.json', { emit: true });
+  runTypeScriptConfig(consumerRoot, 'tsconfig.runtime.json', { emit: true, installed });
   runCommand(process.execPath, [join(consumerRoot, 'dist-node/runtime.js')], {
     cwd: consumerRoot,
     stage: 'nodenext-runtime-boot',

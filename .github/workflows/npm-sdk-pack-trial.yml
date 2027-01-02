@@ -1,0 +1,332 @@
+name: Public SDK pack runner trial
+'on':
+  push:
+    branches:
+      - candidate/npm-sdk-pack
+
+permissions:
+  contents: read
+
+jobs:
+  pack_public_sdks:
+    name: Trial public SDK pack and installed gates
+    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    env:
+      HAPPIER_EMBEDDED_POLICY_ENV: preview
+    steps:
+      - name: Start memory sampling
+        shell: bash
+        run: |
+          trial="$RUNNER_TEMP/npm-sdk-trial"
+          mkdir -p "$trial"
+          cat > "$trial/measure.py" <<'PYTHON'
+          import re
+          import subprocess
+          import sys
+          import threading
+          import time
+          from collections import defaultdict
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          root = Path(__file__).parent
+          sample_interval = 15
+          process_interval = 0.25
+          packages = ("Plugin SDK pack", "Plugin UI pack", "SDK pack")
+          gates = ("Plugin SDK NodeNext and Vite consumers",
+                   "Plugin UI external-author, NodeNext, Vite, Metro, and RNW consumers",
+                   "SDK NodeNext consumer")
+          tools = ("Plugin SDK classifier", "Plugin SDK native compile", "Plugin SDK Vite")
+          package_marker = re.compile(r"^==> packages/(plugin-sdk|plugin-ui|sdk) \(")
+          package_labels = dict(zip(("plugin-sdk", "plugin-ui", "sdk"), packages))
+          gate_marker = "[pipeline] validate exported public package: "
+
+
+          def mark(label):
+              pending = root / "step.next"
+              pending.write_text(label + "\n")
+              pending.replace(root / "step")
+
+
+          def memory():
+              fields = ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")
+              with (root / "memory.tsv").open("w", buffering=1) as log:
+                  print("utc\tstep\tram_used_mib\tram_total_mib\tswap_used_mib\tswap_total_mib", file=log)
+                  while not (root / "stop").exists():
+                      values = {}
+                      with open("/proc/meminfo") as info:
+                          for line in info:
+                              key, value = line.split(":", 1)
+                              if key in fields:
+                                  values[key] = int(value.split()[0])
+                      ram, available, swap, free = (values[key] for key in fields)
+                      step = (root / "step").read_text().strip()
+                      now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                      print(f"{now}\t{step}\t{(ram - available) // 1024}\t{ram // 1024}"
+                            f"\t{(swap - free) // 1024}\t{swap // 1024}", file=log)
+                      time.sleep(sample_interval)
+
+
+          def descendants(pid):
+              todo = [pid]
+              while todo:
+                  current = todo.pop()
+                  try:
+                      children = Path(f"/proc/{current}/task/{current}/children").read_text()
+                      for child in map(int, children.split()):
+                          todo.append(child)
+                          yield child
+                  except FileNotFoundError:
+                      continue
+
+
+          def tool_for(pid):
+              try:
+                  args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+              except FileNotFoundError:
+                  return None
+              if len(args) < 2:
+                  return None
+              if args[1].endswith(b"/writeNodeNextSurfaceProbe.mjs"):
+                  return tools[0]
+              if b"-p" in args and b"tsconfig.json" in args:
+                  if b"/@typescript/native/" in args[1] or (
+                      b"/@typescript/native-" in args[0] and args[0].endswith(b"/tsc")
+                  ):
+                      return tools[1]
+              if args[1].endswith(b"/vite/bin/vite.js") and b"build" in args:
+                  return tools[2]
+              return None
+
+
+          def watch_tools(pid, active, finished, observed):
+              while not finished.wait(process_interval):
+                  if not active.is_set():
+                      continue
+                  now = time.monotonic()
+                  for child in descendants(pid):
+                      label = tool_for(child)
+                      if label:
+                          interval = observed.setdefault(label, [now, now])
+                          interval[1] = now
+
+
+          def pack(command):
+              started = time.monotonic()
+              stage, since = "npm pack (pipeline startup)", started
+              observed = {}
+              seen = []
+              active, finished = threading.Event(), threading.Event()
+              status = 1
+              with (root / "timings.txt").open("w", buffering=1) as timings:
+                  def record(line):
+                      print(line, file=timings)
+
+                  try:
+                      with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            text=True, errors="replace", bufsize=1) as proc:
+                          watcher = threading.Thread(target=watch_tools, args=(proc.pid, active, finished, observed))
+                          watcher.start()
+                          try:
+                              for line in proc.stdout:
+                                  print(line, end="", flush=True)
+                                  match = package_marker.match(line)
+                                  label = package_labels[match[1]] if match else None
+                                  if line.startswith(gate_marker):
+                                      label = line[len(gate_marker):].strip()
+                                      if label not in gates:
+                                          label = None
+                                  if label is not None:
+                                      now = time.monotonic()
+                                      record(f"{stage}: {now - since:.1f} s")
+                                      stage, since = label, now
+                                      seen.append(label)
+                                      mark(label)
+                                      if label == gates[0]:
+                                          active.set()
+                                      else:
+                                          active.clear()
+                              status = proc.wait()
+                          finally:
+                              finished.set()
+                              watcher.join()
+                  finally:
+                      now = time.monotonic()
+                      record(f"{stage}: {now - since:.1f} s")
+                      record(f"Total npm pack (pipeline): {now - started:.1f} s (process status {status})")
+                      for label in tools:
+                          interval = observed.get(label)
+                          duration = (f"{interval[1] - interval[0]:.1f} s sampled span"
+                                      if interval and interval[1] != interval[0]
+                                      else "one sample (<0.50 s observed window)" if interval else "not observed")
+                          record(f"{label}: {duration}")
+                      if status == 0:
+                          complete = seen == [*packages, *gates]
+                          assets = Path("dist/release-assets")
+                          counts = [len(list((assets / subdir).glob("*.tgz"))) for subdir in ("plugin-sdk", "sdk")]
+                          if not complete or counts != [2, 1]:
+                              record("Incomplete trial: expected three packages and three successful installed gates.")
+                              status = 1
+              return status if status >= 0 else 128 - status
+
+
+          def summary():
+              (root / "stop").touch()
+              print("### Public SDK pack trial")
+              print()
+              print("Host peaks sampled every 15 s. RAM used is total minus available.")
+              print()
+              print("| Stage | Peak RAM used (MiB) | Peak swap used (MiB) | Samples |")
+              print("| --- | ---: | ---: | ---: |")
+              peaks = defaultdict(lambda: [0, 0, 0])
+              log = root / "memory.tsv"
+              if log.is_file():
+                  for line in log.read_text().splitlines()[1:]:
+                      fields = line.split("\t")
+                      if len(fields) != 6:
+                          continue
+                      _, step, ram, _, swap, _ = fields
+                      for key in ("Overall", step):
+                          peak = peaks[key]
+                          peak[0] = max(peak[0], int(ram))
+                          peak[1] = max(peak[1], int(swap))
+                          peak[2] += 1
+              for step, (ram, swap, count) in peaks.items():
+                  print(f"| {step} | {ram} | {swap} | {count} |")
+              timings = root / "timings.txt"
+              print()
+              print("Pack and gate timings use pipeline markers. Tool timings use 0.25 s process samples.")
+              print()
+              print("\x60\x60\x60text")
+              print(timings.read_text().rstrip() if timings.is_file() else "Pack step did not start.")
+              print("\x60\x60\x60")
+
+
+          if __name__ == "__main__":
+              operation, *args = sys.argv[1:]
+              if operation == "memory":
+                  memory()
+              elif operation == "pack":
+                  sys.exit(pack(args))
+              elif operation == "summary":
+                  summary()
+          PYTHON
+          printf '%s\n' 'Checkout trusted workflow control bytes' > "$trial/step"
+          nohup python3 "$trial/measure.py" memory </dev/null >/dev/null 2>&1 &
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Sample setup node
+        run: printf '%s\n' 'Setup Node' > "$RUNNER_TEMP/npm-sdk-trial/step"
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Sample checkout source ref
+        run: printf '%s\n' 'Checkout source ref' > "$RUNNER_TEMP/npm-sdk-trial/step"
+      - name: Checkout source ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Sample checkout trusted npm release control
+        run: printf '%s\n' 'Checkout trusted npm release control' > "$RUNNER_TEMP/npm-sdk-trial/step"
+      - name: Checkout trusted npm release control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: trusted-control
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Sample setup bun
+        run: printf '%s\n' 'Setup Bun' > "$RUNNER_TEMP/npm-sdk-trial/step"
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+      - name: Sample install dependencies
+        run: printf '%s\n' 'Install dependencies' > "$RUNNER_TEMP/npm-sdk-trial/step"
+      - name: Install dependencies
+        env:
+          npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: cli,plugin-sdk
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+      - name: Sample build npm release tooling
+        run: printf '%s\n' 'Build npm release tooling' > "$RUNNER_TEMP/npm-sdk-trial/step"
+      - name: Build npm release tooling
+        run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication @happier-dev/release-runtime
+      - name: Sample add swap headroom for the native compiler peak
+        run: printf '%s\n' 'Add swap headroom for the native compiler peak' > "$RUNNER_TEMP/npm-sdk-trial/step"
+      - name: Add swap headroom for the native compiler peak
+        uses: ./.github/actions/add-swap
+      - name: npm pack (pipeline)
+        id: pack
+        env:
+          RELEASE_CHANNEL: alpha
+          PUBLISH_PLUGIN_SDK: 'true'
+          PUBLISH_SDK: 'true'
+          PUBLISH_CHANNELS_PROTOCOL: 'false'
+          PLUGIN_SDK_VERSION: 0.3.0-alpha.${{ github.run_id }}
+          SDK_VERSION: 0.3.0-alpha.${{ github.run_id }}
+          CHANNELS_PROTOCOL_VERSION: ''
+          AUTHORIZED_SHA: ${{ github.sha }}
+          APPROVE_PUBLIC_SDK_RELEASE: 'true'
+          PLUGIN_SDK_READY: 'true'
+          PLUGIN_SDK_API_CLASSIFICATION: first_publication
+          PLUGIN_SDK_MIGRATION_NOTES: not_required
+          SDK_AUTH_READINESS: ready
+          SDK_AUTH_WAIVER: ''
+          SDK_API_CLASSIFICATION: first_publication
+          SDK_MIGRATION_NOTES: not_required
+        run: |
+          set -euo pipefail
+          printf '%s\n' 'npm pack (pipeline startup)' > "$RUNNER_TEMP/npm-sdk-trial/step"
+          python3 "$RUNNER_TEMP/npm-sdk-trial/measure.py" pack node scripts/pipeline/run.mjs npm-release \
+            --channel "${RELEASE_CHANNEL}" \
+            --publish-cli false \
+            --publish-stack false \
+            --publish-server false \
+            --publish-plugin-sdk "${PUBLISH_PLUGIN_SDK}" \
+            --publish-sdk "${PUBLISH_SDK}" \
+            --publish-channels-protocol "${PUBLISH_CHANNELS_PROTOCOL}" \
+            --plugin-sdk-version "${PLUGIN_SDK_VERSION}" \
+            --sdk-version "${SDK_VERSION}" \
+            --channels-protocol-version "${CHANNELS_PROTOCOL_VERSION}" \
+            --run-tests false \
+            --authorized-sha "${AUTHORIZED_SHA}" \
+            --approve-public-sdk-release "${APPROVE_PUBLIC_SDK_RELEASE}" \
+            --plugin-sdk-ready "${PLUGIN_SDK_READY}" \
+            --plugin-sdk-api-classification "${PLUGIN_SDK_API_CLASSIFICATION}" \
+            --plugin-sdk-migration-notes "${PLUGIN_SDK_MIGRATION_NOTES}" \
+            --sdk-auth-readiness "${SDK_AUTH_READINESS}" \
+            --sdk-auth-waiver "${SDK_AUTH_WAIVER}" \
+            --sdk-api-classification "${SDK_API_CLASSIFICATION}" \
+            --sdk-migration-notes "${SDK_MIGRATION_NOTES}" \
+            --mode pack
+      - name: Print memory and timing summary
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/npm-sdk-trial/measure.py" ]]; then
+            python3 "$RUNNER_TEMP/npm-sdk-trial/measure.py" summary | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload trial text diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-sdk-trial-diagnostics
+          path: |
+            ${{ runner.temp }}/npm-sdk-trial/memory.tsv
+            ${{ runner.temp }}/npm-sdk-trial/timings.txt
+          retention-days: 1
+          if-no-files-found: warn

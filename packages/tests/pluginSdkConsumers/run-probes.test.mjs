@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,8 @@ import test from 'node:test';
 
 import ts from 'typescript';
 
+import { createApiSurfaceGenerationPlan } from '../../plugin-sdk/scripts/apiSurface.mjs';
+import { pluginSdkPreparedScriptEnv } from '../../../scripts/workspaces/pluginSdkPreparedScriptEnv.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import * as probeHarness from './run-probes.mjs';
 
@@ -26,7 +28,7 @@ function spawnResult({ status, signal, error }) {
   };
 }
 
-function readImportSpecifiers(source) {
+function readProbeSpecifiers(source) {
   const sourceFile = ts.createSourceFile(
     'packed-negative-probe.ts',
     source,
@@ -38,6 +40,13 @@ function readImportSpecifiers(source) {
   const visit = (node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       specifiers.add(node.moduleSpecifier.text);
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)
+      && node.name.text === 'removedSpecifiers'
+      && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
+      for (const element of node.initializer.elements) {
+        if (ts.isStringLiteral(element)) specifiers.add(element.text);
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -54,7 +63,11 @@ function createSyntheticInventory(authorSymbols = [['InventoryOnlyName', 'type']
         sourceModule: 'src/index.ts',
         visibility: 'author',
         realm: 'any',
-        conditions: { types: './dist/index.d.ts', default: './dist/index.js' },
+        conditions: {
+          types: './dist/index.d.ts',
+          browser: './dist/index.browser.js',
+          default: './dist/index.js',
+        },
       },
     ],
     symbols: authorSymbols.map(([exportName, kind]) => ({
@@ -77,10 +90,7 @@ async function writeSyntheticPackedSdk(
     version: '0.0.0',
     private: true,
     type: 'module',
-    exports: Object.fromEntries(contract.inventory.entrypoints.map((entrypoint) => [
-      entrypoint.specifier,
-      entrypoint.conditions,
-    ])),
+    exports: createApiSurfaceGenerationPlan(contract.inventory).packageExports,
   }));
   if (authorDeclaration !== null) {
     await mkdir(join(fixtureRoot, 'dist'), { recursive: true });
@@ -99,6 +109,84 @@ test('NodeNext consumer config fixes its source root for the repository TypeScri
   assert.equal(config.compilerOptions.rootDir, 'src');
   assert.deepEqual(config.compilerOptions.types, ['node']);
   assert.deepEqual(config.include, ['src/**/*.ts']);
+});
+
+test('installed NodeNext uses the scaffold source-checking policy', async () => {
+  const scaffold = ts.createSourceFile(
+    'scaffold.ts',
+    await readFile(join(repoRoot, 'apps/cli/src/plugins/scaffold/scaffold.ts'), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const createConfig = scaffold.statements.find((node) =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'createTypeScriptConfig');
+  const compilerOptions = [];
+  function visit(node) {
+    if (ts.isPropertyAssignment(node) && node.name.getText(scaffold) === 'compilerOptions') {
+      compilerOptions.push(node.initializer);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(createConfig);
+  assert.equal(compilerOptions.length, 1);
+  const policy = Object.fromEntries(compilerOptions[0].properties
+    .filter((node) => ['strict', 'skipLibCheck'].includes(node.name.getText(scaffold)))
+    .map((node) => [node.name.getText(scaffold), JSON.parse(node.initializer.getText(scaffold))]));
+
+  const installed = probeHarness.buildNodeNextTsconfig().compilerOptions;
+  assert.deepEqual({ strict: installed.strict, skipLibCheck: installed.skipLibCheck }, policy);
+});
+
+test('the installed surface rejects a missing declaration import hidden behind an exported object type', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-packed-declaration-import-'));
+  const intact = join(root, 'intact');
+  const broken = join(root, 'broken');
+  const contract = { inventory: createSyntheticInventory() };
+  try {
+    await mkdir(intact);
+    const declaration = [
+      'import type { Payload } from "./payload.js";',
+      'export type InventoryOnlyName = { result: Payload };',
+      '',
+    ].join('\n');
+    await writeSyntheticPackedSdk(intact, contract, { authorDeclaration: declaration });
+    await writeFile(join(intact, 'dist/payload.d.ts'), 'export type Payload = string;\n');
+    await cp(intact, broken, { recursive: true });
+    await writeFile(join(broken, 'dist/index.d.ts'), declaration.replace('./payload.js', './missing.js'));
+
+    await assert.doesNotReject(probeHarness.classifyPackedNormalSurface(intact, contract));
+    await assert.rejects(
+      probeHarness.classifyPackedNormalSurface(broken, contract),
+      /Unresolved installed declaration import.*missing\.js/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the generated installed probe rejects a public any type under scaffold options', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-packed-any-export-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const installed = join(root, 'node_modules/@happier-dev/plugin-sdk');
+  const contract = { inventory: createSyntheticInventory() };
+  const consumer = join(root, 'src/index.ts');
+  await mkdir(installed, { recursive: true });
+  await mkdir(dirname(consumer), { recursive: true });
+  await writeFile(join(root, 'package.json'), '{"type":"module"}');
+  await writeSyntheticPackedSdk(installed, contract, {
+    authorDeclaration: 'export type InventoryOnlyName = string;',
+  });
+  const surface = await probeHarness.classifyPackedNormalSurface(installed, contract);
+  await writeFile(consumer, probeHarness.renderNormalSurfaceProbeSource(surface));
+
+  const config = probeHarness.buildNodeNextTsconfig();
+  const options = ts.convertCompilerOptionsFromJson({ ...config.compilerOptions, types: [] }, root).options;
+  const diagnostics = () => ts.getPreEmitDiagnostics(ts.createProgram([consumer], options));
+  assert.deepEqual(diagnostics(), []);
+  await writeFile(join(installed, 'dist/index.d.ts'), 'export type InventoryOnlyName = any;');
+  const errors = diagnostics();
+  assert.equal(errors.length, 1);
+  assert.match(ts.flattenDiagnosticMessageText(errors[0].messageText, '\n'), /Type 'false' does not satisfy the constraint 'true'/u);
 });
 
 test('normal-surface source generation compiles types, resolves values, and behavior-consumes representative values', () => {
@@ -441,8 +529,8 @@ test('packed negative consumers do not reject approved final author paths', () =
   assert.equal(typeof probeHarness.renderNegativeRuntimeProbeSource, 'function');
   const typeSource = probeHarness.renderNegativeTypeProbeSource();
   const runtimeSource = probeHarness.renderNegativeRuntimeProbeSource();
-  const typeSpecifiers = readImportSpecifiers(typeSource);
-  const runtimeSpecifiers = readImportSpecifiers(runtimeSource);
+  const typeSpecifiers = readProbeSpecifiers(typeSource);
+  const runtimeSpecifiers = readProbeSpecifiers(runtimeSource);
 
   for (const subpath of [
     'agents',
@@ -452,11 +540,16 @@ test('packed negative consumers do not reject approved final author paths', () =
     'reviews',
     'scm',
     'sessions',
+    'usage',
   ]) {
     const specifier = `@happier-dev/plugin-sdk/${subpath}`;
     assert.equal(typeSpecifiers.has(specifier), false, specifier);
     assert.equal(runtimeSpecifiers.has(specifier), false, specifier);
   }
+
+  const retiredUsageSpecifier = '@happier-dev/plugin-sdk/experimental/usage';
+  assert.ok(typeSpecifiers.has(retiredUsageSpecifier), retiredUsageSpecifier);
+  assert.ok(runtimeSpecifiers.has(retiredUsageSpecifier), retiredUsageSpecifier);
 
   assert.equal(
     typeSpecifiers.has('@happier-dev/plugin-sdk/agents/runtime'),
@@ -465,7 +558,7 @@ test('packed negative consumers do not reject approved final author paths', () =
   );
   const injectedRetiredParent = `${typeSource}\nimport type { RemovedAgentsParent } from "@happier-dev/plugin-sdk/agents";\n`;
   assert.equal(
-    readImportSpecifiers(injectedRetiredParent).has('@happier-dev/plugin-sdk/agents'),
+    readProbeSpecifiers(injectedRetiredParent).has('@happier-dev/plugin-sdk/agents'),
     true,
     'an exact retired parent import remains distinguishable from its retained child entrypoint',
   );
@@ -507,10 +600,11 @@ test('packed declaration classifier uses representative generic inputs and named
     [
       ['.:PluginProtocolClientHandle', ["'jsonRpc'"]],
       ['.:PluginProtocolClientSpecByKind', ["'jsonRpc'"]],
+      ['.:ReadonlyAuthorDeclaration', ['{ enabled: boolean }']],
       [
         '.:UiSurfaceAppPageDefinitionFor',
         [
-          "Readonly<{ id: 'packed-app-page'; container: 'appPage' }>",
+          "Readonly<{ id: 'packed-app-page'; container: 'appPage'; target: { kind: 'app' } }>",
           'UiSurfaceRendererDefinition',
         ],
       ],
@@ -521,10 +615,15 @@ test('packed declaration classifier uses representative generic inputs and named
           'UiSurfaceRendererDefinition',
         ],
       ],
+      ['./actions:WorkflowSelectionEdit', ["'set_default'", '{ agentId: string }', '{ workflowId: string }']],
       ['./contributions:PublicContributionProtocol', ['ContributionProtocol']],
       [
         './contributions:RequiredSurfaceRoles',
         ["Readonly<{ primary: ContributionSurfaceDefinition & Readonly<{ required: true }> }>"],
+      ],
+      [
+        './protocol:ProtocolObjectProjection',
+        ['Readonly<{ field: ProtocolComposableSchema<string, number> }>', "'input'"],
       ],
       ['./protocol:ProtocolSchemaInput', ['ProtocolComposableSchema<string, number>']],
       ['./protocol:ProtocolSchemaOutput', ['ProtocolComposableSchema<string, number>']],
@@ -710,12 +809,7 @@ test('packed package graph rejects extra entrypoints and wrong conditions before
   try {
     await writeFile(inventoryPath, JSON.stringify(createSyntheticInventory()));
     const contract = await probeHarness.readCanonicalAuthorSurfaceInventory(inventoryPath);
-    const canonicalExports = Object.fromEntries(
-      contract.inventory.entrypoints.map((entrypoint) => [
-        entrypoint.specifier,
-        entrypoint.conditions,
-      ]),
-    );
+    const { packageExports: canonicalExports } = createApiSurfaceGenerationPlan(contract.inventory);
 
     await writeFile(join(fixtureRoot, 'package.json'), JSON.stringify({
       type: 'module',
@@ -738,7 +832,10 @@ test('packed package graph rejects extra entrypoints and wrong conditions before
         ...canonicalExports,
         '.': {
           ...canonicalExports['.'],
-          default: './dist/wrong-index.js',
+          browser: {
+            ...canonicalExports['.'].browser,
+            default: './dist/wrong-index.js',
+          },
         },
       },
     }));
@@ -746,6 +843,77 @@ test('packed package graph rejects extra entrypoints and wrong conditions before
       probeHarness.classifyPackedNormalSurface(fixtureRoot, contract),
       /Packed SDK package export graph mismatch/u,
     );
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test('NodeNext source is generated by a classifier that exits before the compiler can start', async () => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-sdk-detached-classifier-'));
+  const inventoryPath = join(fixtureRoot, 'api-surface.json');
+  const sourcePath = join(fixtureRoot, 'index.ts');
+  try {
+    await writeFile(inventoryPath, JSON.stringify(createSyntheticInventory()));
+    const contract = await probeHarness.readCanonicalAuthorSurfaceInventory(inventoryPath);
+    await writeSyntheticPackedSdk(fixtureRoot, contract);
+
+    const result = spawnSync(process.execPath, [
+      join(repoRoot, 'packages/tests/pluginSdkConsumers/writeNodeNextSurfaceProbe.mjs'),
+      fixtureRoot,
+      sourcePath,
+      inventoryPath,
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const source = await readFile(sourcePath, 'utf8');
+    assert.match(source, /await import\("\.\/surface-0\.js"\)/u);
+    assert.match(await readFile(join(fixtureRoot, 'surface-0.ts'), 'utf8'), /InventoryOnlyName/u);
+    assert.match(source, /normal-surface:contract-ok/u);
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test('the NodeNext probe handles re-exports and generic constraints across public entrypoints', async () => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-sdk-probe-entrypoints-'));
+  const sdkRoot = join(fixtureRoot, 'node_modules/@happier-dev/plugin-sdk');
+  const inventoryPath = join(fixtureRoot, 'api-surface.json');
+  const sourcePath = join(fixtureRoot, 'src/index.ts');
+  try {
+    const inventory = createSyntheticInventory([['DeploymentTargetCreateInputV1', 'type'], ['JsonValue', 'type']]);
+    inventory.entrypoints.push({
+      ...inventory.entrypoints[0],
+      specifier: './deployment-targets',
+      sourceModule: 'src/other.ts',
+      conditions: { types: './dist/other.d.ts', default: './dist/other.js' },
+    });
+    inventory.symbols.push(
+      { ...inventory.symbols[0], specifier: './deployment-targets' },
+      { ...inventory.symbols[0], specifier: './deployment-targets', exportName: 'TargetWithConfig' },
+    );
+    await mkdir(sdkRoot, { recursive: true });
+    await mkdir(dirname(sourcePath), { recursive: true });
+    await writeFile(inventoryPath, JSON.stringify(inventory));
+    await writeSyntheticPackedSdk(sdkRoot, { inventory }, {
+      authorDeclaration: 'export type DeploymentTargetCreateInputV1 = string;\nexport interface JsonValue { value: string }\n',
+    });
+    await writeFile(join(sdkRoot, 'dist/other.d.ts'), [
+      'import type { JsonValue } from "./index.js";',
+      'export type { DeploymentTargetCreateInputV1 } from "./index.js";',
+      'export type TargetWithConfig<T extends JsonValue> = { config: T };',
+    ].join('\n'));
+    await writeFile(join(fixtureRoot, 'package.json'), JSON.stringify({ type: 'module' }));
+    const tsconfig = probeHarness.buildNodeNextTsconfig();
+    tsconfig.compilerOptions.types = [];
+    await writeFile(join(fixtureRoot, 'tsconfig.json'), JSON.stringify(tsconfig));
+
+    const result = spawnSync(process.execPath, [
+      join(repoRoot, 'packages/tests/pluginSdkConsumers/writeNodeNextSurfaceProbe.mjs'),
+      sdkRoot,
+      sourcePath,
+      inventoryPath,
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    probeHarness.runNodeNextTypecheck(fixtureRoot);
   } finally {
     await rm(fixtureRoot, { recursive: true, force: true });
   }
@@ -788,6 +956,49 @@ test('NodeNext compile uses the repository native TypeScript invocation in the c
   const compilerEntrypoint = observed.args[0].replaceAll('\\', '/');
   assert.match(compilerEntrypoint, /\/node_modules\/@typescript\/native\//u);
   assert.doesNotMatch(compilerEntrypoint, /\/node_modules\/typescript\/(?:bin|lib)\/tsc/u);
+});
+
+test('the installed JS classifier alone receives the prepared Node heap', async () => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), 'plugin-sdk-classifier-heap-'));
+  try {
+    const preloadPath = join(fixtureRoot, 'observe-heap.mjs');
+    await writeFile(preloadPath, [
+      'import childProcess from "node:child_process";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'childProcess.spawnSync = (_command, args, options) => {',
+      '  const success = { status: 0, signal: null, stdout: "", stderr: "" };',
+      '  if (args.includes("install")) {',
+      '    console.log("install heap", options.env.NODE_OPTIONS ?? "");',
+      '    return success;',
+      '  }',
+      '  if (args[0]?.endsWith("writeNodeNextSurfaceProbe.mjs")) {',
+      '    console.log("classifier heap", options.env.NODE_OPTIONS ?? "");',
+      '    return success;',
+      '  }',
+      '  if (args.includes("tsconfig.json")) {',
+      '    console.log("compile heap", options.env.NODE_OPTIONS ?? "");',
+      '    process.exit(0);',
+      '  }',
+      '  throw new Error("Unexpected child: " + args[0]);',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join('\n'));
+    const result = spawnSync(process.execPath, [
+      '--import', preloadPath,
+      join(repoRoot, 'packages/tests/pluginSdkConsumers/run-probes.mjs'),
+      '--consumer=nodenext',
+      `--tarball=${join(fixtureRoot, 'candidate.tgz')}`,
+    ], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    assert.equal(result.status, 0, result.stderr);
+    const preparedHeap = pluginSdkPreparedScriptEnv({}).NODE_OPTIONS;
+    assert.deepEqual(result.stdout.trimEnd().split('\n').map((line) => line.trimEnd()), [
+      'install heap',
+      `classifier heap ${preparedHeap}`,
+      'compile heap',
+    ]);
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
 });
 
 test('SDK packing survives admission beyond the former six-minute phase timeout', async () => {

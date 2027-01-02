@@ -5,11 +5,10 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-import ts from 'typescript';
-
-import { validateApiSurfaceInventory } from '../../plugin-sdk/scripts/apiSurface.mjs';
-import { readCurrentApiSurfaceInventory } from '../../plugin-sdk/scripts/apiSurfaceCli.mjs';
+import { createApiSurfaceGenerationPlan, validateApiSurfaceInventory } from '../../plugin-sdk/scripts/apiSurface.mjs';
+import { installedAuthorCompilerOptions } from '../../../scripts/workspaces/installedAuthorCompilerOptions.mjs';
 import { resolveNpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
+import { pluginSdkPreparedScriptEnv } from '../../../scripts/workspaces/pluginSdkPreparedScriptEnv.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 
 const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -51,7 +50,7 @@ const REMOVED_PACKAGE_PATHS = [
   './ui/reactNativeWebBuild',
   './ui/reactNativeRepackStrictSafety',
   './account-usage',
-  './usage',
+  './experimental/usage',
 ];
 
 const REMOVED_NORMAL_SYMBOL_IMPORTS = [
@@ -88,10 +87,11 @@ const REMOVED_NORMAL_SYMBOL_IMPORTS = [
 export const PACKED_GENERIC_TYPE_ARGUMENTS = new Map([
   ['.:PluginProtocolClientHandle', ["'jsonRpc'"]],
   ['.:PluginProtocolClientSpecByKind', ["'jsonRpc'"]],
+  ['.:ReadonlyAuthorDeclaration', ['{ enabled: boolean }']],
   [
     '.:UiSurfaceAppPageDefinitionFor',
     [
-      "Readonly<{ id: 'packed-app-page'; container: 'appPage' }>",
+      "Readonly<{ id: 'packed-app-page'; container: 'appPage'; target: { kind: 'app' } }>",
       'UiSurfaceRendererDefinition',
     ],
   ],
@@ -102,10 +102,15 @@ export const PACKED_GENERIC_TYPE_ARGUMENTS = new Map([
       'UiSurfaceRendererDefinition',
     ],
   ],
+  ['./actions:WorkflowSelectionEdit', ["'set_default'", '{ agentId: string }', '{ workflowId: string }']],
   ['./contributions:PublicContributionProtocol', ['ContributionProtocol']],
   [
     './contributions:RequiredSurfaceRoles',
     ["Readonly<{ primary: ContributionSurfaceDefinition & Readonly<{ required: true }> }>"],
+  ],
+  [
+    './protocol:ProtocolObjectProjection',
+    ['Readonly<{ field: ProtocolComposableSchema<string, number> }>', "'input'"],
   ],
   ['./protocol:ProtocolSchemaInput', ['ProtocolComposableSchema<string, number>']],
   ['./protocol:ProtocolSchemaOutput', ['ProtocolComposableSchema<string, number>']],
@@ -150,13 +155,14 @@ function assertOutOfWorkspace(path) {
  */
 export async function readCanonicalAuthorSurfaceInventory(inventoryPath) {
   const candidate = inventoryPath === undefined
-    ? await readCurrentApiSurfaceInventory({ packageRoot: pluginSdkDir })
+    ? await (await import('../../plugin-sdk/scripts/apiSurfaceCli.mjs'))
+      .readCurrentApiSurfaceInventory({ packageRoot: pluginSdkDir })
     : JSON.parse(await readFile(inventoryPath, 'utf8'));
   const inventory = validateApiSurfaceInventory(candidate);
   return { inventory };
 }
 
-function isTypeOnlyExportAlias(symbol) {
+function isTypeOnlyExportAlias(ts, symbol) {
   if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
   return symbol.declarations?.some((declaration) => {
     if (!ts.isExportSpecifier(declaration)) return false;
@@ -169,34 +175,32 @@ function isTypeOnlyExportAlias(symbol) {
 }
 
 export async function classifyPackedNormalSurface(packageRoot, { inventory }) {
-  // This is a current-development package-copy proof, not release
-  // publication certification. The canonical SDK intentionally remains
-  // private at 0.0.0 until release automation assigns its publish identity.
   const packageJson = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
-  const expectedPackageExports = Object.fromEntries(
-    inventory.entrypoints.map((entrypoint) => [
-      entrypoint.specifier,
-      entrypoint.conditions,
-    ]),
-  );
+  const { packageExports: expectedPackageExports } = createApiSurfaceGenerationPlan(inventory);
   if (!isDeepStrictEqual(packageJson.exports, expectedPackageExports)) {
     throw new Error('Packed SDK package export graph mismatch with canonical inventory');
   }
+  const { default: ts } = await import('typescript');
   const declarationPaths = Object.fromEntries(inventory.entrypoints.map((entrypoint) => {
     const target = packageJson.exports?.[entrypoint.specifier];
     if (!target || typeof target.types !== 'string') {
       throw new Error(`Packed SDK is missing a declaration target for ${entrypoint.specifier}`);
     }
-    return [entrypoint.specifier, resolve(packageRoot, target.types)];
+    const path = resolve(packageRoot, target.types);
+    if (!ts.sys.fileExists(path)) {
+      throw new Error(`Packed SDK declaration is missing for ${entrypoint.specifier}`);
+    }
+    return [entrypoint.specifier, path];
   }));
+  const { assertInstalledDeclarationImports } = await import('../../../scripts/workspaces/assertInstalledDeclarationImports.mjs');
+  assertInstalledDeclarationImports(ts, packageRoot, packageJson);
   const program = ts.createProgram({
     rootNames: Object.values(declarationPaths),
     options: {
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.NodeNext,
       moduleResolution: ts.ModuleResolutionKind.NodeNext,
-      strict: true,
-      skipLibCheck: false,
+      ...installedAuthorCompilerOptions,
     },
   });
   const checker = program.getTypeChecker();
@@ -243,7 +247,7 @@ export async function classifyPackedNormalSurface(packageRoot, { inventory }) {
       // symbol has Value flags despite the published barrel intentionally
       // omitting every runtime binding. The external contract is the alias at
       // the package boundary, not that private declaration target.
-      const runtime = !isTypeOnlyExportAlias(symbol)
+      const runtime = !isTypeOnlyExportAlias(ts, symbol)
         && Boolean(target.flags & ts.SymbolFlags.Value);
       const expectedKind = expectedSymbolsByName.get(name).kind;
       const actualKind = runtime ? 'value' : 'type';
@@ -476,8 +480,13 @@ export function renderRuntimeBehaviorConsumer(contractKey, reference, index) {
   }
 }
 
-export function renderNormalSurfaceProbeSource(surface) {
-  const importLines = [];
+export function renderNormalSurfaceProbeSource(surface, {
+  includeSuccessMarker = true,
+  supplementalTypeImports = new Map(),
+} = {}) {
+  const importLines = Array.from(supplementalTypeImports, ([entrypoint, names]) => (
+    `import type { ${[...names].sort().join(', ')} } from "${packageSpecifier(entrypoint)}";`
+  ));
   const helperLines = [
     'type __IsAny<T> = 0 extends (1 & T) ? true : false;',
     'type __IsNever<T> = [T] extends [never] ? true : false;',
@@ -555,14 +564,16 @@ export function renderNormalSurfaceProbeSource(surface) {
     ...importLines,
     '',
     ...helperLines,
-    `type __NormalContracts = readonly [${contractTypes.join(', ')}];`,
+    'type __NormalContracts = readonly [',
+    ...contractTypes.map((contractType) => `  ${contractType},`),
+    '];',
     'const __typeContractWitness: __NormalContracts | null = null;',
     'void __typeContractWitness;',
     '',
     ...authoringContractLines,
     '',
     ...runtimeBehaviorLines,
-    'console.log("normal-surface:contract-ok");',
+    ...(includeSuccessMarker ? ['console.log("normal-surface:contract-ok");'] : []),
     '',
   ].join('\n');
 }
@@ -694,8 +705,8 @@ export function buildNodeNextTsconfig() {
       target: 'ES2022',
       module: 'NodeNext',
       moduleResolution: 'NodeNext',
-      strict: true,
-      skipLibCheck: false,
+      ...installedAuthorCompilerOptions,
+      lib: ['ES2022', 'DOM'],
       types: ['node'],
       rootDir: 'src',
       outDir: 'dist',
@@ -750,14 +761,19 @@ async function runNodeNextConsumer(workDir, tarballPath) {
     '@happier-dev',
     'plugin-sdk',
   );
-  const inventoryContract = await readCanonicalAuthorSurfaceInventory();
-  const classifiedSurface = await classifyPackedNormalSurface(installedSdkRoot, inventoryContract);
+  const sourceDir = join(consumerDir, 'src');
+  await mkdir(sourceDir, { recursive: true });
+  // Release the declaration graph's heap before the native compiler loads it again.
+  runCommand(process.execPath, [
+    fileURLToPath(new URL('./writeNodeNextSurfaceProbe.mjs', import.meta.url)),
+    installedSdkRoot,
+    join(sourceDir, 'index.ts'),
+  ], {
+    cwd: consumerDir,
+    stage: 'nodenext-classify-surface',
+    env: { NODE_OPTIONS: pluginSdkPreparedScriptEnv(process.env).NODE_OPTIONS },
+  });
   await writeProjectFile(consumerDir, 'tsconfig.json', JSON.stringify(buildNodeNextTsconfig(), null, 2));
-  await writeProjectFile(
-    consumerDir,
-    'src/index.ts',
-    renderNormalSurfaceProbeSource(classifiedSurface),
-  );
   await writeProjectFile(
     consumerDir,
     'src/negative.ts',
