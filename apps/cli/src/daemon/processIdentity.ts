@@ -68,6 +68,7 @@ export type ProcessBirthInspection =
 async function observeProcessBirth(
     pid: number,
     dependencies: ReadProcessIdentityByPidDependencies,
+    expectedParentPid?: number,
 ): Promise<ProcessBirthInspection> {
     const platform = dependencies.platform ?? process.platform;
     try {
@@ -77,7 +78,7 @@ async function observeProcessBirth(
         const row = snapshot.rows.find(candidate => candidate.pid === pid);
         if (!row) return snapshot.partial?.some(partial => partial.pid === pid && partial.missing.includes('start'))
             ? { status: 'unknown', reason: 'birth_unreadable' } : { status: 'absent' };
-        if (row.state === 'zombie') return { status: 'absent' };
+        if (row.state === 'zombie' || (expectedParentPid !== undefined && row.ppid !== expectedParentPid)) return { status: 'absent' };
         if (platform === 'darwin' && !row.start.native) return { status: 'unknown', reason: 'native_birth_missing' };
         return { status: 'same', witness: { pid, start: row.start } };
     } catch { return { status: 'unknown', reason: 'read_failed' }; }
@@ -87,8 +88,9 @@ async function observeProcessBirth(
 export async function captureProcessBirthWitness(
     pid: number,
     dependencies: ReadProcessIdentityByPidDependencies = {},
+    expectedParentPid?: number,
 ): Promise<ProcessBirthWitness | null> {
-    const observation = await observeProcessBirth(pid, dependencies);
+    const observation = await observeProcessBirth(pid, dependencies, expectedParentPid);
     return observation.status === 'same' ? observation.witness : null;
 }
 

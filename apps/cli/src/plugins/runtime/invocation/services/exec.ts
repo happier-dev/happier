@@ -33,6 +33,7 @@ import {
 } from '../../exec/loopbackWebSocket';
 import {
     associateSupervisedPluginProcessHandleForHost,
+    didSupervisedPluginProcessLoseLocalHolderForHost,
     spawnSupervisedPluginProcess,
     type SupervisedPluginProcess,
     type SupervisedPluginGracefulStop,
@@ -288,7 +289,10 @@ export function observeAgentNativeProcessLossForHost(
     const onProcessLost = launch.role === 'primary' ? launch.onProcessLost : undefined;
     if (!onProcessLost) return;
     void process.waitForExit().then(async ({ observed, requestedBy }) => {
-        if (requestedBy.kind !== 'none' || observed.kind === 'failed') return;
+        if (requestedBy.kind !== 'none') return;
+        // An attached holder can end without reporting an Agent exit code.
+        // Unlike a spawn failure, this ends work already owned by the Agent.
+        if (observed.kind === 'failed' && !didSupervisedPluginProcessLoseLocalHolderForHost(process)) return;
         await onProcessLost(Date.now());
     }).catch(() => {
         logger.warn('[PluginExec] Could not publish loss of the Session Agent process');

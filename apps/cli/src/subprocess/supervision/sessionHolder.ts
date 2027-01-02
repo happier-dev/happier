@@ -29,7 +29,8 @@ import { PROCESS_TERMINATION_GRACE_MS } from './terminationPolicy';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import { resolveHolderWorkspaceCommand } from '@/workspaces/source/holderWorkspaceCommand';
 import { PROCESS_OWNER_ENV_KEY, parseProcessOwnerTag } from '@/processes/ownerTag';
-import { captureProcessBirthWitness, inspectProcessBirthWitness, ProcessBirthWitnessSchema } from '@/daemon/processIdentity';
+import { captureProcessBirthWitness, inspectProcessBirthWitness, ProcessBirthWitnessSchema, type ProcessBirthWitness } from '@/daemon/processIdentity';
+import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { z } from 'zod/mini';
 import { createWindowsJobCustodyName, parseProcessCustodyHandshakeLine, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
 import { setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
@@ -288,7 +289,7 @@ export async function captureHeldExecutionRunAgent(child: SessionHolderChild): P
     await child.attached;
     const { holderPid, pid, socketPath } = child;
     if (child.target || child.role !== 'auxiliary' || child.hasExitedAgent || holderPid === undefined || pid === undefined) return null;
-    const [holder, agent] = await Promise.all([captureProcessBirthWitness(holderPid), captureProcessBirthWitness(pid)]);
+    const [holder, agent] = await Promise.all([captureProcessBirthWitness(holderPid), child.readRecordedAgentBirth()]);
     if (!holder || !agent || child.hasExitedAgent) return null;
     return { socketPath, holder, agent };
 }
@@ -847,6 +848,7 @@ export class SessionHolderChild extends HolderProcess {
     private readonly holderScope = currentSessionHolderScope();
     private readonly transcriptScope = currentHostedSessionHolderScope();
     private releaseAgentTree: (() => void) | undefined;
+    private agentBirth: Promise<ProcessBirthWitness | null> | undefined;
     private holderInstanceId: string | undefined;
     /** The hello can report a terminal Agent before replay reaches its exit frame. */
     private exitedOnAttach = false;
@@ -883,6 +885,12 @@ export class SessionHolderChild extends HolderProcess {
         this.releaseAgentTree?.();
         // A target's pids are not local. A detached or exited holder cannot admit new peers.
         if (this.target || this.closed || this.hasExitedAgent) return;
+        const agentPid = this.pid;
+        const holderPid = this.holderPid;
+        if (!this.agentBirth && agentPid !== undefined && holderPid !== undefined) {
+            // Record the Agent while its holder still owns it. A PID read after loss can name a different process.
+            this.agentBirth = captureProcessBirthWitness(agentPid, {}, holderPid);
+        }
         const releaseHolder = this.holderPid === undefined ? undefined
             : indexSessionAgentTreeRoot(this.holderPid, { scope: this.holderScope, groupLeader: false,
                 ...(process.platform === 'win32' ? { jobName: sessionHolderWindowsJobName(this.socketPath) } : {}) });
@@ -893,6 +901,10 @@ export class SessionHolderChild extends HolderProcess {
             releaseAgent?.();
             this.releaseAgentTree = undefined;
         };
+    }
+
+    readRecordedAgentBirth(): Promise<ProcessBirthWitness | null> | undefined {
+        return this.agentBirth;
     }
 
     /** Asks the holder to signal the Agent's process group (Windows: the Agent root). */
@@ -1135,9 +1147,25 @@ export class SessionHolderChild extends HolderProcess {
             this.pendingReplies.clear();
             if (this.closed) return;
             if (this.socketPath.endsWith('.ops')) this.endWorkspaceConnection();
-            if (!this.target && this.attachmentLive && this.pid !== undefined && this.holderPid !== undefined && !isPidPresent(this.holderPid)) {
-                this.observeLocalHolderEnd();
-                return;
+            if (!this.target && this.attachmentLive && this.pid !== undefined && this.holderPid !== undefined) {
+                if (!isPidPresent(this.holderPid)) {
+                    void this.observeLocalHolderEnd();
+                    return;
+                }
+                if (!this.exitSeen) {
+                    const holderPid = this.holderPid;
+                    // The workspace listener does not displace an Agent attachment.
+                    // Transport connect is enough to finish the probe, even without a hello.
+                    const probe = connect(`${this.socketPath}.ops`);
+                    probe.once('error', () => { /* Close owns the outcome, regardless of the transport error. */ });
+                    probe.once('connect', () => probe.destroy());
+                    probe.once('close', () => {
+                        if (this.closed || this.socket) return;
+                        if (!isPidPresent(holderPid)) void this.observeLocalHolderEnd();
+                        else this.emit('holderDisconnected');
+                    });
+                    return;
+                }
             }
             if (this.exitSeen && (!this.target || this.streamsEnded)) {
                 if (!this.streamsEnded) this.emit('holderDisconnected');
@@ -1433,12 +1461,29 @@ export class SessionHolderChild extends HolderProcess {
     }
 
     /** The local holder can no longer deliver Agent output or status. */
-    observeLocalHolderEnd(): void {
+    async observeLocalHolderEnd(): Promise<void> {
         // Wait for socket EOF to give the holder's final frames priority. A
         // detached client has already given custody to another attachment.
         if (this.socket || this.closed || this.streamsEnded || !this.attachmentLive) return;
         this.holderConnectionFailed = true;
         this.closed = true;
+        if (!this.hasExitedAgent) {
+            try {
+                const birth = await this.agentBirth;
+                if (birth) {
+                    const result = await terminateProcessTree({ targets: [birth], tree: true, policy: 'kill' });
+                    if (result.status !== 'complete') {
+                        logger.warn('[SessionHolder] Agent tree cleanup after holder loss could not be verified', {
+                            outcomes: result.outcomes.map(outcome => outcome.reason ?? outcome.outcome),
+                        });
+                    }
+                } else if (this.pid !== undefined && isPidPresent(this.pid)) {
+                    logger.warn('[SessionHolder] Agent birth could not be verified before holder loss');
+                }
+            } catch {
+                logger.warn('[SessionHolder] Agent tree cleanup after holder loss failed');
+            }
+        }
         this.observeExit({ code: null, signal: null });
         this.observeStreamsClosed();
     }
@@ -1583,7 +1628,7 @@ export function spawnSessionHolderChild(
         if (!settled) {
             if (!heldLaunchHelper || retainRunLauncher || code !== 0) ended();
         } else if (!heldLaunchHelper) {
-            child.observeLocalHolderEnd();
+            void child.observeLocalHolderEnd();
         }
     });
     // The holder closes its stdout after the readiness line; only an end without one is a failure.

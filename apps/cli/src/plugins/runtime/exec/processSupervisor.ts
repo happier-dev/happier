@@ -72,6 +72,11 @@ export function readSupervisedPluginProcessIdForHost(
     return HOST_PROCESS_CHILDREN.get(handle)?.pid ?? null;
 }
 
+export function didSupervisedPluginProcessLoseLocalHolderForHost(handle: PluginProcessHandle): boolean {
+    const child = HOST_PROCESS_CHILDREN.get(handle);
+    return child instanceof SessionHolderChild && !child.target && child.holderConnectionFailed && child.hasExitedAgent;
+}
+
 /** Lease settlement is distinct from proof that every descendant was cleaned. */
 export type SupervisedProcessSettlement = Readonly<{ status: 'ended'; remainder?: 'unobserved' }>;
 

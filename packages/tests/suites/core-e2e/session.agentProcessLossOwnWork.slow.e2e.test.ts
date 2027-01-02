@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -9,7 +11,11 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
-it.each(['plain', 'e2ee'] as const)('records each lost Agent process while the same %s Session host stays online', async encryptionMode => {
+it.each([
+  { encryptionMode: 'plain', lostProcess: 'Agent' },
+  { encryptionMode: 'e2ee', lostProcess: 'Agent' },
+  { encryptionMode: 'e2ee', lostProcess: 'holder' },
+] as const)('records each lost $lostProcess while the same $encryptionMode Session host stays online', async ({ encryptionMode, lostProcess }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`agent-process-loss-${encryptionMode}`);
   const fixture = await startProjectDaemonFixture({
@@ -58,8 +64,32 @@ it.each(['plain', 'e2ee'] as const)('records each lost Agent process while the s
       await waitFor(async () => (await read()).latestTurnStatus === 'in_progress', {
         timeoutMs: 60_000, context: 'the Agent’s held turn is in progress',
       });
+      let pidToKill = pid;
+      if (lostProcess === 'holder') {
+        const markerDir = join(machine.homeDir, 'tmp', 'daemon-sessions');
+        await waitFor(async () => {
+          for (const name of (await readdir(markerDir)).filter(name => name.endsWith('.json'))) {
+            const json = await readFile(join(markerDir, name), 'utf8').catch((error: NodeJS.ErrnoException) => {
+              if (error.code === 'ENOENT') return null;
+              throw error;
+            });
+            if (json === null) continue;
+            const marker = JSON.parse(json) as {
+              happySessionId?: string;
+              heldAgentsV1?: readonly { agentPid: number; holderPid: number }[];
+            };
+            if (marker.happySessionId !== sessionId) continue;
+            const held = marker.heldAgentsV1?.find(agent => agent.agentPid === pid);
+            if (held && held.holderPid > 1 && held.holderPid !== pid) {
+              pidToKill = held.holderPid;
+              return true;
+            }
+          }
+          return false;
+        }, { timeoutMs: 15_000, context: 'the Session records the holder of its current Agent' });
+      }
       const killedAt = Date.now();
-      process.kill(pid, 'SIGKILL');
+      process.kill(pidToKill, 'SIGKILL');
       await waitFor(async () => (await read()).latestTurnStatus === 'failed', {
         timeoutMs: 60_000, context: 'the Session closes the lost Agent’s turn',
       });

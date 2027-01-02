@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -585,6 +585,33 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
       expect(exit).toEqual({ code: 0, signal: null });
     }
   }, 60_000);
+
+  it('fails a pending workspace request when the holder reports exit', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stream = Object.assign(new EventEmitter(), { stdin, stdout, stderr: new PassThrough() });
+    const holder = Object.assign(new EventEmitter(), {
+      holderConnectionFailed: false,
+      spawnStream: () => stream,
+    }) as unknown as SessionHolderChild;
+
+    const client = getHolderConfinedWorkerClient(holder, '/fake/helper', '/fake/guest');
+    try {
+      const requestSent = once(stdin, 'data');
+      const pending = client.meta('stat', 'a.txt');
+      const failure = expect(pending).rejects.toMatchObject({ code: 'workspace_target_unavailable' });
+      stdout.write(`${JSON.stringify({ v: 1, t: 'workspace-confined-serve-ready' })}\n`);
+      expect(String((await requestSent)[0])).toContain('"relativePath":"a.txt"');
+
+      holder.holderConnectionFailed = true;
+      holder.emit('exit', null, null);
+
+      await failure;
+      expect(stdin.writableEnded).toBe(true);
+    } finally {
+      closeHolderConfinedWorkers(holder);
+    }
+  });
 
   it('propagates worker stdin drain backpressure in VirtualConfinedSyncProcess without hanging on close', async () => {
     const fakeHolder = Object.assign(new EventEmitter(), {

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { Duplex, PassThrough } from 'node:stream';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +19,7 @@ import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionSc
 import { createAcpNdJsonStream } from '@/agent/acp/createAcpNdJsonStream';
 import { ACP_SESSION_HOLDER_HANDSHAKE } from '@/agent/acp/acpSessionHolderHandshake';
 
+import { inspectProcessBirthWitness, captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
 import { adoptSessionHolderChild, attachSessionHolderChild, createSessionHolderSocketPath, currentSessionHolderScope, SESSION_HOLDER_ADOPT_ENV_KEY, readSessionAgentTreeJobNames, readSessionAgentTreeScopes, sessionHolderWindowsJobName, SessionHolderChild, spawnSessionHolderChild } from './sessionHolder';
@@ -30,6 +32,22 @@ import { createSessionHolderAdoption, JSON_RPC_FRAME_CODEC, JSON_RPC_INITIALIZE_
  * pending output. Runner 2 adopts the same Agent through the launch decision's
  * adopt form. Only the Agent is a fixture.
  */
+
+const holderPresence = vi.hoisted(() => ({ brieflyPresent: undefined as number | undefined }));
+
+vi.mock(import('@happier-dev/cli-common/process'), async importOriginal => {
+    const actual = await importOriginal();
+    return {
+        ...actual,
+        isPidPresent: (pid: number) => {
+            if (holderPresence.brieflyPresent === pid) {
+                holderPresence.brieflyPresent = undefined;
+                return true;
+            }
+            return actual.isPidPresent(pid);
+        },
+    };
+});
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
 // The prepared native holder (the one every Agent launch uses) when no explicit test build is named.
@@ -357,6 +375,7 @@ describeHolder('per-Session holder adopt contract', () => {
     afterEach(() => {
         for (const pid of started) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
         started.clear();
+        holderPresence.brieflyPresent = undefined;
     });
 
     const readLog = async (log: string) => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { method: string; id: number | null });
@@ -366,7 +385,10 @@ describeHolder('per-Session holder adopt contract', () => {
         { adopted: false, signal: 'SIGTERM' },
         { adopted: true, signal: 'SIGKILL' },
         { adopted: true, signal: 'SIGTERM' },
-    ] as const)('ends the Agent stream once when the holder dies ($adopted, $signal)', async ({ adopted, signal }) => {
+        { adopted: true, signal: 'SIGKILL', socketClosesFirst: true },
+        { adopted: true, signal: 'SIGKILL', socketClosesFirst: true, closesBeforeHello: true },
+    ] as const)('ends the Agent stream once after reaping the Agent ($adopted, $signal, socket closes first: $socketClosesFirst, probe closes: $closesBeforeHello)', async (scenario) => {
+        const { adopted, signal } = scenario;
         const socketPath = createSessionHolderSocketPath();
         const original = spawnSessionHolderChild({
             executablePath: holderExecutable,
@@ -374,35 +396,87 @@ describeHolder('per-Session holder adopt contract', () => {
             role: 'primary',
             command: process.execPath,
             // A provider can still be running when the holder's connection closes.
-            args: ['-e', 'setInterval(() => {}, 1000)'],
+            args: ['-e', 'process.stdin.resume(); process.stdout.write("ready"); setInterval(() => {}, 1000)'],
         });
         let active = original;
         const exits: unknown[][] = [];
-        original.on('exit', (...status) => exits.push(status));
+        const agentAliveAtExit: Promise<string>[] = [];
+        let agentWitness: Awaited<ReturnType<typeof captureProcessBirthWitness>>;
+        const recordExit = (...status: unknown[]) => {
+            exits.push(status);
+            agentAliveAtExit.push(agentWitness ? inspectProcessBirthWitness(agentWitness).then(result => result.status) : Promise.resolve('unknown'));
+        };
+        original.on('exit', recordExit);
+        const agentReady = once(original.stdout!, 'data');
+        const closingProbe = 'closesBeforeHello' in scenario ? createServer(socket => socket.destroy()) : undefined;
         try {
             await once(original, 'spawn');
             own(original);
+            expect(String((await agentReady)[0])).toBe('ready');
             const holderPid = original.holderPid!;
             const agentPid = original.pid!;
+            agentWitness = await captureProcessBirthWitness(agentPid);
+            expect(agentWitness).not.toBeNull();
             if (adopted) {
                 await original.handOver();
                 active = adoptSessionHolderChild({ socketPath, role: 'primary', expected: { holderPid, agentPid } });
-                active.on('exit', (...status) => exits.push(status));
+                active.on('exit', recordExit);
                 await once(active, 'spawn');
                 expect(active.pid).toBe(agentPid);
                 expect(exits).toEqual([]);
             }
 
+            if (closingProbe) {
+                // Simulate the transport going away after accepting the probe, before a holder hello.
+                await unlink(`${socketPath}.ops`);
+                closingProbe.listen(`${socketPath}.ops`);
+                await once(closingProbe, 'listening');
+            }
             const streamsClosed = once(active, 'close');
+            if ('socketClosesFirst' in scenario) holderPresence.brieflyPresent = holderPid;
             process.kill(holderPid, signal);
             await vi.waitFor(() => expect(exits).toEqual([[null, null]]), { timeout: 2_000 });
             await expect(streamsClosed).resolves.toEqual([null, null]);
             expect(exits).toEqual([[null, null]]);
             expect(active.hasExitedAgent).toBe(true);
+            expect(await Promise.all(agentAliveAtExit)).toEqual(['absent']);
         } finally {
+            closingProbe?.close();
             active.detach();
         }
     }, 10_000);
+
+    it('reports a disconnect without waiting for a workspace hello from a live holder', async () => {
+        const socketPath = createSessionHolderSocketPath();
+        const original = spawnSessionHolderChild({
+            executablePath: holderExecutable,
+            socketPath,
+            role: 'primary',
+            command: process.execPath,
+            args: ['-e', 'process.stdin.resume()'],
+        });
+        let replacement: SessionHolderChild | undefined;
+        let probe: Socket | undefined;
+        const silentProbe = createServer(socket => { probe = socket; });
+        try {
+            await once(original, 'spawn');
+            own(original);
+            await unlink(`${socketPath}.ops`);
+            silentProbe.listen(`${socketPath}.ops`);
+            await once(silentProbe, 'listening');
+            const disconnected = vi.fn();
+            original.once('holderDisconnected', disconnected);
+            replacement = await attachSessionHolderChild(socketPath, 'primary');
+            await vi.waitFor(() => expect(disconnected).toHaveBeenCalledOnce(), { timeout: 2_000 });
+            expect(original.hasExitedAgent).toBe(false);
+            expect(replacement.pid).toBe(original.pid);
+        } finally {
+            replacement?.detach();
+            original.detach();
+            probe?.destroy();
+            silentProbe.close();
+        }
+    });
 
     it('adopts the held Agent: no second handshake, the held request completes, and a new request with the same local id gets its own answer', async () => {
         const log = join(directory, 'jsonrpc.log');
