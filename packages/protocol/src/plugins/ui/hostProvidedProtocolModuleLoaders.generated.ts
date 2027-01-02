@@ -866,6 +866,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/artifacts/portableCrewV1': () => require('@happier-dev/protocol/artifacts/portableCrewV1'),
     '@happier-dev/protocol/artifacts/portableStartArtifactsV1': () => require('@happier-dev/protocol/artifacts/portableStartArtifactsV1'),
     '@happier-dev/protocol/artifacts/publicPageV1': () => require('@happier-dev/protocol/artifacts/publicPageV1'),
+    '@happier-dev/protocol/artifacts/returnedItemArtifactV1': () => require('@happier-dev/protocol/artifacts/returnedItemArtifactV1'),
     '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff': () => require('@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff'),
     '@happier-dev/protocol/artifacts/teamArtifactReferenceV1': () => require('@happier-dev/protocol/artifacts/teamArtifactReferenceV1'),
     '@happier-dev/protocol/auth/accountAdmission': () => require('@happier-dev/protocol/auth/accountAdmission'),
