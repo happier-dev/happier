@@ -4914,6 +4914,75 @@ describe('Studio tools on a brand-new Work', () => {
         expect(DESIGN_MIX_ATTACHMENT.value.parse(request.seed.attachments![0]!.value.value)).toMatchObject(basis);
     }
 
+    it.each(['Refine', 'Ask agent'] as const)('hands on what the Home canvas shows after a refused edit, and the edit after Retry (%s)', async handoff => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        work.frames[frameId]!.layerTree = importDesignHtml('<h1 data-node-id="pricing-title">Pricing</h1>');
+        const layerId = work.frames[frameId]!.layerTree.roots[0]!;
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true };
+        let head = opened;
+        let refuse = true;
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        const onRefine = vi.fn<NonNullable<DesignEditorMountInput['onRefine']>>(async () => {});
+        const send = vi.fn(async (value: JsonValue) => runSessionInputHandoffV1(SessionInputHandoffInputV1Schema.parse(value), {
+            async send() { throw new Error('Standalone feedback opens a draft.'); },
+            async author() { return { ok: true, result: { kind: 'opened', draftId: 'feedback', destination: 'newSession' } }; },
+        }));
+        const studio = await mountBlank({ opened, onStatus, onRefine, reopen: async () => head,
+            chrome: handoff === 'Ask agent' ? 'touch' : 'studio',
+            hostApi: { openSideChat: async () => {}, publishCurrentUiContext() {} },
+            editorOptions: { initialSelection: { frameId, layerId },
+                ...(handoff === 'Ask agent' ? { initialFeedback: { frameId, layerId, audience: 'agent' } } : {}) },
+            executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) return send(value);
+                if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+                if (refuse) throw new PluginError({ code: 'version_mismatch', message: 'The saved Design changed.' });
+                const edit = value as { operations: unknown; mutationId: string };
+                const revision = { headerVersion: 1, bodyVersion: 2 };
+                const { work, inverse } = editDesignWorkLayers(head.work, frameId, DesignLayerEditBatchV1Schema.parse(edit.operations), revision.bodyVersion);
+                head = { ...head, work, revision };
+                return { verdict: 'committed', mutationId: edit.mutationId, revision, frameRevision: work.frames[frameId]!.frameRevision,
+                    result: { inverse } };
+            },
+        });
+        const press = async () => {
+            if (handoff === 'Refine') await act(async () => studio.button('Refine').click());
+            else {
+                const thread = studio.host.querySelector('[aria-label="Comment thread"]')!;
+                const field = thread.querySelector('textarea')!;
+                await act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Review this heading.');
+                    field.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            }
+            await studio.settle();
+        };
+        await typeCheckoutHeading(checkoutLayer(studio.host, frameId, 'h1[data-sc-layer]'), 'Revised pricing');
+        await vi.waitFor(() => expect(onStatus.mock.lastCall?.[1]?.label).toBe('Retry'));
+        const retry = onStatus.mock.lastCall![1]!;
+        expect(checkoutLayer(studio.host, frameId, 'h1[data-sc-layer]').textContent).toBe('Pricing');
+        if (handoff === 'Refine') {
+            await press();
+            expect(onRefine).toHaveBeenCalledExactlyOnceWith(opened.revision);
+            onRefine.mockClear();
+        }
+
+        refuse = false;
+        await act(async () => retry.run());
+        expect(Object.values(head.work.frames[frameId]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ kind: 'text', text: 'Revised pricing' }),
+        );
+        await press();
+        if (handoff === 'Refine') expect(onRefine).toHaveBeenCalledExactlyOnceWith(head.revision);
+        else expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            newSession: { kind: 'new', seed: expect.objectContaining({ currentUiContext: expect.objectContaining({
+                detail: { target: expect.objectContaining({ baseRevision: head.revision }) },
+            }) }) },
+        }));
+    });
+
     it('reopens the refused checkout reply for the same guest and checkout', async () => {
         const work = createPricingWork();
         const ref = { kind: 'repo', machineId: 'desk', workspaceId: 'web', path: '.happier/designs/one/work.json' } as const;
@@ -6461,6 +6530,77 @@ describe('Studio tools on a brand-new Work', () => {
         if (image) {
             expect(priorSaves).toBe(1);
             expect(saved.media?.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+        }
+    });
+
+    it.each(['Ask agent', 'Build this'] as const)('waits for the checkout draft to be saved before %s', async handoff => {
+        const { opened, invoke, siblingId, read } = await checkoutStudioFixture();
+        const layerId = opened.work.frames[siblingId]!.layerTree.roots[0]!;
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        const onImplementRepo = vi.fn<NonNullable<DesignEditorMountInput['onImplementRepo']>>(async () => {});
+        const send = vi.fn(async (_value: JsonValue) => runSessionInputHandoffV1(SessionInputHandoffInputV1Schema.parse(_value), {
+            async send() { throw new Error('Standalone feedback opens a draft.'); },
+            async author() { return { ok: true, result: { kind: 'opened', draftId: 'feedback', destination: 'newSession' } }; },
+        }));
+        let refuse = true;
+        const studio = await mountBlank({ opened, onStatus, onImplementRepo,
+            hostApi: { openSideChat: async () => {}, publishCurrentUiContext() {} },
+            editorOptions: { initialSelection: { frameId: siblingId, layerId },
+                ...(handoff === 'Ask agent' ? { initialFeedback: { frameId: siblingId, layerId, audience: 'agent' } } : {}) },
+            executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_ACTION_IDS.edit && refuse) throw new PluginError({ code: 'version_mismatch' });
+                if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) return send(value);
+                return invoke(id, value);
+            },
+        });
+        const heading = () => checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]');
+        const press = async () => {
+            if (handoff === 'Build this') {
+                if (!studio.button('Build this')) await act(async () => studio.button('Export / Code').click());
+                await act(async () => studio.button('Build this').click());
+            } else {
+                const thread = studio.host.querySelector('.dce-thread')!;
+                const field = thread.querySelector('textarea')!;
+                await act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Review this heading.');
+                    field.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            }
+            await studio.settle();
+        };
+        await typeCheckoutHeading(heading(), 'Revised checkout');
+        await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+        expect(heading().textContent).toBe('Revised checkout');
+        await press();
+        expect(send).not.toHaveBeenCalled();
+        expect(onImplementRepo).not.toHaveBeenCalled();
+        expect(onStatus).toHaveBeenLastCalledWith('The checkout changed before this edit was saved.');
+        expect(heading().textContent).toBe('Revised checkout');
+
+        refuse = false;
+        await act(async () => studio.button('Refresh').click());
+        await vi.waitFor(() => expect(heading().textContent).toBe('Checkout'));
+        await act(async () => studio.button('Undo').click());
+        const saveDraft = onStatus.mock.lastCall?.[1];
+        expect(saveDraft?.label).toBe('Save draft');
+        await act(async () => saveDraft?.run());
+        const saved = await read();
+        expect(Object.values(saved.work.frames[siblingId]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ kind: 'text', text: 'Revised checkout' }),
+        );
+        await press();
+        if (handoff === 'Build this') {
+            expect(onImplementRepo).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ ref: opened.ref, repoSaveBasis: saved.repoSaveBasis }), siblingId,
+            );
+        } else {
+            expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                newSession: { kind: 'new', seed: expect.objectContaining({ currentUiContext: expect.objectContaining({
+                    detail: expect.objectContaining({ repoSaveBasis: saved.repoSaveBasis }),
+                }) }) },
+            }));
         }
     });
 

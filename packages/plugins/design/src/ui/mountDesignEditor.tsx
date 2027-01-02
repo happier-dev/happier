@@ -1747,7 +1747,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(linkedLayer && saved?.artifact ? { target: designCanvasNodeRef(saved.work, saved.artifact, linkedLayer) } : {}),
       ...selected,
     };
-    const revision = artifact ? artifact.revision.bodyVersion : repo?.basis;
+    const revision = 'revision' in saved.exportTarget ? saved.exportTarget.revision.bodyVersion : saved.exportTarget.repoSaveBasis;
     const request: Parameters<PluginUiHostApi['openSideChat']>[0] = { kind: 'seed', record: refinementRecord, seed: {
       prompt,
       ...(selected ? { attachments: [designSelectionAttachment({ ...saved.basis, ...selected })] } : {}),
@@ -1841,23 +1841,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function tellAgent(target: { frameId: string; nodeId: string }, note: string): Promise<DesignCommentSubmissionResult | undefined> {
     if (input.signal.aborted) return;
     try {
-      const saved = repo ? await savedWork({ leaveRetryVisible: true }) : undefined;
-      const frame = saved?.work.frames[target.frameId];
-      const pin = saved?.exportTarget;
-      if (repo && (!pin || !('repoSaveBasis' in pin))) return { accepted: false };
-      if (pin && 'repoSaveBasis' in pin && (!frame || !Object.hasOwn(frame.layerTree.nodes, target.nodeId))) {
+      const saved = await savedWork({ leaveRetryVisible: true });
+      if (!saved) return { accepted: false };
+      const frame = saved.work.frames[target.frameId];
+      const pin = saved.exportTarget;
+      if (!frame || !Object.hasOwn(frame.layerTree.nodes, target.nodeId)) {
         throw new Error(say('plugins.design.ui.theSelectedFrameIsNo', 'The selected frame is no longer in the design.'));
       }
       const result = await tellDesignAgent(input.executeAction, { serverId: input.serverId,
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}), title, work: saved?.work ?? work,
-        target: pin && 'repoSaveBasis' in pin && frame ? { ...target, ...pin, frameRevision: frame.frameRevision,
-          viewportId: frame.viewportId, modeId: frame.modeId } : nodeRef(target), note }, { ...options, host: input.hostApi });
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}), title: saved.title, work: saved.work,
+        target: 'repoSaveBasis' in pin ? { ...target, ...pin, frameRevision: frame.frameRevision,
+          viewportId: frame.viewportId, modeId: frame.modeId } : designCanvasNodeRef(saved.work, pin, target), note }, { ...options, host: input.hostApi });
       if (!root || input.signal.aborted) return;
       input.onStatus(result.handoff.outcome);
       return result;
     } catch (error) {
       await presentActionFailure(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'));
       return { accepted: false };
+    }
+  }
+
+  async function refineSaved(refine: (revision: ArtifactRevisionV1) => Promise<void>) {
+    try {
+      const saved = await savedWork({ leaveRetryVisible: true });
+      if (saved?.artifact) await refine(saved.artifact.revision);
+    } catch (error) {
+      await presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.'));
     }
   }
 
@@ -1962,7 +1971,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const saved = await savedWork();
     const nodeId = saved?.work.frames[frameId]?.layerTree.roots[0];
     if (!saved?.artifact || !nodeId) throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
-    const target = nodeRef({ frameId, nodeId });
+    const target = designCanvasNodeRef(saved.work, saved.artifact, { frameId, nodeId });
     const prompt = `Change the design so that it matches Built ${number}: ${text}`;
     if (sessionId === undefined) await openRefinementDraft(prompt, target);
     else {
@@ -1996,16 +2005,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     resumed?: DesignProposalAskSubmission): Promise<DesignCommentSubmissionResult | undefined> {
     const host = input.hostApi;
     const { frameId, nodeId } = proposal.target;
-    const frame = work.frames[frameId];
     if (!host || !artifact || observationSignal.aborted) return;
-    if (!resumed && (!frame || !Object.hasOwn(frame.layerTree.nodes, nodeId))) {
-      input.onStatus(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
-      return;
+    let target = resumed?.target;
+    if (!target) {
+      const saved = await savedWork({ leaveRetryVisible: true }).catch(async error => {
+        await presentActionFailure(error, say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.'));
+        return undefined;
+      });
+      if (!saved?.artifact) return { accepted: false };
+      const frame = saved.work.frames[frameId];
+      if (!frame || !Object.hasOwn(frame.layerTree.nodes, nodeId)) {
+        input.onStatus(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
+        return;
+      }
+      target = { ...proposal.target, ...designCanvasNodeRef(saved.work, saved.artifact, proposal.target) };
     }
     if (continuation?.pending && pluginJsonValuesEqual(continuation.ref, proposal.ref)) {
       return { accepted: false, handoff: continuation.pending };
     }
-    const target = resumed?.target ?? { ...proposal.target, ...nodeRef(proposal.target) };
     const destination = resumed?.destination ?? (proposal.producerSessionId
       ? { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId } : undefined);
     const previousContinuation = continuation;
@@ -2153,13 +2170,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function openRepoShare(anchor?: PluginUiOpenResourceAnchorV1) {
     await pending;
     await followCheckout();
-    if (!repo || repo.failure || !root || input.signal.aborted) return;
-    if (restoredCheckoutDraft()) {
-      offerSaveRestoredDraft();
-      return;
-    }
-    const photoCount = committed ? readDesignReviewAlbum(committed)?.length : undefined;
-    await input.openRepoShare?.({ ref: repo.ref, name: title, repoSaveBasis: repo.basis, ...(photoCount === undefined ? {} : { photoCount }) }, anchor);
+    const saved = await savedWork({ leaveRetryVisible: true });
+    if (!saved || !('repoSaveBasis' in saved.exportTarget)) return;
+    const photoCount = readDesignReviewAlbum(saved.work)?.length;
+    await input.openRepoShare?.({ ...saved.exportTarget, name: saved.title, ...(photoCount === undefined ? {} : { photoCount }) }, anchor);
   }
 
   async function commitCheckout() {
@@ -3216,10 +3230,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       });
       return;
     }
-    const saved = await savedWork().then(result => {
-      if (repo?.failure) throw repo.failure.cause;
-      return result;
-    }).catch((error: unknown) => {
+    const saved = await savedWork().catch((error: unknown) => {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBeCreated', 'The design could not be created.')));
       return undefined;
     });
@@ -3443,7 +3454,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function exportBasis() {
     const saved = await savedWork();
     input.signal.throwIfAborted();
-    if (restoredCheckoutDraft() || repo?.failure) {
+    if (restoredCheckoutDraft()) {
       throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
     }
     if (!saved) throw new Error(say('plugins.design.ui.theExportCouldNotBe', 'The export could not be generated.'));
@@ -3745,7 +3756,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ...(visitorImprovement && work.frames[visitorImprovement.frameId]
             ? { initialFrameId: visitorImprovement.frameId } : {}),
         } : undefined;
-    const onRefine = input.onRefine && artifact ? input.onRefine.bind(undefined, artifact.revision) : undefined;
+    const refine = input.onRefine;
+    const onRefine = refine && artifact ? () => refineSaved(refine) : undefined;
     const discussionProjection = projected;
     const appearance = input.appearanceSource?.current();
     const onBack = appearance?.back && input.hostApi?.pageBack
@@ -4016,9 +4028,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             ...(input.onRefineNote ? { onRefineNote: (thread: DesignCommentThread) => {
               const parent = DiscussionMessageRefV1Schema.safeParse(thread.parent);
               if (!thread.reviewNote || !parent.success) return;
-              void input.onRefineNote?.(artifact.revision, {
-                text: thread.reviewNote, frameId: thread.frameId, nodeId: thread.nodeId, parentMessageRef: parent.data,
-              });
+              const text = thread.reviewNote;
+              void refineSaved(revision => input.onRefineNote!(revision, {
+                text, frameId: thread.frameId, nodeId: thread.nodeId, parentMessageRef: parent.data,
+              }));
             } } : {}),
           } : {})}
           {...(input.hostApi && !input.frozenPreview ? { onSendMarkup: sendMarkup, onSettleMarkupApproval: settleMarkupApproval, onMarkupApprovalOutcome: presentMarkupApprovalOutcome } : {})}
@@ -4485,16 +4498,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (waiting) await retrySave(waiting);
     const settlingEdits = waiting || writes > 0;
     const [queuedRefusal, backgroundRefusal] = await Promise.all([pending, backgroundRemoval]);
-    // The receipt can be ahead of the scene until its Work reopens, even after the queue settles.
-    const reopening = queuedRefusal?.retry?.writes[0]?.write.reopenSaved;
-    const refusal = (settlingEdits || reopening ? queuedRefusal : undefined) ?? backgroundRefusal;
+    // A checkout keeps the refused draft on the canvas. In Home the receipt can be ahead of the scene until its Work reopens.
+    const unsaved = repo ? queuedRefusal?.retry : queuedRefusal?.retry?.writes[0]?.write.reopenSaved;
+    const refusal = (settlingEdits || unsaved ? queuedRefusal : undefined) ?? backgroundRefusal;
     if (!root || input.signal.aborted) return undefined;
-    if (restoredCheckoutDraft()) {
-      if (!repo?.failure) offerSaveRestoredDraft();
+    if (restoredCheckoutDraft() && !repo?.failure) {
+      offerSaveRestoredDraft();
       return undefined;
     }
     if (refusal?.retry && leaveRetryVisible) return undefined;
     if (refusal) throw new Error(errorMessage(refusal.cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.')), { cause: refusal.cause });
+    if (repo?.failure) throw new Error(repo.failure.message, { cause: repo.failure.cause });
     if (!committed) throw new Error(say('plugins.design.ui.thisDesignCouldNotBeReloaded', 'This design could not be reloaded. Open it again, then try once more.'));
     const savedArtifact = artifact ? { ...artifact } : undefined;
     const exportTarget: { ref: DesignRepoRef; repoSaveBasis: DesignRepoSaveBasis } | Pick<ReturnType<typeof artifactBasis>, 'ref' | 'revision'> = repo
