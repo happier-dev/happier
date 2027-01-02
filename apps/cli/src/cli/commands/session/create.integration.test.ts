@@ -13,6 +13,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveBundledAgentRoutingIdForContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionKey';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -48,7 +49,7 @@ describe('happier session create (integration)', () => {
   let observedSpawnRequestId: string | null;
   let observedTarget: unknown;
   let fixtureFailure: unknown;
-  let mintAnswer: 'compatible' | 'unknown-field' | 'auth-unavailable';
+  let mintAnswer: 'compatible' | 'unknown-field' | 'upgrade' | 'auth-unavailable';
 
   beforeEach(async () => {
     happyHomeDir = await createTempDir('happier-cli-session-create-');
@@ -164,6 +165,15 @@ describe('happier session create (integration)', () => {
           const binding = { accountId, authentication: { kind: 'account' as const, tokenEpoch: 1 },
             serverIdentityId, actionId, requestId: envelope.requestId, target: envelope.target };
           if (url.pathname.endsWith('/execution-authorization')) {
+            for (const [name, value] of Object.entries(buildCurrentAccountStoredContentCompatibilityHttpHeaders())) {
+              expect(req.headers[name]).toBe(value);
+            }
+            if (mintAnswer === 'upgrade') {
+              res.statusCode = 426;
+              res.end(JSON.stringify({ error: 'client-upgrade-required',
+                requirement: { v: 1, kind: 'account-stored-content', minimumProtocolVersion: 5 } }));
+              return;
+            }
             if (mintAnswer === 'auth-unavailable') {
               res.statusCode = 503;
               res.end(JSON.stringify({ error: 'auth_unavailable' }));
@@ -257,7 +267,8 @@ describe('happier session create (integration)', () => {
     reloadConfiguration();
   });
 
-  it('returns a session_create JSON envelope and marks created=true', async () => {
+  it.each(['compatible', 'unknown-field'] as const)('creates a Session with a %s mint answer', async answer => {
+    mintAnswer = answer;
     const { handleSessionCommand } = await import('./index');
 
     const output = captureConsoleJsonOutput();
@@ -296,7 +307,7 @@ describe('happier session create (integration)', () => {
   });
 
   it.each([
-    'unknown-field',
+    'upgrade',
     'auth-unavailable',
   ] as const)('reports the %s mint answer without submitting the Session start', async answer => {
     mintAnswer = answer;
@@ -323,12 +334,9 @@ describe('happier session create (integration)', () => {
       expect(observedHttpRequests).not.toContain(`POST /v1/actions/${actionId}`);
       expect(observed).toMatchObject({ ok: false, kind: 'session_create', error: { code: 'auth_unavailable' } });
       const schemaWarnings = warnFile.mock.calls.filter(([message]) => message.includes('Invalid execution-authorization response'));
-      if (answer === 'unknown-field') {
+      if (answer === 'upgrade') {
         expect(observed.error).toMatchObject({ message: expect.stringMatching(/CLI.*Home.*[Uu]pdate/u), failureCause: { errorCode: 'client-upgrade-required' } });
-        expect(schemaWarnings).toEqual([[
-          expect.stringContaining('Invalid execution-authorization response'),
-          { issues: [{ code: 'unrecognized_keys', path: [], keys: ['futureInstallationRecipient'] }] },
-        ]]);
+        expect(schemaWarnings).toEqual([]);
       } else {
         expect(observed.error.message ?? '').not.toMatch(/update/iu);
         expect(schemaWarnings).toEqual([]);

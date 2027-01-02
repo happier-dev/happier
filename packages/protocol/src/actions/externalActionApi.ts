@@ -1,6 +1,6 @@
 import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { REVIEW_APPLY_ACTION_ID_V1 } from './actionIds.js';
-import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
@@ -2898,6 +2898,26 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     context.addIssue({ code: 'custom', path: ['managedFiniteWake'], message: 'Finite custody requires its exact original guest root and installed controller' });
   }
 })));
+/** Reads the Home's mint answer. Requests and retained proofs use the exact carrier. */
+export const ExternalActionExecutionAuthorizationAnswerV1Schema: typeof ExternalActionExecutionAuthorizationV1Schema =
+  createAnswerReadSchema(lazyZodSchema(() => {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema;
+    const recipient = ExternalActionInstallationRecipientV1Schema;
+    return z.safeExtend(authorization, {
+      binding: exactAnswerPart(authorization.shape.binding),
+      scmRefineSession: exactAnswerPart(authorization.shape.scmRefineSession),
+      requesterAccountContext: exactAnswerPart(authorization.shape.requesterAccountContext),
+      sessionProjectFilesSource: exactAnswerPart(authorization.shape.sessionProjectFilesSource),
+      invocationTransportKey: exactAnswerPart(authorization.shape.invocationTransportKey),
+      managedFiniteWake: exactAnswerPart(authorization.shape.managedFiniteWake),
+      installationRecipient: z.optional(z.safeExtend(recipient, {
+        installationBinding: exactAnswerPart(recipient.shape.installationBinding),
+        installationKeySelfBindingV1: exactAnswerPart(recipient.shape.installationKeySelfBindingV1),
+        custodianRecipient: exactAnswerPart(recipient.shape.custodianRecipient),
+      })),
+    });
+  }));
+
 /**
  * Admitted host-local Account ports, attached to the existing authorization
  * carrier only after requester custody has been proved. They are not wire

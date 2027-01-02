@@ -8,7 +8,7 @@ import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../../src/auth/accountPassw
 import { RECOVERY_HISTORY_KEY_BYTES, RECOVERY_HISTORY_ROOTS_OFFSET } from '../../src/auth/recoveryHistoryFormatV1.js';
 import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../../src/crypto/accountScopedCipherEnvelope.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../src/crypto/accountMlDsa65WireSizes.js';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../src/crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../src/crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX } from '../../src/ephemeralRunner/machineContentKeyBindingSchema.js';
 import { createDeploymentEnvironmentHeaderV1 } from '../../src/testing/deploymentHeaderFixturesV1.js';
 import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2 } from '../../src/machines/peer/mediation/directRouteGrantV2.js';
@@ -163,6 +163,34 @@ const sessionStatusRequest = {
     input: { sessionId: 'session-1' },
 } as const;
 
+export const executionAuthorization = {
+    v: 1,
+    token: 'fixture-token',
+    binding: {
+        serverIdentityId: installation.homeId,
+        accountId: installation.accountId,
+        custodianAccountId: installation.accountId,
+        authentication: { kind: 'account', tokenEpoch: 0 },
+        machineId: installation.machineId,
+        installationId: installation.installationId,
+        actionId: SESSION_STATUS_GET_ACTION_ID_V1,
+        requestId: sessionStatusRequest.requestId,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(sessionStatusRequest),
+        target: sessionStatusRequest.target,
+    },
+};
+
+const executionInstallationRecipient = {
+    installationId: installation.installationId,
+    installationMlDsa65PublicKey: installation.installationMlDsa65Pk,
+    installationXWingPublicKey: installation.installationXWingPk,
+};
+const selfBindingEnvelope = Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_SELF_TAG].bytes);
+selfBindingEnvelope[0] = ENCRYPTED_DATA_KEY_SELF_TAG;
+const sealedAuthorizationPart = {
+    kind: 'installation_sealed_v1', installationId: installation.installationId, ciphertext: 'opaque-sealed-part',
+};
+
 // The overlapping members below have precisely the same wire result as an earlier member.
 export const overlappingMembers: Readonly<Record<string, Readonly<Record<number, string>>>> = {
     DeploymentEnvironmentCreateResultV1Schema: {
@@ -181,22 +209,53 @@ export const overlappingMembers: Readonly<Record<string, Readonly<Record<number,
 
 // Add input examples here only for refinements or codecs the generator cannot satisfy.
 export const examples: Readonly<Record<string, readonly unknown[]>> = {
-    ExternalActionExecutionAuthorizationV1Schema: [{
-        v: 1,
-        token: 'fixture-token',
-        binding: {
-            serverIdentityId: installation.homeId,
-            accountId: installation.accountId,
-            custodianAccountId: installation.accountId,
-            authentication: { kind: 'account', tokenEpoch: 0 },
-            machineId: installation.machineId,
-            installationId: installation.installationId,
-            actionId: SESSION_STATUS_GET_ACTION_ID_V1,
-            requestId: sessionStatusRequest.requestId,
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(sessionStatusRequest),
-            target: sessionStatusRequest.target,
+    ExternalActionExecutionAuthorizationV1Schema: [executionAuthorization],
+    ExternalActionExecutionAuthorizationAnswerV1Schema: [
+        {
+            ...executionAuthorization,
+            installationRecipient: {
+                ...executionInstallationRecipient,
+                installationBinding: accountSignedInstallation,
+                installationKeySelfBindingV1: selfBindingEnvelope.toString('base64'),
+                custodianRecipient: {
+                    signedXWingRecipient: accountPqProof,
+                    recipientEd25519Pk: accountPqProof.binding.ed25519Pk,
+                    installation: accountSignedInstallation,
+                },
+            },
+            requesterAccountContext: sealedAuthorizationPart,
+            invocationTransportKey: sealedAuthorizationPart,
+            scmRefineSession: { sessionId: 'session-1', signature: signature.valueBase64Url },
         },
-    }],
+        {
+            ...executionAuthorization,
+            binding: {
+                ...executionAuthorization.binding, custodianAccountId: 'different-account', actionId: 'session.spawn_new',
+                target: { kind: 'machine', machineId: installation.machineId },
+                workspaceSyncAdmission: {
+                    relationshipId: 'relationship-1', sourceWorkspaceRefId: 'workspace-1',
+                    source: { actorAccountId: installation.accountId, custodianAccountId: installation.accountId, machineId: 'source',
+                        installationId: 'source-installation', role: 'manage', encryptionMode: 'plain' },
+                },
+            },
+            sessionProjectFilesSource: { ...sealedAuthorizationPart, installationId: 'source-installation' },
+        },
+        {
+            ...executionAuthorization,
+            binding: {
+                ...executionAuthorization.binding, custodianAccountId: 'different-account', actionId: 'projects.script.run',
+                target: { kind: 'machine', machineId: installation.machineId },
+            },
+            managedFiniteWake: {
+                installationMlDsa65PublicKey: executionInstallationRecipient.installationMlDsa65PublicKey,
+                installationXWingPublicKey: executionInstallationRecipient.installationXWingPublicKey,
+                target: { homeId: installation.homeId, managedId: 'managed', enrolledMachineId: installation.machineId,
+                    expectedIntentRevision: 0, controller: { machineId: 'controller', installationId: 'controller-installation' },
+                    origin: { kind: 'finite-command', actionRequestId: sessionStatusRequest.requestId }, reason: 'admitted-work' },
+                requesterAccountContext: { ...sealedAuthorizationPart, installationId: 'controller-installation' },
+            },
+        },
+    ],
     AccountRecoveryHistoryReadResponseV1Schema: [{
         historyCapsule: bytes(RECOVERY_HISTORY_ROOTS_OFFSET + RECOVERY_HISTORY_KEY_BYTES
             + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES),

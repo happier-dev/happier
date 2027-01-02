@@ -7942,12 +7942,14 @@ describe('captured Account Action response decoding', () => {
             actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } } } } } });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-preset-proof', installationRecipient: installationRecipientAnswerFixture(controllerKeys, controller.installationId), binding: { ...binding, actionId,
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-preset-proof', installationRecipient: installationRecipientAnswerFixture(controllerKeys, controller.installationId), binding: { ...binding, actionId,
                 target: request.envelope.target, ...controller, custodianAccountId: 'custodian', accountEncryptionMode: 'plain', restrictedTarget: true,
                 sessionPresetAcquisition: { ...acquisition, admission: { delegated: true, presetContent, preset: { id: 'team-preset', homeId, revision: 1,
                     owner: { kind: 'team', teamId: 'team' }, controller, teamAcquireDelegated: true, contentEncryptionMode: 'plain',
                     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } },
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }) };
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } });
+            return { body: { ...authorization, futureField: true,
+                installationRecipient: { ...authorization.installationRecipient, futureField: true } } };
         } });
         homes.answer(serverId, actionPath, { body: { v: 1, actionId, requestId: binding.requestId,
             execution: { ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created',
@@ -7962,16 +7964,17 @@ describe('captured Account Action response decoding', () => {
                 executionTarget: { serverId, machineId: controller.machineId }, directory: { kind: 'managed' }, permissionMode: 'default',
                 sessionPlacement: { kind: 'preset', homeId, presetId: 'team-preset' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } })) });
+        expect(result).toMatchObject({ ok: true, result: { sessionId: 'member-session' } });
         const effect = homes.requestsFor(actionPath)[0];
         const { executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(effect?.input);
-        if (!authorization) throw new Error(`Expected the admitted start: ${JSON.stringify(result)}`);
+        if (!authorization) throw new Error('Expected the admitted start');
+        expect(authorization.installationRecipient).toBeUndefined();
         const opened = openManagedControllerActionCodecV1({ authorization, serverIdentityId: homeId, ...controller,
             installationXWing: installationXWingFixture(controllerKeys.secretKey), includeInvocation: true });
         expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: binding.requestId, approvalRequired: true,
             // The computer that takes the start decides its later steps by these, too.
             actionChoices: { settings: { actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }, settingsVersion: 5 } });
         expect(JSON.stringify([effect?.input, opened?.invocation])).not.toContain(account.credentials.token);
-        expect(result).toMatchObject({ ok: true, result: { sessionId: 'member-session' } });
     });
     it.each(['legacy named Machine', 'legacy missing Machine', 'new pending row'] as const)('shows an Agent-originated first use on app startup and records it for other clients (%s)', async scenario => {
         if (!account) throw new Error('Expected captured Account');

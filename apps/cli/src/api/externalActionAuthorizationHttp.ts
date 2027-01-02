@@ -1,5 +1,7 @@
 import axios from '@/api/client/credentialAxios';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionHttpErrorSchema, ExternalActionExecutionAuthorizationV1Schema,
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
+import { CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionHttpErrorSchema, ExternalActionExecutionAuthorizationAnswerV1Schema,
   type ExternalActionExecutionAuthorizationV1, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -81,7 +83,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
     response = await axios.post<unknown>(
       `${input.serverHttpBaseUrl}${path}`, body,
       {
-        headers,
+        headers: { ...headers, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
         // An admitted Action owns cancellation; authorization preparation must
         // not impose a shorter lifetime on that still-current operation.
         timeout: input.signal ? 0 : 15_000,
@@ -101,6 +103,12 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
     }
     return { ok: false, code: 'server_unavailable',
       ...(!input.signal?.aborted && classifyServerEndpointError(error).retryable ? { retryable: true as const } : {}) };
+  }
+  if (response.status === CLIENT_UPGRADE_REQUIRED_HTTP_STATUS) {
+    const upgrade = readCliClientUpgradeRequired(response.data);
+    if (upgrade) return { ok: false, code: 'auth_unavailable', failureCause: readActionFailureCauseV1({
+      phase: 'home.authorization.mint', errorClass: 'HttpStatusError', errorCode: upgrade.error, httpStatus: response.status,
+    }) };
   }
   const refusal = response.status < 200 || response.status >= 300
     ? ExternalActionHttpErrorSchema.safeParse(response.data) : null;
@@ -169,7 +177,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
       ...(classifyServerEndpointError(createHttpStatusError(response.status, 'Home authorization unavailable')).retryable
         ? { retryable: true as const } : {}) };
   }
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(response.data);
+  const authorization = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(response.data);
   if (authorization.success) return { ok: true, authorization: authorization.data };
 
   // Field names only: the answer's values are secrets.

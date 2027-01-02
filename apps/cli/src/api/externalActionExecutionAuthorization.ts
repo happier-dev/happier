@@ -132,7 +132,7 @@ import { prepareRetainedCrewRunStartsV1, type RetainedCrewRunStartsV1 } from '@h
 import type { RunOwnAgentV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationAnswerV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
   encodeExternalActionResolvedTargetV1,
@@ -4312,9 +4312,15 @@ export function createExternalActionMachineRpcExecution(input: Readonly<{
   const { invocationTransportKey, ...forwardableAuthorization } = authorization;
   const exactInstallation = input.installationId === root.installationId && input.method.startsWith(`${root.machineId}:`)
     && (!input.deploymentChildRouting || input.deploymentChildRouting.installationId === root.installationId);
+  let wireAuthorization = invocationTransportKey && !exactInstallation ? forwardableAuthorization : authorization;
+  // This proof is for the sealer. An older installation reads the RPC carrier exactly.
+  if (wireAuthorization.installationRecipient?.installationKeySelfBindingV1 !== undefined) {
+    const { installationKeySelfBindingV1: _selfBinding, ...installationRecipient } = wireAuthorization.installationRecipient;
+    wireAuthorization = { ...wireAuthorization, installationRecipient };
+  }
   return {
     v: 1,
-    authorization: invocationTransportKey && !exactInstallation ? forwardableAuthorization : authorization,
+    authorization: wireAuthorization,
     effectActionId,
     target,
     installationId: input.installationId,
@@ -5926,13 +5932,14 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
     const response = await axios.post<unknown>(`${input.serverHttpBaseUrl}${path}`, body, {
       headers: { ...createExternalActionAuthorizedRequestHeaders({ authorization: root,
         effectActionId: 'session.handoff', target: binding.target, installationId: input.sourceInstallationId,
-        privateKey: input.privateKey, method: 'POST', path, body }), 'Content-Type': 'application/json' },
+        privateKey: input.privateKey, method: 'POST', path, body }), 'Content-Type': 'application/json',
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
       timeout: input.signal ? 0 : 15_000,
       ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
     });
     if (input.signal?.aborted) return refused('cancelled');
     if (response.status < 200 || response.status >= 300) return refused('home_refused');
-    const child = ExternalActionExecutionAuthorizationV1Schema.safeParse(response.data);
+    const child = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(response.data);
     if (!child.success) return refused('child_invalid');
     const next = child.data.binding;
     const expectedInstallation = input.machineId === admission.sourceMachineId

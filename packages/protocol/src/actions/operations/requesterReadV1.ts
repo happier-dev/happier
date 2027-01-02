@@ -2,7 +2,7 @@ import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.j
 import { parseActionExecuteFailure, readActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult } from '../actionExecutionResult.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../actionSpecs.js';
 import {
-  bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationAnswerV1Schema,
   ExternalActionHttpErrorSchema, isExternalActionSubmittedUnknownHttpResponse, projectExternalActionHttpFailureV1,
   type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionSignedAuthenticationV1,
 } from '../externalActionApi.js';
@@ -96,7 +96,7 @@ export async function executeRequesterActionOperationV1(params: RequesterOperati
       return minted.status === 404 && !failed ? null
         : failed ?? failHttp('dispatch.mint_authorization', 'admission_unavailable', minted.status);
     }
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(minted.value);
+    const authorization = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(minted.value);
     if (!authorization.success) return unavailable;
     const root = authorization.data.binding;
     const { installationRecipient: _recipient, ...signed } = authorization.data;

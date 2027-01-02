@@ -164,6 +164,7 @@ import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externa
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -1695,7 +1696,11 @@ describe('callMachineRpc', () => {
     const source = installationKeyPairFixture(new Uint8Array(32).fill(29));
     const receiver = installationKeyPairFixture(new Uint8Array(32).fill(30));
     const target = { kind: 'machine' as const, machineId: 'machine-target' };
-    const authorization = { v: 1 as const, token: 'home-pat-handoff-child', installationRecipient: installationRecipientAnswerFixture(receiver, 'target-installation'), binding: { accountId: 'bob', principalId: 'bob',
+    const recipient = installationRecipientAnswerFixture(receiver, 'target-installation');
+    const selfEnvelope = Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_SELF_TAG].bytes);
+    selfEnvelope[0] = ENCRYPTED_DATA_KEY_SELF_TAG;
+    const authorization = { v: 1 as const, token: 'home-pat-handoff-child',
+      installationRecipient: { ...recipient, installationKeySelfBindingV1: selfEnvelope.toString('base64') }, binding: { accountId: 'bob', principalId: 'bob',
       credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: 'srv_home',
       machineId: target.machineId, custodianAccountId: 'alice', installationId: 'target-installation',
       actionId: 'session.spawn_new', requestId: 'pat-handoff-root', requestEnvelopeDigest: 'a'.repeat(43), target,
@@ -1707,6 +1712,8 @@ describe('callMachineRpc', () => {
     socket.emit.mockImplementation((_event, payload, ack) => {
       const execution = payload.externalActionExecution;
       expect(execution.installationId).toBe('target-installation');
+      expect(execution.authorization.binding).toEqual(authorization.binding);
+      expect(execution.authorization.installationRecipient).toEqual(recipient);
       const signed = { authorizationToken: authorization.token, effectActionId: 'session.spawn_new', target,
         installationId: 'target-installation', event: SOCKET_RPC_EVENTS.CALL, method: payload.method,
         requestId: payload.requestId, params: payload.params, signature: execution.machineSignature };

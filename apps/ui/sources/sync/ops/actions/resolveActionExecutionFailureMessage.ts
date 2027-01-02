@@ -617,7 +617,12 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'invalid_access_provider_selection' && record.error === 'missing_upstream_url') {
         return t('settings.relayAccess.missingUpstreamUrl');
     }
-    if (code === 'client_update_required') return t('errors.accountKeyProofRequired');
+    if (code === 'client_update_required') {
+        const cause = readActionFailureCauseV1(record.failureCause);
+        return cause.phase === 'home.authorization.mint' && cause.errorCode === 'client-upgrade-required'
+            ? t('welcome.homeIncompatibleReason')
+            : t('errors.accountKeyProofRequired');
+    }
     if (code === 'prompt_doc_wrong_kind') return t('runs.runDetails.documentWrongKind');
     if (code === 'prompt_doc_not_found') return t('runs.runDetails.documentNotFound');
     if (code === 'prompt_doc_invalid_body') return t('runs.runDetails.documentUnreadable');

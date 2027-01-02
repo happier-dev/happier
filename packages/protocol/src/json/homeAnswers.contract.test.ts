@@ -92,6 +92,8 @@ it('reads the same Home answer when a newer Home adds fields', async () => {
         ['SessionDraftReadResponseV2Schema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
         ['SessionDraftMutateResponseV2Schema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
         ['ArtifactReadBatchResponseV1Schema', 'apps/ui/sources/sync/api/artifacts/apiArtifacts.ts'],
+        ['ExternalActionExecutionAuthorizationAnswerV1Schema', 'apps/ui/sources/sync/api/externalActionAccountTransport.ts'],
+        ['ExternalActionExecutionAuthorizationAnswerV1Schema', 'apps/cli/src/api/externalActionAuthorizationHttp.ts'],
         ['ExternalActionResponseEnvelopeV1Schema', 'apps/ui/sources/sync/api/externalActionAccountTransport.ts'],
         ['SessionRunnerRuntimeStateV1AnswerSchema', 'apps/ui/sources/sync/ops/sessionRunnerRestart.ts'],
         ['SessionRunnerRuntimeStatusV2Schema', 'apps/ui/sources/sync/ops/sessionRunnerRestart.ts'],
@@ -117,6 +119,28 @@ it('reads the same Home answer when a newer Home adds fields', async () => {
             'ManagedIdentityProviderCreateInputV1Schema',
             'apps/ui/sources/components/settings/home/identity/managedIdentityProviderClient.ts',
         ]);
+        // Load these only now: the spy above must see every exact part they register.
+        const { executionAuthorization } = await import('../../testkit/homeAnswers/fixtures.js');
+        const {
+            ExternalActionDaemonDispatchRequestSchema,
+            ExternalActionExecutionAuthorizationAnswerV1Schema,
+            ExternalActionExecutionAuthorizationRequestV1Schema,
+        } = await import('../actions/externalActionApi.js');
+        const binding = executionAuthorization.binding;
+        const envelope = { v: 1, requestId: binding.requestId, target: binding.target, input: { sessionId: binding.target.sessionId } };
+        const mint = { v: 1, machineId: binding.machineId, envelope };
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(mint).success).toBe(true);
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(addField(mint, [])).success).toBe(false);
+        const dispatch = {
+            actionId: binding.actionId,
+            envelope,
+            principal: { accountId: binding.accountId, authority: 'present_user', authentication: binding.authentication },
+            placement: { machineId: binding.machineId, target: { kind: 'machine', machineId: binding.machineId } },
+            executionAuthorization,
+        };
+        expect(ExternalActionDaemonDispatchRequestSchema.safeParse(dispatch).success).toBe(true);
+        expect(ExternalActionDaemonDispatchRequestSchema.safeParse(addField(dispatch, ['executionAuthorization'])).success).toBe(false);
+        expect(ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(addField(executionAuthorization, [])).success).toBe(true);
         await checkAnswers(answers, started, discoveryMs, registrations);
     } finally {
         registrations.mockRestore();

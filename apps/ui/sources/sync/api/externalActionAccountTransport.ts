@@ -117,7 +117,7 @@ import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1
     DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
-    ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationV1Schema,
+    ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationAnswerV1Schema,
     EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1, ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, startsEncryptedForeignRunV1,
     isExternalActionSubmittedUnknownHttpResponse, projectExternalActionManagedAdmissionV1, projectExternalActionWorkflowPreparationTargetV1,
     projectExternalSessionCloudActionScopeV1, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
@@ -145,6 +145,7 @@ import { readWorkflowRunStartRecipientV1, openRunStartChoicesReceiptV1, prepareB
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { AnyClientUpgradeRequiredV1Schema, CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -323,6 +324,17 @@ const failure = (errorCode: string): ActionExecuteFailure => errorCode === 'conn
     ? { ok: false, errorCode, error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false }
     : { ok: false, errorCode, error: errorCode };
 
+function readMintUpgradeRefusal(status: number, body: unknown): ActionExecuteFailure | null {
+    if (status !== CLIENT_UPGRADE_REQUIRED_HTTP_STATUS) return null;
+    const upgrade = AnyClientUpgradeRequiredV1Schema.safeParse(body);
+    if (!upgrade.success) return null;
+    return {
+        ...failure('client_update_required'),
+        effectAttempted: false,
+        failureCause: { phase: 'home.authorization.mint', errorClass: 'HttpStatusError', errorCode: upgrade.data.error, httpStatus: status },
+    };
+}
+
 export function projectSessionSpawnHome(input: SessionSpawnNewActionAuthoringInputV2,
     executionTarget: { serverId: string; machineId: string }) {
     return projectSessionSpawnHomeV2(input, executionTarget,
@@ -372,12 +384,14 @@ export async function admitDirectTeamModelChange(input: Readonly<{
     account.assertCurrent();
     signal?.throwIfAborted();
     if (!response.ok) {
+        const upgrade = readMintUpgradeRefusal(response.status, body);
+        if (upgrade) return upgrade;
         const refusal = ExternalActionHttpErrorSchema.safeParse(body);
         return refusal.success && (!('requestId' in refusal.data)
             || refusal.data.requestId === undefined || refusal.data.requestId === input.requestId)
             ? projectExternalActionHttpFailureV1(refusal.data) : failure('admission_unavailable');
     }
-    const signed = ExternalActionExecutionAuthorizationV1Schema.safeParse(body);
+    const signed = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(body);
     if (!signed.success || !prepared.matches(signed.data) || signed.data.binding.accountEncryptionMode !== accountMode) {
         return failure('admission_unavailable');
     }
@@ -3025,6 +3039,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         try { minted = await mint.json(); } catch { return failure('admission_unavailable'); }
         account.assertCurrent();
         if (!mint.ok) {
+            const upgrade = readMintUpgradeRefusal(mint.status, minted);
+            if (upgrade) return upgrade;
             const refusal = ExternalActionHttpErrorSchema.safeParse(minted);
             if (!refusal.success || 'requestId' in refusal.data && refusal.data.requestId !== undefined
                 && refusal.data.requestId !== envelope.requestId) return failure('admission_unavailable');
@@ -3049,7 +3065,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             return { ...projected, effectAttempted: false };
         }
-        let authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(minted);
+        let authorization = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(minted);
         if (!authorization.success) return failure('admission_unavailable');
         let root = authorization.data.binding;
         const signedForeign = root.custodianAccountId !== root.accountId;
@@ -3122,11 +3138,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const body: unknown = await signedAfterStop.json().catch(() => null);
                 account.assertCurrent();
                 if (!signedAfterStop.ok) {
+                    const upgrade = readMintUpgradeRefusal(signedAfterStop.status, body);
+                    if (upgrade) return upgrade;
                     const refusal = ExternalActionHttpErrorSchema.safeParse(body);
                     return refusal.success ? { ...projectExternalActionHttpFailureV1(refusal.data), effectAttempted: false }
                         : failure('admission_unavailable');
                 }
-                const refreshed = ExternalActionExecutionAuthorizationV1Schema.safeParse(body);
+                const refreshed = ExternalActionExecutionAuthorizationAnswerV1Schema.safeParse(body);
                 const from = refreshed.data?.binding.movesSession;
                 if (!refreshed.success || !from || from.atSeq < leftAtSeq
                     || !sameStrictJsonValue({ ...refreshed.data.binding, movesSession: { ...from, atSeq: move.atSeq } }, root)

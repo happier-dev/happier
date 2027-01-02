@@ -45,6 +45,8 @@ import {
     installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storageStore';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
@@ -376,6 +378,128 @@ describe('session.message.send settled encryption currentness and own installati
             account.dispose();
         }
     });
+
+    it.each(['top', 'recipient', 'binding', 'self binding', 'missing', 'wrong', 'unknown value', 'upgrade'] as const)(
+        'settled Send with a %s execution-authorization answer',
+        async scenario => {
+            const secret = new Uint8Array(32).fill(51);
+            const contentRoot = deriveAccountContentRootV2(secret);
+            const token = createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true, signInId: 'send-e2ee-ok' });
+            const credentials: AuthCredentials = { token, secret: encodeBase64(secret, 'base64url') };
+            const witness: AccountEncryptionCurrentnessResponse = {
+                ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+                accountScopedWriteV2At: 100,
+                pqEnrollmentAvailable: true,
+            };
+            const { serverId, account, obs } = await setupSettledAccount({ mode: 'e2ee', credentials, settledWitness: witness });
+            try {
+                const keyPair = installationKeyPairFixture(new Uint8Array(32).fill(61));
+                const recipient = installationRecipientAnswerFixture(keyPair, INSTALLATION_ID);
+                const selfBinding = makeSelfBinding({ contentRoot, recipient });
+                seedSettledOwnMachineInStore({ serverId, account, accountId: ACCOUNT_ID, resourceMode: 'e2ee', recipient });
+
+                homes.answer(serverId, MINT_PATH, {
+                    select: body => {
+                        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                        const answer = ExternalActionExecutionAuthorizationV1Schema.parse({
+                                v: 1,
+                                token: 'auth-e2ee-happy',
+                                binding: mintBindingForEnvelope({
+                                    envelope,
+                                    machineId: MACHINE_ID,
+                                    custodianAccountId: ACCOUNT_ID,
+                                    admittedMachineRole: 'manage',
+                                    accountEncryptionMode: 'e2ee',
+                                }),
+                                installationRecipient: {
+                                    ...recipient,
+                                    accessClass: 'full',
+                                    installationKeySelfBindingV1: selfBinding,
+                                },
+                            });
+                        if (scenario === 'upgrade') return { status: 426, body: { error: 'client-upgrade-required',
+                            requirement: { v: 1, kind: 'account-stored-content', minimumProtocolVersion: 5 } } };
+                        if (scenario === 'top') return { body: { ...answer, futureField: true } };
+                        if (scenario === 'recipient') return { body: { ...answer,
+                            installationRecipient: { ...answer.installationRecipient, futureField: true } } };
+                        if (scenario === 'binding') return { body: { ...answer, binding: { ...answer.binding, futureField: true } } };
+                        if (scenario === 'self binding') return { body: { ...answer, installationRecipient: { ...answer.installationRecipient,
+                            installationKeySelfBindingV1: { envelope: selfBinding, futureField: true } } } };
+                        if (scenario === 'missing') return { body: { ...answer, token: undefined } };
+                        if (scenario === 'wrong') return { body: { ...answer, installationRecipient: { ...answer.installationRecipient, installationId: 7 } } };
+                        if (scenario === 'unknown value') return { body: { ...answer, installationRecipient: { ...answer.installationRecipient, accessClass: 'future' } } };
+                        return { body: answer };
+                    },
+                });
+                homes.answer(serverId, EXEC_PATH, {
+                    select: body => {
+                        const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                        expect(parsed.executionAuthorization?.installationRecipient).toBeUndefined();
+                        expect(parsed.executionAuthorization?.binding).toEqual(mintBindingForEnvelope({
+                            envelope: parsed.envelope, machineId: MACHINE_ID, custodianAccountId: ACCOUNT_ID,
+                            admittedMachineRole: 'manage', accountEncryptionMode: 'e2ee',
+                        }));
+                        const env = ExternalActionRequestEnvelopeV2Schema.parse(parsed.envelope);
+                        const bind = makeAccountBinding(ACCOUNT_ID, env.requestId!);
+                        const opened = openExternalActionRequestV2({
+                            envelope: env,
+                            binding: bind,
+                            material: { type: 'contentRoot', contentRoot },
+                            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                        });
+                        expect(opened?.input).toMatchObject({ localId: 'msg-happy-1', message: 'hello' });
+                        const reqCtx = openExternalActionRequesterAccountContextV1({
+                            authorization: parsed.executionAuthorization!,
+                            machineId: MACHINE_ID,
+                            installationId: INSTALLATION_ID,
+                            serverIdentityId: HOME_ID,
+                            installationXWing: installationXWingFixture(keyPair.secretKey),
+                            purpose: { kind: 'external_action' },
+                            includeInvocation: true,
+                        });
+                        expect(reqCtx?.credentials.token).toBe(token);
+                        return {
+                            body: prepareExternalActionResponseV2({
+                                binding: bind,
+                                executedMachineId: MACHINE_ID,
+                                material: { type: 'contentRoot', contentRoot },
+                                request: env,
+                                execution: { ok: true, result: { status: 'accepted', localId: 'msg-happy-1' } },
+                                randomBytes: getRandomBytes,
+                            }).response,
+                        };
+                    },
+                });
+
+                const before = homes.requests.length;
+                const res = await executeOriginalAccountMachineAction({
+                    account,
+                    actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                    requestId: 'req-happy-1',
+                    machineId: MACHINE_ID,
+                    sessionTarget: { kind: 'session', sessionId: SESSION_ID },
+                    input: { sessionId: SESSION_ID, localId: 'msg-happy-1', message: 'hello' },
+                    invocation: makeInvocation('req-happy-1'),
+                });
+                if (scenario !== 'top' && scenario !== 'recipient') {
+                    expect(res).toMatchObject(scenario === 'upgrade'
+                        ? { ok: false, effectAttempted: false, failureCause: { errorCode: 'client-upgrade-required', httpStatus: 426 } }
+                        : { ok: false, errorCode: 'admission_unavailable' });
+                    if (scenario === 'upgrade') {
+                        expect(resolveActionExecutionErrorMessage(res, 'fallback')).toBe(t('welcome.homeIncompatibleReason'));
+                    }
+                    expect(homes.requests.slice(before).map(r => r.path)).toEqual([MINT_PATH]);
+                    return;
+                }
+                expect(res).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'msg-happy-1' } });
+                const paths = homes.requests.slice(before).map(r => `${r.method} ${r.path}`);
+                expect(paths).toEqual([`POST ${MINT_PATH}`, `POST ${EXEC_PATH}`]);
+            } finally {
+                obs.dispose();
+                account.dispose();
+            }
+        },
+    );
 
     it('1. encryption turned on elsewhere just before Send: plain refused, one retry reading live, sent once encrypted with same message id', async () => {
         const secret = new Uint8Array(32).fill(52);

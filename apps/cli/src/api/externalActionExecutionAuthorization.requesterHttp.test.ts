@@ -14,6 +14,7 @@ import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER } 
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import axios from 'axios';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1905,6 +1906,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       expect(request.handoffPreflight).toEqual({ authorization: root });
       expect(request.handoffContinuation).toBeUndefined();
       expect(config?.headers).not.toHaveProperty('Authorization');
+      expect(config?.headers).toMatchObject(buildCurrentAccountStoredContentCompatibilityHttpHeaders());
       expect(verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: 'session.handoff',
         target: root.binding.target, installationId: 'source-installation', requestId: root.binding.requestId,
         method: 'POST', path: new URL(String(url)).pathname, body, publicKey: keys.publicKey,

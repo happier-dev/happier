@@ -1,5 +1,5 @@
 // These definitions carry closed wire contracts. Each must still refuse an added field.
-type ExactAnswer = { file: string; reason: string; parts?: readonly string[]; additiveParts?: readonly string[]; omittableRows?: readonly string[] };
+type ExactAnswer = { file: string; reason: string; parts?: readonly string[]; letter?: 'A' | 'B' | 'C' | 'D' | 'E'; additiveParts?: readonly string[]; omittableRows?: readonly string[] };
 
 const exactPluginDeclarationAuthorityParts = [
     '$.declarationBodies[].manifest.runtime.agentFactories[]', // The installed host uses these factories to select executable code.
@@ -179,13 +179,25 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/discussions/accountEncryptionMigration.ts',
         reason: 'Encryption migration inventory includes encrypted records and their binding data.',
     },
-    ExternalActionExecutionAuthorizationV1Schema: {
+    ExternalActionExecutionAuthorizationAnswerV1Schema: {
         file: 'packages/protocol/src/actions/externalActionApi.ts',
-        reason: "Carries an execution token and its authentication and target binding.",
+        letter: 'D',
+        reason: 'The computer compares the binding with the token and enforces it (also B). Recipient proofs are signed or sealed, including the scalar self-binding envelope. The remaining exact fields carry signed or sealed facts preserved for their consumers.',
+        parts: [
+            '$.binding',
+            '$.installationRecipient.installationBinding',
+            '$.installationRecipient.custodianRecipient',
+            '$.scmRefineSession',
+            '$.requesterAccountContext',
+            '$.sessionProjectFilesSource',
+            '$.invocationTransportKey',
+            '$.managedFiniteWake',
+        ],
     },
     ExternalActionExecutionAuthorizationVerifyResponseV1Schema: {
         file: 'packages/protocol/src/actions/externalActionApi.ts',
-        reason: 'Execution authorization for an external caller.',
+        letter: 'B',
+        reason: 'The Daemon enforces the Home’s current authorization decision before executing the Action.',
     },
     ExternalOAuthFinalizeAuthSuccessResponseSchema: {
         file: 'packages/protocol/src/auth/externalOAuth.ts',
@@ -226,7 +238,8 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     },
     MachineAdmissionVerifyResponseV1Schema: {
         file: 'packages/protocol/src/machines/machineAccessV1.ts',
-        reason: 'Access decision for admission to a Machine.',
+        letter: 'B',
+        reason: 'The receiving installation verifies current Machine access against this Home decision.',
     },
     MachineContentKeyTransitionResultV1Schema: {
         file: 'packages/protocol/src/machines/machineContentKeyTransitionV1.ts',
