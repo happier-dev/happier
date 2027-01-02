@@ -6,10 +6,11 @@ import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployment
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { t } from '@/text';
 import { readDeploymentHomeWake } from '../deploymentHomeWake';
 import { settleDeploymentVersionActionResult } from './deploymentVersionActionResult';
 import type { DeploymentVersionView } from './deploymentVersionViews';
-import { measureOf, type TestComparison } from './testReading';
+import { measureOf, testAnswer, type TestComparison } from './testReading';
 
 const scope = { serverId: 'home', accountId: 'owner', projectSourceId: 'source' };
 const shown = { mounted: true, visible: true, focused: true };
@@ -187,6 +188,21 @@ describe('the Deployment Changes page', () => {
             expect(withDraftReading).toMatchObject({ state: 'settled', operands: bind(draftComparison) });
             if (expected) expect(withoutDraftReading).toMatchObject({ operands: expected });
             else expect(withoutDraftReading).not.toHaveProperty('operands');
+        }
+
+        const gap = { reason: 'monthly-allowance' as const, since: 23, refusedAt: 35 };
+        for (const [savedGap, expectedDay] of [[gap, '35'], [{ reason: gap.reason, since: gap.since }, '23']] as const) {
+            const reopened = { ...row, countedResults: [{
+                ...finishedRound, operands: savedOperands,
+                result: { ...finishedRound.result, case: 'missing-evidence' as const, gaps: [savedGap] },
+            }] };
+            const { environment } = projectDeploymentVersionReadRow(reopened, serving, null);
+            const reading = environment.test?.reading;
+            expect(reading?.state).toBe('settled');
+            if (reading?.state !== 'settled') throw new Error('Expected the settled reading');
+            expect(reading.operands?.gaps).toEqual([savedGap]);
+            expect(testAnswer(reading, environment.choices, String)?.description)
+                .toBe(t('visitorVersions.gapAllowance', { since: expectedDay }));
         }
     });
 

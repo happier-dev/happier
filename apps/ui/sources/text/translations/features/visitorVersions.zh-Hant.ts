@@ -210,7 +210,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     descDisplay: "訪客分到了它，但它沒有顯示出來。重新開始前請先看看這個版本。",
     descMissing: "有些內容無法計入，因此無法判斷哪個版本更好。",
     descOrder: "期間可能還有別的變化，所以僅供參考。",
-    gapAllowance: "自 {since} 起沒有數字，因為本月的 Insights 額度已用完。",
+    gapAllowance: "自 {since} 起缺少部分數字，因為當月的 Insights 額度已用完。",
     gapRetention: "{since} 之前的數字已不再保存。",
     gapAway: "自 {since} 起沒有數字，因為無法連線到 Insights。",
     gapRollback: "{since} 上線了一個沒有這些版本的舊發行版。",

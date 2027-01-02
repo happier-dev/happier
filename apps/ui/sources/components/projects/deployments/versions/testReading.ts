@@ -25,7 +25,7 @@ export type TestComparison = Readonly<{
     case: VersionComparisonResultV1['case'];
     keepVersion: string | null;
     qualifyingVersions: readonly string[];
-    gaps: readonly Readonly<{ reason: 'retention' | 'monthly-allowance' | 'collector-away' | 'rollback' | 'move' | 'answer-refused'; since: number; until?: number }>[];
+    gaps: readonly Readonly<VersionComparisonResultV1['gaps'][number]>[];
     versions: readonly Readonly<{ version: string; assigned: number; displayed: number; couldntShow: number }>[];
     goals: readonly (Measured & Readonly<{ purpose: 'main' | 'exploratory'; series?: TestSeries; contrasts: readonly Readonly<{ version: string; difference: number | null; range: Range | null }>[] }>)[];
     limits: readonly (Measured & Readonly<{ permittedWorsening: number; contrasts: readonly Readonly<{ version: string; judgment: 'within' | 'worse' | 'uncertain' }>[] }>)[];
@@ -245,7 +245,7 @@ export function testAnswer(reading: DeploymentTestReading, choices: readonly Dep
         case 'missing-evidence': {
             const gap = comparison.gaps[0];
             const uncounted = [...(goal ? [goal] : []), ...comparison.limits].find(({ unversionedEvents }) => unversionedEvents);
-            return answer(t('visitorVersions.resMissing'), gap ? t(GAP_WORDS[gap.reason], { since: day(gap.since) })
+            return answer(t('visitorVersions.resMissing'), gap ? t(GAP_WORDS[gap.reason], { since: day(gap.refusedAt ?? gap.since) })
                 : uncounted ? t('visitorVersions.unversionedAnswer', { event: measureOf(reading, uncounted.id).title, count: uncounted.unversionedEvents! }) : describeTestReadingCase('missing-evidence') ?? '');
         }
         case 'in-order': return answer(t('visitorVersions.resOrder'), describeTestReadingCase('in-order') ?? '', { keep: best === null ? null : 'anyway' });

@@ -5,7 +5,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
-import type { FlagVersionComparisonInput, FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
+import { canAffectFlagVersionComparison, type FlagVersionComparisonInput, type FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
 import { isDeepStrictEqual } from 'node:util';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
@@ -917,23 +917,34 @@ function addVersionEvidenceGap(gaps: VersionEvidenceGaps, gap: VersionEvidenceGa
         || existing.since < (gap.until ?? Infinity) && gap.since < (existing.until ?? Infinity))) ? undefined : [...gaps, gap];
 }
 
+function deploymentStepComparison(key: string, revision: number, steps: DeploymentVersionStoredStepsV1,
+    look: NonNullable<DeploymentVersionStoredStepsV1['look']>, nowMs: number): FlagVersionComparisonInput {
+    return {
+        flag: { key, firstRevision: look.publishedRevision, lastRevision: revision },
+        enrollmentStartsAt: look.publishedAtMs, enrollmentEndsAt: nowMs, evidenceEndsAt: nowMs,
+        versions: [{ version: look.baselineVersionId }, { version: steps.versionId }],
+        furtherGoals: [], limits: steps.guards ?? [], gaps: look.gaps,
+    };
+}
+
 export async function recordHostedVersionAllowanceGapInTx(tx: Tx, environmentId: string,
-    events: readonly AnalyticsEventV1[]): Promise<void> {
+    events: readonly AnalyticsEventV1[], refusedAt: number): Promise<void> {
     const byContext = events.filter(event => event.versionContext?.length);
     if (!byContext.length) return;
     await lockDeploymentEnvironmentInTx(tx, environmentId);
-    await updateHostedVersionEvidenceGapsInTx(tx, environmentId, ({ key }, gaps, plan, steps) => {
+    await updateHostedVersionEvidenceGapsInTx(tx, environmentId, ({ key, revision }, gaps, plan, steps) => {
+        const flag = steps?.look && deploymentStepComparison(key, revision, steps, steps.look, refusedAt);
         let since = Infinity;
         for (const event of byContext) {
             if (event.versionContext?.some(context => context.kind === 'test'
                 ? !!plan && event.at >= plan.enrollmentStartsAt && event.at < plan.evidenceEndsAt && context.testId === plan.testId
                     && context.round === plan.round && context.allocationRevision === plan.allocationRevision
-                : !!steps?.look && event.at >= steps.look.publishedAtMs && context.key === key
-                    && context.revision >= steps.look.publishedRevision)) {
+                : !!flag && canAffectFlagVersionComparison(flag, event, context))) {
                 since = Math.min(since, event.at);
             }
         }
-        return Number.isFinite(since) ? addVersionEvidenceGap(gaps, { reason: 'monthly-allowance', since }) : undefined;
+        return Number.isFinite(since)
+            ? addVersionEvidenceGap(gaps, { reason: 'monthly-allowance', since, refusedAt }) : undefined;
     });
 }
 
@@ -960,7 +971,7 @@ export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: 
 
 /** Changes the gaps of each counted test and each step that still waits for a look. */
 async function updateHostedVersionEvidenceGapsInTx(tx: Tx, environmentId: string, change: (
-    row: Readonly<{ key: string; serving: unknown }>, gaps: VersionEvidenceGaps,
+    row: Readonly<{ key: string; revision: number; serving: unknown }>, gaps: VersionEvidenceGaps,
     plan?: HostedCountedPlan['comparison'], steps?: DeploymentVersionStoredStepsV1,
 ) => VersionEvidenceGaps | undefined): Promise<void> {
     const rows = await tx.deploymentVersion.findMany({
@@ -1026,12 +1037,7 @@ export async function readAdmittedDeploymentVersionStep(address: HostedDeploymen
     const target = row && !row.environment.deletedAt && stepForOccurrence(row, address);
     if (!target || !row) return null;
     const { look, steps } = target;
-    const comparison: FlagVersionComparisonInput = {
-        flag: { key, firstRevision: look.publishedRevision, lastRevision: row.revision },
-        enrollmentStartsAt: look.publishedAtMs, enrollmentEndsAt: nowMs, evidenceEndsAt: nowMs,
-        versions: [{ version: look.baselineVersionId }, { version: steps.versionId }],
-        furtherGoals: [], limits: steps.guards ?? [], gaps: look.gaps,
-    };
+    const comparison = deploymentStepComparison(key, row.revision, steps, look, nowMs);
     return { steps, comparison, projectSourceId: row.environment.projectSourceId };
 }
 

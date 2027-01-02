@@ -1,4 +1,12 @@
+import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
+
+export function resolveHostedAnalyticsRetentionDays(env: NodeJS.ProcessEnv) {
+    return requiresHappierCloudTerms(env)
+        ? HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays
+        : resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS);
+}
 
 /** Setup and public ingest consume the same Home configuration. */
 export function readHostedAnalyticsIngestConfiguration(env: NodeJS.ProcessEnv) {

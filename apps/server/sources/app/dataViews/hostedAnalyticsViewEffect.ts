@@ -5,6 +5,7 @@ import { areComparableMetricPeriods, planMetricAlertSeries } from '@happier-dev/
 import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
 import { nativeAnalyticsConversionPeriodMs, projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries,
     projectNativeAnalyticsVisitSeries } from '@happier-dev/plugins-analytics-views/view-series';
+import { resolveHostedAnalyticsRetentionDays } from '@/app/deployments/hostedAnalyticsConfiguration';
 import { createHostedAnalyticsPartitionReads } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { hostedAnalyticsDigestRange } from './hostedAnalyticsViewDefinition';
 import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, resolveHostedDataViewDeadline, validHostedDataViewEffectLimits,
@@ -24,7 +25,7 @@ type HostedAnalyticsViewEffectInput = HostedDataViewDeadlines & Readonly<{
 
 type Reads = ReturnType<typeof createHostedAnalyticsPartitionReads>;
 
-let clickHouse: { url: string; store: ReturnType<typeof createClickHouseAnalyticsStore> } | undefined;
+let clickHouse: { url: string; retentionDays: number; store: ReturnType<typeof createClickHouseAnalyticsStore> } | undefined;
 type ReadResult<Operation extends HostedAnalyticsViewSource['operation'], Projection> =
     Readonly<{ operation: Operation; projection: Projection; rowCount: number }>;
 type PartitionResult<Operation extends keyof Reads> = Awaited<ReturnType<Reads[Operation]>>;
@@ -116,8 +117,9 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) return deadlineRefusal;
     const deadline = AbortSignal.timeout(remainingMs);
     const querySignal = AbortSignal.any([signal, deadline]);
-    if (clickHouse?.url !== url) {
-        clickHouse = { url, store: createClickHouseAnalyticsStore({ url }) };
+    const retentionDays = resolveHostedAnalyticsRetentionDays(input.env);
+    if (clickHouse?.url !== url || clickHouse.retentionDays !== retentionDays) {
+        clickHouse = { url, retentionDays, store: createClickHouseAnalyticsStore({ url, readRetentionDays: retentionDays }) };
     }
     const reads = createHostedAnalyticsPartitionReads(clickHouse.store, querySignal);
     let onAbort: (() => void) | undefined;

@@ -5,6 +5,7 @@ const inactivityMs = 30 * 60_000;
 export type AnalyticsVisitMetrics = Readonly<{
     visits: number;
     bounces: number;
+    retainedSince?: number;
     buckets: { at: number; visits: number; bounces: number }[];
 }>;
 

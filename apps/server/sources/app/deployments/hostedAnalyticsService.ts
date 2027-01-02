@@ -6,14 +6,12 @@ import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/depl
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema, type VersionComparisonInputV1, type VersionComparisonResultV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
-import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readAnalyticsOverview, createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
     parseAnalyticsIngestBatch, readVersionAnalytics, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas, type FlagVersionComparisonInput, type FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
-import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfiguration';
+import { readHostedAnalyticsIngestConfiguration, resolveHostedAnalyticsRetentionDays } from './hostedAnalyticsConfiguration';
 import { readHostedAnalyticsEventsAllowanceInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
 import { acquireAccountSessionOwnerMetadataFenceInTx, acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { readHostedUsageBucketInTx, releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
@@ -461,9 +459,7 @@ export type HostedVersionComparisonReader = ReturnType<typeof createHostedAnalyt
 export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChange?: (environmentId: string) => void) {
     const { url, visitorSaltSecret, configured: ingestionConfigured } = readHostedAnalyticsIngestConfiguration(env);
     const happierCloud = requiresHappierCloudTerms(env);
-    const retentionDays = happierCloud
-        ? HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays
-        : resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS);
+    const retentionDays = resolveHostedAnalyticsRetentionDays(env);
     const store = url ? createClickHouseAnalyticsStore({
         url, retentionDays, ingestTimeoutMs: hostedInsertTimeoutMs,
     }) : undefined;
@@ -652,7 +648,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 if (!settled.ok) {
                     if (finalLimit) {
                         const { recordHostedVersionAllowanceGapInTx } = await import('./deploymentVersionService');
-                        await recordHostedVersionAllowanceGapInTx(tx, environmentId, fresh.map(claim => claim.event));
+                        await recordHostedVersionAllowanceGapInTx(tx, environmentId, fresh.map(claim => claim.event), Date.now());
                     }
                     return {
                         kind: 'limited',

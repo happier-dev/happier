@@ -1,5 +1,6 @@
 import { normalUpperQuantile, rateComparisonAlpha } from '@happier-dev/databases/stats-comparisons';
-import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsEventV1, type VersionComparisonInputV1,
+    type VersionComparisonResultV1 } from '@happier-dev/database-protocol';
 
 export type { VersionComparisonInputV1, VersionComparisonResultV1 };
 export type VersionComparisonQuery = VersionComparisonInputV1 & { partition: string; readAt: number; signal?: AbortSignal };
@@ -10,6 +11,23 @@ export type FlagVersionComparisonInput = Pick<VersionComparisonInputV1,
     flag: { key: string; firstRevision: number; lastRevision: number };
     versions: readonly { version: string }[];
 };
+export function canAffectFlagVersionComparison(input: FlagVersionComparisonInput, event: AnalyticsEventV1,
+    context: Extract<NonNullable<AnalyticsEventV1['versionContext']>[number], { kind: 'flag' }>): boolean {
+    const { key, firstRevision, lastRevision } = input.flag;
+    if (event.at < input.enrollmentStartsAt || !context.visitorId || context.key !== key
+        || context.revision < firstRevision || context.revision > lastRevision
+        || !input.versions.some(({ version }) => version === context.version)) return false;
+    if (context.outcome === 'shown' || context.outcome === 'couldnt_show') return true;
+    return comparisonMeasures(input).some(({ step }) => {
+        if (!step) return false;
+        if (event.name === TELEMETRY_ANALYTICS_SCHEMAS_V1.names.pageEventMissingName) return event.properties?.event === step.event;
+        if (event.name !== step.event) return false;
+        const filter = step.propertyFilter;
+        return !filter || event.properties?.[filter.key] === filter.value
+            || (filter.key === 'path' && event.path === filter.value);
+    });
+}
+
 type FlagVersionComparisonQuery = FlagVersionComparisonInput & Pick<VersionComparisonQuery, 'partition' | 'readAt' | 'signal'>;
 export type ScopedVersionComparisonQuery = VersionComparisonQuery | FlagVersionComparisonQuery;
 type LimitJudgment = VersionComparisonResultV1['limits'][number]['contrasts'][number]['judgment'];

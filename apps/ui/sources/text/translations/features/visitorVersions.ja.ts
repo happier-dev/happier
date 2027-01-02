@@ -210,7 +210,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     descDisplay: "割り当てられましたが、表示されませんでした。もう一度始める前に、その版を確認してください。",
     descMissing: "すべてを数えられなかったため、どのバージョンが良いかは言えません。",
     descOrder: "その間に他の変化があった可能性もあるため、参考としてご覧ください。",
-    gapAllowance: "{since}から数字がありません。今月のInsightsの利用枠を使い切りました。",
+    gapAllowance: "{since}以降、一部の数字がありません。その月のInsightsの利用枠を使い切ったためです。",
     gapRetention: "{since}より前の数字は保存期間が過ぎました。",
     gapAway: "{since}から数字がありません。Insightsに接続できませんでした。",
     gapRollback: "{since}に、これらの版を含まない古いリリースが公開されました。",

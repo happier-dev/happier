@@ -197,20 +197,25 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
 /** A chart's rows share one size-limited widget document: this many take half of it, so filling never cuts the newest numbers. */
 export const MAX_FILLED_CHART_PERIODS = 1_024;
 
-type NativeChartWindow = Readonly<{ since: number; until: number; observedAtMs: number; bucketMs: number }>;
+type NativeChartWindow = Readonly<{
+    since: number; until: number; observedAtMs: number; bucketMs: number; retainedSince?: number;
+}>;
 
 export function projectNativeAnalyticsBucketChart<T extends { at: number }>(
-    buckets: readonly T[], readValue: (bucket: T) => number | null, { since, until, observedAtMs, bucketMs }: NativeChartWindow,
+    buckets: readonly T[], readValue: (bucket: T) => number | null, { since, until, observedAtMs, bucketMs, retainedSince }: NativeChartWindow,
     fillEmpty = false,
 ) {
     const values = new Map<number, number | null>();
     // As in a check's series: a count read omits its empty buckets, so a line without them would hide every quiet period.
-    const start = metricPeriodAlignment(bucketMs).floor(since);
+    const { floor } = metricPeriodAlignment(bucketMs);
+    const start = Math.max(floor(since), retainedSince === undefined ? -Infinity : floor(retainedSince + bucketMs - 1));
     const end = Math.min(until, observedAtMs);
     if (fillEmpty && buckets.length > 0 && (end - start) / bucketMs <= MAX_FILLED_CHART_PERIODS) {
         for (let at = start; at < end; at += bucketMs) values.set(at, 0);
     }
-    for (const bucket of buckets) values.set(bucket.at, readValue(bucket));
+    for (const bucket of buckets) {
+        if (bucket.at >= (retainedSince ?? -Infinity)) values.set(bucket.at, readValue(bucket));
+    }
     const rows = [...values].sort(([left], [right]) => left - right).flatMap(([at, value]) => value === null ? []
         : [{ key: new Date(at).toISOString(), value, partial: at + bucketMs > observedAtMs }]);
     return { style: 'line' as const, rows, hasMore: false };
@@ -224,7 +229,8 @@ function readVisitBucketValue(bucket: VisitBucket, measure: AnalyticsViewVisitMe
 }
 
 export function projectNativeAnalyticsVisitChart(result: VisitResult, measure: AnalyticsViewVisitMeasureV1, window: NativeChartWindow) {
-    return projectNativeAnalyticsBucketChart(result.buckets, bucket => readVisitBucketValue(bucket, measure), window, measure === 'visits');
+    return projectNativeAnalyticsBucketChart(result.buckets, bucket => readVisitBucketValue(bucket, measure),
+        { ...window, retainedSince: result.retainedSince }, measure === 'visits');
 }
 
 type NativeBreakdownResult = ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result>;
@@ -279,14 +285,15 @@ export function projectNativeAnalyticsTrendSeries({
     measure: 'events' | 'uniqueActors';
     result: ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result>;
 }>): AnalyticsViewSeriesResult {
-    return projectNativeAnalyticsSeries(window, result.buckets, bucket => bucket[measure], measure === 'events');
+    return projectNativeAnalyticsSeries({ ...window, retainedSince: result.retainedSince }, result.buckets, bucket => bucket[measure], measure === 'events');
 }
 
 export function projectNativeAnalyticsVisitSeries({
     measure, result, ...window
 }: NativeSeriesWindow & Readonly<{ measure: AnalyticsViewVisitMeasureV1; result: VisitResult | undefined }>): AnalyticsViewSeriesResult {
     if (!result) return { unavailable: 'series_unavailable', provenance: { queryRef: window.viewRef } };
-    return projectNativeAnalyticsSeries(window, result.buckets, bucket => readVisitBucketValue(bucket, measure), measure === 'visits',
+    return projectNativeAnalyticsSeries({ ...window, retainedSince: result.retainedSince }, result.buckets,
+        bucket => readVisitBucketValue(bucket, measure), measure === 'visits',
         measure === 'visits' ? undefined : bucket => bucket.visits ?? undefined);
 }
 
@@ -312,10 +319,11 @@ type NativeSeriesWindow = Readonly<{
     observedAtMs?: number;
     /** Count periods selected for a hosted alert, in ascending order. */
     periodStarts?: readonly number[];
+    retainedSince?: number;
 }>;
 
 function projectNativeAnalyticsSeries<T extends { at: number }>(
-    { viewRef, bucketMs, range, observedAtMs = range.to, periodStarts }: NativeSeriesWindow,
+    { viewRef, bucketMs, range, observedAtMs = range.to, periodStarts, retainedSince }: NativeSeriesWindow,
     buckets: readonly T[], readValue: (bucket: T) => number | null, fillEmpty: boolean,
     readSampleCount?: (bucket: T) => number | undefined,
     periodMs = bucketMs,
@@ -326,7 +334,8 @@ function projectNativeAnalyticsSeries<T extends { at: number }>(
     const end = Math.min(range.to, observedAtMs);
     const completeEnd = floor(end) - (periodMs - bucketMs);
     const periods: MetricPoint[] = [];
-    let next = start;
+    const availableStart = retainedSince === undefined ? start : Math.max(start, floor(retainedSince + bucketMs - 1));
+    let next = availableStart;
     let selectedIndex = 0;
     const appendEmptyCountBuckets = (until: number) => {
         if (!fillEmpty) return;
@@ -344,7 +353,7 @@ function projectNativeAnalyticsSeries<T extends { at: number }>(
     };
     for (const bucket of buckets) {
         const from = bucket.at;
-        if (from < start || from >= completeEnd) continue;
+        if (from < availableStart || from >= completeEnd) continue;
         if (from !== floor(from) || from < next) return { unavailable: 'period_start_unaligned', provenance };
         appendEmptyCountBuckets(from);
         const value = readValue(bucket);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
-import { projectAnalyticsViewSeries, projectDatabaseViewChartRows, projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries } from './viewSeries.js';
+import { projectAnalyticsViewSeries, projectDatabaseViewChartRows, projectNativeAnalyticsBucketChart, projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries } from './viewSeries.js';
 
 const day = 86_400_000;
 const week = 7 * day;
@@ -48,6 +48,38 @@ describe('analytics view series projection', () => {
             incompleteCurrentPeriod: { from: start + 3 * bucketMs, to: start + 4 * bucketMs },
             provenance: { queryRef: viewRef, completeness: { complete: true } },
         });
+    });
+
+    it('leaves expired and partly retained days out of a comparison and preserves the retained zero', () => {
+        const range = { from: start, to: start + 4 * day };
+        const result = projectNativeAnalyticsTrendSeries({
+            viewRef: { dataViewId: 'native-view', revision: 3 }, measure: 'events', bucketMs: day, range,
+            result: {
+                retainedSince: start + day + 1,
+                totalEvents: 4, uniqueActors: null,
+                buckets: [{ at: start + 3 * day, events: 4, uniqueActors: null }],
+            },
+        });
+        expect(result).toMatchObject({
+            periods: [
+                { period: { from: start + 2 * day, to: start + 3 * day }, value: 0 },
+                { period: { from: start + 3 * day, to: start + 4 * day }, value: 4 },
+            ],
+            missingPeriods: [{ from: start, to: start + 2 * day }],
+        });
+    });
+
+    it('leaves out expired chart buckets even when the warehouse still returns them before cleanup', () => {
+        const observedAtMs = start + 4 * day;
+        const result = projectNativeAnalyticsBucketChart([
+            { at: start, events: 3 }, { at: start + 3 * day, events: 4 },
+        ], bucket => bucket.events, {
+            since: start, until: observedAtMs, observedAtMs, bucketMs: day, retainedSince: start + day + 1,
+        }, true);
+        expect(result.rows).toEqual([
+            { key: new Date(start + 2 * day).toISOString(), value: 0, partial: false },
+            { key: new Date(start + 3 * day).toISOString(), value: 4, partial: false },
+        ]);
     });
 
     it('keeps suppressed native actor counts unknown', () => {

@@ -362,6 +362,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return actor === null || row.actor_id === actor;
             };
             if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
+                const field = new URLSearchParams({ param_ids: input.searchParams.get('param_ids') ?? '' }).toString();
+                if (field.length > 128 * 1024) return new Response('', { status: 413 });
                 const ids = new Set(parseClickHouseStringArrayParam(input.searchParams.get('param_ids')));
                 const linked = sql.includes('arrayExists(') ? actorLinks() : new Set<string>();
                 const existing = selected.filter(([, row]) => ids.has(row.id)
@@ -454,7 +456,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         await app.register(cors, { origin: '*' });
         return registerHostedAnalyticsRoutes(app);
     }
-    function ingest(f: Fixture, headers: Record<string, string> = {}, events: readonly Readonly<{ name: string; actorId: string; id?: string; path?: string; referrer?: string; properties?: Record<string, unknown>; versionContext?: readonly object[] }>[] = [{ name: 'purchase', actorId }]) {
+    function ingest(f: Fixture, headers: Record<string, string> = {}, events: readonly Readonly<{ name: string; actorId: string; id?: string; at?: number; path?: string; referrer?: string; properties?: Record<string, unknown>; versionContext?: readonly object[] }>[] = [{ name: 'purchase', actorId }]) {
         return app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers, payload: { events } });
     }
     function query(f: Fixture, target = f, operation = 'trend') {
@@ -466,13 +468,109 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
 
-    it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'allowance refused', 'allowance available', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share',
+    it('slices one long-ID submission, admits nothing on a late lookup failure, and bills it once', async () => {
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        config.plans[0].limits.hostedAnalyticsEventsPerMonth = 20;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
+        await start();
+        const f = await fixture();
+        const events = Array.from({ length: 10 }, (_, index) =>
+            ({ name: 'purchase', actorId, id: `${index}${'x'.repeat(13_999)}` }));
+        let lookups = 0;
+        onReadExisting = async () => {
+            if (++lookups === 2) throw new Error('Second membership query unavailable');
+        };
+        const unavailable = await ingest(f, { origin }, events);
+        expect(unavailable.statusCode, unavailable.body).toBe(503);
+        expect(lookups).toBe(2);
+        expect(rows.size).toBe(0);
+        expect((await usage(f))?.settled ?? 0).toBe(0);
+        onReadExisting = undefined;
+
+        const inserted = await ingest(f, { origin }, events);
+        expect(inserted.statusCode, inserted.body).toBe(200);
+        expect(inserted.json()).toMatchObject({ accepted: 10 });
+        const replay = await ingest(f, { origin }, events);
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ accepted: 0 });
+        expect(rows.size).toBe(10);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 10 });
+    });
+
+    it('attributes a late counted-test refusal to the receipt month and retains its occurrence overlap', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const midnight = Date.UTC(2026, 11, 1);
+        vi.setSystemTime(midnight - 180_000);
+        clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+        try {
+            await start();
+            await registerDeploymentRoutes(app);
+            const f = await fixture();
+            const key = 'late-refusal';
+            const route = `/v1/deployments/environments/${f.environmentId}/versions`;
+            const write = (operation: string, input: object) => app.inject({
+                method: 'POST', url: `${route}/${operation}`, headers: { authorization: `Bearer ${f.token}` },
+                payload: { serverId, environmentId: f.environmentId, key, ...input },
+            });
+            const saved = await write('save', { expectedRevision: null, serving: {
+                versions: ['a', 'b'].map(id => ({ id, value: { kind: 'text', text: id } })),
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                allowedOrigins: [],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const started = await write('start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: midnight - 90_000, resultOnMs: midnight - 30_000,
+                counted: { kind: 'hosted', decision: 'manual', comparison: {
+                    versions: ['a', 'b'].map(version => ({ version, share: 5000, needed: 50 })),
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+                        step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [],
+                } },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+            const answer = await app.inject({ method: 'POST', url: `${route}/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId: 'late-refusal-visitor', pins: [] } });
+            expect(answer.statusCode, answer.body).toBe(200);
+            const { testId, versionId, visitorId, allocationRevision } = answer.json().versions[0].assignment;
+            const at = midnight - 100_000;
+            const refusedAt = midnight + 1000;
+            vi.setSystemTime(refusedAt);
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+            const filled = await ingest(f, { origin }, ['first', 'second', 'third'].map(id => ({ id, name: 'purchase', actorId })));
+            expect(filled.statusCode, filled.body).toBe(200);
+            const send = (id: string) => ingest(f, { origin }, [{ id, at, name: 'purchase', actorId,
+                versionContext: [{ kind: 'test', testId, round: started.json().round, version: versionId, visitorId, allocationRevision }],
+            }]);
+            const late = await send('late');
+            expect(late.statusCode, late.body).toBe(429);
+            expect(late.json()).toMatchObject({ code: 'hosted_analytics_events_limit' });
+            vi.setSystemTime(refusedAt + 1000);
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+            const later = await send('later');
+            expect(later.statusCode, later.body).toBe(429);
+            expect(later.json()).toMatchObject({ code: 'hosted_analytics_events_limit' });
+            expect(await usage(f)).toMatchObject({ period: '2026-12', reserved: 0, settled: 3 });
+            const { countedPlan } = await db.deploymentVersion.findUniqueOrThrow({
+                where: { environmentId_key: { environmentId: f.environmentId, key } },
+            });
+            expect(countedPlan).toMatchObject({ comparison: { gaps: [{ reason: 'monthly-allowance', since: at, refusedAt }] } });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'allowance refused', 'allowance available', 'allowance refused without visitor',
+        'allowance refused for third version', 'allowance refused for another flag', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share',
         'encrypted automatic guard', 'encrypted filtered guard', 'guard with its own event gap',
         'guard with measured zeroes', 'guard with a different event gap'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
-        const checksAllowance = scenario === 'allowance refused' || scenario === 'allowance available';
+        const refusesAllowance = scenario.startsWith('allowance refused');
+        const checksAllowance = refusesAllowance || scenario === 'allowance available';
         config.plans[0].limits.hostedAnalyticsEventsPerMonth = checksAllowance ? 3 : 3000;
         vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
         const encryptedAutomatic = scenario === 'encrypted automatic guard';
@@ -689,17 +787,26 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(received.json().accepted).toBe(events.length);
             }
             if (checksAllowance) {
-                if (scenario === 'allowance refused') {
+                if (refusesAllowance) {
                     const filler = await ingest(f, captureHeaders, [{ id: 'background', name: 'purchase', actorId }]);
                     expect(filler.statusCode, filler.body).toBe(200);
                     expect(filler.json()).toMatchObject({ accepted: 1 });
                 }
                 const lastDisplay = await ingest(f, captureHeaders, [{
                     id: 'last-display', name: '$version', actorId: 'last-visitor',
-                    versionContext: [{ kind: 'flag', key, revision: readRevision, version: 'new',
-                        visitorId: 'last-visitor', outcome: 'shown' }],
+                    versionContext: [{
+                        kind: 'flag', key, revision: readRevision,
+                        version: scenario === 'allowance refused for third version' ? 'third' : 'new',
+                        ...(scenario === 'allowance refused without visitor' ? {} : {
+                            visitorId: 'last-visitor',
+                            outcome: scenario === 'allowance refused for another flag' ? 'assigned' : 'shown',
+                        }),
+                    }, ...(scenario === 'allowance refused for another flag' ? [{
+                        kind: 'flag', key: 'other-flag', revision: readRevision, version: 'new',
+                        visitorId: 'last-visitor', outcome: 'shown',
+                    }] : [])],
                 }]);
-                if (scenario === 'allowance refused') {
+                if (refusesAllowance) {
                     expect(lastDisplay.statusCode, lastDisplay.body).toBe(429);
                     expect(lastDisplay.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3, limit: 3 });
                 } else {
@@ -772,7 +879,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(flag?.steps).toMatchObject({ hold: 'evidence_gap', nextLookAtMs: startAt + 2 * hour });
                 expect(flag?.serving?.rules).toEqual([rollout(10)]);
                 expect(written).toEqual(before);
-            } else if (scenario === 'allowance available') {
+            } else if (checksAllowance) {
                 expect(flag?.serving?.rules).toEqual([rollout(50)]);
                 expect(flag?.steps).toMatchObject({ hold: null, activeIndex: 1 });
                 expect(written).toEqual([before[0]! + 1, before[1]]);

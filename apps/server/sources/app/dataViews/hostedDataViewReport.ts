@@ -70,7 +70,8 @@ function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown,
         const result = trend.result.safeParse(projection);
         if (!request.success || !result.success) return null;
         return displayChart(label, 'line', projectNativeAnalyticsBucketChart(result.data.buckets,
-            bucket => bucket[measure], { ...occurrence(request.data), bucketMs: request.data.bucketMs }, measure === 'events').rows);
+            bucket => bucket[measure], { ...occurrence(request.data), bucketMs: request.data.bucketMs,
+                retainedSince: result.data.retainedSince }, measure === 'events').rows);
     }
     if (operation === 'breakdown') {
         const result = breakdown.result.safeParse(projection);

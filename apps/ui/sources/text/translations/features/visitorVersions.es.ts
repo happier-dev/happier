@@ -210,7 +210,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     descDisplay: "La recibieron, pero no se mostró. Mira esa versión antes de volver a empezar.",
     descMissing: "No se pudo contar todo, así que nadie puede decir qué versión es mejor.",
     descOrder: "Puede que cambiara algo más entre medias. Tómalo como una pista.",
-    gapAllowance: "Sin cifras desde {since}: se agotó la cuota de Insights de este mes.",
+    gapAllowance: "Faltan algunas cifras a partir del {since}, porque se agotó la cuota de Insights de ese mes.",
     gapRetention: "Las cifras anteriores a {since} ya no se guardan.",
     gapAway: "Sin cifras desde {since}: no se pudo contactar con Insights.",
     gapRollback: "El {since} se publicó una versión anterior de la app que no tiene estas variantes.",

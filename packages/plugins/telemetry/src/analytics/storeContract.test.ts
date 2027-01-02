@@ -12,9 +12,10 @@ import { startOtlpReceiver } from '../otlp/receiver.js';
 import { createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
 import { readAnalyticsFunnel } from './funnels.js';
-import { createAnalyticsEventNormalizer } from './ingest.js';
+import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from './ingest.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
 import type { AnalyticsEventV1, AnalyticsStore } from './types.js';
+import type { VersionComparisonQuery } from './versionComparison.js';
 
 const minute = 60_000;
 const dayMs = 86_400_000;
@@ -1391,7 +1392,68 @@ function storeContract(open: () => Promise<StoreFixture>) {
     });
 }
 
+it('carries the collector and warehouse retention boundary to sparse analytics readers', async () => {
+    const fixture = await createCaptureSqliteWalFixture();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const readAt = Date.UTC(2026, 11, 29);
+        vi.setSystemTime(readAt);
+        const partition = 'retention';
+        const window = { partition, since: readAt - 2 * dayMs, until: readAt, bucketMs: minute };
+        const machine = createSqliteAnalyticsStore(fixture.db, () => {}, 1);
+        const hosted = createClickHouseAnalyticsStore({
+            url: 'http://example.test:8123', readRetentionDays: 1, fetch: async () => new Response(''),
+        });
+        expect(await machine.queryTrend(window)).toMatchObject({ retainedSince: readAt - dayMs + 1, buckets: [] });
+        expect(await hosted.queryTrend(window)).toMatchObject({ retainedSince: readAt - dayMs + 1000, buckets: [] });
+        expect(await machine.queryVisits(window)).toMatchObject({ retainedSince: readAt - dayMs + 1, buckets: [] });
+        expect(await hosted.queryVisits(window)).toMatchObject({ retainedSince: readAt - dayMs + 1000, buckets: [] });
+        const retained = { ...window, since: readAt - dayMs + minute };
+        expect(await machine.queryTrend(retained)).toEqual({ totalEvents: 0, uniqueActors: null, buckets: [] });
+        expect(await hosted.queryTrend(retained)).toEqual({ totalEvents: 0, uniqueActors: null, buckets: [] });
+        await machine.close();
+    } finally {
+        vi.useRealTimers();
+        await fixture.dispose();
+    }
+});
+
 describe('SQLite AnalyticsStore contract', () => {
+    it('retains a late allowance gap when reopening a settled test by visitor group', async () => {
+        const fixture = await createCaptureSqliteWalFixture();
+        try {
+            for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+            const store = createSqliteAnalyticsStore(fixture.db, () => {});
+            const refusedAt = Date.UTC(2026, 11, 1, 0, 1);
+            const evidenceEndsAt = refusedAt - 2 * minute;
+            const since = evidenceEndsAt - minute;
+            const operands = {
+                partition: 'shop', testId: 'purchase', round: 1, allocationRevision: 1,
+                enrollmentStartsAt: since - dayMs, enrollmentEndsAt: evidenceEndsAt - minute, evidenceEndsAt,
+                readAt: refusedAt, state: 'running', mode: 'concurrent',
+                versions: [{ version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 5000, needed: 100 }],
+                goal: { id: 'orders', kind: 'rate', unit: 'share', direction: 'higher', step: { event: 'buy' }, windowMs: minute },
+                furtherGoals: [], limits: [], gaps: [{ reason: 'monthly-allowance', since, refusedAt }],
+            } satisfies VersionComparisonQuery;
+            const settled = AnalyticsVersionComparisonResultV1Schema.parse(await store.queryVersionComparison(operands));
+            expect(settled.case).toBe('missing-evidence');
+            const reopened = await store.queryVersionComparison({
+                ...operands,
+                gaps: settled.gaps,
+                savedEvidence: { readAt: settled.readAt, assigned: settled.versions.reduce((total, version) => total + version.assigned, 0) },
+                visitorGroup: 'phones',
+            });
+            expect(reopened).toMatchObject({
+                case: 'exploratory', keepVersion: null, gaps: [{ reason: 'monthly-allowance', since, refusedAt }],
+            });
+            expect(settled.gaps).toEqual(reopened.gaps);
+            await store.close();
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('holds a final comparison when its enrollment began beyond the collector retention cutoff', async () => {
         const fixture = await createCaptureSqliteWalFixture();
         try {
@@ -1623,6 +1685,30 @@ describe('ClickHouse HTTP transport', () => {
             expect(requests.processes).toBeGreaterThan(1);
             expect(requests.queryLog).toBeGreaterThan(1);
         }
+    });
+
+    it('checks all submitted event IDs within the encoded warehouse field bound', async () => {
+        const ids = Array.from({ length: 10 }, (_, index) => `event-${index}-${'a'.repeat(14_000)}`);
+        expect(parseAnalyticsIngestBatch({ events: ids.map(id => ({ id, name: 'purchase' })) }).ok).toBe(true);
+        let responses = 0;
+        let failLastSlice = true;
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+            if (!String(init?.body).includes('SELECT DISTINCT id FROM analytics_events')) return new Response();
+            const field = new URL(String(input)).search.slice(1).split('&').find(part => part.startsWith('param_ids='));
+            if (!field || field.length > 128 * 1024) return new Response('', { status: 400 });
+            responses++;
+            const stored = [ids[0]!, ids.at(-1)!].filter(id => field.includes(id));
+            if (failLastSlice && stored.includes(ids.at(-1)!)) return new Response('', { status: 503 });
+            return new Response(stored.map(id => JSON.stringify({ id })).join('\n'));
+        };
+        const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', fetch });
+
+        await expect(store.existingEventIds('p', ids)).rejects.toThrow();
+        expect(responses).toBe(2);
+
+        failLastSlice = false;
+        expect([...await store.existingEventIds('p', ids)]).toEqual([ids[0], ids.at(-1)]);
+        expect(responses).toBe(4);
     });
 
     it('encodes Array(String) and Array(Int64) HTTP parameters in ClickHouse quoted-array syntax', async () => {

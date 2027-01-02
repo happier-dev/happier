@@ -175,7 +175,13 @@ export function createSqliteAnalyticsStore(
         return retentionDays === undefined ? undefined : readAt - retentionDays * versionCohortDayMs + 1;
     }
 
+    function retentionCoverage(since: number): { retainedSince?: number } {
+        const cutoff = retainedSince(Date.now());
+        return cutoff !== undefined && since < cutoff ? { retainedSince: cutoff } : {};
+    }
+
     async function queryVisits(input: Parameters<AnalyticsStore['queryVisits']>[0]) {
+        const coverage = retentionCoverage(input.since);
         const buckets = await readTimeBucketPages(input, since => {
             const { where, params } = selection({ ...visitPageviewWindow({ ...input, since }), event: pageview });
             const sql = visitMetricsSql(`
@@ -185,7 +191,7 @@ export function createSqliteAnalyticsStore(
             return database.query<AnalyticsVisitMetrics['buckets'][number]>(`${sql} LIMIT ?`,
                 [input.bucketMs, input.bucketMs, ...params, since, limits.maximumResultRows]);
         });
-        return projectVisits(buckets);
+        return { ...projectVisits(buckets), ...coverage };
     }
 
     async function readTrendBuckets(input: AnalyticsWindow & { bucketMs: number }, selected: ReturnType<typeof selection>) {
@@ -301,12 +307,13 @@ export function createSqliteAnalyticsStore(
             return { accepted };
         },
         async queryTrend(input) {
+            const coverage = retentionCoverage(input.since);
             const selected = selection(input);
             const [[total], buckets] = await Promise.all([
                 database.query<Counts>(`SELECT ${counts} FROM analyticsEvents WHERE ${selected.where}`, selected.params),
                 readTrendBuckets(input, selected),
             ]);
-            return { totalEvents: total!.events, uniqueActors: distinctActors(total!.actors), buckets };
+            return { totalEvents: total!.events, uniqueActors: distinctActors(total!.actors), buckets, ...coverage };
         },
         async queryBotTraffic(input) {
             const { where, params } = selection(input, 'bot');

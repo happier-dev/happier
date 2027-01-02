@@ -203,7 +203,9 @@ const funnelSetInput = z.strictObject({
 
 const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueActors: nullableCount, propertyValue: z.optional(scalar) });
 const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
-const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
+const trendResult = z.strictObject({
+    totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket), retainedSince: z.optional(integer),
+});
 const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
 const visitCounts = { visits: integer, bounces: integer };
 export function readTelemetryVisitBounceRateV1(counts?: Readonly<{ visits: number; bounces: number }>): number | null {
@@ -211,7 +213,7 @@ export function readTelemetryVisitBounceRateV1(counts?: Readonly<{ visits: numbe
 }
 
 const visitMetrics = z.strictObject({
-    ...visitCounts, buckets: z.array(z.strictObject({ at: integer, ...visitCounts })),
+    ...visitCounts, buckets: z.array(z.strictObject({ at: integer, ...visitCounts })), retainedSince: z.optional(integer),
 });
 export const TELEMETRY_ANALYTICS_VISIT_MEASURES_V1 = ['visits', 'bounceRate'] as const;
 export const TelemetryAnalyticsVisitMetricsV1Schema = projectZodProtocolSchema(visitMetrics);
@@ -282,6 +284,8 @@ export const AnalyticsVersionComparisonMeasureKindV1Schema = projectZodProtocolS
 export const AnalyticsVersionComparisonGapV1Schema = z.strictObject({
     reason: z.enum(['retention', 'monthly-allowance', 'collector-away', 'rollback', 'move', 'answer-refused']),
     since: integer, until: z.optional(integer),
+    // The overlap uses the occurrence time, while the result can explain when allowance was refused.
+    refusedAt: z.optional(integer),
 });
 export const AnalyticsVersionComparisonLimitV1Schema = z.strictObject({
     measure: versionMeasure, permittedWorsening: z.number().check(z.nonnegative()),

@@ -83,7 +83,7 @@ export async function readProductAnalyticsChart(
             if (measure !== 'events' && measure !== 'uniqueActors') break;
             const result = placement.kind === 'collector' ? output as TrendResult : schemas.trend.result.parse(hostedResult);
             return { ...display, chart: projectNativeAnalyticsBucketChart(result.buckets, bucket => bucket[measure],
-                { ...window, bucketMs: query.input.bucketMs }, measure === 'events') };
+                { ...window, bucketMs: query.input.bucketMs, retainedSince: result.retainedSince }, measure === 'events') };
         }
         case 'breakdown': {
             if (measure !== 'events' && measure !== 'uniqueActors') break;

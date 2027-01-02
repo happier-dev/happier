@@ -97,17 +97,17 @@ const eventIdLookupParameter = {
     measureBytes: (ids: readonly string[]) => new URLSearchParams({ param_ids: encodeParameter(ids) }).toString().length,
 };
 
-function* queryIdLookupSlices(queryIds: Iterable<string>): Generator<string[]> {
+function* lookupIdSlices(ids: Iterable<string>): Generator<string[]> {
     let slice: string[] = [];
     let bytes = 0;
-    for (const queryId of queryIds) {
-        const size = eventIdLookupParameter.measureBytes([queryId]);
+    for (const id of ids) {
+        const size = eventIdLookupParameter.measureBytes([id]);
         if (slice.length && bytes + size > eventIdLookupParameter.maxBytes) {
             yield slice;
             slice = [];
             bytes = 0;
         }
-        slice.push(queryId);
+        slice.push(id);
         bytes += size;
     }
     if (slice.length) yield slice;
@@ -269,6 +269,8 @@ function readLine(url: string) {
 export function createClickHouseAnalyticsStore(options: {
     url: string | URL;
     retentionDays?: number;
+    /** Coverage for a reader that does not own warehouse TTL setup. */
+    readRetentionDays?: number;
     ingestTimeoutMs?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
@@ -362,10 +364,10 @@ export function createClickHouseAnalyticsStore(options: {
     }
 
     let ready: Promise<unknown> | undefined;
-    function retainedSince(readAt: number) {
+    function retainedSince(readAt: number, days = options.retentionDays) {
         // TTL expires at second precision and includes the cutoff second.
-        return options.retentionDays === undefined ? undefined
-            : Math.floor(readAt / 1000) * 1000 - options.retentionDays * versionCohortDayMs + 1000;
+        return days === undefined ? undefined
+            : Math.floor(readAt / 1000) * 1000 - days * versionCohortDayMs + 1000;
     }
 
     async function initialize(signal?: AbortSignal) {
@@ -390,7 +392,13 @@ export function createClickHouseAnalyticsStore(options: {
 
     const serializeClear = createSerializer();
 
+    function retentionCoverage(since: number): { retainedSince?: number } {
+        const cutoff = retainedSince(Date.now(), options.retentionDays ?? options.readRetentionDays);
+        return cutoff !== undefined && since < cutoff ? { retainedSince: cutoff } : {};
+    }
+
     const trend: AnalyticsStore['queryTrend'] = async input => {
+        const coverage = retentionCoverage(input.since);
         const { where, params } = selection(input);
         const rows = await query<Counts & { bucket: number; isTotal: number }>(`
             SELECT ${bucketExpression(millisecond, input.bucketMs)} AS bucket,
@@ -398,7 +406,7 @@ export function createClickHouseAnalyticsStore(options: {
             FROM analytics_events FINAL WHERE ${where}
             GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`, { ...params, bucketMs: input.bucketMs }, input.signal);
         const total = rows.find(row => row.isTotal);
-        return { totalEvents: total?.events ?? 0, uniqueActors: total?.actors || null,
+        return { totalEvents: total?.events ?? 0, uniqueActors: total?.actors || null, ...coverage,
             buckets: rows.filter(row => !row.isTotal)
                 .map(row => ({ at: row.bucket, events: row.events, uniqueActors: row.actors || null })) };
     };
@@ -540,7 +548,7 @@ export function createClickHouseAnalyticsStore(options: {
             !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
         ).map(insert => [insert.queryId, insert.writeBefore]));
         const boundedIds = [...pending].filter(([, writeBefore]) => writeBefore !== undefined).map(([queryId]) => queryId);
-        for (const queryIds of queryIdLookupSlices(boundedIds)) {
+        for (const queryIds of lookupIdSlices(boundedIds)) {
             // This sample is on the same single-node store as the insert. An expired query can
             // still own a block admitted earlier, so require both expiry and absence from the process list.
             const [sample] = await observe<{ observedAt: number; runningIds: string[] }>(
@@ -558,7 +566,7 @@ export function createClickHouseAnalyticsStore(options: {
                 }
             }
         }
-        for (const queryIds of queryIdLookupSlices(pending.keys())) {
+        for (const queryIds of lookupIdSlices(pending.keys())) {
             const rows = await observe<{ query_id: string }>(
                 `SELECT DISTINCT query_id FROM system.query_log
                 WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
@@ -570,12 +578,15 @@ export function createClickHouseAnalyticsStore(options: {
     }
 
     async function lookupEventIds(where: string, params: Bindings, ids: readonly string[]): Promise<ReadonlySet<string>> {
-        if (!ids.length) return new Set();
-        const rows = await lookup<{ id: string }>(
-            `SELECT DISTINCT id FROM analytics_events WHERE id IN {ids:Array(String)} AND (${where})`,
-            { ...params, ids },
-        );
-        return new Set(rows.map(row => row.id));
+        const stored = new Set<string>();
+        for (const slice of lookupIdSlices(ids)) {
+            const rows = await lookup<{ id: string }>(
+                `SELECT DISTINCT id FROM analytics_events WHERE id IN {ids:Array(String)} AND (${where})`,
+                { ...params, ids: slice },
+            );
+            for (const { id } of rows) stored.add(id);
+        }
+        return stored;
     }
 
     return {
@@ -764,6 +775,8 @@ export function createClickHouseAnalyticsStore(options: {
             }));
         },
         async queryOverviewVisits(input) {
+            const coverage = retentionCoverage(input.since);
+            const previousCoverage = retentionCoverage(input.previousSince);
             const { where, params } = selection({ ...visitPageviewWindow({ ...input, since: input.previousSince }), event: pageview });
             const inactivityMs = 30 * 60_000;
             const rows = await query<{ period: 'current' | 'previous'; at: number; visits: number; bounces: number }>(`
@@ -790,8 +803,8 @@ export function createClickHouseAnalyticsStore(options: {
                 GROUP BY period, at ORDER BY period, at`,
             { ...params, previousSince: input.previousSince, currentSince: input.since, bucketMs: input.bucketMs }, input.signal);
             return {
-                current: projectVisits(rows.filter(row => row.period === 'current').map(({ at, visits, bounces }) => ({ at, visits, bounces }))),
-                previous: projectVisits(rows.filter(row => row.period === 'previous').map(({ at, visits, bounces }) => ({ at, visits, bounces }))),
+                current: { ...projectVisits(rows.filter(row => row.period === 'current').map(({ at, visits, bounces }) => ({ at, visits, bounces }))), ...coverage },
+                previous: { ...projectVisits(rows.filter(row => row.period === 'previous').map(({ at, visits, bounces }) => ({ at, visits, bounces }))), ...previousCoverage },
             };
         },
         async queryRetention(input) {
@@ -807,6 +820,7 @@ export function createClickHouseAnalyticsStore(options: {
             return projectRetention(rows, dayOffsets, lastDay);
         },
         async queryVisits(input) {
+            const coverage = retentionCoverage(input.since);
             const { where, params } = selection({ ...visitPageviewWindow(input), event: pageview });
             const sql = visitMetricsSql(`
                 SELECT ${millisecond} AS sampledAt,
@@ -819,7 +833,7 @@ export function createClickHouseAnalyticsStore(options: {
             const buckets = await query<AnalyticsVisitMetrics['buckets'][number]>(sql, {
                 ...params, windowStart: input.since, bucketMs: input.bucketMs,
             }, input.signal);
-            return projectVisits(buckets);
+            return { ...projectVisits(buckets), ...coverage };
         },
         async queryVersionComparison(input) {
             const cutoff = retainedSince(input.readAt);
@@ -1017,7 +1031,7 @@ export function createClickHouseAnalyticsStore(options: {
                 }
                 let deleted = 0;
                 // Record the identities before mutating, and retain the actor rows until linked erasure finishes.
-                for (const ids of queryIdLookupSlices(links.map(({ identity }) => identity))) {
+                for (const ids of lookupIdSlices(links.map(({ identity }) => identity))) {
                     deleted += await erase(`${erasureScope} AND ${linkedAnonymous('{ids:Array(String)}')}`, { ...params, ids });
                 }
                 deleted += await erase(erasureActor, params);
