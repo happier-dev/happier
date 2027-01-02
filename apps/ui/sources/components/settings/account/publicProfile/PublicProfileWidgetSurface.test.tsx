@@ -15,7 +15,7 @@ import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from 
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets';
 import { describeAuthoredWidgetDefinitionV1, selectBuiltinWidgetCandidates } from '@/components/widgets/widgetCatalog';
 import { HappierPublicProfile, HappierPublicProfileWidget, HappierPublicProfileDataProvider } from '@happier-dev/plugin-ui/components';
-import { publishHomeAccountChange, publishHomeAccountChangeWake, getHomeAccountChangeDemandedServerIds } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, publishHomeAccountChangeWake, getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand } from '@/sync/runtime/orchestration/homeAccountChange';
 import { projectPublicProfilePreview } from '@happier-dev/protocol/account/projectPublicProfile';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import {
@@ -187,8 +187,16 @@ describe('PublicProfileWidgetPreviewRead', () => {
       await act(async () => { reconnect(); });
       expect(reads).toBe(7);
       expect(getHomeAccountChangeDemandedServerIds()).toContain(serverId);
-    } finally { await screen.unmount(); }
-    expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+    } finally {
+      const retired = vi.fn();
+      const stopObserving = subscribeHomeAccountChangeDemand(retired);
+      try {
+        await screen.unmount();
+        expect(retired).toHaveBeenCalledOnce();
+      } finally { stopObserving(); }
+    }
+    await act(async () => { wake(serverId, 'public-profile'); reconnect(); });
+    expect(reads).toBe(7);
   });
   it('draws the Home’s Published in Store listings as Store cards in the owner’s block preview', async () => {
     const snapshot = PublicProfileSnapshotV1Schema.parse({ v: 1, computedAtMs: 1, coverage: { status: 'partial', method: 'runtime' },

@@ -11,7 +11,7 @@ import { usePublicProfileOwnerRead } from './usePublicProfileOwnerRead';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { publishHomeAccountChange, publishHomeAccountChangeWake, getHomeAccountChangeDemandedServerIds } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, publishHomeAccountChangeWake, getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 
 const context = { handle: 'leeroy', identity: {}, service: null, urls: null };
@@ -72,11 +72,11 @@ describe('usePublicProfileOwnerRead', () => {
       return null;
     }
     const screen = await renderScreen(<><Session id="settings" /><Session id="editor" /></>);
+    const wake = (serverId: string, entityId: string) => publishHomeAccountChangeWake(serverId,
+      { t: 'account-change', changeKinds: ['account'], entityIds: [entityId], sessionSystemRecords: [] }, 'socket');
     try {
       await vi.waitFor(() => expect([...seen.values()]).toEqual(['ready', 'ready']));
       expect(reads).toBe(2);
-      const wake = (serverId: string, entityId: string) => publishHomeAccountChangeWake(serverId,
-        { t: 'account-change', changeKinds: ['account'], entityIds: [entityId], sessionSystemRecords: [] }, 'socket');
       await act(async () => {
         wake('another-home', 'public-profile');
         for (let i = 0; i < 20; i++) {
@@ -99,8 +99,17 @@ describe('usePublicProfileOwnerRead', () => {
       await vi.waitFor(() => expect([...seen.values()]).toEqual(['ready', 'ready']));
       expect(reads).toBe(6);
       expect(getHomeAccountChangeDemandedServerIds()).toContain(currentScope.serverId);
-    } finally { await screen.unmount(); }
-    expect(getHomeAccountChangeDemandedServerIds()).not.toContain(currentScope.serverId);
+    } finally {
+      // The Home can still have other work. Each of the two readers retires its own demand.
+      const retired = vi.fn();
+      const stopObserving = subscribeHomeAccountChangeDemand(retired);
+      try {
+        await screen.unmount();
+        expect(retired).toHaveBeenCalledTimes(2);
+      } finally { stopObserving(); }
+    }
+    await act(async () => { wake(currentScope.serverId, 'public-profile'); });
+    expect(reads).toBe(6);
   });
   it('recovers a failed read on primary reconnect without re-reading a successful edition on the next reconnect', async () => {
     const currentScope = scope();
