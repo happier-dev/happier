@@ -50,6 +50,8 @@ export type RepeatResultCopy = Readonly<{
     anotherMonth: string;
     anotherMonthBody: string;
     comesByItself: string;
+    keepAsBot: string;
+    keepAsBotBody: string;
     on: (params: Readonly<{ next: string }>) => string;
     whichMonth: string;
     whichMonthBody: string;

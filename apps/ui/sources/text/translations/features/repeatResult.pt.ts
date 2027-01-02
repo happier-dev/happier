@@ -44,6 +44,8 @@ export const repeatResult = createRepeatResultTranslations({
     anotherMonth: 'Outro mês',
     anotherMonthBody: 'Escolhes qual',
     comesByItself: 'Chega sozinho',
+    keepAsBot: 'Mantê-lo como bot…',
+    keepAsBotBody: 'Alguém a quem perguntar sobre isto',
     on: ({ next }) => `Ligado. ${next}`,
     whichMonth: 'Que mês?',
     whichMonthBody: 'Um novo. O que tens fica como está.',

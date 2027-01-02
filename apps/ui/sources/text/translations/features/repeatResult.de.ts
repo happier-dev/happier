@@ -44,6 +44,8 @@ export const repeatResult = createRepeatResultTranslations({
     anotherMonth: 'Ein anderer Monat',
     anotherMonthBody: 'Du wählst, welcher',
     comesByItself: 'Es kommt von selbst',
+    keepAsBot: 'Als Bot behalten…',
+    keepAsBotBody: 'Jemand, den du danach fragen kannst',
     on: ({ next }) => `An. ${next}`,
     whichMonth: 'Welcher Monat?',
     whichMonthBody: 'Ein neues. Das, was du hast, bleibt, wie es ist.',

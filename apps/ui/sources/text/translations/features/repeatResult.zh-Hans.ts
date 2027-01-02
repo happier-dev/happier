@@ -44,6 +44,8 @@ export const repeatResult = createRepeatResultTranslations({
     anotherMonth: '另一个月',
     anotherMonthBody: '由你选择',
     comesByItself: '自动送来',
+    keepAsBot: '保留为机器人…',
+    keepAsBotBody: '可以向它询问这件事',
     on: ({ next }) => `已开启。${next}`,
     whichMonth: '哪个月？',
     whichMonthBody: '新的一份。你已有的保持不变。',

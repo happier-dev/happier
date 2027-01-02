@@ -490,6 +490,32 @@ describe('the ways into it', () => {
         expect(screen.findByTestId('use-again.month')).toBeNull();
     });
 
+    const openUseAgain = async (chat: Parameters<typeof createSessionFixture>[0]) => {
+        const held = getStorage().getState().sessions[SESSION]!;
+        getStorage().setState({ sessions: { [SESSION]: { ...createSessionFixture({ id: SESSION, serverId, metadata: held.metadata, ...chat }), sessionTurns: held.sessionTurns } } });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
+            artifact={ARTIFACT} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.every')).toBeTruthy());
+        return screen;
+    };
+
+    it('keeps the chat that made the result as a Bot, through the window its own menu opens', async () => {
+        const screen = await openUseAgain({});
+        expect(screen.findByTestId('keep-as-bot.make')).toBeNull();
+        await screen.pressByTestIdAsync('use-again.bot');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('keep-as-bot.make')).toBeTruthy());
+        expect(screen.findByTestId('keep-as-bot.name')?.props.placeholder).toBe('Marketing report');
+    });
+
+    it.each([
+        { chat: 'is a Bot already', of: { metadata: { path: '/shop', host: 'laptop', name: 'Marketing report', bot: { kind: 'bot' } } } },
+        { chat: 'belongs to somebody else', of: { accessLevel: 'edit' } },
+    ] satisfies { chat: string; of: Parameters<typeof createSessionFixture>[0] }[])('offers no Bot where the chat $chat', async ({ of }) => {
+        const screen = await openUseAgain(of);
+        expect(screen.findByTestId('use-again.bot')).toBeNull();
+    });
+
     it('uses one Run read for the opened result and made-month choices', async () => {
         server.readRunsOverHttp = true;
         const runId = 'c0af8351-0f52-43bd-8777-1ddc0660b040';
