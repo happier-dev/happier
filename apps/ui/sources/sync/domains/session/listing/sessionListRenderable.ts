@@ -173,6 +173,17 @@ export function readSessionListGuardState(raw: unknown): SessionListGuardState |
     return parsed.success ? projectSessionListGuardState(parsed.data) : null;
 }
 
+/** The public Guard field applies to both an owner and an editor of a split-metadata Session. */
+export function readSessionGuardStateFromSession(
+    session: Pick<Session, 'metadataLayoutVersion' | 'metadata' | 'ownerMetadataView'>,
+): SessionListGuardState | null {
+    if (readSessionMetadataLayoutVersion(session.metadataLayoutVersion) !== 1) {
+        return readSessionListGuardState(readSessionOwnerMetadataView(session)?.sessionGuardStateV1);
+    }
+    const shared = parseStoredSessionSharedMetadataCached(session.metadata);
+    return shared?.success ? readSessionListGuardState(shared.data.sessionGuardStateV1) : null;
+}
+
 export function projectSessionListGuardState(
     state: SessionGuardStateV1 | SessionGuardNoticeStateV1 | null | undefined,
 ): SessionListGuardState | null {
@@ -875,7 +886,9 @@ export function buildSessionListRenderableFromSession(
         ? session.workDisplay !== undefined ? session.workDisplay : readSessionWorkStateV1FromMetadata(renderableSourceMetadata)
         : null);
     const workflowHeadline = parsedWorkflow?.success ? parsedWorkflow.data : null;
-    const guardState = readSessionListGuardState(display ? display.shared.sessionGuardStateV1 : renderableSourceMetadata?.sessionGuardStateV1);
+    const guardState = display
+        ? readSessionListGuardState(display.shared.sessionGuardStateV1)
+        : readSessionGuardStateFromSession(session);
     const workerQuestionHandling = readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 0 || ownerProjection
         ? metadataUndecided || preserveMetadata
             ? previous?.workerQuestionHandling ?? null

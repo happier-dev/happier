@@ -1,4 +1,6 @@
 import { HappyError } from '@/utils/errors/errors';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { parseDecryptedSessionMetadata } from '@/sync/domains/session/parsePlainSessionPayload';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -444,6 +446,29 @@ describe('submitSessionUserMessage Pending action ownership', () => {
             ...(action ? { requestedAction: { v: 1, kind: action } } : {}),
         });
         expect(harness.enqueuePendingMessage.mock.calls[0]?.[4]?.resumeWhenAvailable).toBe(asksForNoStart ? false : undefined);
+    });
+
+    it.each([
+        { policy: 'online_only', expected: 'when_available' },
+        { policy: 'manual', expected: 'queue_only' },
+    ] as const)('uses the shared idle stop for an editor with $policy resume', async ({ policy, expected }) => {
+        const session = createSession({
+            active: false, presence: 0, metadataLayoutVersion: 1, ownerMetadataView: null,
+            access: createSessionAccessFixture('edit'), accessLevel: 'edit',
+            metadata: parseDecryptedSessionMetadata({
+                v: 1, sessionGuardStateV1: { v: 1, kind: 'stopped', at: 900, rule: 'idle_sessions' },
+            }, 1),
+        });
+        expect(session.metadata?.sessionGuardStateV1).toMatchObject({ kind: 'stopped' });
+        const harness = createPort();
+
+        await submitSessionUserMessage(harness.port, { ...submitOptions(session), sessionInactiveResumePolicy: policy });
+
+        expect(harness.enqueuePendingMessage).toHaveBeenCalledExactlyOnceWith(
+            's1', 'hello', undefined, expect.any(Object),
+            expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' }, homeResume: expected }),
+        );
+        expect(harness.ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
     });
 
     it('does not authorize an unattended start when the one online-only attempt fails', async () => {
