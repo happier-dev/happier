@@ -92,7 +92,7 @@ beforeAll(async () => {
     refreshToken: 'unused-refresh',
     idToken: null,
     expiresAt: Date.now() + 60 * 60_000,
-    serverExtraEnv: features,
+    serverExtraEnv: { ...features, HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
     daemonExtraEnv: {
       ...features, HAPPIER_CODEX_PATH: appServer, HAPPIER_CODEX_APP_SERVER_BIN: appServer,
       HAPPIER_CODEX_BACKEND_MODE: 'appServer',

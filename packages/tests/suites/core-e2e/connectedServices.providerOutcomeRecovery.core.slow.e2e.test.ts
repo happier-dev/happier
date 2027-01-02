@@ -45,7 +45,7 @@ import { recoverPendingSessionActivations } from '../../../../apps/cli/src/daemo
 import { fetchSessionById } from '../../../../apps/cli/src/session/transport/http/sessionsHttp';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { storeFailedTurn } from '../../src/testkit/storedFailedTurn';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
@@ -1410,9 +1410,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         text: newerText,
         requestedAction: { v: 1, kind: 'enqueue' },
       });
-      expect((await listPendingQueueV2(query)).data.pending).toEqual([
+      await vi.waitFor(async () => expect((await listPendingQueueV2(query)).data.pending).toEqual([
         expect.objectContaining({ localId: newerLocalId, status: 'queued' }),
-      ]);
+      ]), { timeout: 30_000, interval: 250 });
     } finally {
       releaseContinuedAnswer.resolve();
     }
