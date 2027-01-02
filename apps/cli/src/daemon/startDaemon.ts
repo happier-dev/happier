@@ -1050,11 +1050,11 @@ export async function startDaemon(
     });
     let workflowRuntime: ReturnType<typeof createProductionDaemonWorkflowRuntime> | null = null;
     let browserTryItViewReader: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts | null = null;
-    const readTryItView: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts = async view => {
+    const readTryItView: import('./workflows/reviewTryItReport').ReadReviewTryItViewFacts = async (view, options) => {
       const opened = apiMachineForSessions?.getMachineMetadataSnapshot();
       const metadata = opened?.status === 'ready' ? opened.metadata : metadataForRegistration;
       const machineName = readMachineName(metadata);
-      const viewFacts = await browserTryItViewReader?.(view) ?? { actions: [], recordings: [] };
+      const viewFacts = await browserTryItViewReader?.(view, options) ?? { actions: [], recordings: [] };
       return { ...viewFacts, ...(machineName ? { machineName } : {}) };
     };
     const admitWorkflowCheckout: NonNullable<import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout']> =

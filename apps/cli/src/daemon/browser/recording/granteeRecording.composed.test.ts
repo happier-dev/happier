@@ -12,7 +12,8 @@ import { createActionExecutor, createPlainSessionOwnerMetadataEnvelopeV1, Featur
 import { BROWSER_RECORDING_ACTION_IDS_V1 as RECORDING } from '@happier-dev/protocol/actions/recordingActionIds';
 import { demuxMachineLiveStreamAvccPayload } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { ReviewTryItReportV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
-import { joinReviewTryItReport, type ReadReviewTryItViewFacts } from '@/daemon/workflows/reviewTryItReport';
+import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
+import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from '@/daemon/workflows/reviewTryItReport';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -235,7 +236,8 @@ it.for([
                 captureSource: { kind: 'machineLiveStream', streamFamily, sourceId },
             };
             const outsider = createActionExecutor({ runtimeActionExecute: args => dispatch({ ...args, context: {
-                ...args.context, machineAdmission: { actorAccountId: 'outsider', custodianAccountId: 'owner', role: 'use' },
+                ...args.context, machineAdmission: { actorAccountId: 'outsider', custodianAccountId: 'owner', machineId: 'machine',
+                    installationId: 'installation', role: 'use', encryptionMode: 'plain' },
             } }) });
             const refused = await runWithServerHttpBaseUrl(serverBaseUrl, () => outsider.execute(RECORDING.start, start, {
                 authority: 'present_user', surface: 'ui', defaultSessionId: sessionId, bypassApprovals: true,
@@ -280,15 +282,20 @@ it.for([
             chromiumInstalled = true;
             await publication.refreshBrowserRouteOwners();
         }
+        const round = { reviewId: 'review', roundOrdinal: 1 };
+        const reviewerId = 'qa';
+        const invocationRecordId = 'exploration';
+        const targetId = 'desktop';
+        const viewId = 'reported' in scenario ? reviewTryItViewIdV1(round, reviewerId, targetId, invocationRecordId) : 'view';
         const opened = await invoke('browser.view.open', { kind: 'openView', commandId: 'open', browserSessionId,
-            viewId: 'view', platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' } }, browserSessionId);
+            viewId, platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' } }, browserSessionId);
         expect(opened).toMatchObject({ ok: true, result: { status: 'dispatched' } });
         if (!opened.ok) throw new Error('Browser open refused');
         const openResult = BrowserCommandDispatchResultV1Schema.parse(opened.result);
         if (openResult.status !== 'dispatched') throw new Error('Browser open unavailable');
         const profileId = openResult.events.find(event => event.kind === 'sessionCreated')?.profileId;
         if (!profileId) throw new Error('Browser open did not publish its profile');
-        const startRequest = { browserSessionId, viewId: 'view',
+        const startRequest = { browserSessionId, viewId,
             profileId, targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface',
             captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend',
             recordingId: 'recording', ...(explicitTarget ? { mediaTarget: { sessionId: browserSessionId, messageLocalId: 'recording-message' } } : {}) };
@@ -300,7 +307,18 @@ it.for([
         if ('reported' in scenario) {
             const again = async (recordingId: string) => expect(await invoke(RECORDING.start, { ...startRequest, recordingId,
                 mediaTarget: { sessionId: browserSessionId, messageLocalId: recordingId } })).toMatchObject({ ok: true, result: { status: 'started' } });
-            await runWithServerHttpBaseUrl(serverBaseUrl, () => (recording as BrowserRecordingDaemonRuntime | null)!.service.endRecordingWithSource('recording'));
+            const read = (readTryItView as ReadReviewTryItViewFacts | null)!;
+            expect((await read({ browserSessionId, viewId })).recordings).toMatchObject([
+                { recordingId: 'recording', coverage: 'unavailable' },
+            ]);
+            const tryItInput = { app: { url: 'https://example.test' }, targets: [{ targetId, kind: 'browser' as const }], exploreApp: true as const };
+            const views = await runWithServerHttpBaseUrl(serverBaseUrl, () => collectReviewTryItViews({
+                round, reviewerId, invocationRecordId, sessionId: browserSessionId, tryIt: tryItInput, read,
+            }));
+            expect(views.get(targetId)?.recordings).toMatchObject([
+                { recordingId: 'recording', coverage: 'partial', sessionId: browserSessionId, mediaRef: { mediaKind: 'video' } },
+            ]);
+            expect(messages.map(message => message.body.localId)).toEqual(['recording-message']);
             await again('stopped');
             expect(await invoke(RECORDING.stop, { recordingId: 'stopped', navigationGenerationEnd: 0 })).toMatchObject({ ok: true, result: { status: 'finalized' } });
             await again('unsaved');
@@ -309,9 +327,9 @@ it.for([
             await rm(uploads, { recursive: true, force: true });
             await writeFile(uploads, '');
             expect(await invoke(RECORDING.stop, { recordingId: 'unsaved', navigationGenerationEnd: 0 })).toMatchObject({ ok: true, result: { status: 'failed' } });
-            const facts = await (readTryItView as ReadReviewTryItViewFacts | null)!({ browserSessionId, viewId: 'view' });
-            const { tryIt } = joinReviewTryItReport({ round: { reviewId: 'review', roundOrdinal: 1 }, reviewerId: 'qa', answer: null,
-                tryIt: { app: { url: 'https://example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] }, views: new Map([['desktop', facts]]) });
+            const facts = await read({ browserSessionId, viewId });
+            const { tryIt } = joinReviewTryItReport({ round, reviewerId, answer: null,
+                tryIt: tryItInput, views: new Map([[targetId, facts]]) });
             expect(ReviewTryItReportV1Schema.parse(tryIt).recordings.map(({ recordingId, coverage, outcomeReason }) => ({ recordingId, coverage, outcomeReason }))).toEqual([
                 { recordingId: 'recording', coverage: 'partial', outcomeReason: 'session_closed' },
                 { recordingId: 'stopped', coverage: 'complete', outcomeReason: undefined },

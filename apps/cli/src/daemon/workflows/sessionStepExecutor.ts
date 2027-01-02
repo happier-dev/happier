@@ -1,3 +1,4 @@
+import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
 import type { resolveWorkflowSessionProjectCopyPlacement } from './workflowSessionProjectCopy';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowSessionStartApprovalDefaults } from './workflowActionContext';
@@ -820,6 +821,7 @@ export function renderWorkflowSessionStepInput(params: WorkflowSessionStepPrompt
 
 const EXPLORE_APP_GUIDANCE = `
 
+Before the first Browser step, read the existing feature pages under ${APP_FEATURE_PAGE_FOLDER}/ if that folder exists. Use those pages as a map and check each feature in the app. When the observed behavior matches a saved feature, reuse that page’s file name without .md as name and scenarioId, and reuse its title. Give a new name only to a feature the saved map does not already describe.
 Go through the whole app and find each distinct feature. As soon as you finish one, call session.update.post with a short summary and one appFeature, then go on with the next: ${JSON.stringify({
   summary: 'Found: Filter invoices', appFeature: {
     page: { name: 'filter-invoices', title: 'Filter invoices', way: ['Open Invoices', 'Choose Open'], worksWhen: 'Only open invoices are listed', tests: [] },
@@ -898,7 +900,7 @@ Try only these expectations on this retry. This list overrides any earlier list 
   const featureGuidance = review?.tryItRetry ? '' : tryIt?.exploreApp ? EXPLORE_APP_GUIDANCE : tryIt?.chosenFeatures?.length
     ? `\n\nTry these chosen features. Use each name without .md as scenarioId in the report: ${JSON.stringify(tryIt.chosenFeatures)}.`
     : review?.chooseFeatures
-      ? '\n\nBefore the first Browser step, check if this project has feature pages under .happier/app/. Read the relevant pages only if any exist. Choose the features this change touches. Write your first answer as one JSON line, starting with {"chosenFeatures": and containing a list of {name,title,reason}. Use the feature name without .md both as name in that list and as scenarioId in the report. If there are no relevant pages, use an empty list and try the app as usual. Repeat that same JSON line immediately before the final report JSON.'
+      ? `\n\nBefore the first Browser step, check if this project has feature pages under ${APP_FEATURE_PAGE_FOLDER}/. Read the relevant pages only if any exist. Choose the features this change touches. Write your first answer as one JSON line, starting with {"chosenFeatures": and containing a list of {name,title,reason}. Use the feature name without .md both as name in that list and as scenarioId in the report. If there are no relevant pages, use an empty list and try the app as usual. Repeat that same JSON line immediately before the final report JSON.`
       : '';
   const text = withWorkflowRoleInstructions(task + featureGuidance, params.roleInstructions);
   const reviewGuidance = review && !tryIt

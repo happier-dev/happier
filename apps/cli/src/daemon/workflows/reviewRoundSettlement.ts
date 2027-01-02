@@ -9,6 +9,8 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
+import { logger } from '@/ui/logger';
+import { readStoppedWorkflowExplorationEvidence, readWorkflowSessionReviewStep } from './reviewSessionStep';
 import { buildWorkflowActionContext } from './workflowActionContext';
 
 let cachedPreparedRoundSchema: ReturnType<typeof createStoredReadSchema<typeof ReviewPreparedRoundV1Schema>> | undefined;
@@ -34,6 +36,7 @@ export async function settleWorkflowReviewRound(input: Readonly<{
   reviewAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   signal?: AbortSignal;
+  sessionReview?: Pick<Parameters<typeof readStoppedWorkflowExplorationEvidence>[0], 'credentials' | 'readTryItView'>;
 }>): Promise<WorkflowReviewSettlementFailure | undefined> {
   const { accepted, runId } = input;
   const original = ReviewRoundBindingV1Schema.safeParse(accepted.inputs.reviewRound);
@@ -73,8 +76,8 @@ export async function settleWorkflowReviewRound(input: Readonly<{
     let reviewerOutcomes: ReviewReviewerOutcomeV1[] | undefined;
     // A step that failed after it made its round never answered with it; the round names this Run itself.
     // Improve makes several rounds, so an earlier answer doesn't name the last one.
-    const made = (await services.records.read(binding.reviewId, input.signal))?.rounds
-      .findLast(round => round.state === 'running' && round.runs.some(run => run.kind === 'workflow' && run.runId === runId));
+    const review = await services.records.read(binding.reviewId, input.signal);
+    const made = review?.rounds.findLast(round => round.state === 'running' && round.runs.some(run => run.kind === 'workflow' && run.runId === runId));
     if (made && (preparedSequence < 0n || made.ordinal !== binding.roundOrdinal)) {
       binding = { reviewId: binding.reviewId, roundOrdinal: made.ordinal };
       const failure = invocations.findLast(invocation => invocation.lifecycle === 'failed' && invocation.reason
@@ -85,6 +88,29 @@ export async function settleWorkflowReviewRound(input: Readonly<{
       }
     }
     reviewerOutcomes ??= collectWorkflowReviewRoundOutcomes(binding, invocations);
+    if (input.outcome === 'cancelled' && input.sessionReview
+      && review?.rounds.some(round => round.ordinal === binding.roundOrdinal && round.state === 'running')) {
+      for (const invocation of invocations) {
+        const { execution } = invocation;
+        // The live coordinator already joined the native Stop when it could. An unresolved input keeps its own custody.
+        if (execution?.kind !== 'session' || invocation.lifecycle !== 'cancelled') continue;
+        const step = readWorkflowSessionReviewStep({ values: invocation.input?.input ?? [] });
+        if (!step?.tryIt?.exploreApp || step.prepared.reviewRound.reviewId !== binding.reviewId
+          || step.prepared.reviewRound.roundOrdinal !== binding.roundOrdinal) continue;
+        const index = reviewerOutcomes.findIndex(outcome => outcome.key === step.reviewerId && outcome.outcome === 'cancelled' && !outcome.tryIt);
+        if (index < 0) continue;
+        try {
+          const tryIt = await readStoppedWorkflowExplorationEvidence({ ...input.sessionReview, step,
+            sessionId: execution.sessionId, localInputId: execution.localInputId, invocationRecordId: invocation.recordId,
+            machineId: invocation.workspace?.descriptor?.machineId, signal: input.signal });
+          if (tryIt) reviewerOutcomes[index] = { ...reviewerOutcomes[index], tryIt };
+        } catch {
+          input.signal?.throwIfAborted();
+          logger.warnLocalFile('[WORKFLOW] Stopped Review exploration posts unavailable', { runId, invocationRecordId: invocation.recordId });
+        }
+      }
+    }
+    input.signal?.throwIfAborted();
     await services.records.settle({ ...binding, outcome: input.outcome, signal: input.signal,
       reviewerOutcomes, finishedAt: Date.now(), runs });
   } catch (error) {

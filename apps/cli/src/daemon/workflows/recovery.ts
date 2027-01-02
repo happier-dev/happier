@@ -1234,7 +1234,7 @@ async function recoverInvocationCustody(params: Readonly<{
       }
       const reviewFailure = await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: reviewOutcome,
         resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
-        signal: params.signal,
+        sessionReview: params.sessionReview, signal: params.signal,
         readInvocations: async () => {
           const loaded = refreshedLoaded ?? await loadProjectionStore(true);
           if (!loaded) throw new Error('workflow_root_invocation_missing');

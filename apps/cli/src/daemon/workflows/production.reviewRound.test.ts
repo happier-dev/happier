@@ -6,7 +6,7 @@ import {
   type WorkflowDefinitionV1, type WorkflowProgressEnvelopeV1,
   openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, getActionSpec,
 } from '@happier-dev/protocol';
-import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isTerminalWorkflowInvocationLifecycleV1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -14,8 +14,11 @@ import { createWorkflowAccountRunActionOwner, materializeWorkflowAcceptedSnapsho
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
+import type { ReadReviewTryItViewFacts } from './reviewTryItReport';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createDeferred } from '@/testkit/async/deferred';
+import { logger } from '@/ui/logger';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
@@ -27,6 +30,7 @@ import { createSessionRecordFixture } from '@/testkit';
 import { createProductionWorkflowRunCoordinator, type WorkflowProductionExecutionDeps } from './production';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { createWorkflowRunRecoveryReader } from './recovery';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { runObservedWorkflowSessionStartup } from './workflowSessionStartup';
@@ -41,6 +45,151 @@ const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: nul
 afterEach(() => vi.restoreAllMocks());
 
 describe('production Review round lifecycle', () => {
+  it.each(['native cancellation', 'computer unavailable'] as const)('settles an active App exploration after Stop with %s', async stop => {
+    const computerUnavailable = stop === 'computer unavailable';
+    const records = createInMemoryReviewRecordPortV1();
+    const reviewerId = 'explorer';
+    const { reviewRound } = await records.start({ reviewId: 'live-review', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1, workflowRunId: runId });
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [
+      { name: 'reviewRound', valueType: 'json', required: true },
+    ], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+    blocks: [{ kind: 'step', id: reviewerId, document: { text: 'Explore the app', references: [], attachments: [] },
+      input: [{ kind: 'literal', value: { reviewRound } }, { kind: 'literal', value: { kind: 'review_session.v1', reviewerId,
+        tryIt: { exploreApp: true, app: { url: 'https://ledger.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] },
+      } }], result: { kind: 'json', schema: {} },
+    }] };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+      source: { kind: 'inline' }, inputs: { reviewRound }, machineId, executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+    }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope, origin: { kind: 'direct' }, state: 'claimed' });
+    const session = createSessionRecordFixture({ id: sessionId, machineId, active: true,
+      encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) });
+    let invocationRecordId: string | undefined;
+    let lifecycleWhenReadingEvidence: string | undefined;
+    let nativeTerminal = false;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+      if (path === `/v1/sessions/${sessionId}/turns`) {
+        lifecycleWhenReadingEvidence = invocationRecordId && storage.rowById(invocationRecordId)?.index.lifecycle;
+        return { status: 200, data: { v: 1, sessionId, updatedAt: 8,
+          turns: nativeTerminal ? [{ turnId: 'explore-turn', status: 'cancelled', startedAt: 2, updatedAt: 8, terminalAt: 8,
+            workflowInvocation: { runId, invocationRecordId },
+            transcriptAnchors: { startUserMessageSeq: 2, userMessageSeqs: [2], startSeqInclusive: 2, endSeqInclusive: 7 } }] : [],
+        } };
+      }
+      if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { hasMore: false, messages: [{
+        id: 'feature-post', seq: 4, createdAt: 4, content: { t: 'plain', v: {
+          role: 'agent', meta: { runtimeTurnId: 'explore-turn' }, content: {
+            type: 'event', id: 'feature-event', data: { type: 'worker-report', appFeature: {
+              page: { name: 'filter-invoices', title: 'Filter invoices', way: ['Choose Open'], tests: [] },
+              evidence: { requestId: 'saw-invoices', targetId: 'desktop' },
+            } },
+          },
+        } },
+      }] } };
+      throw new Error(`Unexpected Session read: ${path}`);
+    });
+    const observing = createDeferred();
+    const draining = createDeferred();
+    const terminal = createDeferred();
+    const controller = new AbortController();
+    const readTryItView = vi.fn<ReadReviewTryItViewFacts>(async () => ({ actions: [], recordings: [] }));
+    const actionExecutor = createActionExecutor({ reviewRecords: () => records });
+    const execution: WorkflowProductionExecutionDeps = {
+      credentials: { token: 'token', encryption: null }, serverId: 'server', readTryItView,
+      machineAdmissionTransport: async () => { throw new Error('Session input uses the Session transport fixture'); },
+      resolveExistingSessionConversation: async () => null, sessionStartup: async () => ({ sessionId }),
+      sessionInput: {
+        enqueue: async ({ workflow }) => {
+          invocationRecordId = workflow.invocationRecordId;
+          return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(workflow) };
+        },
+        observe: async ({ localId, signal, onInputMaterialized }) => {
+          if (signal) {
+            await onInputMaterialized?.(Date.now());
+            observing.resolve();
+            if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            return { ok: false, code: 'cancelled' };
+          }
+          draining.resolve();
+          await terminal.promise;
+          nativeTerminal = true;
+          return { ok: true, sessionId, localId, result: { kind: 'cancelled', message: 'Stopped by the person' } };
+        },
+        cancel: async () => computerUnavailable
+          ? { kind: 'turn_cancel_unavailable', code: 'session_input_cancel_unavailable' } : { kind: 'turn_cancel_requested' },
+      },
+      action: { executor: actionExecutor, buildContext: async params => buildWorkflowActionContext(params),
+        observeRun: async () => { throw new Error('Review settlement must not launch a child Run'); } },
+      detachedRun: { actionExecutor: { ...actionExecutor, resolveReviewServices: async () => ({ records }) },
+        buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) },
+    };
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage, execution,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }), verifyRecordedWorkspace: async () => 'available' },
+      onCommittedTransition: () => {}, onReviewEntered: () => {},
+    });
+    const running = coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+      accountCurrentness: witness, acceptedEnvelope, signal: controller.signal });
+    const whileRunning = async (reached: Promise<void>) => {
+      await Promise.race([reached, running.then(outcome => {
+        throw new Error(`The Run ended before the explorer reached the Stop boundary: ${JSON.stringify(outcome)}`);
+      })]);
+    };
+    try {
+      await whileRunning(observing.promise);
+      await expect(storage.execute({ operation: 'cancel', runId, expectedRevision: storage.run().revision }))
+        .resolves.toMatchObject({ intent: 'cancel_requested' });
+      controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      if (!computerUnavailable) {
+        await whileRunning(draining.promise);
+        expect((await records.read(reviewRound.reviewId))?.rounds[0]?.state).toBe('running');
+        expect(readTryItView).not.toHaveBeenCalled();
+      }
+    } finally {
+      controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      terminal.resolve();
+      await running;
+    }
+    expect(await running).toMatchObject({ state: 'cancelled' });
+    const row = invocationRecordId && storage.rowById(invocationRecordId);
+    if (!row) throw new Error('The explorer did not admit its input');
+    const round = (await records.read(reviewRound.reviewId))?.rounds[0];
+    expect(round?.state).toBe('cancelled');
+    if (computerUnavailable) {
+      expect(isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle)).toBe(false);
+      expect(storage.run().workflowCustodyState).toBe('pending');
+      expect(readTryItView).not.toHaveBeenCalled();
+    } else {
+      expect(row.index.lifecycle).toBe('cancelled');
+      expect(lifecycleWhenReadingEvidence).toBe('cancelled');
+      expect(readTryItView).toHaveBeenCalledWith(
+        { browserSessionId: sessionId, viewId: reviewTryItViewIdV1(reviewRound, reviewerId, 'desktop', row.index.id) },
+        { finishRecording: true },
+      );
+      expect(round?.reviewerOutcomes).toMatchObject([{ reviewerId, outcome: 'cancelled', tryIt: {
+        sourceTurn: { sessionId, invocationRecordId: row.index.id, startSeqInclusive: 2, endSeqInclusive: 7 },
+        scenarios: [{ scenarioId: 'filter-invoices' }],
+      } }]);
+    }
+  });
+
   it.each(['open', 'settled after daemon restart'] as const)(
     'refuses a second paid start when a failed reviewer is retried in a round that is %s', async timing => {
       const records = createInMemoryReviewRecordPortV1();
@@ -198,7 +347,9 @@ describe('production Review round lifecycle', () => {
     },
   );
 
-  it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_after_review_deleted', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
+  it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_after_review_deleted', 'stopped_exploration', 'stopped_exploration_browser_unavailable',
+    'stopped_exploration_transcript_unavailable', 'stopped_exploration_session_deleted', 'stopped_exploration_abort_transcript', 'stopped_exploration_abort_browser',
+    'cancelled_with_review_write_failure', 'cancelled_then_recovered',
     'cancelled_before_prepare', 'prepare_failed', 'later_prepare_failed', 'failed', 'failed_with_review_write_failure', 'failed_with_invocation_list_failure', 'interrupted', 'outcome_uncertain',
     'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review', 'recovered_session_review', 'reviewer_startup_lost'] as const)(
     'settles only terminal Review execution after %s, using the actual prepared round', async state => {
@@ -214,7 +365,19 @@ describe('production Review round lifecycle', () => {
       const startupLost = state === 'reviewer_startup_lost';
       const creationKey = `workflow:${runId}:reviewer`;
       const recoveryReplay = state === 'cancelled_then_recovered';
-      const retainedSessionCustody = failedReviewWrite || recoveryReplay;
+      const browserUnavailable = state === 'stopped_exploration_browser_unavailable';
+      const transcriptUnavailable = state === 'stopped_exploration_transcript_unavailable';
+      const sessionDeleted = state === 'stopped_exploration_session_deleted';
+      const abortTranscript = state === 'stopped_exploration_abort_transcript';
+      const abortBrowser = state === 'stopped_exploration_abort_browser';
+      const recoveryAbort = new AbortController();
+      const abortReason = new Error('Review recovery stopped');
+      const stoppedExploration = state === 'stopped_exploration' || browserUnavailable || transcriptUnavailable || sessionDeleted
+        || abortTranscript || abortBrowser;
+      const warnLocalFile = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+      const retainedSessionCustody = failedReviewWrite || recoveryReplay || stoppedExploration;
+      const reviewInputId = stoppedExploration
+        ? deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: 'reviewer' }) : 'review-input';
       const partial = state === 'partial_interrupted' || state === 'partial_uncertain';
       const uncertain = state === 'outcome_uncertain' || state === 'partial_uncertain';
       const interrupted = state === 'interrupted' || state === 'partial_interrupted';
@@ -348,10 +511,12 @@ describe('production Review round lifecycle', () => {
                 output: { operation: { version: 1, operationId: 'startup-before-restart', revision: 1, state: 'running',
                   actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, scope: { accountId, machineId }, requestId: creationKey,
                   title: 'Create Session', cancellation: 'supported', createdAt: 1, startedAt: 1 } },
-              } } : uncertain ? {} : { execution: { kind: 'session' as const, sessionId, localInputId: 'review-input' } }),
+              } } : uncertain ? {} : { execution: { kind: 'session' as const, sessionId, localInputId: reviewInputId } }),
               workspace: { descriptor: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
               input: { document: { text: 'Review', references: [], attachments: [] }, input: [
-                { reviewRound: prepared }, { kind: 'review_session.v1', reviewerId: 'reviewer' },
+                { reviewRound: prepared }, { kind: 'review_session.v1', reviewerId: 'reviewer',
+                  ...(stoppedExploration ? { tryIt: { exploreApp: true, app: { url: 'https://ledger.test' },
+                    targets: [{ targetId: 'desktop', kind: 'browser' }] } } : {}) },
               ] },
               ...(reviewerFailed ? { reason: { code: 'missing_reference' } }
                 : interrupted || uncertain ? { reason: { code: 'agent_isolation_unavailable' } } : {}),
@@ -364,7 +529,7 @@ describe('production Review round lifecycle', () => {
         const stopped = await boundary.execute({ operation: 'cancel', runId, expectedRevision: boundary.run().revision });
         expect(stopped).toMatchObject({ intent: 'cancel_requested' });
       }
-      if (state === 'session_review' || recoveredSessionReview) {
+      if (state === 'session_review' || recoveredSessionReview || stoppedExploration) {
         const session = createSessionRecordFixture({ id: sessionId, machineId, active: true,
           encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo',
             runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) });
@@ -373,7 +538,27 @@ describe('production Review round lifecycle', () => {
           if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
             mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
           } };
-          if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+          if (path === `/v2/sessions/${sessionId}`) return sessionDeleted
+            ? { status: 404, data: {} } : { status: 200, data: { session } };
+          if (stoppedExploration && path === `/v1/sessions/${sessionId}/turns`) return { status: 200, data: {
+            v: 1, sessionId, updatedAt: 8, turns: [{ turnId: 'explore-turn', status: 'cancelled',
+              startedAt: 2, updatedAt: 8, terminalAt: 8, workflowInvocation: { runId, invocationRecordId: 'reviewer' },
+              transcriptAnchors: { startUserMessageSeq: 2, userMessageSeqs: [2], startSeqInclusive: 2, endSeqInclusive: 7 } }],
+          } };
+          if (stoppedExploration && path === `/v1/sessions/${sessionId}/messages`) {
+            if (abortTranscript) recoveryAbort.abort(abortReason);
+            if (transcriptUnavailable || abortTranscript) return { status: 500, data: {} };
+            const post = (seq: number, name: string) => ({ id: 'post-' + seq, seq, createdAt: seq,
+              content: { t: 'plain', v: { role: 'agent', meta: { runtimeTurnId: 'explore-turn' }, content: {
+                type: 'event', id: 'event-' + seq, data: { type: 'worker-report', appFeature: {
+                  page: { name, title: 'Filter invoices', way: ['Choose Open'], tests: [] },
+                  evidence: { requestId: 'saw-invoices', targetId: 'desktop' },
+                  picture: { kind: 'request', requestId: 'saw-invoices', crop: { x: 0, y: 0, width: 160, height: 100 } },
+                } },
+              } } },
+            });
+            return { status: 200, data: { hasMore: false, messages: [post(1, 'earlier'), post(4, 'filter-invoices'), post(9, 'later')] } };
+          }
           throw new Error(`Unexpected Session metadata read: ${path}`);
         });
       }
@@ -425,6 +610,19 @@ describe('production Review round lifecycle', () => {
           resolveReviewServices: async () => ({ records: reviewAvailable ? records : unavailableReviewRecords,
             comments: Object.assign(async () => { throw new Error('Unexpected individual comment request'); }, { createBatch }) }),
         }, buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) } };
+      const readTryItView = vi.fn<ReadReviewTryItViewFacts>(async view => {
+        if (abortBrowser) recoveryAbort.abort(abortReason);
+        if (browserUnavailable || abortBrowser) throw new Error('The recording cannot be saved');
+        expect(view.browserSessionId).toBe(sessionId);
+        expect(view.viewId).toBe(reviewTryItViewIdV1(prepared, 'reviewer', 'desktop', 'reviewer'));
+        return {
+          actions: [{ requestId: 'saw-invoices', actionId: 'browser.automation.click', status: 'succeeded', timelineEntryId: 'open' }],
+          recordings: [{ recordingId: 'film', coverage: 'partial', sessionId, outcomeReason: 'session_closed',
+            mediaRef: { refKind: 'sessionMedia', mediaKind: 'video', mediaId: 'saved-video', mimeType: 'video/mp4', sizeBytes: 1200 },
+            chapters: [{ v: 1, chapterId: 'open', actionId: 'browser.automation.click', actionKind: 'click',
+              startOffsetMs: 200, endOffsetMs: 500, status: 'succeeded', requesterClass: 'agent', diagnosticsRefs: [] }] }],
+        };
+      });
       const executeStorage = boundary.execute;
       let invocationListAvailable = !invocationListFailed;
       const invocationListError = new Error('Review invocation list unavailable');
@@ -441,6 +639,8 @@ describe('production Review round lifecycle', () => {
       const reviewServices = execution.detachedRun.actionExecutor.resolveReviewServices;
       const createRecovery = (resolveReviewServices = reviewServices) => createWorkflowRunRecoveryReader({
         resolveReviewServices, accountId, machineId,
+        ...(stoppedExploration ? { sessionReview: { credentials: execution.credentials, serverId: 'server',
+          actionExecutor: execution.detachedRun.actionExecutor, readTryItView } } : {}),
         storage: { execute: async operation => operation.operation === 'recovery.list'
           ? { candidates: [{ run: boundary.run(), parentAttempt: 0 }] }
           : await boundary.execute(operation) },
@@ -535,7 +735,13 @@ describe('production Review round lifecycle', () => {
         await createRecovery(async context => ({ ...await reviewServices!(context), records: deleted }))('control', undefined, runId);
         expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
         return;
-      } else if (state === 'cancelled_by_recovery') {
+      } else if (state === 'cancelled_by_recovery' || stoppedExploration) {
+        if (abortTranscript || abortBrowser) {
+          await expect(createRecovery()('control', recoveryAbort.signal, runId)).rejects.toBe(abortReason);
+          expect((await records.read('review'))?.rounds.at(-1)?.state).toBe('running');
+          expect(warnLocalFile).not.toHaveBeenCalled();
+          return;
+        }
         await createRecovery()('control', undefined, runId);
         expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
       } else {
@@ -584,6 +790,35 @@ describe('production Review round lifecycle', () => {
         : partial ? 'partial' : interrupted || uncertain || state === 'resume_interrupted' ? 'failed'
         : state === 'cancelled_by_recovery' || retainedSessionCustody ? 'cancelled' : prepareFailed || startupLost ? 'failed' : state]);
       expect(review?.rounds.at(-1)?.runs).toEqual(nonterminal ? [] : [{ kind: 'workflow', runId }]);
+      if (browserUnavailable) {
+        expect(readTryItView).toHaveBeenCalledTimes(1);
+        expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([
+          { reviewerId: 'reviewer', outcome: 'cancelled', tryIt: {
+            sourceTurn: { sessionId, invocationRecordId: 'reviewer', startSeqInclusive: 2, endSeqInclusive: 7 },
+            scenarios: [{ scenarioId: 'filter-invoices', title: 'Filter invoices' }],
+            steps: [{ scenarioId: 'filter-invoices', actions: [], moments: [] }],
+          } },
+        ]);
+        expect(review?.rounds.at(-1)?.reviewerOutcomes?.[0]?.tryIt?.recordings ?? []).toEqual([]);
+      }
+      if (transcriptUnavailable || sessionDeleted) {
+        expect(readTryItView).not.toHaveBeenCalled();
+        expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([{ reviewerId: 'reviewer', outcome: 'cancelled' }]);
+        expect(review?.rounds.at(-1)?.reviewerOutcomes?.[0]?.tryIt).toBeUndefined();
+        expect(warnLocalFile).toHaveBeenCalledTimes(1);
+        expect(warnLocalFile).toHaveBeenCalledWith('[WORKFLOW] Stopped Review exploration posts unavailable', {
+          runId, invocationRecordId: 'reviewer',
+        });
+      }
+      if (state === 'stopped_exploration') expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([
+        { reviewerId: 'reviewer', outcome: 'cancelled', tryIt: {
+          sourceTurn: { sessionId, invocationRecordId: 'reviewer', startSeqInclusive: 2, endSeqInclusive: 7 },
+          scenarios: [{ scenarioId: 'filter-invoices', title: 'Filter invoices' }],
+          steps: [{ scenarioId: 'filter-invoices', actions: [{ requestId: 'saw-invoices' }],
+            moments: [{ recordingId: 'film', chapterId: 'open' }] }],
+          recordings: [{ recordingId: 'film', coverage: 'partial', mediaRef: { mediaId: 'saved-video' } }],
+        } },
+      ]);
       if (prepareFailed) expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([
         { reviewerId: 'reviewer', outcome: 'failed', reason: { run: 'launch_failed', errorCode: 'schema_mismatch' } },
       ]);

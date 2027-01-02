@@ -36,7 +36,7 @@ import type { WorkflowCoordinatorInvocation, WorkflowStepExecutionResult, Workfl
 import { resolveWorkflowAuthorizedSession, type WorkflowAuthorizedSession } from './authorizedSession';
 import { readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { readAddedTryItExpectations } from './addedTryItExpectations';
-import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from './reviewTryItReport';
+import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts, type ReviewTryItViewFacts } from './reviewTryItReport';
 
 import { WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1, WorkflowLocatorRepairStepV1Schema } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { materializeWorkflowLocatorRepair } from '@/session/actions/workflowLocatorRepair';
@@ -189,6 +189,71 @@ async function* readReviewTurnTranscript(input: Readonly<{
   }
 }
 
+async function readReviewInputTurns(input: Readonly<{
+  token: string; sessionId: string; localInputId: string; signal?: AbortSignal;
+}>): Promise<readonly SessionTurnV1[] | null> {
+  const projection = await fetchSessionTurnsProjection({ token: input.token, sessionId: input.sessionId, signal: input.signal });
+  return projection?.turns.filter(turn => isWorkflowSessionTurnForInput(turn, input.localInputId)
+    && turn.status !== 'in_progress' && turn.status !== 'waiting') ?? null;
+}
+
+function readReviewTryItSourceTurn(
+  turns: readonly SessionTurnV1[], sessionId: string, invocationRecordId: string,
+): ReviewTryItReportV1['sourceTurn'] {
+  const windows = turns.flatMap(turn => readTurnWindow(turn) ?? []);
+  if (!windows.length) return undefined;
+  return { sessionId, invocationRecordId, startSeqInclusive: Math.min(...windows.map(window => window.start)),
+    endSeqInclusive: Math.max(...windows.map(window => window.end)) };
+}
+
+function retainPostedAppFeature(latest: Map<string, { seq: number; discovery: AppFeatureDiscoveryV1 }>, seq: number, body: unknown) {
+  const row = readRecord(body);
+  const event = readRecord(row.content);
+  const data = readRecord(event.data);
+  if (row.role !== 'agent' || event.type !== 'event' || data.type !== 'worker-report') return;
+  const parsed = AppFeatureDiscoveryV1Schema.safeParse(data.appFeature);
+  if (!parsed.success) return;
+  const name = parsed.data.page.name;
+  if ((latest.get(name)?.seq ?? -1) < seq) latest.set(name, { seq, discovery: parsed.data });
+}
+
+/** Join the posts already committed by a stopped explorer to that input's Browser evidence. */
+export async function readStoppedWorkflowExplorationEvidence(input: Readonly<{
+  step: NonNullable<ReturnType<typeof readWorkflowSessionReviewStep>>;
+  credentials: StoredCredentials;
+  invocationRecordId: string;
+  sessionId: string;
+  localInputId: string;
+  machineId?: string;
+  readTryItView?: ReadReviewTryItViewFacts;
+  signal?: AbortSignal;
+}>): Promise<ReviewTryItReportV1 | undefined> {
+  const { step, credentials, invocationRecordId, sessionId, localInputId, machineId, signal } = input;
+  if (!step.tryIt?.exploreApp) return;
+  const owner = await resolveWorkflowAuthorizedSession({ credentials, sessionId, machineId, signal, exact: true });
+  if (!owner) throw new Error('workflow_review_exploration_session_unavailable');
+  const turns = await readReviewInputTurns({ token: credentials.token, sessionId, localInputId, signal });
+  if (!turns) throw new Error('workflow_review_exploration_turns_unavailable');
+  const sourceTurn = readReviewTryItSourceTurn(turns, sessionId, invocationRecordId);
+  if (!sourceTurn) return;
+  const latest = new Map<string, { seq: number; discovery: AppFeatureDiscoveryV1 }>();
+  for await (const { seq, body } of readReviewTurnTranscript({ token: credentials.token, session: owner.target, turns, signal })) {
+    retainPostedAppFeature(latest, seq, body);
+  }
+  if (!latest.size) return;
+  const round = step.prepared.reviewRound;
+  const reviewerId = step.reviewerId;
+  const views = await collectReviewTryItViews({ round, reviewerId, invocationRecordId, sessionId, tryIt: step.tryIt, read: input.readTryItView })
+    .catch(() => {
+      signal?.throwIfAborted();
+      return new Map<string, ReviewTryItViewFacts>();
+    });
+  signal?.throwIfAborted();
+  const { tryIt, usedFeaturePosts } = joinReviewTryItReport({ round, reviewerId, machineId: owner.machineId, tryIt: step.tryIt,
+    answer: null, views, postedFeatures: [...latest.values()].map(({ discovery }) => discovery) });
+  return usedFeaturePosts ? { ...tryIt, sourceTurn } : undefined;
+}
+
 /** Open the Review services and Session metadata for the retained reviewer input. */
 export async function materializeAuthorizedWorkflowSessionReview(
   input: RetainedWorkflowSessionReviewInput,
@@ -241,10 +306,9 @@ export async function materializeAuthorizedWorkflowSessionReview(
   const invocation = input.params.invocation;
   const originalLocalInputId = invocation.execution?.kind === 'session' ? invocation.execution.localInputId : input.localInputId;
   let turns: Promise<readonly SessionTurnV1[]> | undefined;
-  const readTurns = () => turns ??= fetchSessionTurnsProjection({
-    token: deps.credentials.token, sessionId: input.sessionId, signal: context.signal,
-  }).then(projection => projection?.turns.filter(turn => isWorkflowSessionTurnForInput(turn, originalLocalInputId)
-    && turn.status !== 'in_progress' && turn.status !== 'waiting') ?? []).catch(() => {
+  const readTurns = () => turns ??= readReviewInputTurns({
+    token: deps.credentials.token, sessionId: input.sessionId, localInputId: originalLocalInputId, signal: context.signal,
+  }).then(value => value ?? []).catch(() => {
     context.signal?.throwIfAborted();
     return [];
   });
@@ -256,14 +320,8 @@ export async function materializeAuthorizedWorkflowSessionReview(
     readTryItView: deps.readTryItView,
     readAddedExpectations: round => readAddedTryItExpectations({ credentials: deps.credentials, sessionId: input.sessionId,
       ctx: owner.target.ctx, round, ...(context.signal ? { signal: context.signal } : {}) }),
-    readTryItTurn: async () => {
-      const windows = (await readTurns()).flatMap(turn => readTurnWindow(turn) ?? []);
-      if (!windows.length) return undefined;
-      return { sessionId: input.sessionId,
-        invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
-        startSeqInclusive: Math.min(...windows.map(window => window.start)),
-        endSeqInclusive: Math.max(...windows.map(window => window.end)) };
-    },
+    readTryItTurn: async () => readReviewTryItSourceTurn(await readTurns(), input.sessionId,
+      input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId),
     workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
     executeCapturedFile: async request => {
       const result = await deps.actionExecutor.execute('scm.diff.file', request, context);
@@ -335,15 +393,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
             lastReportSeq = seq;
           }
         }
-        if (!step.tryIt?.exploreApp) continue;
-        const row = readRecord(body);
-        const event = readRecord(row.content);
-        const data = readRecord(event.data);
-        if (row.role !== 'agent' || event.type !== 'event' || data.type !== 'worker-report') continue;
-        const parsed = AppFeatureDiscoveryV1Schema.safeParse(data.appFeature);
-        if (!parsed.success) continue;
-        const name = parsed.data.page.name;
-        if ((postedFeatures.get(name)?.seq ?? -1) < seq) postedFeatures.set(name, { seq, discovery: parsed.data });
+        if (step.tryIt?.exploreApp) retainPostedAppFeature(postedFeatures, seq, body);
       }
     } catch {
       input.context.signal?.throwIfAborted();

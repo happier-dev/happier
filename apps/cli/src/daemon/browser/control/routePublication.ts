@@ -704,9 +704,15 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       })
     : null;
   let browserRecordingRuntime: BrowserRecordingDaemonRuntime | null = null;
-  params.onReviewTryItViewReaderReady?.(async view => {
+  params.onReviewTryItViewReaderReady?.(async (view, options) => {
     const viewport = compositeContextCapture.resolveViewportOwner?.(view)?.getViewport(view);
     const recorder = browserRecordingRuntime;
+    if (options?.finishRecording && recorder) {
+      await recorder.service.endActiveRecordings(recording =>
+        recording.captureKind === 'cdpScreencast' && recording.browserSessionId === view.browserSessionId
+        && recording.viewId === view.viewId && recorder.readMediaSessionId(recording.recordingId) === view.browserSessionId,
+      'save');
+    }
     return {
       ...(viewport ? { viewport: { width: viewport.width, height: viewport.height } } : {}),
       actions: browserAutomationServiceForCapture?.readReviewActions(view) ?? [],

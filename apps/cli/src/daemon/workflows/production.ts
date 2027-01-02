@@ -6928,6 +6928,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? await settleWorkflowReviewRound({ runId: claim.runId, accepted, outcome: reviewOutcome,
           readInvocations: () => durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }),
           resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
+          sessionReview: { credentials: params.execution.credentials, readTryItView: params.execution.readTryItView },
           reviewAuthorization,
           requesterWorkAttributionV1: params.requesterWorkAttributionV1,
         })

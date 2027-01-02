@@ -23,7 +23,7 @@ export type ReviewTryItViewFacts = Readonly<{
 
 export type ReadReviewTryItViewFacts = (view: Readonly<{
   browserSessionId: string; viewId: string;
-}>) => Promise<ReviewTryItViewFacts>;
+}>, options?: Readonly<{ finishRecording: true }>) => Promise<ReviewTryItViewFacts>;
 
 export async function collectReviewTryItViews(input: Readonly<{
   round: ReviewRoundBindingV1; reviewerId: string; invocationRecordId: string; sessionId: string; tryIt: ReviewTryItInputV1;
@@ -33,7 +33,8 @@ export async function collectReviewTryItViews(input: Readonly<{
   if (!read) return new Map();
   return new Map(await Promise.all(tryIt.targets.map(async ({ targetId }) => [
     targetId, await read({ browserSessionId: sessionId,
-      viewId: reviewTryItViewIdV1(round, reviewerId, targetId, invocationRecordId) }),
+      viewId: reviewTryItViewIdV1(round, reviewerId, targetId, invocationRecordId) },
+    tryIt.exploreApp ? { finishRecording: true } : undefined),
   ] as const)));
 }
 

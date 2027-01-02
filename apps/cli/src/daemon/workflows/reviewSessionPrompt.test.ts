@@ -26,6 +26,11 @@ it.each([true, false])('tells the tester how to post each feature when the start
   expect(prompt).toContain('the secret was not entered');
   expect(example === undefined).toBe(!exploreApp);
   if (example) expect(SessionUpdatePostInputV1Schema.safeParse(JSON.parse(example))).toMatchObject({ success: true });
+  if (exploreApp) {
+    expect(prompt).toContain('Before the first Browser step, read the existing feature pages under .happier/app/');
+    expect(prompt).toContain('reuse that page’s file name without .md as name and scenarioId, and reuse its title');
+    expect(prompt).toContain('Give a new name only to a feature the saved map does not already describe.');
+  }
 });
 
 it('asks a Session reviewer for model findings while reserving persisted comment receipts for the host', () => {
