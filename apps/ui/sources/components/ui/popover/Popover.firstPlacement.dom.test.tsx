@@ -160,3 +160,95 @@ it.each([
     container.remove();
   }
 });
+
+it('deduplicates shared ancestor ResizeObserver registrations and ignores unchanged initial registration fires while still reacting to real resizes', async () => {
+  vi.useFakeTimers();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const observers: Array<{ cb: ResizeObserverCallback; targets: Element[] }> = [];
+  const origRO = globalThis.ResizeObserver;
+  class TrackingResizeObserver {
+    private readonly record: { cb: ResizeObserverCallback; targets: Element[] };
+    constructor(cb: ResizeObserverCallback) {
+      this.record = { cb, targets: [] };
+      observers.push(this.record);
+    }
+    observe(target: Element) {
+      this.record.targets.push(target);
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver = TrackingResizeObserver as unknown as typeof ResizeObserver;
+
+  let anchorReads = 0;
+  let anchorLeft = 100;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      if (this.dataset.testid === 'ro-anchor') {
+        anchorReads += 1;
+        return new DOMRect(anchorLeft, 300, 120, 36);
+      }
+      if (this.dataset.testid === 'ro-clearance') return new DOMRect(0, 0, 1440, 60);
+      if (this.dataset.testid === 'ro-hbound') return new DOMRect(0, 0, 1440, 900);
+      return new DOMRect(0, 0, 260, 180);
+    },
+  );
+
+  function Harness() {
+    const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
+    const clearance = React.useRef<React.ComponentRef<typeof View>>(null);
+    const hbound = React.useRef<React.ComponentRef<typeof View>>(null);
+    return (
+      <View ref={hbound} testID="ro-hbound">
+        <View ref={clearance} testID="ro-clearance" />
+        <View ref={anchor} testID="ro-anchor" />
+        <Popover
+          open
+          anchorRef={anchor}
+          clearanceRef={clearance}
+          horizontalBoundaryRef={hbound}
+          placement="top"
+          portal={{ web: true }}
+          onRequestClose={() => {}}
+        >
+          {() => <div data-testid="ro-body">Body</div>}
+        </Popover>
+      </View>
+    );
+  }
+
+  try {
+    await act(async () => { root.render(<Harness />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    const anchorEl = container.querySelector<HTMLElement>('[data-testid="ro-anchor"]')!;
+    const anchorObserver = observers.find((obs) => obs.targets.includes(anchorEl));
+    expect(anchorObserver).toBeDefined();
+    // Shared ancestors (ro-hbound, container, body, html) must be observed once each, never 3x.
+    expect(anchorObserver!.targets.length).toBe(new Set(anchorObserver!.targets).size);
+
+    const readsBeforeInitialFire = anchorReads;
+
+    // Simulate browser's mandatory initial ResizeObserver registration fire (no actual resize).
+    const initialEntry = { target: anchorEl, contentRect: { width: 120, height: 36 } } as unknown as ResizeObserverEntry;
+    await act(async () => {
+      anchorObserver!.cb([initialEntry], {} as ResizeObserver);
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(anchorReads).toBe(readsBeforeInitialFire);
+
+    // A real subsequent resize MUST schedule recompute and move the placed panel.
+    anchorLeft = 420;
+    const resizedEntry = { target: anchorEl, contentRect: { width: 200, height: 36 } } as unknown as ResizeObserverEntry;
+    await act(async () => {
+      anchorObserver!.cb([resizedEntry], {} as ResizeObserver);
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(anchorReads).toBeGreaterThan(readsBeforeInitialFire);
+  } finally {
+    await act(async () => root.unmount());
+    globalThis.ResizeObserver = origRO;
+    container.remove();
+  }
+});

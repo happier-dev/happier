@@ -1824,12 +1824,37 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         // window resize moves it without resizing it) re-places the popover like the anchor's does.
         const clearanceEl = getDomElementFromNode(props.clearanceRef?.current ?? null);
         const horizontalBoundaryEl = getDomElementFromNode(horizontalBoundaryRef?.current ?? null);
+        const observedSizes = new WeakMap<Element, readonly [number, number]>();
         const anchorLayoutObserver = (anchorEl || clearanceEl || horizontalBoundaryEl) && typeof ResizeObserver === 'function'
-            ? new ResizeObserver(schedule)
+            ? new ResizeObserver((entries) => {
+                if (!Array.isArray(entries) || entries.length === 0) {
+                    schedule();
+                    return;
+                }
+                let changed = false;
+                for (const entry of entries) {
+                    const nextW = entry.contentRect?.width ?? 0;
+                    const nextH = entry.contentRect?.height ?? 0;
+                    const prev = observedSizes.get(entry.target);
+                    if (!prev) {
+                        observedSizes.set(entry.target, [nextW, nextH]);
+                        continue;
+                    }
+                    if (prev[0] !== nextW || prev[1] !== nextH) {
+                        observedSizes.set(entry.target, [nextW, nextH]);
+                        changed = true;
+                    }
+                }
+                if (changed) schedule();
+            })
             : null;
-        for (const start of [anchorEl, clearanceEl, horizontalBoundaryEl]) {
-            for (let element: HTMLElement | null = start; element && anchorLayoutObserver; element = element.parentElement) {
-                anchorLayoutObserver.observe(element);
+        if (anchorLayoutObserver) {
+            const observed = new Set<HTMLElement>();
+            for (const start of [anchorEl, clearanceEl, horizontalBoundaryEl]) {
+                for (let element: HTMLElement | null = start; element && !observed.has(element); element = element.parentElement) {
+                    observed.add(element);
+                    anchorLayoutObserver.observe(element);
+                }
             }
         }
 
