@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import type { ToolCall } from '@happier-dev/session-core/messages';
+import type { Message, ToolCall } from '@happier-dev/session-core/messages';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
@@ -14,6 +14,12 @@ import { createCodexAppServerToolEventProjector } from '../../../../../../../pac
 import { isRecord, readHappierActionToolResultCandidates } from './happierActionToolResult';
 import { readDesignBuildActionResultReference } from './transcriptToolResultCardModel';
 import { isToolCallMessageGroupableInTranscript } from '../toolCalls/isToolCallMessageGroupableInTranscript';
+import { resolveToolCallsGroupSummary } from '../toolCalls/resolveToolCallsGroupPresentation';
+import { buildLoadedMessageRow } from '../navigation/buildTranscriptNavigationLoadedMessages';
+import { deriveTranscriptNavigationEntries } from '../navigation/deriveTranscriptNavigationEntries';
+import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
+import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
+import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 
 function saveCall(result: unknown): ToolCall {
     return {
@@ -51,6 +57,32 @@ describe('Design Build transcript result', () => {
             result: mcp({ ...refusal, effectAttempted: true }) })).toBeNull();
         expect(readDesignBuildActionResultReference({ ...tool, input: invoked,
             result: mcp({ ...refusal, failureCause: { nativeErrorReason: 'requester_sign_in_required' } }) })).toBeNull();
+    });
+
+    it.each([
+        ['handed to the person', refuseAgentActionWithoutRequesterSignInV1(), 0],
+        ['really failed', { ok: false, errorCode: 'plugin_action_unavailable', error: 'Unexpected tool failure', effectAttempted: false }, 1],
+    ] as const)('counts a save that was %s the same in its row, its group and its turn', (_name, refusal, failed) => {
+        const tool: ToolCall = { ...saveCall({ isError: true, content: [{ type: 'text', text: JSON.stringify(refusal) }], structuredContent: refusal }),
+            state: 'error' };
+        tool.input = { actionId: formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }), input: {
+            designArtifactRef: { serverId: 'home', artifactId: 'design' },
+            requestId: 'f86876b8-2fa5-44bc-8cb3-c1d938d59f18', sessionId: 'requester-session',
+            selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+            views: [{ id: 'phone', frameId: 'checkout', viewportId: 'narrow', modeId: 'light',
+                missing: { reference: 'Restricted', built: 'Capture unavailable' } }],
+        } };
+        const message = createToolCallMessageFixture({ tool });
+
+        expect(resolveToolStatusIndicatorKind(tool) === 'error').toBe(failed === 1);
+        expect(resolveToolActionFailure(tool) !== null).toBe(failed === 1);
+        expect(resolveToolCallsGroupSummary({ toolMessages: [message] })).toMatchObject({
+            status: failed ? 'error' : 'completed', failed, refused: 0,
+        });
+        const question: Message = { kind: 'user-text', id: 'question', localId: null, seq: 1, createdAt: 1, text: 'Save the built picture' };
+        const [turn] = deriveTranscriptNavigationEntries({ sessionId: 'requester-session', mode: 'all', remoteMessages: [], pins: [],
+            loadedMessages: [question, { ...message, seq: 2 }].map(row => buildLoadedMessageRow('requester-session', row, undefined, undefined, undefined)) });
+        expect(turn?.facts).toMatchObject({ toolCount: 1, failedCount: failed, lastToolFailed: failed === 1 });
     });
 
     it('recognizes a completed built/save from the recorded action envelope', () => {

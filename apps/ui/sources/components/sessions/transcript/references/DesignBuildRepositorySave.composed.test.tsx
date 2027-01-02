@@ -108,7 +108,9 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
         import('@/sync/encryption/binaryContent'), import('@/sync/domains/artifacts/artifactBinaryContent'),
     ]);
     const { Modal } = await import('@/modal');
-    const { default: WaitingCard } = await import('./DesignBuildActionResultReference');
+    const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
+    const { AppSessionTranscriptSourceProvider } = await import('../source/appSessionTranscriptSource');
+    await import('./DesignBuildActionResultReference');
     const account = await captureLazyActionAccountContext(serverId);
     onTestFinished(() => account.dispose());
     replacePluginAccountAvailabilityProjection({
@@ -277,13 +279,18 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     const tool = await reduceMcpFailure(mode.endsWith('-codex') ? 'codex' : 'claude', {
         actionId: formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }), input,
     }, refusal);
-    const screen = await renderScreen(<WaitingCard tool={tool} sessionId={sessionId} serverId={serverId} contentDemand />);
+    const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+        <ToolTimelineRow tool={tool} metadata={null} messageId="save-build" sessionId={sessionId} serverId={serverId} />
+    </AppSessionTranscriptSourceProvider>);
+    const saysFailed = () => screen.findByTestId('tool-timeline-row-error') !== null;
     if (unexpected) {
+        expect(saysFailed()).toBe(true);
         expect(screen.findByTestId(saveButton)).toBeNull();
         expect(dispatch).not.toHaveBeenCalled();
         return;
     }
     await vi.waitFor(() => expect(screen.findByTestId(saveButton)).toBeTruthy());
+    expect(saysFailed()).toBe(false);
     await act(async () => screen.pressByTestId(saveButton));
     if (status) {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.designBuild.saveFailed')));
@@ -415,5 +422,6 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
             }
         });
     }
+    expect(saysFailed()).toBe(false);
     expect(confirm).toHaveBeenCalledOnce();
 });

@@ -149,7 +149,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
         <View
             testID={TOOL_TIMELINE_ROW_HOVER_HOST_TEST_ID}
             {...{ dataSet: themeSurfaceDataSet('tool-row', 'root', 'default') }}
-            style={[styles.container, props.terminalStatusOnLine ? null : styles.containerWraps, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
+            style={[styles.container, props.terminalStatusOnLine ? styles.containerOneLine : null, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
             onPointerEnter={trackHoverState ? hoverProps.onPointerEnter : undefined}
             onPointerMove={trackHoverState ? hoverProps.onPointerMove : undefined}
             onPointerLeave={trackHoverState ? hoverProps.onPointerLeave : undefined}
@@ -290,12 +290,14 @@ const styles = StyleSheet.create((theme, rt) => ({
         alignItems: 'center',
         columnGap: theme.space.s6,
         rowGap: theme.space.s2,
-    },
-    containerWraps: {
         // Phones recompose: when the title and how the call ended do not share one line, the outcome moves
         // beneath (still at the trailing edge) so the tool title stays whole instead of ending in an ellipsis (C10b).
         // Wider, the outcome always stands on the row, so a group's rows show it in one place.
+        // It stays in this style: on web, two merged styles that both read the theme or the width stop following a resize.
         flexWrap: resolveTranscriptRhythmLayout(rt.breakpoint) === 'phone' ? 'wrap' : 'nowrap',
+    },
+    containerOneLine: {
+        flexWrap: 'nowrap',
     },
     titleLine: {
         flexGrow: 1,

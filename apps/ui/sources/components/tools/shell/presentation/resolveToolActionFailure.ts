@@ -12,6 +12,7 @@ import type { ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/pro
 
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isDesignBuildSaveHandedToPerson } from '@/components/sessions/transcript/references/designBuildActionResultModel';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { describeFileOutsideSessionFolder, describeQuestionAnswerRefusal, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -100,6 +101,7 @@ export function resolveToolActionFailure(
     if (indicator !== 'error') return null;
 
     const failure = readHappierActionToolFailure(tool.name, tool.input, tool.result);
+    if (failure && isDesignBuildSaveHandedToPerson(tool)) return null;
     if (!failure) {
         // Transcript normalization also represents the built-in title tool by its bare alias.
         return isChangeTitleToolNameAlias(tool.name)

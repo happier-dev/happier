@@ -3,6 +3,7 @@ import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentR
 import { readHostFollowInput } from '@happier-dev/session-core/messages';
 import { describeFollowInputLine, readFollowInputSourceSessionId } from '../events/followInputWords';
 import { prepareTranscriptMessageBody } from '../messageDisplayText';
+import { isDesignBuildSaveHandedToPerson } from '../references/designBuildActionResultModel';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { SessionMessageHistoryRemoteRow } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
 
@@ -57,7 +58,7 @@ function permissionOutcome(message: Message & { kind: 'tool-call' }): Transcript
 function toolFactsForMessage(message: Message): TranscriptNavigationToolFacts | null {
     if (message.kind !== 'tool-call') return null;
     return {
-        state: message.tool.state,
+        state: message.tool.state === 'error' && isDesignBuildSaveHandedToPerson(message.tool) ? 'completed' : message.tool.state,
         permission: permissionOutcome(message),
         ...(isStructuredAgentQuestion({ toolName: message.tool.name, requestKind: message.tool.permission?.kind })
             ? { question: true as const } : {}),

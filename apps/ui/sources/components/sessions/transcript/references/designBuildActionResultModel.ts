@@ -45,3 +45,12 @@ export function readDesignBuildActionResultReference(tool: ToolCall): DesignBuil
     }
     return null;
 }
+
+/**
+ * The Agent handed this save to the person, whose card offers it. The stored result keeps the Agent's refusal for good,
+ * also once the person saved, so nobody may read it as a failed call.
+ */
+export function isDesignBuildSaveHandedToPerson(tool: ToolCall): boolean {
+    const reference = readDesignBuildActionResultReference(tool);
+    return reference !== null && 'input' in reference;
+}
