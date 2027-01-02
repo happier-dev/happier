@@ -54,8 +54,7 @@ import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/ac
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { readAutomaticPoolWorkerAvailabilityWait } from '@/daemon/lifecycle/startingMachinePoolWorkers';
-import { rethrowWorkflowSessionStartupFailure, retryWorkflowSessionStartupForCapacity } from './workflowSessionStartupFailure';
+import { rethrowWorkflowSessionStartupFailure, retryWorkflowSessionStartupForCapacity, WorkflowSessionTargetUnavailable } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isAnotherPersonsMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
@@ -221,7 +220,7 @@ export type WorkflowRemoteSessionStartup = (request: Readonly<{
   retainedOperationSnapshot?: unknown;
   onObservation?: (operation: ActionOperationSnapshotV1) => Promise<void>;
   pendingPoolCapacityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
-  automaticStartupAvailabilityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
+  poolMachineId?: string;
   waitForPoolCapacity?: (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>) => Promise<void>;
 }>) => Promise<string>;
 
@@ -512,9 +511,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(observationOnly ? { observationOnly } : {}),
         ...(retainedStartupOperation ? { retainedOperation: retainedStartupOperation, retainedOperationSnapshot: retainedStartupOperationSnapshot } : {}),
         ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, serverId) } : {}),
-        ...(waitForPoolCapacity ? { pendingPoolCapacityWait, waitForPoolCapacity,
-          automaticStartupAvailabilityWait: readAutomaticPoolWorkerAvailabilityWait(poolWorkerStart, workspace.machineId),
-        } : {}),
+        ...(waitForPoolCapacity ? { pendingPoolCapacityWait, waitForPoolCapacity } : {}),
+        ...(poolWorkerStart ? { poolMachineId: workspace.machineId } : {}),
       });
       await confirmDiscussionBinding(sessionId);
       return { sessionId, machineId: workspace.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };
@@ -773,7 +771,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       stepAccountSettingsScope,
       ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })
       .catch((error: unknown) => rethrowWorkflowSessionStartupFailure(
-        error, createSessionCreationSpawnNonce(correspondence.sessionCreationTag),
+        error, createSessionCreationSpawnNonce(correspondence.sessionCreationTag), poolWorkerStart ? deps.machineId : undefined,
       )), waitForPoolCapacity);
     signal?.throwIfAborted();
     await confirmDiscussionBinding(created.sessionId);
@@ -1523,6 +1521,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         return { kind: 'failed', code: error.code, message: error.message };
       }
       if (params.signal?.aborted) return settleBeforeAdmissionAfterAbort();
+      if (error instanceof WorkflowSessionTargetUnavailable && params.invocation.workspace?.poolWorkerStart
+        && error.machineId === params.workspace.machineId && !params.invocation.workspace.creationIntent
+        && !params.sessionStartBaseProvenance) throw error;
       if (error instanceof WorkflowSessionCompositionError && error.code === 'held_by_person' && prepared.inputPath === 'origin_session') {
         return { kind: 'needs_attention', code: error.code, message: error.message };
       }

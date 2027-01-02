@@ -1,7 +1,7 @@
 import { SessionCreationTargetPreparationRequestV1Schema, needsSessionCreationDirectoryApprovalPreflightV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import type { SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { projectAgentIsolationLaunchRefusal } from '@/daemon/agentIsolation/agentIsolationLaunchRefusal';
 import { createFilesystemEffectRpcRegistrar, type FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -60,11 +60,30 @@ function settleAgentIsolationRefusal(registrar: RpcHandlerRegistrar): RpcHandler
 
 export function registerSessionCreationTargetPreparationRpc(input: TargetPreparationRpcInput & Readonly<{
   directoryPreflightAdmission?: FilesystemEffectAdmission;
+  isDaemonShuttingDown?: () => boolean;
 }>): void {
   input.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE,
     createPreparationHandler(input, false));
+  const readOnly: RpcHandlerRegistrar = { registerHandler(method, handler) {
+    input.rpcHandlerManager.registerHandler(method, async (request, context) => {
+      const offline = { error: 'The daemon is shutting down.', errorCode: 'machine_offline', effectAttempted: false } as const;
+      const custodyCode = 'filesystem_identity_custody_unavailable';
+      // Final shutdown can retire filesystem custody while Enrolled or native
+      // admission is opening this read. Keep other custody failures intact.
+      try {
+        const result = await handler(request, context);
+        if (result && typeof result === 'object' && 'errorCode' in result
+          && result.errorCode === custodyCode && input.isDaemonShuttingDown?.()) return offline;
+        return result;
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : readRpcErrorCode(error);
+        if (code === custodyCode && input.isDaemonShuttingDown?.()) return offline;
+        throw error;
+      }
+    });
+  } };
   registerSessionCreationDirectoryPreflightRpc({ ...input,
     rpcHandlerManager: input.directoryPreflightAdmission
-      ? createFilesystemEffectRpcRegistrar(settleAgentIsolationRefusal(input.rpcHandlerManager), input.directoryPreflightAdmission)
-      : input.rpcHandlerManager });
+      ? createFilesystemEffectRpcRegistrar(settleAgentIsolationRefusal(readOnly), input.directoryPreflightAdmission)
+      : readOnly });
 }

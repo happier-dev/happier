@@ -21,6 +21,7 @@ type SpawnFailureInput = Readonly<{
   errorDetail?: unknown;
   requestId?: string;
   sessionId?: unknown;
+  effectAttempted?: unknown;
   /** The caller's own limits, so its refusal can name what they allow. */
   callerInputConstraints?: CallerInputConstraintsV1;
 }>;
@@ -31,7 +32,9 @@ export function projectSessionSpawnFailure(input: SpawnFailureInput): Extract<Se
   // These strict refusals name no Session.
   if ('details' in result || result.code === 'session_team_credential_binding_rejected') return result;
   const sessionId = SessionIdSchema.safeParse(input.sessionId);
-  return sessionId.success ? { ...result, sessionId: sessionId.data } : result;
+  if (sessionId.success) return { ...result, sessionId: sessionId.data };
+  return result.code === 'spawn_failed' && input.sessionId === undefined && input.effectAttempted === false
+    ? { ...result, effectAttempted: false } : result;
 }
 
 function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionSpawnNewResultV1, { type: 'error' }> {

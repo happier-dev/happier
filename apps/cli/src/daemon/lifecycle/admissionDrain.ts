@@ -2,8 +2,7 @@ import { z } from 'zod/mini';
 import { MachinePoolCapacityWaitV1Schema, MachinePoolWorkerStartV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 
 import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { projectDaemonSpawnUnavailable, projectSessionSpawnCapacityRefusal, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
-import { readAutomaticPoolWorkerAvailabilityWait } from './startingMachinePoolWorkers';
+import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
 
 export const EXECUTION_RUN_ADMISSION_PATH = '/execution-run/admission';
 export const DaemonAdmissionRefusalCodeSchema = z.enum(['daemon_draining', 'daemon_shutting_down']);
@@ -196,12 +195,9 @@ export async function waitForDaemonWorkAdmission(drain: DaemonAdmissionDrain, si
 /** A refusal here proves that the daemon never admitted the launch. */
 export function projectSessionSpawnAdmissionRefusal(
     code: DaemonAdmissionRefusalCode,
-    machineId: string,
-    worker: SpawnSessionOptions['poolWorkerStart'],
     message: string = SESSION_PREPARATION_FAILURE_PREVIEWS[code],
 ) {
-    const wait = code === 'daemon_shutting_down' ? readAutomaticPoolWorkerAvailabilityWait(worker, machineId) : undefined;
-    return wait ? projectSessionSpawnCapacityRefusal(wait) : projectDaemonSpawnUnavailable(code, message);
+    return { ...projectDaemonSpawnUnavailable(code, message), effectAttempted: false };
 }
 
 /** A reversible read can finish normally. A committed Stop owns the guest until explicit reopen. */

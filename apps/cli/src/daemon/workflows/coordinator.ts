@@ -143,7 +143,7 @@ import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutoma
 import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
-import { readFailedWorkflowSessionStartup, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
+import { readFailedWorkflowSessionStartup, readWorkflowSessionStartupError, WorkflowSessionTargetUnavailable } from './workflowSessionStartupFailure';
 import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome, WORKFLOW_INPUT_NOT_SENT, WORKFLOW_STEP_STOPPED_WITH_DAEMON } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -323,6 +323,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     advanceFrontierTo?: number;
     /** A dispatched Action reported a terminal result after Stop swept the admitted row. */
     retainStoppedActionSettlement?: true;
+    retireRefusedPoolStartup?: string;
     answerRecording?: WorkflowProgressEnvelopeV1['answerRecording'];
     suiteAnswerRecording?: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowSuiteAnswerRecordingResultV1;
     outsideServiceOrigins?: WorkflowProgressEnvelopeV1['outsideServiceOrigins'];
@@ -504,6 +505,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
   automationCause?: AutomationRunCause;
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
+  unavailablePoolMachines?: Set<string>;
   onPoolCapacityWait?: (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>, observe?: () => Promise<void>) => Promise<void>;
   onOriginInputOffered?: NonNullable<Parameters<WorkflowStepExecutor>[0]['onOriginInputOffered']>;
   authorization: WorkflowAcceptedAuthorizationV1;
@@ -6994,6 +6996,30 @@ async function executeStepBlock(
   supplementalInputValues: readonly WorkflowJsonValue[] = [],
   metricReactionCrossing?: WorkflowMetricInvestigationEvidenceV1,
 ): Promise<WorkflowJsonValue> {
+  const unavailablePoolMachines = new Set<string>();
+  for (;;) {
+    try {
+      return await executeStepBlockOnTarget(step, scope, frame, context, parentKey, memberOrdinal,
+        supplementalInputValues, metricReactionCrossing, unavailablePoolMachines);
+    } catch (error) {
+      if (!(error instanceof WorkflowSessionTargetUnavailable)) throw error;
+      assertWorkflowAbortSignal(context);
+      unavailablePoolMachines.add(error.machineId);
+    }
+  }
+}
+
+async function executeStepBlockOnTarget(
+  step: WorkflowStep,
+  scope: WorkflowInvocationPath['scope'],
+  frame: Frame,
+  context: ExecutionContext,
+  parentKey: string | undefined,
+  memberOrdinal: string,
+  supplementalInputValues: readonly WorkflowJsonValue[],
+  metricReactionCrossing: WorkflowMetricInvestigationEvidenceV1 | undefined,
+  unavailablePoolMachines: Set<string>,
+): Promise<WorkflowJsonValue> {
   // The step's visible number in this frame's definition (a nested workflow numbers its own), the one
   // the editor heading and the Run map show; titles read it, never the persisted sibling slot.
   const stepOrdinal = workflowBlockOrdinalV1(workflowDefinitionInvocationBlocksV1(context.definition), step.id);
@@ -7307,6 +7333,7 @@ async function executeStepBlock(
   const releaseAdmission = admissionKey === undefined
     ? (_failure?: { error: unknown }) => undefined : await context.admissionGate.acquire(admissionKey, admitted.recordId);
   let nativeTerminalCommitted = false;
+  let awaitsTurn = false;
   let admissionFailure: { error: unknown } | undefined;
   try {
     if (admitted.execution && admitted.execution.kind !== 'action' && conversationBinding.kind === 'shared') {
@@ -7345,6 +7372,7 @@ async function executeStepBlock(
         ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
         ...(context.origin ? { origin: context.origin } : {}),
         onPoolCapacityWait,
+        unavailablePoolMachines,
         ...(onOriginInputOffered ? { onOriginInputOffered } : {}),
         ...(recoveryPrevious?.execution ? { recoveryPreviousExecution: recoveryPrevious.execution } : {}),
         ...(recoveryPrevious?.workspace?.descriptor
@@ -7359,7 +7387,8 @@ async function executeStepBlock(
         ...(context.signal ? { signal: context.signal } : {}),
       }).catch(async (error: unknown) => {
         assertWorkflowAbortSignal(context);
-        if (error instanceof WorkflowControlBoundary || error instanceof WorkflowRuntimeInterruption
+        if (error instanceof WorkflowSessionTargetUnavailable
+          || error instanceof WorkflowControlBoundary || error instanceof WorkflowRuntimeInterruption
           || error instanceof WorkflowStepRevisionChanged
           || classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable
           || parseActionExecuteFailure(error)) throw error;
@@ -7451,7 +7480,7 @@ async function executeStepBlock(
         review, context.origin?.reviewRoundAdmitted)
       : undefined;
     // A refused, steered or interrupted input can settle without a provable new turn.
-    let awaitsTurn = context.turnObservation.fromStart && step.inputMode !== 'none';
+    awaitsTurn = context.turnObservation.fromStart && step.inputMode !== 'none';
     if (awaitsTurn) context.turnObservation.unresolvedLeaves += 1;
     const heldForApproval: Array<{ release: () => void; resume: WorkflowStepApprovalResume }> = [];
     const stepExecution: Parameters<WorkflowStepExecutor>[0] = {
@@ -7477,7 +7506,8 @@ async function executeStepBlock(
       ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
       ...(selectedLeaf.initialTriggers?.length ? { initialTriggers: selectedLeaf.initialTriggers } : {}),
       ...(stepOrdinal === null ? {} : { stepOrdinal }),
-      invocation: { ...invocation, workspace: stepWorkspace },
+      invocation: { ...invocation, workspace: stepWorkspace,
+        ...(preparedStep?.freshSessionWorkspace && preparedStep.poolWorkerStart ? { poolCapacityWait: undefined } : {}) },
       invocationRecordId: admitted.recordId,
       producerBinding,
       conversationBinding,
@@ -7920,7 +7950,15 @@ async function executeStepBlock(
       undefined, retainedFailure?.reasonMessage, retainedFailure?.failureCause,
     );
   } catch (error) {
-    if (executionTarget.kind === 'detached_run' && !nativeTerminalCommitted) {
+    if (error instanceof WorkflowSessionTargetUnavailable) {
+      if (awaitsTurn) context.turnObservation.unresolvedLeaves -= 1;
+      assertWorkflowAbortSignal(context);
+      const current = await context.deps.store.read(key);
+      assertWorkflowAbortSignal(context);
+      if (current?.workspace?.poolWorkerStart) {
+        await context.deps.store.commitFact({ key, lifecycle: 'pending', retireRefusedPoolStartup: error.machineId });
+      }
+    } else if (executionTarget.kind === 'detached_run' && !nativeTerminalCommitted) {
       admissionFailure = { error };
     }
     throw error;

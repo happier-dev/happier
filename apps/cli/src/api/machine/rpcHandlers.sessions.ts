@@ -56,6 +56,7 @@ export function registerMachineSessionRpcHandlers(params: MachineSessionRpcFamil
   };
   registerSessionCreationTargetPreparationRpc({
     rpcHandlerManager: params.rpcHandlerManager,
+    ...(params.deps?.managedActivity ? { isDaemonShuttingDown: params.deps.managedActivity.admissionDrain.isFinalShutdown } : {}),
     ...(params.deps?.readMachineMetadataSnapshot ? { readMachineMetadataSnapshot: params.deps.readMachineMetadataSnapshot } : {}),
     ...(params.deps?.filesystemEffectAdmission ? {
       directoryPreflightAdmission: params.deps.filesystemEffectAdmission,

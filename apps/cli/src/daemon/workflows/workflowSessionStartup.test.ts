@@ -1465,6 +1465,32 @@ describe('remote Workflow Session startup receipts', () => {
       .rejects.toMatchObject({ code: end === 'cancelled' ? end : failure.errorCode });
   });
 
+  it.each(['stop', 'interruption'] as const)('handles %s while observing a retained Group start', async reason => {
+    const stop = new AbortController();
+    const cancellation = reason === 'stop' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new WorkflowRuntimeInterruption();
+    const address = { key: 'startup', serverId: request.input.executionTarget.serverId,
+      machineId: running.scope.machineId, operationId: running.operationId };
+    const cancel = vi.fn(async () => {});
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => { throw new Error('the retained operation owns the start'); },
+      observe: async (_address, mode) => {
+        if (mode === 'review') {
+          stop.abort(cancellation);
+          stop.signal.throwIfAborted();
+        }
+        return { kind: 'found', operation: running };
+      },
+      cancel,
+      discover: async () => { throw new Error('the receiver already owns the start'); },
+    });
+    await expect(start({ ...request, poolMachineId: running.scope.machineId,
+      context: { ...request.context, signal: stop.signal }, observationOnly: true, retainedOperation: address }))
+      .rejects.toBe(cancellation);
+    if (reason === 'stop') expect(cancel).toHaveBeenCalledExactlyOnceWith(address);
+    else expect(cancel).not.toHaveBeenCalled();
+  });
+
   it('recovers the committed Session after a lost reply using the recorded key', async () => {
     const discover = vi.fn(async () => 'new-session');
     const start = createWorkflowRemoteSessionStartup({

@@ -8,13 +8,13 @@ import { ActionOperationSnapshotV1Schema, type ActionOperationGetV1ResponseSchem
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readDeferredWorkflowSessionStartupApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { projectRequesterHomeReadFailure, readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { stopsWorkflowOwnedWork } from './coordinator';
 import type { WorkflowRemoteSessionStartup } from './sessionStepExecutor';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import {
   readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError,
-  retryWorkflowSessionStartupForCapacity, WorkflowSessionCapacityRefusal,
+  readWorkflowSessionPlacementRefusal, readWorkflowSessionTargetUnavailable, retryWorkflowSessionStartupForCapacity,
 } from './workflowSessionStartupFailure';
 
 type StartupRequest = Parameters<WorkflowRemoteSessionStartup>[0];
@@ -43,16 +43,19 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
         throw new WorkflowSessionCompositionError('workflow_startup_discovery_unavailable');
       }
     };
-    const throwCapacityRefusal = (result: unknown) => {
+    const poolMachineId = request.poolMachineId;
+    const throwPlacementRefusal = (result: unknown) => {
       const parsed = SessionSpawnNewActionResultV1Schema.safeParse(result);
-      if (parsed.success && parsed.data.type === 'error' && parsed.data.code === 'waiting_for_capacity') {
-        throw new WorkflowSessionCapacityRefusal(parsed.data.details);
+      if (parsed.success && parsed.data.type === 'error') {
+        const refusal = readWorkflowSessionPlacementRefusal(parsed.data, poolMachineId);
+        if (refusal) throw refusal;
       }
     };
     const effectResult = (result: unknown) => {
       const session = SessionSpawnNewActionResultV1Schema.safeParse(result);
       if (session.success && session.data.type === 'error') {
-        if (session.data.code === 'waiting_for_capacity') throw new WorkflowSessionCapacityRefusal(session.data.details);
+        const placementRefusal = readWorkflowSessionPlacementRefusal(session.data, poolMachineId);
+        if (placementRefusal) throw placementRefusal;
         const refusal = projectSessionSpawnNewRefusalFailureV1(session.data);
         throw new WorkflowSessionCompositionError(refusal.errorCode, refusal.error,
           undefined, undefined, undefined, refusal.failureCause);
@@ -68,21 +71,14 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
     let address = request.retainedOperation;
     if (!address && !request.observationOnly) {
       signal?.throwIfAborted();
-      const availabilityWait = request.automaticStartupAvailabilityWait;
-      const result = await deps.dispatch(request).catch(error => {
-        signal?.throwIfAborted();
-        // The installed dispatcher throws on preparation reads. A cut during
-        // delivery instead returns an unknown outcome and goes to discovery.
-        if (availabilityWait && readRequesterHomeActionFailure(projectRequesterHomeReadFailure(error))) {
-          throw new WorkflowSessionCapacityRefusal(availabilityWait);
-        }
-        throw error;
-      });
+      // Delivery returns transport ambiguity as an outcome. Throws here are preparation reads.
+      const result = poolMachineId
+        ? await readRequesterHomeWithinActionLifetime(() => deps.dispatch(request), signal)
+        : await deps.dispatch(request);
       if (!result.ok && !isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
-        if (availabilityWait && result.errorCode === 'machine_offline' && result.effectAttempted === false) {
-          throw new WorkflowSessionCapacityRefusal(availabilityWait);
-        }
-        throwCapacityRefusal(result.details);
+        const unavailable = poolMachineId && readWorkflowSessionTargetUnavailable(poolMachineId, result.errorCode, result.effectAttempted);
+        if (unavailable) throw unavailable;
+        throwPlacementRefusal(result.details);
         throw new WorkflowSessionCompositionError(result.errorCode, result.error, undefined, undefined, undefined, result.failureCause);
       }
       if (result.ok) {
@@ -136,14 +132,16 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
           operation = readRetainedWorkflowSessionStartupFailure(request.retainedOperationSnapshot, address, creationKey, deps.accountId);
         }
       }
-      if (operation?.state === 'failed') throw readWorkflowSessionStartupError(operation);
+      if (operation?.state === 'failed') throw readWorkflowSessionStartupError(operation, poolMachineId);
       if (operation?.state === 'cancelled') throw new WorkflowSessionCompositionError('cancelled');
       if (operation?.state === 'succeeded') {
         const approval = readDeferredWorkflowSessionStartupApprovalV1(operation);
         if (approval && !deps.observeApproval) throw new WorkflowSessionCompositionError('approval_context_unavailable');
         const settled = approval ? await deps.observeApproval!({ artifactId: approval.artifactId, machineId, requestId: creationKey, signal }) : undefined;
         if (settled && !settled.ok && !isActionOutcomeUnknownErrorCodeV1(settled.errorCode)) {
-          throwCapacityRefusal(settled.details);
+          const unavailable = poolMachineId && readWorkflowSessionTargetUnavailable(poolMachineId, settled.errorCode, settled.effectAttempted);
+          if (unavailable) throw unavailable;
+          throwPlacementRefusal(settled.details);
           throw new WorkflowSessionCompositionError(settled.errorCode, settled.error, undefined, undefined, undefined, settled.failureCause);
         }
         const result = effectResult(settled?.ok ? settled.result : operation.result);

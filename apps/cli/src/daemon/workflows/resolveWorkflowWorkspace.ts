@@ -892,7 +892,11 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       const persistedOwner = owner === params.invocation && params.ensurePersisted
         ? await params.ensurePersisted() : owner;
       if (!selectedProject) {
-        await input.store.commitFact({ key: persistedOwner.key, lifecycle: persistedOwner.lifecycle, workspace: progress });
+        // Publishing a fresh Group choice ends the selection wait. A wait on a
+        // previously admitted start still belongs to that start.
+        const lifecycle = persistedOwner.lifecycle === 'waiting_for_capacity' && !persistedOwner.workspace?.descriptor
+          && progress.descriptor && progress.poolWorkerStart ? 'pending' : persistedOwner.lifecycle;
+        await input.store.commitFact({ key: persistedOwner.key, lifecycle, workspace: progress });
         return;
       }
       const current = await input.store.read(persistedOwner.key);

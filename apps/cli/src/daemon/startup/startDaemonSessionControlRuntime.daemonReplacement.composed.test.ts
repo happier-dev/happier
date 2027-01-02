@@ -202,9 +202,9 @@ it.each(['automatic', 'press', undefined] as const)('refuses a new %s Session be
   const launch = await h.daemon.spawnSession({ directory: h.cwd,
     ...(startOrigin ? { poolWorkerStart: { startOrigin, poolId } } : {}) });
   expect(boundary.processLaunches).toBe(0);
-  expect(launch).toMatchObject(startOrigin === 'automatic'
-    ? { type: 'error', effectAttempted: false, errorDetail: {
-        kind: 'waiting_for_capacity', poolId, blockers: [{ machineId: 'machine', reason: 'machine_busy' }],
-      } }
-    : { type: 'error', errorDetail: { kind: 'launch_error', code: 'daemon_shutting_down' } });
+  expect(launch).toMatchObject({
+    type: 'error',
+    effectAttempted: false,
+    errorDetail: { kind: 'launch_error', code: 'daemon_shutting_down' },
+  });
 });

@@ -14,6 +14,20 @@ import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { WINDOWS_TERMINAL_ACCESS_FAILURE } from '@/daemon/platform/windows/windowsTerminalSpawn';
 
+export class WorkflowSessionTargetUnavailable extends WorkflowSessionCompositionError {
+  constructor(readonly machineId: string, code: 'daemon_shutting_down' | 'machine_offline') {
+    super(code);
+  }
+}
+
+/** Only an exact target refusal with affirmative no-effect evidence can move a start. */
+export function readWorkflowSessionTargetUnavailable(
+  machineId: string, code: string, effectAttempted: boolean | undefined,
+): WorkflowSessionTargetUnavailable | undefined {
+  return effectAttempted === false && (code === 'daemon_shutting_down' || code === 'machine_offline')
+    ? new WorkflowSessionTargetUnavailable(machineId, code) : undefined;
+}
+
 export class WorkflowSessionCapacityRefusal extends WorkflowSessionCompositionError {
   constructor(readonly wait: MachinePoolCapacityWaitV1) {
     super('waiting_for_capacity');
@@ -51,15 +65,29 @@ export function readWorkflowSessionStartupRefusal(error: unknown): Extract<Sessi
   if (!detail || detail.kind === 'launch_retired') return undefined;
   const originalCode = response && typeof response === 'object' && 'errorCode' in response
     && typeof response.errorCode === 'string' ? response.errorCode : error.code;
+  const source = response && typeof response === 'object' ? response : details;
   return projectSessionSpawnFailure({ errorCode: originalCode, errorMessage: error.message, errorDetail: detail,
-    ...('agentId' in details ? { agentId: details.agentId } : {}) });
+    ...('agentId' in details ? { agentId: details.agentId } : {}),
+    ...('effectAttempted' in source ? { effectAttempted: source.effectAttempted } : {}),
+    ...('sessionId' in source ? { sessionId: source.sessionId } : {}) });
+}
+
+export function readWorkflowSessionPlacementRefusal(
+  refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, machineId?: string,
+): WorkflowSessionCapacityRefusal | WorkflowSessionTargetUnavailable | undefined {
+  if (refusal.code === 'waiting_for_capacity') return new WorkflowSessionCapacityRefusal(refusal.details);
+  if (!machineId || ('sessionId' in refusal && refusal.sessionId)) return undefined;
+  const launchCode = 'launchError' in refusal ? refusal.launchError?.code : undefined;
+  return readWorkflowSessionTargetUnavailable(machineId, launchCode ?? refusal.code,
+    'effectAttempted' in refusal ? refusal.effectAttempted : undefined);
 }
 
 /** Decode the creator’s refusal for both live and recovered Workflow steps. */
 function workflowSessionStartupRefusalError(
-  refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, occurredAt: number,
+  refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, occurredAt: number, machineId?: string,
 ): WorkflowSessionCompositionError {
-  if (refusal.code === 'waiting_for_capacity') return new WorkflowSessionCapacityRefusal(refusal.details);
+  const placementRefusal = readWorkflowSessionPlacementRefusal(refusal, machineId);
+  if (placementRefusal) return placementRefusal;
   const launch = 'launchError' in refusal ? refusal.launchError : undefined;
   const provider = 'providerError' in refusal ? refusal.providerError : undefined;
   const code = launch?.code ?? provider?.code ?? refusal.code;
@@ -103,12 +131,15 @@ function workflowSessionStartupRefusalError(
 }
 
 /** Both live observation and cold recovery consume the original operation's typed result. */
-export function readWorkflowSessionStartupError(operation: ActionOperationSnapshotV1): WorkflowSessionCompositionError | (Error & Readonly<{ code: string }>) {
+export function readWorkflowSessionStartupError(operation: ActionOperationSnapshotV1, poolMachineId?: string): WorkflowSessionCompositionError | (Error & Readonly<{ code: string }>) {
   const result = SessionSpawnNewActionResultV1Schema.safeParse(operation.result);
   if (result.success && result.data.type === 'error') {
-    return workflowSessionStartupRefusalError(result.data, operation.settledAt ?? operation.createdAt);
+    return workflowSessionStartupRefusalError(result.data, operation.settledAt ?? operation.createdAt, poolMachineId === operation.scope.machineId ? poolMachineId : undefined);
   }
   const code = operation.error?.errorCode ?? 'workflow_session_startup_unavailable';
+  const unavailable = poolMachineId && poolMachineId === operation.scope.machineId
+    && readWorkflowSessionTargetUnavailable(poolMachineId, code, operation.error?.effectAttempted);
+  if (unavailable) return unavailable;
   // A failed observer is not proof that its native launch retired. Only the
   // creator's typed refusal or exact retirement can close Workflow custody.
   if (code === SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED) {
@@ -123,7 +154,7 @@ export function readWorkflowSessionStartupError(operation: ActionOperationSnapsh
 }
 
 /** Only the creator's typed response settles a definite startup refusal. */
-export function rethrowWorkflowSessionStartupFailure(error: unknown, spawnNonce?: string): never {
+export function rethrowWorkflowSessionStartupFailure(error: unknown, spawnNonce?: string, machineId?: string): never {
   if (error instanceof Error && 'code' in error && error.code === SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED
     && 'details' in error && error.details && typeof error.details === 'object') {
     const details = error.details;
@@ -135,7 +166,7 @@ export function rethrowWorkflowSessionStartupFailure(error: unknown, spawnNonce?
     }
   }
   const refusal = readWorkflowSessionStartupRefusal(error);
-  if (refusal) throw workflowSessionStartupRefusalError(refusal, Date.now());
+  if (refusal) throw workflowSessionStartupRefusalError(refusal, Date.now(), machineId);
   // Transport loss and nonce observation remain unresolved; a definite daemon
   // refusal retains its code through the Workflow's existing failure presenter.
   if (error instanceof Error && 'code' in error && 'details' in error

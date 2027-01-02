@@ -5835,13 +5835,13 @@ export async function startDaemonSessionControlRuntime(
         try {
           const refusal = await waitForSessionSpawnAdmission(drain, signal);
           if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
-          if (refusal) return projectSessionSpawnAdmissionRefusal(refusal, params.machineId, options.poolWorkerStart);
+          if (refusal) return projectSessionSpawnAdmissionRefusal(refusal);
         } catch (error) {
           if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
           throw error;
         }
       } else if (!drain && params.isShuttingDown?.() === true) {
-        return projectSessionSpawnAdmissionRefusal('daemon_shutting_down', params.machineId, options.poolWorkerStart, 'Daemon is shutting down');
+        return projectSessionSpawnAdmissionRefusal('daemon_shutting_down', 'Daemon is shutting down');
       }
     }
     // The one sessions-role refusal for every Session start (Machine RPC, control route, workflow

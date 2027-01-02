@@ -2113,6 +2113,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { type: 'error', code: 'cancelled', retryable: true };
         }
         if (code === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE) {
+          const shutdown = spawnErrorDetails.find(detail => detail?.kind === 'launch_error' && detail.code === 'daemon_shutting_down');
+          if (shutdown?.kind === 'launch_error' && sessionId === undefined && (spawnResponse.effectAttempted ?? details.effectAttempted) === false) {
+            return projectSessionSpawnFailure({ errorCode: code, errorMessage: shutdown.message, errorDetail: shutdown,
+              effectAttempted: false });
+          }
           if (spawnErrorDetails.some(detail => detail?.kind === 'requester_home_unavailable')) {
             return { type: 'error', code: 'target_unavailable', retryable: true };
           }

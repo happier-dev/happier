@@ -11,6 +11,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -97,6 +98,31 @@ describe('registerSessionCreationTargetPreparationRpc', () => {
       })).resolves.toEqual({ ok: false, result: { type: 'error', code: 'target_unavailable', retryable: false } });
     } finally { remoteRpc.mockRestore(); await rm(root, { recursive: true, force: true }); }
   });
+  it.each(['returned', 'thrown'] as const)('reports a %s folder custody refusal as offline only during final shutdown', async mode => {
+    let shuttingDown = false;
+    let stopDuringRead = false;
+    const custodyFailure = Object.assign(new Error('Filesystem identity unavailable'), {
+      code: 'filesystem_identity_custody_unavailable',
+    });
+    const admission = createFilesystemEffectAdmission({
+      resolveHostIdentity: async () => {
+        if (stopDuringRead) shuttingDown = true;
+        throw custodyFailure;
+      },
+      ...(mode === 'thrown' ? { executeNativeRpc: async () => { throw new Error('Custody must be admitted first'); } } : {}),
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'target-machine', encryptionMode: 'plain', logger() {} });
+    registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: rpc, directoryPreflightAdmission: admission,
+      isDaemonShuttingDown: () => shuttingDown });
+    const preflight = () => rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+      { directory: { kind: 'path', path: tmpdir() } });
+    if (mode === 'thrown') await expect(preflight()).rejects.toBe(custodyFailure);
+    else await expect(preflight()).resolves.toMatchObject({ errorCode: custodyFailure.code });
+
+    stopDuringRead = true;
+    await expect(preflight()).resolves.toMatchObject({ errorCode: 'machine_offline', effectAttempted: false });
+  });
+
   it('keeps materializing preparation private while permitting a shared directory read', async () => {
     // Home admission is the substituted boundary; the registered read-only
     // preparation owner still decides which directory requests are permitted.

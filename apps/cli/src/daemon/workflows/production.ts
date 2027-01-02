@@ -117,8 +117,7 @@ import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/proto
 import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import { readAutomaticPoolWorkerAvailabilityWait } from '@/daemon/lifecycle/startingMachinePoolWorkers';
-import { readFailedWorkflowSessionStartup, retryWorkflowSessionStartupForCapacity, WorkflowSessionCapacityRefusal } from './workflowSessionStartupFailure';
+import { readFailedWorkflowSessionStartup, readWorkflowSessionTargetUnavailable, WorkflowSessionTargetUnavailable } from './workflowSessionStartupFailure';
 import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, prepareWorkflowReplacementWorkspaceV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
   WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -1393,7 +1392,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       fact = { ...fact, ...projectWorkflowRuntimeIssueFact(fact.runtimeIssueV1, fact.reasonMessage) };
     }
     const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, retainStoppedActionSettlement,
-      definitionRevision, expectedDefinitionRevision: _expectedDefinitionRevision, suiteAnswerRecording: _suiteAnswerRecording, ...ownedFact } = fact;
+      definitionRevision, expectedDefinitionRevision: _expectedDefinitionRevision, suiteAnswerRecording: _suiteAnswerRecording, retireRefusedPoolStartup, ...ownedFact } = fact;
     const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
     const publishedResultWins = fact.lifecycle === 'waiting_for_review' && fact.reason === 'invalid_result_contract'
       && persisted.progress.review?.resultSource?.kind === 'published' && persisted.progress.result !== undefined;
@@ -1409,7 +1408,18 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       && (fact.reason !== undefined || fact.lifecycle === 'completed' || fact.lifecycle === 'waiting_for_review'
         || (fact.execution?.kind === 'session' && (fact.lifecycle === 'running' || fact.lifecycle === 'waiting_for_approval'))
         || (fact.execution !== undefined && !sameStrictJsonValue(persisted.progress.execution, fact.execution)));
-    const priorProgress = updatesRootReason || retiresDaemonStop ? withoutRootReason : persisted.progress;
+    let priorProgress = updatesRootReason || retiresDaemonStop ? withoutRootReason : persisted.progress;
+    if (retireRefusedPoolStartup) {
+      const { workspace, execution, poolCapacityWait: _wait, ...rest } = priorProgress;
+      if (!WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === current.lifecycle)
+        || current.lifecycle === 'cancel_requested' || workspace?.descriptor?.machineId !== retireRefusedPoolStartup || !workspace.poolWorkerStart
+        || workspace.creationIntent || (execution && (execution.kind !== 'action'
+          || execution.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
+          || execution.awaitedOperations?.some(operation => operation.machineId !== retireRefusedPoolStartup)))) {
+        throw new Error('workflow_invocation_fact_conflict');
+      }
+      priorProgress = rest;
+    }
     let progress = WorkflowProgressEnvelopeV1Schema.parse({ ...applyWorkflowInvocationFactV1(priorProgress,
       WorkflowInvocationFactV1Schema.parse(publishedResultWins ? withoutInvalidResultReason : ownedFact),
       { previousLifecycle: current.lifecycle, lifecycle: fact.lifecycle, observedAtMs: Date.now() }),
@@ -1694,6 +1704,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && (effectiveFact.reading === undefined || sameStrictJsonValue(refreshed.reading, effectiveFact.reading))
         && (effectiveFact.checkReading === undefined || sameStrictJsonValue(refreshed.checkReading, effectiveFact.checkReading))
         && (effectiveFact.execution === undefined || sameStrictJsonValue(refreshed.execution, effectiveFact.execution))
+        && (!retireRefusedPoolStartup || (refreshed.workspace === undefined && refreshed.execution === undefined
+          && refreshed.poolCapacityWait === undefined))
         && (fact.observationDeadline === undefined || sameStrictJsonValue(refreshed.observationDeadline, fact.observationDeadline))
         && (fact.input === undefined || sameStrictJsonValue(refreshed.input, fact.input))
         && (fact.discussionReplyTo === undefined || sameStrictJsonValue(refreshed.discussionReplyTo, fact.discussionReplyTo))
@@ -5588,18 +5600,24 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ? [params.machineId].filter(machineId => !reachableMachines || reachableMachines.includes(machineId))
       : reachableMachines;
     const placementPublisher = { runId: claim.runId, publisherMachineId: params.machineId };
-    const poolPlacement = stepPlacement && createWorkflowPoolPlacement({
-      select: (requestKeys, signal) => retryHomeOperation(poolReplyRetry(signal), async () => {
-        const outcome = await requestPoolPlacement({ operation: 'select', ...placementPublisher, poolId: stepPlacement.poolId, requestKeys }, signal);
+    const selectPoolMachines = (poolId: string, requestKeys: string[], signal: AbortSignal, unavailable?: ReadonlySet<string>) =>
+      retryHomeOperation(poolReplyRetry(signal), async () => {
+        const outcome = await requestPoolPlacement({ operation: 'select', ...placementPublisher, poolId, requestKeys,
+          ...(unavailable?.size ? { unavailableMachineIds: [...unavailable] } : {}) }, signal);
         if (outcome.kind !== 'selected') throw new Error('workflow_pool_placement_response_invalid');
         return outcome.results;
-      }),
-      wait: (wait, signal, machineId) => retryHomeOperation(poolReplyRetry(signal), async () => {
+      });
+    const waitForPoolPlacement = (wait: MachinePoolCapacityWaitV1, signal: AbortSignal, machineId?: string,
+      unavailable?: ReadonlySet<string>) => retryHomeOperation(poolReplyRetry(signal), async () => {
         await requestPoolPlacement({ operation: 'wait', ...placementPublisher, poolId: wait.poolId, blockers: wait.blockers,
           ...(wait.code === undefined ? {} : { code: wait.code }),
-          ...(machineId === undefined ? {} : { committed: true }) }, signal,
+          ...(machineId === undefined ? {} : { committed: true }),
+          ...(unavailable?.size ? { unavailableMachineIds: [...unavailable] } : {}) }, signal,
           machineId === undefined ? allowedMachineIds : allowedMachineIds?.filter(id => id === machineId) ?? [machineId]);
-      }),
+      });
+    const poolPlacement = stepPlacement && createWorkflowPoolPlacement({
+      select: (requestKeys, signal) => selectPoolMachines(stepPlacement.poolId, requestKeys, signal),
+      wait: waitForPoolPlacement,
     });
     function poolReplyRetry(signal: AbortSignal) {
       return { signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS };
@@ -5665,6 +5683,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       throw new WorkflowSessionCompositionError(remoteStartRefusal
         ?? (selection.data.kind === 'unavailable' ? selection.data.reason : 'no_available_machine'));
     };
+    const projectFiles = readSessionPlacementProjectFilesV1(placement, accepted.workspaceTarget.projectFiles);
+    const requiresProjectFiles = Boolean((projectFiles.projectFiles && projectFiles.projectFiles.kind !== 'none')
+      || projectFiles.projectFilesSource);
     const projectCopyPlacement = (machineId: string) => {
       const serverId = params.execution.serverIdentityId;
       return serverId && mayCopyProject && !runSandbox ? resolveWorkflowSessionProjectCopyPlacement({
@@ -5683,17 +5704,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const automatic = execution.invocation.previousAttemptRecordId === undefined
           && (execution.item !== undefined || execution.iteration !== undefined || currentRun.origin.kind === 'automation'
             || accepted.startedBy !== 'user' || startSurface === 'mcp' || startSurface === 'api' || principal.kind === 'api');
-        if (!automatic) selected = await selectPressedPoolMachine(stepPlacement.poolId, requestId, signal);
-        else {
+        const unavailableMachineIds = execution.unavailablePoolMachines ?? new Set<string>();
+        if (!automatic && unavailableMachineIds.size === 0 && !execution.invocation.poolCapacityWait) {
+          selected = await selectPressedPoolMachine(stepPlacement.poolId, requestId, signal);
+        } else {
           let wait = execution.invocation.poolCapacityWait;
           for (;;) {
             if (wait) {
               await execution.onPoolCapacityWait?.(wait);
-              await poolPlacement.wait(wait, signal);
+              if (unavailableMachineIds.size > 0) await waitForPoolPlacement(wait, signal, undefined, unavailableMachineIds);
+              else await poolPlacement.wait(wait, signal);
               wait = undefined;
+              unavailableMachineIds.clear();
             }
             signal.throwIfAborted();
-            const choice = await poolPlacement.select(requestId, signal);
+            const choice = unavailableMachineIds.size === 0 ? await poolPlacement.select(requestId, signal)
+              : (await selectPoolMachines(stepPlacement.poolId, [requestId], signal, unavailableMachineIds))[0];
+            if (!choice) throw new WorkflowSessionCompositionError('target_unavailable');
             signal.throwIfAborted();
             if (choice.poolId !== stepPlacement.poolId) throw new WorkflowSessionCompositionError('target_unavailable');
             if (choice.kind === 'resolved') {
@@ -5710,7 +5737,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       }
       const machineId = launch?.executionTarget.machineId ?? selected?.machineId;
-      const poolWorkerStart = selected?.poolWorkerStart;
+      const poolWorkerStart = selected && (selected.poolWorkerStart ?? { poolId: selected.poolId, startOrigin: 'press' as const });
       if (!machineId) return undefined;
       if (machineDriveReach && readMachineReachDenialDetailsV1(machineDriveReach, callerMachineId, machineId)) {
         throw new WorkflowSessionCompositionError('machine_reach_denied');
@@ -5726,13 +5753,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         machineIds: [machineId], projection: 'hostFacts', signal: execution.signal,
       });
       if (receiver?.access?.custodian.accountId !== params.accountId) throw new WorkflowSessionCompositionError('target_unavailable');
-      const projectFiles = readSessionPlacementProjectFilesV1(placement, accepted.workspaceTarget.projectFiles);
       const serverId = params.execution.serverIdentityId;
       const copyPlacement = projectCopyPlacement(machineId);
       const authoredDirectory = launch?.directory ?? (execution.execution.conversation?.kind === 'fresh'
         ? execution.execution.conversation.directory : undefined);
-      if ((!copyPlacement || authoredDirectory)
-        && ((projectFiles.projectFiles && projectFiles.projectFiles.kind !== 'none') || projectFiles.projectFilesSource)) {
+      if (requiresProjectFiles && (!copyPlacement || authoredDirectory)) {
         throw new WorkflowSessionCompositionError(WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1);
       }
       if (!serverId || !params.execution.remoteSessionStartup || !params.execution.prepareFreshSessionTarget) {
@@ -5741,25 +5766,20 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const directory = copyPlacement ? { kind: 'managed' as const }
         : authoredDirectory ?? { kind: 'path' as const, path: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
       const prepareTarget = params.execution.prepareFreshSessionTarget;
-      const recordWait = execution.onPoolCapacityWait;
-      const waitForTarget = recordWait && waitForCommittedPoolCapacity
-        ? (wait: MachinePoolCapacityWaitV1) => recordWait(wait, () => waitForCommittedPoolCapacity(wait, signal))
-        : undefined;
-      const availabilityWait = waitForTarget && readAutomaticPoolWorkerAvailabilityWait(poolWorkerStart, machineId);
       const sessionCreationTag = deriveWorkflowSessionCreationTag(serverId, claim.runId, requestId);
-      const target = await retryWorkflowSessionStartupForCapacity(async () => {
-        signal.throwIfAborted();
-        const prepared = await prepareTarget({ executionTarget: { serverId, machineId }, directory,
-          sessionCreationTag, signal: execution.signal });
-        if (prepared.ok) return prepared.preparedTarget;
-        if (availabilityWait && prepared.result.code === 'machine_offline' && prepared.result.effectAttempted === false) {
-          throw new WorkflowSessionCapacityRefusal(availabilityWait);
-        }
+      signal.throwIfAborted();
+      const prepared = await prepareTarget({ executionTarget: { serverId, machineId }, directory,
+        sessionCreationTag, signal: execution.signal });
+      if (!prepared.ok) {
         const failure = projectSessionSpawnNewRefusalFailureV1(prepared.result);
+        // No launch was sent: this request can only prepare the target directory.
+        const unavailable = poolWorkerStart && prepared.result.code === 'machine_offline'
+          && readWorkflowSessionTargetUnavailable(machineId, prepared.result.code, false);
+        if (unavailable) throw unavailable;
         throw new WorkflowSessionCompositionError(failure.errorCode, failure.error,
           undefined, undefined, undefined, failure.failureCause);
-      }, waitForTarget);
-      return { workspace: { machineId, directory: target.directory }, poolWorkerStart };
+      }
+      return { workspace: { machineId, directory: prepared.preparedTarget.directory }, poolWorkerStart };
     };
     const { remoteSessionStartup } = params.execution;
     const freshConversation = createProductionFreshWorkflowSessionConversation({
@@ -5794,9 +5814,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       homeOrigin,
       serverId: params.execution.serverId,
       machineId: params.machineId,
-      createFreshConversation: async input => await freshConversation({
-        ...input, remoteProjectCopyPlacement: projectCopyPlacement(input.workspace.machineId),
-      }),
+      createFreshConversation: async input => {
+        const remoteProjectCopyPlacement = projectCopyPlacement(input.workspace.machineId);
+        try {
+          return await freshConversation({ ...input, remoteProjectCopyPlacement });
+        } catch (error) {
+          // A copy may have completed before the receiver refused the Session launch.
+          if (requiresProjectFiles && error instanceof WorkflowSessionTargetUnavailable) {
+            throw new WorkflowSessionCompositionError(error.code, error.message);
+          }
+          throw error;
+        }
+      },
       resolveSharedRunConversation: resolveSharedSessionConversation,
       resolveProducerConversation: resolveProducerSessionConversation,
       resolveExistingSessionConversation: params.execution.resolveExistingSessionConversation,
@@ -6270,6 +6299,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               : {}),
           };
         } catch (error) {
+          if (error instanceof WorkflowSessionTargetUnavailable) throw error;
           if (error instanceof WorkflowSessionCompositionError) {
             return { failure: { kind: 'failed', code: error.code,
               ...(error.details ? { reasonDetails: error.details } : {}) } };

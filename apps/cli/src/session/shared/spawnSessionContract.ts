@@ -466,6 +466,7 @@ export const SpawnSessionControlBadRequestSchema = z.object({
 });
 
 export const SpawnSessionControlErrorResponseSchema = z.object({
+  effectAttempted: z.optional(z.boolean()),
   sessionId: z.optional(z.string().check(z.refine((value) => SessionIdSchema.safeParse(value).success))),
   success: z.boolean(),
   error: z.optional(z.string()),
@@ -487,7 +488,7 @@ export const SpawnSessionNonceControlResponseSchema = z.object({
 });
 
 export function projectSpawnSessionControlErrorResponse(
-  error: Pick<Extract<SpawnSessionResult, { type: 'error' }>, 'errorCode' | 'errorMessage' | 'agentId' | 'errorDetail' | 'sessionId'>,
+  error: Pick<Extract<SpawnSessionResult, { type: 'error' }>, 'errorCode' | 'errorMessage' | 'agentId' | 'errorDetail' | 'sessionId' | 'effectAttempted'>,
 ) {
   const errorDetail = normalizeSpawnSessionErrorDetail(error.errorDetail);
   return {
@@ -497,5 +498,6 @@ export function projectSpawnSessionControlErrorResponse(
     ...(error.sessionId !== undefined ? { sessionId: error.sessionId } : {}),
     ...(error.agentId !== undefined ? { agentId: error.agentId } : {}),
     ...(errorDetail ? { errorDetail } : {}),
+    ...(error.sessionId === undefined && error.effectAttempted !== undefined ? { effectAttempted: error.effectAttempted } : {}),
   };
 }

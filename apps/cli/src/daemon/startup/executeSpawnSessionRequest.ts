@@ -228,6 +228,7 @@ import {
 } from '../agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
+import { projectSessionSpawnAdmissionRefusal } from '../lifecycle/admissionDrain';
 import { readStoredCredentialLaunchIdentity } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
 import { projectSessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { keepScopedSessionSignIn } from '../sessions/scopedSessionSignIn';
@@ -1761,6 +1762,9 @@ export async function executeSpawnSessionRequest(
                     if (!admitted.ok) return await refuseSpawn(admitted.result);
                     launchOptions = admitted.options;
                     birthAccountAdmission = admitted.admission;
+                }
+                if (shutdownSignal?.aborted && !launchSignal?.aborted) {
+                    return await refuseSpawn(projectSessionSpawnAdmissionRefusal('daemon_shutting_down'));
                 }
                 // Events after the durable birth still belong to the unborn host's recovery.
                 birthAccountCheckpoint = params.sessionHost ? params.readAccountChangesCheckpoint?.() : undefined;

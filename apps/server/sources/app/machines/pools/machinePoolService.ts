@@ -818,20 +818,23 @@ export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCall
     if (!run) return { ok: false, error: { code: 'pool_not_found' } };
     const admittedFunding = readAdmittedWorkflowPoolFunding(run.admittedPresetPlacement);
     const workflowFunding = admittedFunding?.poolId === input.poolId && input.allowedMachineIds === undefined ? admittedFunding : undefined;
+    const reselecting = input.operation === 'select' && Boolean(input.unavailableMachineIds?.length);
     while (!signal.aborted) {
         const wakeTargets = new Map<string, ManagedWakeTargetV1>();
         const placement = {
             ...params, wakeTargets,
             input: { purpose: 'workflow', startOrigin: 'automatic', poolId: input.poolId, requestKey: 'workflow-placement',
                 ...(input.allowedMachineIds !== undefined ? { allowedMachineIds: input.allowedMachineIds } : {}) },
-            existingOnly: !workflowFunding,
+            existingOnly: !workflowFunding || reselecting,
             workflowRunId: workflowWorker.runId,
             workflowFunding,
             requestKeys: input.operation === 'select' ? input.requestKeys : [],
+            unavailableMachineIds: input.unavailableMachineIds,
             ...(input.operation === 'wait' ? { wait: { blockers: input.blockers, code: input.code, committed: input.committed, signal } } : {}),
         } satisfies Parameters<typeof resolveMachinePoolComputers>[0];
         let result: PoolResult<MachinePoolWorkflowPlacementChoiceV1[]> = await resolveMachinePoolComputers(placement);
-        if (result.ok && input.operation === 'select' && workflowFunding) {
+        // Reuse a free peer before replaying a funded allocation that could return the refused computer.
+        if (result.ok && input.operation === 'select' && workflowFunding && !reselecting) {
             const index = result.value.findIndex(choice => choice.kind !== 'resolved');
             // A committed allocation is looked up by the same step key even when
             // the pool has since gained room, or a preset's revision has changed.
@@ -943,6 +946,7 @@ async function waitForWorkflowPoolWorker(io: MachineDaemonPresenceSocketServer, 
 
 async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & Readonly<{
     requestKeys: readonly string[];
+    unavailableMachineIds?: readonly string[];
     admittedWorker?: Readonly<{ requestId: string; machineId: string }>;
     capacityRefusal?: ManagedMachineError['code'];
     checkFunding?: true;
@@ -1033,7 +1037,9 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
             return limit === undefined ? [] : [[member.machineId, limit] as const];
         }));
         const sessionBlockers = wait.blockers.filter(blocker => blocker.reason === 'session_target_reached');
-        const pressureIds = wait.blockers.filter(blocker => blocker.reason === 'machine_busy').map(blocker => blocker.machineId);
+        const refusedMachines = new Set(params.unavailableMachineIds);
+        const pressureIds = wait.blockers.filter(blocker => blocker.reason === 'machine_busy' && !refusedMachines.has(blocker.machineId))
+            .map(blocker => blocker.machineId);
         const canReachAny = async (presence: MachineDaemonPresenceInventory, machineIds: readonly string[]) => {
             if (machineIds.some(machineId => classifyMachineDaemonPresence(presence, machineId) === 'connected')) return true;
             // Before committing, scoped placement can only use a connected computer.
@@ -1131,23 +1137,27 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     const inventory: MachineDaemonPresenceInventory = pressure?.presence
         ?? (presenceTarget.machineIds.length === 0 ? { state: 'known', machineIds: new Set() }
             : await ('io' in params ? getMachineDaemonPresenceInventory({ ...presenceTarget, io: params.io }) : params.readMachinePresence(presenceTarget)));
-    const availableMachineIds = new Set(eligibleComputers.flatMap(member =>
+    const unavailableMachineIds = new Set(params.unavailableMachineIds);
+    const placementComputers = eligibleComputers.filter(member => !unavailableMachineIds.has(member.machineId));
+    const refused = eligibleComputers.flatMap(member => !member.deleting && unavailableMachineIds.has(member.machineId)
+        ? [{ machineId: member.machineId, reason: 'machine_busy' as const }] : []);
+    const availableMachineIds = new Set(placementComputers.flatMap(member =>
         !member.deleting && classifyMachineDaemonPresence(inventory, member.machineId) === 'connected' ? [member.machineId] : []));
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return outcome({ kind: "unavailable", poolId, reason: "presence_unavailable" });
     }
     const disconnectedWorkflowMemberIds = pressPurpose === 'workflow' && params.existingOnly
-        ? new Set(eligibleComputers.flatMap(member => !member.deleting && member.presetId === undefined
+        ? new Set(placementComputers.flatMap(member => !member.deleting && member.presetId === undefined
             && classifyMachineDaemonPresence(inventory, member.machineId) === 'disconnected' ? [member.machineId] : []))
         : undefined;
-    if (availableMachineIds.size === 0 && !disconnectedWorkflowMemberIds?.size
+    if (availableMachineIds.size === 0 && !disconnectedWorkflowMemberIds?.size && refused.length === 0
         && (connectedOnly || (presets.length === 0 && pressPurpose === undefined))) {
         return outcome({ kind: "unavailable", poolId, reason: "no_available_machine" });
     }
     const placement = {
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers: eligibleComputers, availableMachineIds, presets, pressPurpose, pressureLimits,
+        computers: placementComputers, availableMachineIds, presets, pressPurpose, pressureLimits,
     };
     if ('workspace' in params.input) {
         // The finite caller already checked connected workers. If one reconnected, its
@@ -1191,8 +1201,17 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
         fundingCheck: params.checkFunding ? params.workflowFunding : undefined,
         capacityRefusal: params.capacityRefusal,
     }));
-    return { ok: true, value: selected.map(choice => choice.kind !== 'resolved' ? choice : { ...choice,
-        ...(localRepositoryMachineIds !== undefined
-            ? { repositoryLocality: localRepositoryMachineIds.has(choice.machineId) ? 'matched' as const : 'none' as const }
-            : repository ? { repositoryLocality: 'unavailable' as const } : {}) }) };
+    return { ok: true, value: selected.map(choice => {
+        if (refused.length && (choice.kind === 'waiting_for_capacity'
+            || choice.kind === 'unavailable' && choice.reason === 'no_available_machine' && !choice.code)) {
+            return { kind: 'waiting_for_capacity', poolId,
+                blockers: [...refused, ...(choice.kind === 'waiting_for_capacity' ? choice.blockers : [])],
+                ...(choice.kind === 'waiting_for_capacity' && choice.code ? { code: choice.code } : {}) };
+        }
+        if (choice.kind !== 'resolved') return choice;
+        return { ...choice,
+            ...(localRepositoryMachineIds !== undefined
+                ? { repositoryLocality: localRepositoryMachineIds.has(choice.machineId) ? 'matched' as const : 'none' as const }
+                : repository ? { repositoryLocality: 'unavailable' as const } : {}) };
+    }) };
 }

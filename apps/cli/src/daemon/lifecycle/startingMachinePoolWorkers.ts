@@ -4,15 +4,6 @@ import type {
     MachinePoolWorkerStartV1,
 } from '@happier-dev/protocol/machines/pools/v1';
 
-// The Home checks both receiver reachability and room for this blocker.
-export function readAutomaticPoolWorkerAvailabilityWait(
-  worker: MachinePoolWorkerStartV1 | undefined, machineId: string,
-): MachinePoolCapacityWaitV1 | undefined {
-  return worker?.startOrigin === 'automatic'
-    ? { kind: 'waiting_for_capacity', poolId: worker.poolId, blockers: [{ machineId, reason: 'machine_busy' }] }
-    : undefined;
-}
-
 type Admission = Readonly<{ admitted: true } | { admitted: false; wait: MachinePoolCapacityWaitV1 }>;
 type WorkerKey = string | symbol;
 type WorkerRunner = Readonly<{ runnerPid: number; sessionId: string }>;

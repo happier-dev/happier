@@ -533,6 +533,8 @@ const workflowPoolPlacementFields = () => ({
     publisherMachineId: z.string().check(z.minLength(1)),
     poolId: MachinePoolIdV1Schema,
     allowedMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+    /** Targets that definitively refused this startup while going offline. */
+    unavailableMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
 });
 
 export const MachinePoolWorkflowPlacementInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
