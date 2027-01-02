@@ -5160,6 +5160,16 @@ The Telemetry metric uses the App metric request latency trend. Database
 Workbench uses the size reading from its Overview. PostHog lists saved
 Trends in the selected project and reads one saved Insight by ID.
 
+### Readings a check can watch (unreleased 0.3)
+
+An unattended read-only Action with input and result schemas can declare
+`workflowReading`: its measure, unit, granularity, the input that names what is
+measured, and either the input that takes a period or the one that takes the
+previous sample. Monitoring lists it under the plugin's name and asks for the
+remaining inputs through the Action's own options. An optional `title` says
+there what a person watches; without it the Action's title is shown. The title
+is display only and isn't saved with a check.
+
 ### Plugin Project pages (0.3 development source)
 
 `appPage` also admits `target: { kind: 'project' }` through the same surface

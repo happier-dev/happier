@@ -3,8 +3,8 @@ import { PluginActionContributionV2Schema, type PluginActionContributionV2 } fro
 import { isDeclarationFieldJsonObject } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
-function projectSourceAction(action: PluginActionContributionV2, fields: readonly string[]): Omit<PluginActionContributionV2, 'resultSchema' | 'widgetMetric'> {
-    const projected = {} as Omit<PluginActionContributionV2, 'resultSchema' | 'widgetMetric'>;
+function projectSourceAction(action: PluginActionContributionV2, fields: readonly string[]): Omit<PluginActionContributionV2, 'resultSchema' | 'widgetMetric' | 'workflowReading'> {
+    const projected = {} as Omit<PluginActionContributionV2, 'resultSchema' | 'widgetMetric' | 'workflowReading'>;
     for (const field of fields) {
         const descriptor = Object.getOwnPropertyDescriptor(action, field);
         if (descriptor) Object.defineProperty(projected, field, descriptor);
@@ -46,9 +46,10 @@ export function readDaemonSourceDeclarations(runtimeRegistry: ResolvedExecutable
     if (request.knownSourceRevision === sourceRevision) return {
         status: 'sourceDeclarationsUnchanged', pluginId: request.pluginId, sourceRevision,
     };
-    // Widget presentation requires the full result schema. Targeted
+    // Metric presentation requires the full result schema. Targeted
     // admission only needs the result-contract presence recorded below.
-    const { resultSchema: _resultSchema, widgetMetric: _widgetMetric, ...inputDeclarationShape } = PluginActionContributionV2Schema.shape;
+    const { resultSchema: _resultSchema, widgetMetric: _widgetMetric, workflowReading: _workflowReading,
+        ...inputDeclarationShape } = PluginActionContributionV2Schema.shape;
     const actionFields = Object.keys(inputDeclarationShape);
     for (const { declaration, occurrenceId, sourceCustody } of selected) {
         const contributions = declaration.manifest.contributes.targetedPluginContributions

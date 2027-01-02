@@ -139,6 +139,7 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const { resource } = parsed;
+            if (resource.kind === 'workflow_reading') return unavailable('plugin_surface_resource_open_unavailable');
             if (resource.kind === 'artifact' && 'task' in resource) {
                 const serverId = input.deviceScope?.serverId;
                 if (!serverId) return unavailable('plugin_surface_resource_open_unavailable');

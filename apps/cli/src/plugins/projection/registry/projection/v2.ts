@@ -843,6 +843,7 @@ function buildActionsById(
             ...(secretInputPaths && action.definition.secretInputPaths ? { secretInputPaths: [...action.definition.secretInputPaths] } : {}),
             ...(action.definition.sessionTarget === undefined ? {} : { sessionTarget: action.definition.sessionTarget }),
             ...(action.definition.widgetMetric === undefined ? {} : { widgetMetric: action.definition.widgetMetric }),
+            ...(action.definition.workflowReading ? { workflowReading: action.definition.workflowReading } : {}),
             ...(action.definition.priority === undefined ? {} : { priority: action.definition.priority }),
             dangerLevel: action.definition.dangerLevel,
             ...(action.definition.approvalScope === undefined ? {} : { approvalScope: action.definition.approvalScope }),

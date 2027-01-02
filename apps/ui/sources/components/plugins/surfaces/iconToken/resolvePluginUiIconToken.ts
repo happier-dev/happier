@@ -107,6 +107,7 @@ const PLUGIN_UI_ICON_TOKEN_TO_ICON_NAME: Readonly<Record<PluginUiIconTokenV1, Ic
     done: 'check-circle',
     key: 'key',
     checklist: 'list-checks',
+    bell: 'bell',
 });
 
 /** Glyph rendered for a missing or non-canonical semantic icon token. */

@@ -119,6 +119,8 @@ export const PLUGIN_UI_ICON_TOKENS_V1 = [
   'key',
   // A list whose rows are ticked off.
   'checklist',
+  // Being told about something.
+  'bell',
 ] as const;
 
 export const PluginUiIconTokenV1Schema = lazyZodSchema(() => z.enum(PLUGIN_UI_ICON_TOKENS_V1));

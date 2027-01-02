@@ -1,4 +1,5 @@
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
+import { WorkflowReadingDeclarationV1Schema } from '../../workflows/workflowReadingV1.js';
 import { PluginActionWidgetMetricV1Schema } from '../../widgets/pluginActionWidgetMetricV1.js';
 import { deriveActionInputHints } from '../../actions/schemaInputHints.js';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '../../actions/actionInputHintsRuntime.js';
@@ -467,6 +468,7 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   ).check(z.maxLength(8))),
   resultSchema: z.optional(PluginJsonSchemaV2Schema),
   widgetMetric: z.optional(PluginActionWidgetMetricV1Schema),
+  workflowReading: z.optional(WorkflowReadingDeclarationV1Schema),
   availability: z.optional(PluginActionAvailabilityV2Schema),
   hostAccess: z.optional(z.array(PluginHostAccessRequestIdV2Schema).check(z.minLength(1), z.superRefine((values, ctx) => {
     const seen = new Set<string>();
@@ -492,6 +494,13 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
 }).check(z.superRefine((value, ctx) => {
   if (value.widgetMetric && (value.dangerLevel !== 'safe' || value.readOnly !== true || !value.surfaces.includes('ui') || value.confirmation || value.confirmationWhen || !value.resultSchema)) {
     ctx.addIssue({ code: 'custom', path: ['widgetMetric'], message: 'A widget metric requires a UI-readable Action with a result schema and no confirmation.' });
+  }
+  if (value.workflowReading && (
+    value.dangerLevel !== 'safe' || value.readOnly !== true || value.personOnly || value.execution.target === 'client'
+    || (value.execution.target === 'account' && value.execution.invokingUi)
+    || value.confirmation || value.confirmationWhen || !value.inputSchema || !value.resultSchema
+  )) {
+    ctx.addIssue({ code: 'custom', path: ['workflowReading'], message: 'A workflow reading requires an unattended read-only Action with input and result schemas.' });
   }
   if (value.operation && value.execution.target !== 'daemon') {
     ctx.addIssue({

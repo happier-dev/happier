@@ -303,6 +303,7 @@ type ActionContribution = Readonly<{
     connectedAccountPurposeBindings?: readonly Readonly<NonNullable<PublicActionContribution['connectedAccountPurposeBindings']>[number]>[];
     resultSchema?: PluginJsonSchema;
     widgetMetric?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['widgetMetric']>>;
+    workflowReading?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['workflowReading']>>;
     availability?: PluginActionAvailability;
     hostAccess?: readonly string[];
     priority?: number;
@@ -361,6 +362,7 @@ export type PluginActionDeclaration = Readonly<{
     connectedAccountPurposeBindings?: readonly Readonly<NonNullable<PublicActionContribution['connectedAccountPurposeBindings']>[number]>[];
     resultSchema?: PluginJsonSchema | ProtocolComposableSchema<unknown, JsonValue>;
     widgetMetric?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['widgetMetric']>>;
+    workflowReading?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['workflowReading']>>;
     availability?: NonNullable<PublicActionContribution['availability']>;
     hostAccess?: readonly string[];
     priority?: number;

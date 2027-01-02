@@ -1412,6 +1412,7 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
   secretInputPaths: PluginActionContributionV2Schema.shape.secretInputPaths,
   sessionTarget: zMini.optional(ActionSessionTargetDeclarationV1Schema),
   widgetMetric: PluginActionContributionV2Schema.shape.widgetMetric,
+  workflowReading: PluginActionContributionV2Schema.shape.workflowReading,
   /** Current declared purpose scope, shared by host setup and Action admission. */
   connectedAccountPurposes: z.optional(z.array(PluginProjectedConnectedAccountPurposeDeclarationV1Schema)),
   priority: z.optional(z.number().check(z.int())),

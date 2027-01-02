@@ -448,6 +448,7 @@ type ResolvedActionPresentation = Readonly<{
     /** Canonical Action presentation order retained through the legacy passthrough shell. */
     priority?: PluginActionContributionV2['priority'];
     widgetMetric?: PluginActionContributionV2['widgetMetric'];
+    workflowReading?: PluginActionContributionV2['workflowReading'];
 }>;
 type ResolvedActionSafety =
     | Readonly<{

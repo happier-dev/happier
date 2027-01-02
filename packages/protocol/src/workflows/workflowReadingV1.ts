@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { WorkflowMetricGranularityV1Schema, WorkflowMetricPeriodV1Schema, WorkflowMetricSeriesV1Schema,
   WorkflowMetricSeriesUnavailableReasonV1Schema } from './workflowMetricSeriesV1.js';
 import { WorkflowMetricNoticeCurveV1Schema } from './workflowMetricAnomalyV1.js';
@@ -14,16 +15,25 @@ const measurement = { measure: name, unit: name, subject: name };
 export const WorkflowReadingBasisV1Schema = lazyZodSchema(() => z.strictObject(measurement));
 export type WorkflowReadingBasisV1 = z.infer<typeof WorkflowReadingBasisV1Schema>;
 
+const qualifiedReadingFields = {
+  measure: measurement.measure,
+  unit: measurement.unit,
+  granularity: WorkflowMetricGranularityV1Schema,
+};
+const readingRange = { rangeInput: name };
+const readingSample = { previousSampleInput: name };
+const readingInputs = z.record(z.string(), StrictJsonValueSchema);
+
 const bindingFields = () => ({
   action: asProtocolZod(PluginContributionIdentityV1Schema),
-  inputs: z.record(z.string(), StrictJsonValueSchema),
-  ...measurement,
-  granularity: WorkflowMetricGranularityV1Schema,
+  inputs: readingInputs,
+  ...qualifiedReadingFields,
+  subject: measurement.subject,
 });
 
 /** A source which can read an explicit historical range. */
 export const WorkflowRangedReadingBindingV1Schema = lazyZodSchema(() => z.strictObject({
-  ...bindingFields(), rangeInput: name,
+  ...bindingFields(), ...readingRange,
 }).check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.rangeInput),
   { path: ['rangeInput'], message: 'A requested range must have its own Action input' })));
 type WorkflowRangedReadingBindingV1 = z.infer<typeof WorkflowRangedReadingBindingV1Schema>;
@@ -31,12 +41,39 @@ type WorkflowRangedReadingBindingV1 = z.infer<typeof WorkflowRangedReadingBindin
 /** Saved source operands which can be replayed for each look. */
 export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.union([
   WorkflowRangedReadingBindingV1Schema,
-  z.strictObject({ ...bindingFields(), previousSampleInput: name })
+  z.strictObject({ ...bindingFields(), ...readingSample })
     .check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.previousSampleInput), {
       path: ['previousSampleInput'], message: 'The previous sample comes from Workflow history',
     })),
 ]));
 export type WorkflowReadingBindingV1 = z.infer<typeof WorkflowReadingBindingV1Schema>;
+
+/** How an existing Action's selected arguments become a check source. */
+export const WorkflowReadingDeclarationV1Schema = lazyZodSchema(() => {
+  const shape = {
+    /** What a person watches, where the numbers to check are listed. Display only; without it the Action's title is shown. */
+    title: z.optional(PluginLocalizedStringV2Schema),
+    ...qualifiedReadingFields,
+    subjectInput: name,
+    fixedInputs: z.optional(readingInputs),
+  };
+  return z.union([
+    z.strictObject({ ...shape, ...readingRange }),
+    z.strictObject({ ...shape, ...readingSample }),
+  ]);
+});
+export type WorkflowReadingDeclarationV1 = z.infer<typeof WorkflowReadingDeclarationV1Schema>;
+
+export function bindWorkflowReadingV1(
+  action: WorkflowReadingBindingV1['action'],
+  declaration: WorkflowReadingDeclarationV1,
+  selectedInputs: WorkflowReadingBindingV1['inputs'],
+): WorkflowReadingBindingV1 | undefined {
+  const { title: _title, subjectInput, fixedInputs, ...reading } = declaration;
+  const inputs = { ...selectedInputs, ...fixedInputs };
+  const binding = WorkflowReadingBindingV1Schema.safeParse({ ...reading, action, inputs, subject: inputs[subjectInput] });
+  return binding.success ? binding.data : undefined;
+}
 
 const readingMetadata = { ...measurement, period: WorkflowMetricPeriodV1Schema };
 export const WorkflowReadingMetadataV1Schema = lazyZodSchema(() => z.strictObject(readingMetadata));

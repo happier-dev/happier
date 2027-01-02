@@ -7,6 +7,7 @@ import { asProtocolZod, projectZodProtocolSchema } from '../../actions/internalP
 import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
 import { discussionAddressV1ProtocolFields } from '../../../discussions/references.js';
 import { TaskResourceAddressV1Schema } from '../../../todos/taskResourceAddressV1.js';
+import { WorkflowReadingBindingV1Schema } from '../../../workflows/workflowReadingV1.js';
 
 const ResourceKindProtocolSchema = defineProtocolUnion([
   defineProtocolLiteral('pullRequest'), defineProtocolLiteral('issue'),
@@ -86,6 +87,11 @@ export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourc
  */
 const hostOpenResourceIntentSchema = defineProtocolUnion([
   PluginUiOpenResourceIntentV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('workflow_reading'),
+    binding: projectZodProtocolSchema(WorkflowReadingBindingV1Schema),
+    name: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('pullRequest'),
     url: defineProtocolString({ minLength: 1, pattern: '^https?://' }),
