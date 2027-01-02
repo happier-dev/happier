@@ -4038,7 +4038,6 @@ model AutomationRun {
     originSessionId            String?
     originSession              Session? @relation("WorkflowRunOriginSession", fields: [originSessionId], references: [id], onDelete: SetNull)
     originDiscussionId         String?
-    workflowAcceptedSnapshotEnvelope String?
     /// Row display summary sealed beside the accepted snapshot under the same Run key; null for Runs admitted before it existed.
     workflowDisplaySummaryEnvelope String?
     /// Immutable, content-free cleanup hint captured with the accepted snapshot; null for historical Runs.
@@ -4148,6 +4147,8 @@ model AutomationRun {
     workflowDataKeyEnvelopes    WorkflowRunDataKeyEnvelope[]
     accountFollows AccountSessionFollow[] @relation("AccountFollowWorkflowRunSource")
     sessionFollowEdges SessionFollowEdge[] @relation("WorkflowRunFollowSource")
+    // Keep the large program last so SQLite Run lists skip its pages.
+    workflowAcceptedSnapshotEnvelope String?
 
     @@index([linkedAccountId])
     @@index([accountId, state, dueAt])

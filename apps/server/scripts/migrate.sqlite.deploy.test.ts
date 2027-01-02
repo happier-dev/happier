@@ -192,6 +192,82 @@ describe("migrate.sqlite.deploy.ts", () => {
         }
     });
 
+    it("stores the Run program last on fresh SQLite and on upgrade from the released Home", async () => {
+        const sourceMigrationsDir = fileURLToPath(new URL("../prisma/sqlite/migrations/", import.meta.url));
+        const freshPath = join(lightDataDir, "fresh.sqlite");
+        const upgradePath = join(lightDataDir, "upgrade.sqlite");
+        const preMoveMigrationsDir = join(tmpDir, "pre-move-migrations");
+
+        await copyRealSqliteMigrationsThrough({
+            sourceDir: sourceMigrationsDir,
+            destinationDir: migrationsDir,
+            throughMigration: Object.keys(released.providers.sqlite).sort().at(-1)!,
+        });
+        await applySqliteMigrations({ databasePath: upgradePath, migrationsDir });
+        const releasedDb = new DatabaseSync(upgradePath);
+        try {
+            releasedDb.exec(`
+                INSERT INTO "Account" ("id", "publicKey", "updatedAt")
+                    VALUES ('account', 'account', CURRENT_TIMESTAMP);
+                INSERT INTO "Automation" ("id", "accountId", "name", "scheduleKind", "targetType", "templateCiphertext", "updatedAt")
+                    VALUES ('automation', 'account', 'Retained automation', 'manual', 'new_session', '{}', CURRENT_TIMESTAMP);
+                INSERT INTO "AutomationRun" ("id", "automationId", "accountId", "state", "scheduledAt", "dueAt", "finishedAt", "updatedAt")
+                    VALUES ('run', 'automation', 'account', 'succeeded', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+                INSERT INTO "AutomationRunEvent" ("id", "runId", "type", "payload")
+                    VALUES ('event', 'run', 'queued', '{}');
+            `);
+        } finally {
+            releasedDb.close();
+        }
+
+        // Trigger dispositions were added in 0.3. Seed one once that table exists, before moving the Run column.
+        await copyRealSqliteMigrationsThrough({
+            sourceDir: sourceMigrationsDir,
+            destinationDir: preMoveMigrationsDir,
+            throughMigration: "20270101190000_sandbox_spend_amount",
+        });
+        await applySqliteMigrations({ databasePath: upgradePath, migrationsDir: preMoveMigrationsDir });
+
+        const readRunReferences = (database: NodeSqliteDatabase) => ({
+            event: database.prepare(`SELECT * FROM "AutomationRunEvent" WHERE "id" = 'event'`).get(),
+            disposition: database.prepare(`SELECT * FROM "AutomationTriggerDisposition" WHERE "id" = 'disposition'`).get(),
+        });
+        const beforeMove = new DatabaseSync(upgradePath);
+        let before: ReturnType<typeof readRunReferences>;
+        try {
+            beforeMove.exec(`
+                INSERT INTO "AutomationTriggerDisposition" ("id", "automationId", "triggerId", "observedAt", "runId")
+                    VALUES ('disposition', 'automation', 'trigger', CURRENT_TIMESTAMP, 'run');
+            `);
+            before = readRunReferences(beforeMove);
+            expect(before).toMatchObject({ event: { runId: "run" }, disposition: { runId: "run" } });
+        } finally {
+            beforeMove.close();
+        }
+        await applySqliteMigrations({ databasePath: upgradePath, migrationsDir: sourceMigrationsDir });
+        const afterMove = new DatabaseSync(upgradePath);
+        try {
+            expect(readRunReferences(afterMove)).toEqual(before);
+        } finally {
+            afterMove.close();
+        }
+        await applySqliteMigrations({ databasePath: freshPath, migrationsDir: sourceMigrationsDir });
+
+        const lastColumn = (databasePath: string): string | undefined => {
+            const database = new DatabaseSync(databasePath);
+            try {
+                const columns = database.prepare('PRAGMA table_info("AutomationRun")').all() as { name: string }[];
+                return columns.at(-1)?.name;
+            } finally {
+                database.close();
+            }
+        };
+        expect({ fresh: lastColumn(freshPath), upgraded: lastColumn(upgradePath) }).toEqual({
+            fresh: "workflowAcceptedSnapshotEnvelope",
+            upgraded: "workflowAcceptedSnapshotEnvelope",
+        });
+    }, 120_000);
+
     it("backfills Account.name from retained profile parts without changing those parts", async () => {
         const sourceMigrationsDir = fileURLToPath(new URL("../prisma/sqlite/migrations/", import.meta.url));
         await copyRealSqliteMigrationsThrough({
