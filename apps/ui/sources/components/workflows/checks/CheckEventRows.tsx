@@ -30,21 +30,23 @@ export function CheckEventRows(props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     /** What the person searches for, in lower case. */
     wanted: string;
-    onCount: (shown: number) => void;
+    /** How many it shows, or null while it shows none and a computer hasn't answered yet. */
+    onCount: (shown: number | null) => void;
     onPick: (event: CheckedEvent) => void;
 }>) {
     const { lifetime, wanted, onCount } = props;
     const computers = useOfficeComputerChoice({ scope: lifetime.scope, away: '' }).filter(({ ownerName }) => ownerName === null);
     const [known, setKnown] = React.useState<ReadonlyMap<string, readonly WorkflowTriggerEventOption[]>>(() => new Map());
     const onEvents = React.useCallback((machineId: string, events: readonly WorkflowTriggerEventOption[]) =>
-        setKnown(previous => (previous.get(machineId) ?? NO_EVENTS) === events ? previous : new Map(previous).set(machineId, events)), []);
+        setKnown(previous => previous.get(machineId) === events ? previous : new Map(previous).set(machineId, events)), []);
     // The same service on two computers is one thing to follow; who watches it is chosen next.
     const events = new Map<string, ListedEvent>();
     for (const { machineId } of computers) for (const { eventRef, title, pluginName } of known.get(machineId) ?? NO_EVENTS) {
         if (isFollowedEvent(eventRef) && !events.has(eventKey(eventRef))) events.set(eventKey(eventRef), { eventRef, title, machineId, service: pluginName });
     }
     const shown = [...events.values()].filter(({ title, service }) => `${title}\n${service ?? ''}`.toLocaleLowerCase().includes(wanted));
-    React.useEffect(() => { onCount(shown.length); }, [onCount, shown.length]);
+    const count = shown.length === 0 && computers.some(({ machineId }) => !known.has(machineId)) ? null : shown.length;
+    React.useEffect(() => { onCount(count); }, [count, onCount]);
     return <>
         {computers.map(({ machineId }) => <ComputerEvents key={machineId} machineId={machineId} lifetime={lifetime} onEvents={onEvents} />)}
         <CheckEventItems events={shown} onPick={props.onPick} />

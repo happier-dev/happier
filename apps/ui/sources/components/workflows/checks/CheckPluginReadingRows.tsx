@@ -53,7 +53,8 @@ export function CheckPluginReadingRows(props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     /** What the person searches for, in lower case. */
     wanted: string;
-    onCount: (shown: number) => void;
+    /** How many it shows, or null while it shows none and a computer hasn't answered yet. */
+    onCount: (shown: number | null) => void;
     onOpen: (reading: OpenedPluginReading) => void;
 }>) {
     const { lifetime, wanted, onCount } = props;
@@ -74,7 +75,8 @@ export function CheckPluginReadingRows(props: Readonly<{
             return { choice, projection: offered?.projection ?? null, title, computer, plugin: offered?.projection?.installedPackagesById[pluginId]?.displayName };
         });
     }).filter(({ title, plugin, computer }) => `${title}\n${plugin ?? ''}\n${computer}`.toLocaleLowerCase().includes(wanted));
-    React.useEffect(() => { onCount(shown.length); }, [onCount, shown.length]);
+    const count = shown.length === 0 && (!machines || computers.some(({ machineId }) => !known.has(machineId))) ? null : shown.length;
+    React.useEffect(() => { onCount(count); }, [count, onCount]);
     return <>
         {computers.map(({ machineId }) => <ComputerReadings key={machineId} machineId={machineId} lifetime={lifetime} onReadings={onReadings} />)}
         <CheckPluginReadingItems readings={shown} onOpen={props.onOpen} />

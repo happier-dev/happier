@@ -56,13 +56,15 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
     const gutter = useFlowSheetGutterPx();
     const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime, readings: onPickReading !== undefined });
     const [query, setQuery] = React.useState('');
-    const [scripts, setScripts] = React.useState(0);
+    const [scripts, setScripts] = React.useState<number | null>(onPickScript ? null : 0);
     const [discussions, setDiscussions] = React.useState(0);
-    const [events, setEvents] = React.useState(0);
-    const [pluginReadings, setPluginReadings] = React.useState(0);
+    const [events, setEvents] = React.useState<number | null>(onPickEvent ? null : 0);
+    const [pluginReadings, setPluginReadings] = React.useState<number | null>(props.onPickPluginReading ? null : 0);
     const [opened, open] = React.useState<OpenedPluginReading | null>(null);
     const closeReading = React.useCallback(() => open(null), []);
-    const others = scripts + discussions + events + pluginReadings;
+    const others = (scripts ?? 0) + discussions + (events ?? 0) + (pluginReadings ?? 0);
+    // Nothing is called missing before every computer has answered.
+    const asking = others === 0 && [scripts, events, pluginReadings].includes(null);
     // Searching needs all of them, so the pages follow each other by themselves.
     React.useEffect(() => {
         if (!loading && !failed && (views === null || nextCursor)) loadPage(nextCursor);
@@ -85,7 +87,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
     </View>;
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
-            {views?.length === 0 && !nextCursor && !wanted && others === 0 ? (
+            {views?.length === 0 && !nextCursor && !wanted && others === 0 && !asking ? (
                 <CheckNothingToPick query="" />
             ) : (
                 <>
@@ -97,15 +99,15 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                                     onPress={() => { onClose(); if (view.binding) onPickReading?.({ title: view.title, binding: view.binding }); onPick?.(view); }} />
                             ))}
                         </CheckSourceGroup>
-                    ) : views !== null && !loading && !failed && others === 0 ? (
+                    ) : views !== null && !loading && !failed && others === 0 && !asking ? (
                         <CheckNothingToPick query={query.trim()} />
                     ) : null}
                 </>
             )}
             {failed ? <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
                 action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} /></HappierBodyEdgeContext.Provider>
-                : views === null || loading ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
-            {onPickEvent || props.onPickPluginReading ? <CheckServiceGroup shown={events + pluginReadings > 0}>
+                : views === null || loading || (asking && shown.length === 0) ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
+            {onPickEvent || props.onPickPluginReading ? <CheckServiceGroup shown={(events ?? 0) + (pluginReadings ?? 0) > 0}>
                 {onPickEvent ? <CheckEventRows lifetime={lifetime} wanted={wanted} onCount={setEvents}
                     onPick={event => { onClose(); onPickEvent(event); }} /> : null}
                 {props.onPickPluginReading ? <CheckPluginReadingRows lifetime={lifetime} wanted={wanted} onCount={setPluginReadings} onOpen={open} /> : null}

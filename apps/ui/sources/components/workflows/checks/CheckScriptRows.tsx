@@ -43,7 +43,8 @@ function CheckoutScripts(props: Readonly<{ checkout: AccountCheckout; binding: S
     const { read } = useProjectDefinitionInspection(checkout.workspace, binding);
     const value = read && 'value' in read ? read.value : null;
     const names = React.useMemo(() => value ? readReportingScripts(readProjectManifestInEffect(value)) : [], [value]);
-    React.useEffect(() => { onScripts(checkout.key, names); }, [checkout.key, names, onScripts]);
+    const answered = read !== null;
+    React.useEffect(() => { if (answered) onScripts(checkout.key, names); }, [answered, checkout.key, names, onScripts]);
     return null;
 }
 
@@ -52,7 +53,8 @@ export function CheckScriptRows(props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     /** What the person searches for, in lower case. */
     wanted: string;
-    onCount: (shown: number) => void;
+    /** How many it shows, or null while it shows none and a computer hasn't answered yet. */
+    onCount: (shown: number | null) => void;
     onPick: (source: ScriptCheckSource, once: ScriptCheckReading) => void;
 }>) {
     const { wanted, onCount } = props;
@@ -62,14 +64,15 @@ export function CheckScriptRows(props: Readonly<{
     const checkouts = useCheckouts(serverId);
     const [declared, setDeclared] = React.useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
     const onScripts = React.useCallback((key: string, names: readonly string[]) => setDeclared(previous => {
-        const before = previous.get(key) ?? [];
-        return before.length === names.length && before.every((name, index) => name === names[index]) ? previous : new Map(previous).set(key, names);
+        const before = previous.get(key);
+        return before?.length === names.length && before.every((name, index) => name === names[index]) ? previous : new Map(previous).set(key, names);
     }), []);
     const [chosen, choose] = React.useState<string | null>(null);
     const shown = checkouts.flatMap(checkout => (declared.get(checkout.key) ?? []).map((name): ReportingScript => (
         { key: projectScriptRowKey(checkout.workspace, name), checkout, name })))
         .filter(({ name, checkout }) => `${name}\n${checkout.project}`.toLocaleLowerCase().includes(wanted));
-    React.useEffect(() => { onCount(shown.length); }, [onCount, shown.length]);
+    const count = shown.length === 0 && binding !== null && checkouts.some(({ key }) => !declared.has(key)) ? null : shown.length;
+    React.useEffect(() => { onCount(count); }, [count, onCount]);
     return <>
         {checkouts.map(checkout => <CheckoutScripts key={checkout.key} checkout={checkout} binding={binding} onScripts={onScripts} />)}
         {shown.length > 0 ? <CheckSourceGroup title={t(`${n}.pickScripts`)} testID="check-number.scripts">

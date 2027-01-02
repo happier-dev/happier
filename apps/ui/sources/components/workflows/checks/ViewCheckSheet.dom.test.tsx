@@ -1032,6 +1032,27 @@ it('tells about new questions in a chosen Discussion, and opens that same check 
     expect(JSON.stringify(automations.reconciles[0])).toContain('Somebody asks');
 });
 
+it('says that nothing was found only after every computer has answered', async () => {
+    await restoreOrders([]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    let answer = () => {};
+    const asked = new Promise<void>(resolve => { answer = resolve; });
+    rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async () => {
+        await asked;
+        return { protocolVersion: 1, projection: { v: 2, generation: 1, installedPackagesById: {}, familiesById: {} }, automationEligibleEvents: [] };
+    });
+    const app = await openApp();
+    await act(async () => { showCheckNumberPickSheet({ lifetime, onPick: () => {}, onPickScript: () => {}, onPickEvent: () => {} }); });
+    await app.until(() => app.find(`check-number.pick.${ARTIFACT}`));
+    await app.type('check-number.search', 'nowhere');
+    await app.until(() => !app.find(`check-number.pick.${ARTIFACT}`));
+    expect(app.find('check-number.no-match')).toBeNull();
+    expect(app.find('check-number.loading')).not.toBeNull();
+    answer();
+    await app.until(() => app.find('check-number.no-match'));
+    expect(app.find('check-number.loading')).toBeNull();
+});
+
 it('keeps Back at the foot of the number picker on a phone', async () => {
     await restoreOrders([]);
     const lifetime = captureActiveServerAccountScopeLifetime()!;
