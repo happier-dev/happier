@@ -24,6 +24,7 @@ import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionFor
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { Metadata } from '@/api/types';
 import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
+import { SelectedProviderConnectionWithoutCredentialsV1Schema } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
@@ -419,6 +420,8 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'plain', fixture: 'Home detail returns 404', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'exact grant', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'exact grant', machine: 'unsigned Restricted' },
+    { mode: 'plain', fixture: 'former signed Provider with deleted key', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'former signed Provider with current key', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'stopped Team model', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'stopped Team model', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Automatic after stopped Team model', machine: 'signed Restricted' },
@@ -469,6 +472,21 @@ describe('commitDaemonLaunchSession', () => {
         if (machine.startsWith('unsigned')) await installed.installUnsigned({ accountId: custodianAccountId, machineId });
         else await installed.install({ binding: paired, token, accountMlDsa65PublicKey });
         const resourceId = 'selected-secret';
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const hasSignedProvider = fixture === 'former signed Provider with deleted key' || fixture === 'former signed Provider with current key';
+        const personalModel = { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey,
+          providerConnectionId: ProviderConnectionIdSchema.parse('pc_personal'), modelId: 'personal-model' } } as const;
+        const startProvider = hasSignedProvider ? SelectedProviderConnectionWithoutCredentialsV1Schema.parse({
+          machineId, revision: 1, catalog: {
+            v: 1, connections: [{ v: 1, id: personalModel.ref.providerConnectionId, role: 'named',
+              displayName: 'Personal Provider', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+              source: { kind: 'contribution', contributionKey: 'happier.provider.openai/openai' } }],
+            accountGrants: [], machineGrants: [{ v: 1, connectionId: personalModel.ref.providerConnectionId, machineId,
+              confirmedAt: 1, endpointSetFingerprint: 'a'.repeat(43), connectionSecurityFingerprint: 'b'.repeat(43) }],
+            secretBindingsByConnectionId: { [personalModel.ref.providerConnectionId]: { account: { apiKey: formatSharedSavedSecretRefV1(resourceId) } } },
+            manualModelsByConnectionId: {}, modelVisibilityByRef: {}, experimentalBindingConfirmations: [],
+          },
+        }) : undefined;
         const dataKey = new Uint8Array(randomBytes(32));
         const cipherOf = (key: Uint8Array) => ({
           seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
@@ -484,6 +502,7 @@ describe('commitDaemonLaunchSession', () => {
         });
         let grant = await sealSecretGrant(sessionCipher);
         expect(grant).not.toBeNull();
+        let savedKeyAvailable = true;
         // The member's picked connected account, sealed by their device to this installation for this Session.
         const expiring = fixture === 'expiring connected grant';
         const connected = fixture === 'connected grant' || expiring;
@@ -585,6 +604,8 @@ describe('commitDaemonLaunchSession', () => {
           accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId, requestId: 'foreign-spawn',
           requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
           ...(unsignedFull ? { restrictedTarget: true } : {}),
+          ...(startProvider ? { startedByApiTokenId: 'start-api-token', authentication: { kind: 'terminal', tokenEpoch: 1 }, restrictedTarget: true, startProvider,
+            startSavedSecrets: [{ resourceId, resourceRevision: 7 }] } : {}),
           ...(moves ? { movesSession: { sessionId: fixture === 'key of another Session' ? 'another-session' : sessionId,
             fromMachineId: 'machine-before', fromInstallationId: 'instance-before', atSeq: 2 } } : {}),
           ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true,
@@ -677,7 +698,7 @@ describe('commitDaemonLaunchSession', () => {
               sessionKeyDigest: digestScopedSessionKey(sourceId, sourceKey),
               start: { v: 1, token: 'home-signed-source', binding: { ...admittedStart.binding, accountId: sourceAccountId, requestId: 'source-spawn' } } } });
         }
-        let published = false;
+        let published = hasSignedProvider;
         const unavailableDetail = fixture === 'Home detail returns 500' || fixture === 'Home detail connection resets';
         let detailFailure = fixture.startsWith('Home detail');
         const refusalLog = vi.spyOn(logger, 'warnLocalFile');
@@ -736,7 +757,7 @@ describe('commitDaemonLaunchSession', () => {
           if (published && fixture === 'Home grant read returns 409') return { status: 409, data: { error: 'generation_conflict' } };
           if (published && (fixture === 'Home grant read is refused' || refusesProjectRead)) return { status: 403, data: { error: 'credential_scope_denied' } };
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...(chooseAutomatic ? [selectedConnectedGrant] : []), ...teamModelGrants] } };
+            : connected ? [grant, connectedGrant] : [...(savedKeyAvailable ? [grant] : []), ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...(chooseAutomatic ? [selectedConnectedGrant] : []), ...teamModelGrants] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -834,8 +855,9 @@ describe('commitDaemonLaunchSession', () => {
               } as NonNullable<SpawnSessionOptions['projectSetupOperation']>,
               spawnActionContext: { externalActionExecutionAuthorization: authorization },
               ...(fixture === 'admitted Automation' ? { initialTriggers: admittedReviewAutomation() } : {}),
-              ...(fixture === 'nothing picked' ? {}
+              ...(fixture === 'nothing picked' || hasSignedProvider ? {}
                 : { secretReferenceOverlay: { v: 1 as const, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } }),
+              ...(startProvider ? { modelSelection: personalModel } : {}),
               ...startLimits, initialSessionRolesV1: startRole, ...plainPlace,
               ...(quietInterval !== undefined ? { tellLeadWhenQuietAfterMs: quietInterval } : {}),
               ...(fixture === 'Team model whose key never came' ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team',
@@ -880,10 +902,12 @@ describe('commitDaemonLaunchSession', () => {
             if (fixture !== 'copy of an unreadable conversation') expect(order).toEqual([]);
             return;
           }
-          await vi.waitFor(() => expect(order.filter(step => step !== 'source read')).toEqual([...(moves ? [] : ['birth']), 'receipt', 'grant read',
-            ...(fixture === 'nothing picked' ? ['placed attach'] : [])]));
-          published = true;
-          notify?.('publication');
+          if (!hasSignedProvider) {
+            await vi.waitFor(() => expect(order.filter(step => step !== 'source read')).toEqual([...(moves ? [] : ['birth']), 'receipt', 'grant read',
+              ...(fixture === 'nothing picked' ? ['placed attach'] : [])]));
+            published = true;
+            notify?.('publication');
+          }
           if (fixture === 'Home grant read is refused' || fixture === 'Home grant read returns 409') {
             expect(await launch).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
             expect(order).not.toContain('socket proof');
@@ -907,7 +931,7 @@ describe('commitDaemonLaunchSession', () => {
             return;
           }
           const result = await launch;
-          expect(unsubscribe).toHaveBeenCalledOnce();
+          if (!hasSignedProvider) expect(unsubscribe).toHaveBeenCalledOnce();
           if (detailFailure) {
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
             expect(refusalLog.mock.calls.filter(([message]) => message === '[DAEMON RUN] Scoped Session launch refused')).toEqual([
@@ -953,19 +977,18 @@ describe('commitDaemonLaunchSession', () => {
             expect(providerPrompt.endsWith('Go on')).toBe(true);
             return;
           }
-          if (fixture === 'stopped Team model' || fixture === 'Automatic after stopped Team model') {
+          if (hasSignedProvider || fixture === 'stopped Team model' || fixture === 'Automatic after stopped Team model') {
             if (!result.ok || !bornSession) throw new Error('Expected the committed Session');
-            const agentTargetKey = 'agent:happier.agent.codex/codex';
             const team = {
               v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: 'team',
               resourceId: 'team-model', expectedResourceRevision: 3, deliveryMode: 'brokered' as const,
               providerModelSelection: { agentTargetKey, modelId: 'team-model' },
             };
-            const shared: SessionModelSelection = { v: 2, updatedAt: 1, ref: {
+            const shared = { v: 2, updatedAt: 1, ref: {
               source: 'team_resource', teamId: team.teamId, resourceId: team.resourceId,
               expectedResourceRevision: team.expectedResourceRevision, deliveryMode: team.deliveryMode,
               ...team.providerModelSelection,
-            } };
+            } } as const satisfies SessionModelSelection;
             const own: SessionModelSelection = { v: 1, updatedAt: 3, ref: { agentTargetKey, providerConnectionId: null, modelId: 'own-model' } };
             const automatic: SessionModelSelection = { v: 2, updatedAt: 3, ref: { source: 'native', agentTargetKey, modelId: 'default' } };
             const requester = readScopedSessionRequester({ token, options: result.session.options });
@@ -1004,6 +1027,38 @@ describe('commitDaemonLaunchSession', () => {
                 if (!lastFailureDetails) throw new Error('Expected the Home failure report');
                 expect(JSON.parse(lastFailureDetails)).toMatchObject({ runtimeReason: unavailable });
               };
+              if (hasSignedProvider) {
+                expect(result.session.restrictedEnvironment).toMatchObject({ HAPPIER_SESSION_PROVIDER_KEY_1: 'selected-launch-value' });
+                const initial: SpawnSessionOptions = {
+                  ...result.session.options, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+                  // The runner launch supplies the resolved model metadata before writing its marker.
+                  providerBindingMetadataV1: {
+                    v: 1, connectionId: personalModel.ref.providerConnectionId, contributionKey: 'happier.provider.openai/openai',
+                    connectionRevision: 1, model: { id: personalModel.ref.modelId, name: 'Personal model' },
+                    protocol: 'openai-responses', materialization: 'engineConfig', adapterBindingKey: 'openai',
+                    compatibilityFingerprint: 'compatibility-v1', bindingSecurityFingerprint: 'security-v1',
+                    displaySnapshot: { providerName: 'OpenAI', connectionName: 'Personal Provider',
+                      connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+                  },
+                };
+                await keep(initial, requester, true);
+                personMessageAt = waitingCreatedAt;
+                bornSession = { ...bornSession!, acceptedTeamCredentialBinding: team };
+                const teamLaunch = await reopen(message(shared));
+                expect(teamLaunch).toMatchObject({ ok: true, session: { options: { modelSelection: { ref: shared.ref } } } });
+                if (!teamLaunch?.ok) throw new Error('Expected to open the Team model');
+                const teamRequester = readScopedSessionRequester({ token, options: teamLaunch.session.options });
+                if (!teamRequester) throw new Error('Expected the Team launch to retain the requester');
+                await keep(teamLaunch.session.options, teamRequester, true);
+
+                savedKeyAvailable = fixture === 'former signed Provider with current key';
+                bornSession = { ...bornSession!, acceptedTeamCredentialBinding: null };
+                const ownLaunch = await reopen(message(own));
+                expect(ownLaunch).toMatchObject({ ok: true, session: { options: { modelSelection: own } } });
+                if (!ownLaunch?.ok) throw new Error('Expected to open the native model');
+                expect(ownLaunch.session.restrictedEnvironment ?? {}).not.toHaveProperty('HAPPIER_SESSION_PROVIDER_KEY_1');
+                return;
+              }
               if (fixture === 'Automatic after stopped Team model') {
                 // A withdrawn share after an ordinary exit also needs the pending read, even for plaintext.
                 await keepTeam(false);

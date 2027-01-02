@@ -804,6 +804,13 @@ describe('optional machine CLI purposes in shared probe and launch snapshots', (
         const native = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ ...input, bindings: { ...input.bindings,
             bindingsByServiceId: { ...input.bindings.bindingsByServiceId, [serviceId]: { source: 'native' } } } });
         expect(native?.purposes).toEqual([required]);
+        const keptAutomatic = resolveLaunchPurposeDeclarations({ ...input,
+            bindings: { ...input.bindings, bindingsByServiceId: { ...input.bindings.bindingsByServiceId,
+                [serviceId]: { source: 'native' } } },
+            automaticConnectedServices: [serviceId],
+        });
+        expect(keptAutomatic.flatMap(declaration => declaration.snapshot.environmentUses?.map(use => use.environmentKey) ?? []))
+            .toEqual(['AGENT_API_KEY', 'GH_TOKEN']);
         const bound = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ ...input, bindings: { ...input.bindings,
             bindingsByServiceId: { ...input.bindings.bindingsByServiceId,
                 [serviceId]: { source: 'connected', selection: 'profile', profileId: 'github-work' } } } });

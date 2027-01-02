@@ -3,8 +3,9 @@ import type { ScopedSessionRequester } from './scopedSessionLaunch';
 
 /** Retire only the prior Provider's exact picks. Other launch inputs keep their own references. */
 export function projectScopedSessionRequesterProvider(requester: ScopedSessionRequester,
-  provider: NonNullable<RestrictedSessionStartValuesV1['provider']>): ScopedSessionRequester {
+  provider: RestrictedSessionStartValuesV1['provider']): ScopedSessionRequester {
   const { picks, startValues } = requester;
+  if (!provider && !startValues?.provider) return requester;
   const overlay = picks?.secretReferenceOverlay;
   if (!overlay) return { ...requester, startValues: { ...startValues, provider } };
   const bindings = { ...overlay.bindings };

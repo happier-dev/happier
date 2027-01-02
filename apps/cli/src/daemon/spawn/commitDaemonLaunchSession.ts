@@ -20,7 +20,7 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
-import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding,
   resolveRetainedTeamProviderBindingRevisionV1,
   type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -51,7 +51,7 @@ import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIso
 import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
-import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch,
+import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch, projectScopedSessionRequesterProvider,
   readScopedConnectedAccountChoices, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { describeMissingStartSecrets, readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
@@ -124,6 +124,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   options: SpawnSessionOptions;
   /** The Agent this launch runs. Only a Direct start needs it. */
   agentId?: string | null;
+  /** A connected account selected solely for the model that was running. */
+  previousModelOnlyConnectedServiceId?: string;
   /** How Agents run on this computer. Only a Direct start needs it. */
   agentIsolation?: HostAgentIsolationLaunchContext;
   initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
@@ -194,38 +196,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if (!authorization) return refuse('start_authorization');
     const { token } = input.credentials;
     const authority = readRestrictedSessionHttpAuthority(authorization, token);
-    const selection = options.secretReferenceOverlay
-      ? readRestrictedSpawnSavedSecretSelectionV1(options.secretReferenceOverlay) : [];
-    const connectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
     const { scopedSessionReopen } = options;
     const requester = readScopedSessionRequester({ token, options });
     const mayUsePreviouslyLentAccounts = !!scopedSessionReopen && canPickScopedSessionConnectedAccount(requester);
-    const connectedChoices = connectedServices.success
-      ? readScopedConnectedAccountChoices(connectedServices.data, mayUsePreviouslyLentAccounts ? requester?.automaticConnectedServices : undefined)
-      : null;
-    const connectedSelection = connectedChoices?.connectedSelection;
     if (!authority) return refuse('home_authorization');
-    if (!selection) return refuse('secret_selection');
-    const originalProviderGrants = listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider);
-    const keptProvider = scopedSessionReopen?.requester.startValues?.provider;
-    const providerGrants = keptProvider ? listRestrictedStartProviderSessionGrantsV1(keptProvider) : originalProviderGrants;
-    for (const { name, ref } of providerGrants) {
-      const original = originalProviderGrants.some(grant => grant.name === name && grant.ref === ref);
-      const existing = selection.find(grant => grant.name === name);
-      if (existing) {
-        // App starts already select the Provider's exact Saved Secret in their sealed launch picks.
-        if (keptProvider && existing.ref === ref) continue;
-        return refuse('secret_selection');
-      }
-      const parsed = parseSavedSecretRefV1(ref);
-      const picked = parsed.kind === 'shared_resource'
-        && (original ? authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId)
-          // Home serves the current grant for this exact Saved Secret and Session.
-          : { resourceId: parsed.resourceId, resourceRevision: 0 });
-      if (!picked) return refuse('secret_selection');
-      selection.push({ name, ref, credential: { kind: 'savedSecret', ...picked } });
-    }
-    if (!connectedSelection) return refuse('connected_service_selection');
     if (options.initialTriggers?.length || input.initialTriggerDrafts?.length) {
       return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult({
         kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
@@ -266,18 +240,24 @@ export async function commitDaemonLaunchSession(input: Readonly<{
 
     let admittedOptions = options;
     let readAcceptedTeamModel = readRecordedTeamModel;
+    let admittedRequester = requester;
+    // Read the model and its binding from the same signed Home snapshot. The stopped marker can still name the prior model.
+    const accepted = reopened?.snapshot.acceptedTeamCredentialBinding;
+    const slot = accepted?.slot;
+    const usesAcceptedTeamProvider = accepted && slot?.kind === 'provider_model' && accepted.resourceId !== null
+      && accepted.deliveryMode !== 'vendor-native';
     if (scopedSessionReopen && reopened) {
-      // Read the model and its binding from the same signed Home snapshot. The stopped marker can still name the prior model.
-      const accepted = reopened.snapshot.acceptedTeamCredentialBinding;
       const retainedTarget = options.modelSelection?.ref.agentTargetKey ?? retainedTeamModel?.agentTargetKey;
       const unavailable = () => ({ ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') });
-      if (accepted?.slot.kind === 'provider_model' && accepted.resourceId !== null && accepted.deliveryMode !== 'vendor-native') {
-        const { slot, ...binding } = accepted;
+      if (usesAcceptedTeamProvider) {
         const oldRecordOfSameResource = accepted.resourceId === retainedTeamModel?.resourceId && accepted.teamId === retainedTeamModel.teamId;
         const selection = accepted.providerModelSelection ?? (oldRecordOfSameResource ? retainedTeamModel : undefined);
         if (!accepted.teamId || !selection || (retainedTarget && selection.agentTargetKey !== retainedTarget)) return unavailable();
+        admittedRequester = projectScopedSessionRequesterProvider(scopedSessionReopen.requester, undefined);
         admittedOptions = { ...options,
-          teamCredentialBindings: replaceProviderModelCredentialBinding(options.teamCredentialBindings, { ...binding, slot }),
+          scopedSessionReopen: { ...scopedSessionReopen, requester: admittedRequester },
+          providerBindingMetadataV1: undefined, connectedAccountProviderAdmissionV1: undefined,
+          teamCredentialBindings: replaceProviderModelCredentialBinding(options.teamCredentialBindings, { ...accepted, slot }),
           modelSelection: { v: 2, updatedAt: options.modelSelection?.updatedAt ?? 0,
             ref: { source: 'team_resource', teamId: accepted.teamId, resourceId: accepted.resourceId,
               expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: accepted.deliveryMode,
@@ -285,19 +265,69 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         };
       } else if (teamModelNeedsHomeBinding) {
         const { personModelSelection } = reopened.attach;
-        if (accepted !== null || !personModelSelection || personModelSelection.ref.agentTargetKey !== retainedTeamModel.agentTargetKey
-          || isSessionModelRefSourceBound(personModelSelection.ref)) return unavailable();
-        const { requester: keptRequester } = scopedSessionReopen;
+        if (accepted !== null || !personModelSelection || personModelSelection.ref.agentTargetKey !== retainedTeamModel.agentTargetKey) return unavailable();
+        let { requester: keptRequester } = scopedSessionReopen;
+        if (isSessionModelRefSourceBound(personModelSelection.ref)) {
+          const start = keptRequester.startProviderModel;
+          if (!start || !listRestrictedStartProviderSessionGrantsV1(start.provider).length
+            || readSessionModelSelectionProviderConnectionId(personModelSelection) !== start.model.providerConnectionId
+            || personModelSelection.ref.agentTargetKey !== start.model.agentTargetKey
+            || personModelSelection.ref.modelId !== start.model.modelId) return unavailable();
+          keptRequester = projectScopedSessionRequesterProvider(keptRequester, start.provider);
+        }
         const teamCredentialBindings = replaceProviderModelCredentialBinding(options.teamCredentialBindings, null);
+        admittedRequester = { ...keptRequester, picks: { ...keptRequester.picks, teamCredentialBindings } };
         admittedOptions = { ...options, modelSelection: personModelSelection, teamCredentialBindings,
           providerBindingMetadataV1: undefined, connectedAccountProviderAdmissionV1: undefined,
-          scopedSessionReopen: { ...scopedSessionReopen, requester: { ...keptRequester,
-            picks: { ...keptRequester.picks, teamCredentialBindings } } },
+          scopedSessionReopen: { ...scopedSessionReopen, requester: admittedRequester },
         };
       }
       readAcceptedTeamModel = async () => accepted;
     }
-    const teamSelection = readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
+    const oldModelService = scopedSessionReopen && options.modelSelection?.v === 2
+      && options.modelSelection.ref.source === 'connected_account'
+      && usesAcceptedTeamProvider
+      ? input.previousModelOnlyConnectedServiceId : undefined;
+    const parsedBindings = ConnectedServicesBindingsIngressSchema.safeParse(admittedOptions.connectedServices);
+    if (!parsedBindings.success) return refuse('connected_service_selection');
+    let connectedServices = parsedBindings.data;
+    if (oldModelService && scopedSessionReopen && admittedRequester) {
+      const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices?.bindingsByServiceId ?? {})
+        .filter(([serviceId]) => serviceId !== oldModelService));
+      connectedServices = { v: 2, bindingsByServiceId };
+      admittedRequester = { ...admittedRequester,
+        automaticConnectedServices: admittedRequester.automaticConnectedServices?.filter(service => service !== oldModelService) };
+      admittedOptions = { ...admittedOptions, connectedServices,
+        scopedSessionReopen: { ...scopedSessionReopen, requester: admittedRequester } };
+    }
+    const connectedChoices = readScopedConnectedAccountChoices(connectedServices,
+      mayUsePreviouslyLentAccounts ? admittedRequester?.automaticConnectedServices : undefined);
+    if (!connectedChoices) return refuse('connected_service_selection');
+    const { connectedSelection } = connectedChoices;
+    const overlay = scopedSessionReopen ? admittedRequester?.picks?.secretReferenceOverlay : options.secretReferenceOverlay;
+    const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
+    if (!selection) return refuse('secret_selection');
+    const originalProviderGrants = listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider);
+    const keptProvider = scopedSessionReopen ? admittedRequester?.startValues?.provider : undefined;
+    const providerGrants = usesAcceptedTeamProvider ? []
+      : scopedSessionReopen ? listRestrictedStartProviderSessionGrantsV1(keptProvider) : originalProviderGrants;
+    for (const { name, ref } of providerGrants) {
+      const original = originalProviderGrants.some(grant => grant.name === name && grant.ref === ref);
+      const existing = selection.find(grant => grant.name === name);
+      if (existing) {
+        // App starts already select the Provider's exact Saved Secret in their sealed launch picks.
+        if (keptProvider && existing.ref === ref) continue;
+        return refuse('secret_selection');
+      }
+      const parsed = parseSavedSecretRefV1(ref);
+      const picked = parsed.kind === 'shared_resource'
+        && (original ? authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId)
+          // Home serves the current grant for this exact Saved Secret and Session.
+          : { resourceId: parsed.resourceId, resourceRevision: 0 });
+      if (!picked) return refuse('secret_selection');
+      selection.push({ name, ref, credential: { kind: 'savedSecret', ...picked } });
+    }
+    const teamSelection = readRestrictedSpawnTeamSelectionV1({ connectedServices,
       teamCredentialBindings: admittedOptions.teamCredentialBindings, modelSelection: admittedOptions.modelSelection });
     if (!teamSelection) return refuse('team_selection');
     const birthIdentity = !scopedSessionReopen && (connectedSelection.length > 0 || teamSelection.length > 0)
@@ -346,7 +376,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     // The grants and the Session open with one key: the one the person's sealed start brought.
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
-      automaticConnectedServices: connectedChoices?.automaticConnectedServices,
+      automaticConnectedServices: connectedChoices.automaticConnectedServices,
       ...(requester?.guestWorkKey ? { keptConnectedAccountAuthority: {
         key: requester.guestWorkKey, original: requester.startConnectedAccounts ?? [],
       } } : {}),
@@ -367,7 +397,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if ('projectMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure(startProjectMissing.code, startProjectMissing.message) };
     if ('teamCredentialMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
     if ('missingSecretNames' in grants) return { ok: false as const, result: projectSpawnValidationFailure('saved_secret_unavailable',
-      describeMissingStartSecrets(grants.missingSecretNames, requester?.startValues, scopedSessionReopen !== undefined)) };
+      describeMissingStartSecrets(grants.missingSecretNames, admittedRequester?.startValues, scopedSessionReopen !== undefined)) };
     // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
     if (scopedSessionReopen && authorization.binding.accountId !== authorization.binding.custodianAccountId) {
@@ -395,9 +425,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const quietInterval = typeof storedQuietInterval === 'number' ? storedQuietInterval
       : storedQuietInterval === null ? null : requester?.tellLeadWhenQuietAfterMs;
     if (quietInterval !== undefined) launchOptions.tellLeadWhenQuietAfterMs = quietInterval;
-    if ((requester?.guestWorkKey || mayUsePreviouslyLentAccounts) && connectedServices.data) {
+    if ((requester?.guestWorkKey || mayUsePreviouslyLentAccounts) && connectedServices) {
       // Only a later pick gives Automatic a meaning here. Resolve it to the loan for this launch.
-      const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices.data.bindingsByServiceId)
+      const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices.bindingsByServiceId)
         .filter(([, binding]) => binding.source !== 'native'));
       for (const [serviceId, grant] of grants.connectedServices) {
         bindingsByServiceId[serviceId] = { source: 'connected', selection: 'profile', profileId: grant.account.accountId };

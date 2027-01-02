@@ -103,6 +103,7 @@ import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '../connecte
 import { createSessionGrantConnectedAccounts, type SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import type { LentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { createSuppliedConnectedAccountSelection } from '../connectedServices/sessionGrants/suppliedConnectedAccountSelection';
+import { readModelOnlyConnectedAccountServiceIds, resolveLaunchPurposeDeclarations } from '../connectedServices/requestAuth/agentPurposeDeclarations';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
 import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook, runsInSessionHost } from '../spawn/routeSpawnModeAndWaitForWebhook';
@@ -456,13 +457,7 @@ export async function executeSpawnSessionRequest(
     const suppliedProfile = suppliedStart && suppliedStart.launchProfile;
     const suppliedAcpDefinition = suppliedStart?.agent && scopedStartAuthorization
         ? { definition: suppliedStart.agent, accountId: scopedStartAuthorization.binding.accountId } : undefined;
-    const suppliedProvider = scopedStartAuthorization && suppliedStart?.provider;
-    const suppliedProviderGrants = suppliedProvider ? listSelectedProviderSessionGrantsV1(suppliedProvider) : [];
-    const suppliedProviderSnapshot = suppliedProvider ? projectSelectedProviderSnapshot(
-        { ...suppliedProvider, credentials: suppliedProviderGrants.map(({ ref }) => ({ ref, value: '' })) },
-        { scopeKey: resolveAccountSettingsScopeKeyForAccount(scopedStartAuthorization.binding.accountId),
-            ownerAccountId: scopedStartAuthorization.binding.accountId, withoutAccountSignIn: true }) : null;
-    const suppliedAccountModel = scopedStartAuthorization && suppliedStart?.connectedAccountModel;
+    let lentConnectedAccounts: LentConnectedAccounts = new Map();
     // The Machine's one request service; the grants of this Session decide whose account it uses.
     const { connectedAccountRequestAuth: machineRequestAuth, managedProviderOperationAuthority } = params;
     /** The sign-in of the person a scoped start with a Team model runs for. */
@@ -1011,9 +1006,6 @@ export async function executeSpawnSessionRequest(
             };
 
             const requestedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
-            const priorBindingMetadata = persistedProviderResumeState.binding
-                ?? options.providerBindingMetadataV1
-                ?? null;
             launchPhase = 'plugin_runtime';
             const appliedPluginRuntimeLease = await pluginRuntimeLease.acquire();
             // The Cloud factory owns its execution prerequisites. The daemon needs no local Agent executable.
@@ -1034,16 +1026,17 @@ export async function executeSpawnSessionRequest(
             let savedSecretEnvironmentNames: readonly string[] = [];
             let grantedLiteralEnvironmentNames: readonly string[] = [];
             const admittedPresetSecrets = profileResolution.admittedPreset;
+            const modelSource = scopedSession && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account'
+                ? modelSelection.ref.purpose : undefined;
+            const modelSourceService = modelSource && appliedPluginRuntimeLease.registry.contributes.providersByContributionKey?.get(
+                buildQualifiedPluginContributionKey(modelSource.consumer))?.connectedAccountDeclarations?.connectedAccounts
+                .find(account => account.purpose === modelSource.purpose)?.service;
+            const modelSourceServiceId = modelSourceService && buildQualifiedPluginContributionKey(modelSourceService);
             if (scopedSession) {
-                const modelSource = suppliedAccountModel && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account'
-                    ? modelSelection.ref.purpose : undefined;
-                const modelSourceService = modelSource && appliedPluginRuntimeLease.registry.contributes.providersByContributionKey?.get(
-                    buildQualifiedPluginContributionKey(modelSource.consumer))?.connectedAccountDeclarations?.connectedAccounts
-                    .find(account => account.purpose === modelSource.purpose)?.service;
                 const refusal = await resolveScopedSessionCredentialRefusal({ agentId: catalogAgentId,
-                    ...(modelSourceService ? { modelSourceServiceId: buildQualifiedPluginContributionKey(modelSourceService) } : {}),
+                    modelSourceServiceId,
                     registry: appliedPluginRuntimeLease.registry, connectedServices: prepared.connectedServices,
-                    environmentVariables: profileLaunchEnvironment, suppliedProvider: Boolean(suppliedProvider),
+                    environmentVariables: profileLaunchEnvironment, suppliedProvider: Boolean(suppliedStart?.provider),
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
                     suppliedSecretNames: normalizedExistingSessionId ? undefined : suppliedStart?.secretEnvironmentNames,
                     startsSession: !normalizedExistingSessionId,
@@ -1344,6 +1337,77 @@ export async function executeSpawnSessionRequest(
                 });
                 if (attachMetadataIdentityPolicy) options = { ...options, attachMetadataIdentityPolicy };
             }
+            // The grant reader supplies only the accepted launch. Keep Provider and tool keys out of the Agent environment.
+            let suppliedProvider = scopedStartAuthorization && suppliedStart?.provider;
+            const readCommittedGrants = (committed: CommittedDaemonLaunchSession) => {
+                if (committed.restrictedEnvironment) {
+                    const values = { ...committed.restrictedEnvironment };
+                    // A Provider's keys and those of the person's own tool servers never reach the Agent.
+                    for (const [grants, kept] of [[suppliedProvider ? listSelectedProviderSessionGrantsV1(suppliedProvider) : [], suppliedProviderSecrets],
+                        [suppliedStart?.mcp ? listStartToolKeysV1(suppliedStart.mcp) : [], startToolKeys]] as const) {
+                        for (const { name, ref } of grants) {
+                            const value = values[name];
+                            if (value === undefined) continue;
+                            kept.set(ref, value);
+                            providerDiagnosticRedactionLease.add([value]);
+                            delete values[name];
+                        }
+                    }
+                    profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
+                    grantedLiteralEnvironmentNames = Object.keys(values);
+                    providerDiagnosticRedactionLease.add(Object.values(values));
+                }
+                if (committed.restrictedConnectedServices) lentConnectedAccounts = committed.restrictedConnectedServices;
+                if (committed.restrictedConnectedServices || committed.restrictedTeamCredentials) {
+                    sessionGrantConnectedAccounts = createSessionGrantConnectedAccounts({
+                        grants: committed.restrictedConnectedServices ?? new Map(),
+                        registry: appliedPluginRuntimeLease.registry,
+                        ...(requesterAccountId ? { requesterAccountId } : {}),
+                        ...(committed.restrictedTeamCredentials ? { teamCredentials: committed.restrictedTeamCredentials } : {}),
+                        reloadController: pluginReloadController });
+                }
+            };
+            // A scoped reopen reads its signed Session model and grants before preparing a Provider for it.
+            let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
+            if (scopedSession && options.scopedSessionReopen) {
+                launchPhase = 'session_commit';
+                const bindings = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices).data;
+                const launchPurposes = modelSourceServiceId && catalogAgentId
+                    ? resolveLaunchPurposeDeclarations({ agentId: catalogAgentId, sessionSource: isCloudRuntimeDescriptor(prepared.runtimeDescriptorV1) ? 'cloud' : 'local',
+                        contributions: appliedPluginRuntimeLease.registry.contributes, bindings,
+                        automaticConnectedServices: mayUsePreviouslyLentAccounts
+                            ? options.scopedSessionReopen.requester.automaticConnectedServices : undefined })
+                        .flatMap(declaration => declaration.snapshot.authorizedPurposes)
+                    : undefined;
+                const previousModelOnlyConnectedServiceId = modelSourceServiceId && launchPurposes
+                    && !options.workflowConnectedServices?.bindingsByServiceId[modelSourceServiceId]
+                    && (readModelOnlyConnectedAccountServiceIds(launchPurposes).has(modelSourceServiceId)
+                        || !launchPurposes.some(purpose => purpose.serviceRefs.some(service =>
+                            buildQualifiedPluginContributionKey(service) === modelSourceServiceId)))
+                    ? modelSourceServiceId : undefined;
+                const committed = await commitDaemonLaunchSession({
+                    api: params.api, credentials: params.credentials, options, previousModelOnlyConnectedServiceId,
+                    agentId: catalogAgentId, agentIsolation: params.agentIsolation, directory,
+                    signal: preparationSignal ?? params.signal,
+                    onRestrictedBirthReadiness: params.onRestrictedBirthReadiness,
+                    ...(agentModeId ? { agentModeId } : {}),
+                    ...(typeof agentModeUpdatedAt === 'number' ? { agentModeUpdatedAt } : {}),
+                });
+                if (!committed.ok) return await refuseSpawn(committed.result);
+                committedLaunchSession = committed.session;
+                options = committed.session.options;
+                modelSelection = options.modelSelection;
+                suppliedProvider = options.scopedSessionReopen?.requester.startValues?.provider;
+                readCommittedGrants(committed.session);
+            }
+            const suppliedAccountModel = modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account'
+                ? suppliedStart?.connectedAccountModel : undefined;
+            const suppliedProviderSnapshot = suppliedProvider && scopedStartAuthorization ? projectSelectedProviderSnapshot(
+                { ...suppliedProvider, credentials: listSelectedProviderSessionGrantsV1(suppliedProvider).map(({ ref }) => ({ ref, value: '' })) },
+                { scopeKey: resolveAccountSettingsScopeKeyForAccount(scopedStartAuthorization.binding.accountId),
+                    ownerAccountId: scopedStartAuthorization.binding.accountId, withoutAccountSignIn: true }) : null;
+            const priorBindingMetadata = (committedLaunchSession ? null : persistedProviderResumeState.binding)
+                ?? options.providerBindingMetadataV1 ?? null;
             // The Provider looks up the Agent executable from the prepared directory.
             // On a refused first start, an unbound managed folder is rolled back.
             // A committed Session keeps its managed folder, and a prepared checkout can be reused.
@@ -1411,7 +1475,7 @@ export async function executeSpawnSessionRequest(
                     : {}),
                 ...(params.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection } : {}),
                 ...(suppliedAccountModel ? { resolveManagedPurposeBindingIntentSelection: createSuppliedConnectedAccountSelection({
-                    connectedServices: ConnectedServicesBindingsIngressSchema.safeParse(prepared.connectedServices).data, credentialKind: suppliedAccountModel.credentialKind }) } : {}),
+                    connectedServices: ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices).data, credentialKind: suppliedAccountModel.credentialKind }) } : {}),
                 managedProviderAccountAuthority: params.managedProviderAccountAuthority,
                 connectedAccountRequestAuth: params.connectedAccountRequestAuth,
                 purposeBindings: params.activatePurposeBindings ? { activatePurposeBindings: params.activatePurposeBindings } : undefined,
@@ -1615,13 +1679,10 @@ export async function executeSpawnSessionRequest(
             }
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
             let admittedAgentCliLaunch = daemonProviderLaunch.admittedAgentCliLaunch ?? cloudAgentCliAdmission;
-            let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
             let scopedRequesterRuntime: RequesterSessionRuntimeContext | null = null;
-            // A Restricted birth's picked connected accounts, served only from its own grants.
-            let lentConnectedAccounts: LentConnectedAccounts = new Map();
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             let birthAccountAdmission: Parameters<typeof prepareDaemonConnectedServices>[0]['birthAccountAdmission'];
-            if (!normalizedExistingSessionId) {
+            if (!normalizedExistingSessionId && !committedLaunchSession) {
                 if (creationSetup && creationBinding) {
                     const host = params.readPrivateCreationSetupHost?.();
                     const { freshCallerDemand, signal } = params;
@@ -1758,47 +1819,21 @@ export async function executeSpawnSessionRequest(
                 });
                 if (!committed.ok) return await refuseSpawn(committed.result);
                 committedLaunchSession = committed.session;
-                launchExistingSessionId = committed.session.sessionId;
-                diagnosticSessionId = committed.session.sessionId;
-                launchSessionAttachPayload = committed.session.attachPayload;
                 launchOptions = committed.session.options;
-                // The Home's record replaced the kept start's Team model.
-                if (options.scopedSessionReopen && launchOptions.modelSelection !== optionsWithProviderIsolation.modelSelection) {
-                    modelSelection = launchOptions.modelSelection;
-                }
-                if (committed.session.restrictedEnvironment) {
-                    const values = { ...committed.session.restrictedEnvironment };
-                    // A Provider's keys and those of the person's own tool servers never reach the Agent.
-                    for (const [grants, kept] of [[suppliedProviderGrants, suppliedProviderSecrets],
-                        [suppliedStart?.mcp ? listStartToolKeysV1(suppliedStart.mcp) : [], startToolKeys]] as const) {
-                        for (const { name, ref } of grants) {
-                            const value = values[name];
-                            if (value === undefined) continue;
-                            kept.set(ref, value);
-                            providerDiagnosticRedactionLease.add([value]);
-                            delete values[name];
-                        }
-                    }
-                    profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
-                    grantedLiteralEnvironmentNames = Object.keys(values);
-                    providerDiagnosticRedactionLease.add(Object.values(values));
-                }
-                if (committed.session.restrictedConnectedServices) lentConnectedAccounts = committed.session.restrictedConnectedServices;
-                if (committed.session.restrictedConnectedServices || committed.session.restrictedTeamCredentials) {
-                    sessionGrantConnectedAccounts = createSessionGrantConnectedAccounts({
-                        grants: committed.session.restrictedConnectedServices ?? new Map(),
-                        registry: appliedPluginRuntimeLease.registry,
-                        ...(requesterAccountId ? { requesterAccountId } : {}),
-                        ...(committed.session.restrictedTeamCredentials ? { teamCredentials: committed.session.restrictedTeamCredentials } : {}),
-                        reloadController: pluginReloadController });
-                }
-                if (committed.session.created) {
+            }
+            if (committedLaunchSession) {
+                launchExistingSessionId = committedLaunchSession.sessionId;
+                diagnosticSessionId = committedLaunchSession.sessionId;
+                launchSessionAttachPayload = committedLaunchSession.attachPayload;
+                if (!options.scopedSessionReopen) readCommittedGrants(committedLaunchSession);
+                if (committedLaunchSession.created) {
+                    const releaseNativeBinding = committedLaunchSession.releaseNativeBindingOnLaunchFailure;
                     launchResourceScope.register({
                         // Release binding custody on refusal; the result owner
                         // below settles and archives its new Session.
                         onFailure: async () => {
                             if (childLaunchSubmitted) return;
-                            await committed.session.releaseNativeBindingOnLaunchFailure?.();
+                            await releaseNativeBinding?.();
                         },
                         onExit: () => undefined,
                     });

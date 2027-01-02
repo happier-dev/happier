@@ -13,6 +13,8 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AccountProviderConnectionSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/schemas';
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/projection';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 type ScopedLaunchRefusal = Extract<SpawnSessionResult, { type: 'error' }>;
@@ -46,6 +48,11 @@ export type ScopedSessionRequester = Readonly<{
   /** Verifies later loans from the person who made this encrypted start. */
   guestWorkKey?: string;
   startConnectedAccounts?: readonly NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>[number]['credential'][];
+  /** The exact model and key references delivered in the protected start. */
+  startProviderModel?: Readonly<{
+    model: ReturnType<typeof AccountProviderConnectionSessionModelRefV2Schema.parse>;
+    provider: NonNullable<RestrictedSessionStartValuesV1['provider']>;
+  }>;
   automaticConnectedServices?: readonly string[];
   picks?: Pick<SpawnSessionOptions, 'secretReferenceOverlay' | 'teamCredentialBindings'>;
   /** The requester's retained start limits and birth settings. */
@@ -86,7 +93,7 @@ export function readScopedConnectedAccountChoices(connectedServices: Parameters<
 type ScopedLaunchInput = Readonly<{
   token: string;
   options: Pick<SpawnSessionOptions, 'spawnActionContext' | 'scopedSessionReopen' | 'secretReferenceOverlay' | 'teamCredentialBindings'
-    | 'connectedServices' | 'initialSessionRolesV1' | 'tellLeadWhenQuietAfterMs' | keyof SessionStartLimits>;
+    | 'modelSelection' | 'connectedServices' | 'initialSessionRolesV1' | 'tellLeadWhenQuietAfterMs' | keyof SessionStartLimits>;
 }>;
 
 /** The signed start this launch runs on, when it is one for this installation. */
@@ -117,6 +124,12 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   const startConnectedAccounts = guestWorkKey && connected.success
     ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connected.data })?.map(({ credential }) => credential)
     : undefined;
+  const model = options.modelSelection?.ref;
+  const providerConnectionId = model && readSessionModelRefProviderConnectionId(model);
+  const provider = supplied?.provider;
+  const startProviderModel = model && provider && providerConnectionId && providerConnectionId === provider.catalog.connections[0]?.id
+    ? { provider, model: { source: 'account_provider_connection' as const, agentTargetKey: model.agentTargetKey,
+      providerConnectionId, modelId: model.modelId } } : undefined;
   const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId,
     approvalProfileTeamOrGroupDerived, sessionMessageCollect } = options;
   // A Role that may not write stays that way.
@@ -128,6 +141,7 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
     ...(guestWorkKey ? { guestWorkKey, startConnectedAccounts } : {}),
     // A started Review has its own owner, which starts it again.
     ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { start: { v, token, binding }, ...(startValues ? { startValues } : {}),
+      ...(startProviderModel ? { startProviderModel } : {}),
       ...(options.initialSessionRolesV1 ? { role: keepStartRole(options.initialSessionRolesV1, startValues) } : {}),
       ...(secretReferenceOverlay || teamCredentialBindings ? { picks: { ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
         ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}) } : {}),

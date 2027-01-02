@@ -365,29 +365,33 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
 }
 
 /** Cold catalogs retain all tool choices. A process launch binding snapshot includes
- * optional machine tools only when their service has an explicit connected selection;
- * required Agent purposes remain complete, including unbound native choices. */
+ * optional machine tools when their service has a connected selection or a kept Automatic choice.
+ * Required Agent purposes remain complete, including unbound native choices. */
 export function resolveLaunchPurposeDeclarations(input: Parameters<typeof resolveAgentSpawnPurposeDeclarations>[0] & Readonly<{
     bindings?: ConnectedServiceBindingsV2;
+    automaticConnectedServices?: readonly string[];
     purposeDemand?: 'agent';
 }>): readonly ResolvedAgentSpawnPurposeDeclarations[] {
     const agent = resolveAgentSpawnPurposeDeclarations({ ...input, sessionSource: input.sessionSource ?? 'local' });
     if (!agent) return [];
     if (input.purposeDemand === 'agent') return [agent];
     const declaredTools = resolveSystemToolLaunchPurposeDeclarations(input.contributions);
-    const tools = input.bindings ? selectBoundSystemToolLaunchPurposeDeclarations(declaredTools, input.bindings) : declaredTools;
+    const tools = input.bindings
+        ? selectBoundSystemToolLaunchPurposeDeclarations(declaredTools, input.bindings, input.automaticConnectedServices)
+        : declaredTools;
     return [agent, ...tools];
 }
 
-/** Apply the launch owner's explicit tool selection rule to retained Session
- * selections as well as a new Agent launch; native/unselected tools demand no material. */
+/** Apply the launch owner's tool selection rule to new and retained Sessions. */
 export function selectBoundSystemToolLaunchPurposeDeclarations(
     declarations: readonly ResolvedAgentSpawnPurposeDeclarations[],
     bindings: ConnectedServiceBindingsV2,
+    automaticConnectedServices: readonly string[] = [],
 ): readonly ResolvedAgentSpawnPurposeDeclarations[] {
     return declarations.filter(declaration => declaration.snapshot.authorizedPurposes.some(scope => scope.serviceRefs.some(service => {
-        const selection = bindings.bindingsByServiceId[buildQualifiedPluginContributionKey(service)];
-        return selection !== undefined && selection.source !== 'native';
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const selection = bindings.bindingsByServiceId[serviceId];
+        return (selection !== undefined && selection.source !== 'native') || automaticConnectedServices.includes(serviceId);
     })));
 }
 

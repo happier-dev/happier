@@ -1,3 +1,5 @@
+import { SelectedProviderConnectionWithoutCredentialsV1Schema } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { AccountProviderConnectionSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/schemas';
 import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { PermissionIntent } from '@happier-dev/agents';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -111,6 +113,10 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   // Which key the person's device sealed for the Session; not the key.
   sessionKeyDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
   guestWorkKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
+  startProviderModel: z.optional(z.strictObject({
+    model: AccountProviderConnectionSessionModelRefV2Schema,
+    provider: SelectedProviderConnectionWithoutCredentialsV1Schema,
+  })),
   startConnectedAccounts: z.optional(z.readonly(z.array(SessionConnectedAccountGrantRefV1Schema))),
   automaticConnectedServices: z.optional(z.readonly(z.array(ConnectedAccountServiceKeySchema))),
   // References to what the start picked. Each launch reads the values from the Session's own grants.
