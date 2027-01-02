@@ -131,15 +131,13 @@ describe('workspace replication architecture closures', () => {
 
     for (const journeyPath of journeyPaths) {
       const source = await readFile(join(root, journeyPath), 'utf8');
-      const expectedTransportStrategy = journeyPath.includes('.directPeer.')
-        ? 'direct_peer'
-        : 'server_routed_stream';
       expect(source, journeyPath).toContain('RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3');
-      expect(source, journeyPath).toContain('accountServerId: sourceSeed.serverId');
-      expect(source, journeyPath).toContain('accountServerId: targetSeed.serverId');
-      expect(source, journeyPath).toContain('targetPath: targetWorkspaceDir');
-      expect(source, journeyPath).toContain('targetPath: sourceWorkspaceDir');
-      expect(source, journeyPath).toContain(`transportStrategy: '${expectedTransportStrategy}'`);
+      for (const workspace of ['targetWorkspaceDir', 'sourceWorkspaceDir']) {
+        const requestTail = source.split(`targetPath: ${workspace},`)[1]?.split('context:')[0] ?? '';
+        expect(requestTail, journeyPath).toContain('accountServerId: await readTestHomeServerIdentityId(server.baseUrl)');
+      }
+      // V3 reports this wire label while the receiving Machine acquires the payload transport.
+      expect(source, journeyPath).toContain("transportStrategy: 'direct_peer'");
       expect(
         source.match(/DAEMON_SESSION_HANDOFF_(?:START|PREPARE_TARGET|PREPARE_TARGET_RESULT_GET|STATUS_GET|COMMIT|ABORT)(?!_V3)/gu),
         journeyPath,
@@ -155,7 +153,8 @@ describe('workspace replication architecture closures', () => {
     )?.[0] ?? '';
     expect(approvalJourney).toContain('createCliActionExecutorFromCredentials');
     expect(approvalJourney).toMatch(/actionExecutor\.execute\(\s*['"]session\.handoff['"]/u);
-    expect(approvalJourney).toContain('serverId: sourceSeed.serverId');
+    expect(approvalJourney).toContain('const homeId = await readTestHomeServerIdentityId(server.baseUrl)');
+    expect(approvalJourney).toMatch(/surface: 'ui',[\s\S]*?serverId: homeId,/u);
     expect(approvalJourney).toContain('targetPath: targetWorkspaceDir');
     expect(approvalJourney).toContain("surface: 'ui'");
     expect(approvalJourney).not.toContain("surface: 'cli'");
