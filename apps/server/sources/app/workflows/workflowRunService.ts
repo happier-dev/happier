@@ -2299,11 +2299,12 @@ export async function handoverWorkflowRunResult(params: Readonly<{
 
 /** Acknowledgement suppresses the current recipient's composed snapshot. */
 export async function ackWorkflowRunOriginDelivery(params: Readonly<{ accountId: string; runId: string; recipientSessionId: string; revision: number }>) {
+    if (!Number.isSafeInteger(params.revision) || params.revision < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(tx => ackWorkflowRunOriginDeliveryInTx(tx, params), { transactionClass: "workflow-ack-run-origin-delivery" });
 }
 
+/** The scoped report route supplies a validated revision and owns its transaction. */
 export async function ackWorkflowRunOriginDeliveryInTx(tx: Tx, params: Parameters<typeof ackWorkflowRunOriginDelivery>[0]) {
-    if (!Number.isSafeInteger(params.revision) || params.revision < 0) throw new WorkflowRunServiceError("invalid_input");
     await loadAccountModeTx(tx, params.accountId);
     const row = await tx.automationRun.findFirst({
         where: workflowRunIdentityWhere(params),
