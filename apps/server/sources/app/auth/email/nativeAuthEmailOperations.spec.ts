@@ -10,7 +10,10 @@ import {
 
 const warn = vi.hoisted(() => vi.fn());
 
-vi.mock("@/utils/logging/log", () => ({ warn }));
+vi.mock("@/utils/logging/log", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/utils/logging/log")>(),
+    warn,
+}));
 
 describe("native authentication email application links", () => {
     beforeEach(() => warn.mockClear());
