@@ -926,7 +926,9 @@ describe('DocumentShareSheet', () => {
         try {
             const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
             await settle();
-            expect(host.publicRequests.filter(request => request.method === 'GET')).toHaveLength(1);
+            expect(servedHome?.requests
+                .filter(request => request.method === 'GET' && request.path === '/v1/public-shares')
+                .map(request => request.url.searchParams.get('subjectId'))).toEqual(['wf-1', WORKFLOW_PUBLICATION_ID]);
             expect(screen.findByTestId('session-public-link-turn-off')).toBeNull();
             expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
             await act(async () => { roster.resolve(); });
@@ -4524,7 +4526,10 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
 
-        expect(host.publicRequests).toEqual([]);
+        expect(servedHome?.requests
+            .filter(request => request.method === 'GET' && request.path === '/v1/public-shares')
+            .map(request => request.url.searchParams.get('subjectId'))).toEqual(['wf-1']);
+        expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
         expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
