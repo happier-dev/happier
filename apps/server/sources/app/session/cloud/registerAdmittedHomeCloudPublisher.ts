@@ -111,6 +111,17 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         let turnToTakeUp = runningTurn && { turnId: runningTurn.turnId, agentTurnId: runningTurn.agentTurnId };
         let pendingWake = false;
         let drainingPending = false;
+        let pendingInput: AbortController | undefined;
+        function beginPendingInput() {
+            const input = new AbortController();
+            pendingInput = input;
+            return {
+                signal: input.signal,
+                release() {
+                    if (pendingInput === input) pendingInput = undefined;
+                },
+            };
+        }
         const canDrainPending = () => !runningTurn?.onlyToStop && !closing && !signal.aborted && !isStopping(publisher);
         function wakePending() {
             if (closing || signal.aborted) return;
@@ -128,7 +139,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                     while (pendingWake && canDrainPending()) {
                         pendingWake = false;
                         await drainHomeCloudPendingInputs({
-                            publisher, signal, canClaimNext: canDrainPending,
+                            publisher, signal, canClaimNext: canDrainPending, beginPendingInput,
                             dispatchTurn: turn => dispatchAdmittedHomeCloudPendingTurn({
                                 ...turn, publisher, opened, signal, wakePendingMaterialization: wakePending,
                                 reportPublicationFailure: reportCleanupFailure,
@@ -149,7 +160,10 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         }
         // Open reconciles accepted input even when its wake happened while stopped.
         wakePending();
-        return { authority, opened, signal, close, wakePending, retainedTurnReady: retainedTurnReady?.promise };
+        return {
+            authority, opened, signal, close, wakePending, retainedTurnReady: retainedTurnReady?.promise,
+            stopPendingInput: () => pendingInput?.abort(),
+        };
     } catch (error) {
         lifetime.abort();
         if (authority) await presence.closeHomePublisher(authority, requester.requestId).catch(reportCleanupFailure);

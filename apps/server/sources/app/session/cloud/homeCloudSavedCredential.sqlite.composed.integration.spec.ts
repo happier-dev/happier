@@ -20,6 +20,7 @@ import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/provid
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildExistingSessionConfigOptionActionInput, buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import nacl from 'tweetnacl';
@@ -44,7 +45,10 @@ import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCom
 import { retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
 import { eventRouter } from '@/app/events/eventRouter';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import * as pendingMaterialization from '@/app/session/pending/materializeNextPendingMessage';
+import * as pendingAdmission from '@/app/session/pending/pendingMessageService';
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
+import * as nativeCloudSession from './openHomeCloudNativeSession';
 
 import { createHomeCloudTranscriptPort } from './homeCloudTranscriptPort';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
@@ -90,12 +94,16 @@ it.each([
         { accountMode: 'plain', guestMode: 'e2ee' },
         { accountMode: 'e2ee', guestMode: null },
     ] as const).map(modes => ({ ...providers[0], ...modes, retry: 'models' as const, replaceKey: false })),
+    ...(['plain', 'e2ee'] as const).flatMap(accountMode =>
+        (['materialization', 'admission', 'runtime-config', 'before-prompt'] as const).map(stopAt => ({
+            ...providers[0], accountMode, retry: 'models' as const, replaceKey: false, stopAt,
+        }))),
     { ...providers[0], accountMode: 'e2ee' as const, retry: null, replaceKey: false, deferred: true },
     { ...providers[0], accountMode: 'e2ee' as const, retry: null, replaceKey: false, deferred: true, homeDefaultsUnavailable: true },
     { ...providers[0], accountMode: 'plain' as const, retry: null, replaceKey: false, deferred: true, memberDefaultsUnavailable: true },
     { ...providers[0], accountMode: 'plain' as const, retry: null, replaceKey: false, triggered: true },
-].map(provider => ({ guestMode: null, deferred: false, triggered: false, ending: null, homeDefaultsUnavailable: false, memberDefaultsUnavailable: false, ...provider })))(
-    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode, deferred: $deferred, Task with triggers: $triggered, ending: $ending, unavailable Home defaults: $homeDefaultsUnavailable, unavailable member defaults: $memberDefaultsUnavailable)', async provider => {
+].map(provider => ({ guestMode: null, deferred: false, triggered: false, ending: null, homeDefaultsUnavailable: false, memberDefaultsUnavailable: false, stopAt: null, ...provider })))(
+    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode, deferred: $deferred, Task with triggers: $triggered, ending: $ending, unavailable Home defaults: $homeDefaultsUnavailable, unavailable member defaults: $memberDefaultsUnavailable, stop before dispatch at: $stopAt)', async provider => {
     const homeOrigin = 'https://cloud-home.example.test';
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, initFiles: provider.deferred, tempDirPrefix: 'home-cloud-saved-key-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -145,6 +153,38 @@ it.each([
     const vendorModels: unknown[] = [];
     let refuseFollowup = true;
     let holdFollowupResponse: (() => Promise<void>) | undefined;
+    let pauseInput: ((boundary: typeof provider.stopAt) => Promise<void>) | undefined;
+    // Pause the real operation's reply so Stop can run while the drain is waiting.
+    const materialization = provider.stopAt === 'materialization' ? (() => {
+        const run = pendingMaterialization.materializeNextPendingMessage;
+        return vi.spyOn(pendingMaterialization, 'materializeNextPendingMessage').mockImplementation(async input => {
+            const result = await run(input);
+            if (result.ok && result.didMaterialize) await pauseInput?.('materialization');
+            return result;
+        });
+    })() : undefined;
+    const admission = provider.stopAt === 'admission' ? (() => {
+        const run = pendingAdmission.settlePendingInputAdmission;
+        return vi.spyOn(pendingAdmission, 'settlePendingInputAdmission').mockImplementation(async input => {
+            const result = await run(input);
+            if (result.ok) await pauseInput?.('admission');
+            return result;
+        });
+    })() : undefined;
+    const nativeSession = provider.stopAt === 'before-prompt' ? (() => {
+        const open = nativeCloudSession.openHomeCloudNativeSession;
+        return vi.spyOn(nativeCloudSession, 'openHomeCloudNativeSession').mockImplementation(async input => {
+            const result = await open(input);
+            return { ...result, runtime: {
+                ...result.runtime,
+                async updateSessionRuntimeConfig(selection) {
+                    const configured = await result.runtime.updateSessionRuntimeConfig(selection);
+                    await pauseInput?.('before-prompt');
+                    return configured;
+                },
+            } };
+        });
+    })() : undefined;
     const fetchVendor = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const method = input instanceof Request ? input.method : init?.method ?? 'GET';
         const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
@@ -161,6 +201,7 @@ it.each([
             vendorPrompts.push(isRecord(prompt) ? prompt.text : undefined);
         }
         if (provider.agent === 'cursor' && url.pathname === '/v1/models') {
+            await pauseInput?.('runtime-config');
             return Response.json({ items: [
                 { id: chosenModel, parameters: [{ id: 'thinking', displayName: 'Thinking',
                     values: [{ value: 'high', displayName: 'High' }] }],
@@ -562,6 +603,21 @@ it.each([
                     ok: true, result: { status: 'accepted', localId: firstInput.localId },
                 });
             }
+            const stopForeground = async () => {
+                const compatibility = evaluateAccountStoredContentSocketCompatibility(
+                    buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                ).evaluation;
+                const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                    clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
+                } }), { handshake: { auth: { token } } });
+                registerSocketRpcHandlers({
+                    userId: accountId, socket: socket as unknown as Socket, io: new Server(),
+                    sessionPublisherPresence: publisherPresence, cancelHomeCloudTurn: publisher.cancelAdmittedTurn,
+                });
+                const acknowledge = vi.fn();
+                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: `${sessionId}:abort`, params: {} }, acknowledge);
+                expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { requested: true } });
+            };
             if (provider.ending) {
                 const session = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
                 const placement = readStoredCommittedSessionInputMachineTarget(session);
@@ -590,19 +646,7 @@ it.each([
                     const readFirstTurn = () => db.sessionTurn.findFirstOrThrow({ where: { sessionId } });
                     await vi.waitFor(async () => expect((await readFirstTurn()).status).toBe('in_progress'), { timeout: 5000 });
                     if (provider.ending === 'fast-stop') await observe();
-                    const compatibility = evaluateAccountStoredContentSocketCompatibility(
-                        buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-                    ).evaluation;
-                    const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
-                        clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
-                    } }), { handshake: { auth: { token } } });
-                    registerSocketRpcHandlers({
-                        userId: accountId, socket: socket as unknown as Socket, io: new Server(),
-                        sessionPublisherPresence: publisherPresence, cancelHomeCloudTurn: publisher.cancelAdmittedTurn,
-                    });
-                    const acknowledge = vi.fn();
-                    await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: `${sessionId}:abort`, params: {} }, acknowledge);
-                    expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { requested: true } });
+                    await stopForeground();
                     if (provider.ending === 'accepted-stop') {
                         await vi.waitFor(() => expect(requests).toContainEqual({
                             method: 'POST', path: followupPath + '/run-1/cancel', authenticated: true,
@@ -818,6 +862,62 @@ it.each([
                 }, { timeout: 10_000 });
 
                 refuseFollowup = false;
+                if (provider.stopAt) {
+                    await waitForTurns(1);
+                    await selectModel(nextModel);
+                    const reached = Promise.withResolvers<void>();
+                    const resume = Promise.withResolvers<void>();
+                    pauseInput = async boundary => {
+                        if (boundary !== provider.stopAt) return;
+                        pauseInput = undefined;
+                        reached.resolve();
+                        await resume.promise;
+                    };
+                    let stoppedLocalId: string;
+                    try {
+                        stoppedLocalId = await expectPending('Stop this pending prompt');
+                        await reached.promise;
+                        expect(vendorPrompts).toEqual(['Start on this Home']);
+                        await expectPending('Already waiting', { requestedAction: { v: 1, kind: 'enqueue' } });
+                        await stopForeground();
+                    } finally {
+                        pauseInput = undefined;
+                        resume.resolve();
+                    }
+                    await expectPending('Sent after Stop');
+                    await vi.waitFor(() => expect(vendorPrompts).toContain('Sent after Stop'), { timeout: 10_000 });
+                    expect(vendorPrompts).toEqual(['Start on this Home', 'Already waiting', 'Sent after Stop']);
+                    await waitForTurns(3);
+                    const stopped = await db.sessionPendingMessage.findUniqueOrThrow({
+                        where: { sessionId_localId: { sessionId, localId: stoppedLocalId } },
+                    });
+                    expect(stopped).toMatchObject({
+                        status: 'queued', deliveryState: 'blocked',
+                        deliveryBlockedReason: 'provider_rejected_before_acceptance',
+                        deliveryFailure: { code: 'input_stopped_before_read' },
+                    });
+                    const pending = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers });
+                    expect(pending.statusCode).toBe(200);
+                    const row = pending.json<{ pending: Array<{ localId: string; deliveryStatus: unknown }> }>()
+                        .pending.find(row => row.localId === stoppedLocalId);
+                    expect(row?.deliveryStatus).toMatchObject({
+                        status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                        runtimeIssueV1: { code: 'input_stopped_before_read' },
+                    });
+                    if (!isRecord(row?.deliveryStatus) || row.deliveryStatus.reason !== 'provider_rejected_before_acceptance') {
+                        throw new Error('Expected the stopped Pending row');
+                    }
+                    const { getPendingDeliveryBlockedReasonPresentation } = await import(
+                        '../../../../../ui/sources/components/sessions/pending/pendingMessageVisualState');
+                    expect(getPendingDeliveryBlockedReasonPresentation({
+                        id: stoppedLocalId, localId: stoppedLocalId,
+                        recipient: undefined, pendingDeliveryBlockedReasonRaw: undefined,
+                        pendingDeliveryDisposition: undefined, pendingDeliveryStatusRaw: undefined,
+                        pendingDeliveryBlockedReason: row.deliveryStatus.reason,
+                        pendingDeliveryRuntimeIssue: SessionRuntimeIssueV1Schema.parse(row.deliveryStatus.runtimeIssueV1),
+                    }).message).toBe('Not sent: the turn was stopped');
+                    return;
+                }
                 const reopen = async () => {
                     const reopened = await executeAccountHomeCloudAction({
                         account, actionId: SESSION_OPEN_ACTION_ID_V1, requestId: randomUUID(),
@@ -1296,6 +1396,9 @@ it.each([
             await app.close();
             await homes.reset();
         } finally {
+            materialization?.mockRestore();
+            admission?.mockRestore();
+            nativeSession?.mockRestore();
             livePublications.mockRestore();
             fetchVendor.mockRestore();
             debug.mockRestore();

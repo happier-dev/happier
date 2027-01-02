@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import { readAdmittedHomeSessionInputPicture, readAdmittedHomeSessionInputPictureBytes } from '@/app/session/inputPictures/homeSessionInputPictures';
@@ -15,6 +16,7 @@ import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExa
 import { blockPendingDelivery, resolveAcceptedPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import { publishAcceptedPendingSettlement, publishBlockedPendingDelivery } from '@/app/session/pending/publishPendingSettlement';
 
+import type { HomeCloudPendingInput } from './drainHomeCloudPendingInputs';
 import type { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher';
 import type { prepareProtectedHomeCloudPendingTurn } from './prepareProtectedHomeCloudPendingTurn';
 
@@ -57,6 +59,22 @@ async function persistHomeCloudProviderInputOutcome(params: Readonly<{
     if (!result.ok) throw new PluginError({ code: result.error });
 }
 
+export async function settleStoppedHomeCloudPendingInput(params: Readonly<{
+    publisher: HomeSessionPublisherAuthority;
+    localId: string;
+    reportPublicationFailure(error: unknown): void;
+}>): Promise<void> {
+    await persistHomeCloudProviderInputOutcome({
+        publisher: params.publisher, reportPublicationFailure: params.reportPublicationFailure,
+        awaitTurnBegin: async () => {},
+        outcome: {
+            kind: 'rejected_before_effect', localId: params.localId, userMessageSeq: null,
+            reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE, retryable: false,
+            diagnostic: { code: INPUT_STOPPED_BEFORE_READ, severity: 'warning' },
+        },
+    });
+}
+
 /** Run one settled input with its own requester and the current publisher's native lifecycle. */
 export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
     publisher: HomeSessionPublisherAuthority;
@@ -66,10 +84,11 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
     localId: string;
     userMessageSeq: number;
     signal: AbortSignal;
+    pendingInput?: HomeCloudPendingInput;
     wakePendingMaterialization(): void;
     reportPublicationFailure(error: unknown): void;
 }>): Promise<void> {
-    const { publisher, opened, turn, localId, userMessageSeq, signal, reportPublicationFailure } = params;
+    const { publisher, opened, turn, localId, userMessageSeq, signal, pendingInput, reportPublicationFailure } = params;
     const { runtime, publication } = opened;
     const { pictureUploadIds } = turn;
     const readCustodiedPicture = <T>(read: (input: Parameters<typeof readAdmittedHomeSessionInputPicture>[0]) => Promise<T>,
@@ -86,8 +105,10 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             : Promise.resolve(null));
     await opened.runAdmittedEffect(turn.requester, signal, async () => {
         signal.throwIfAborted();
+        pendingInput?.signal.throwIfAborted();
         const configuration = params.sessionSelection
             ? await runtime.updateSessionRuntimeConfig({ sessionSelection: params.sessionSelection })
+                .finally(() => pendingInput?.signal.throwIfAborted())
             : undefined;
         if (configuration && configuration.status !== 'applied') {
             await persistHomeCloudProviderInputOutcome({
@@ -126,6 +147,10 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             runtime, observe, wakePendingMaterialization: params.wakePendingMaterialization,
         });
         try {
+            signal.throwIfAborted();
+            pendingInput?.signal.throwIfAborted();
+            // The native runtime takes custody synchronously when sendTurnPrompt starts.
+            pendingInput?.release();
             let turnFailure: Readonly<{ error: unknown }> | undefined;
             try {
                 await runtime.sendTurnPrompt(turn.text, {

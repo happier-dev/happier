@@ -120,6 +120,7 @@ export function createHomeCloudPublisherHost(
         const cancellation = opened.runAdmittedEffect(requester, signal, async () => {
             const turnId = opened.runtime.readActiveTurnId();
             try {
+                if (scope === 'turn') publisher.stopPendingInput();
                 await opened.runtime.cancelTurn('user', options);
             } catch (error) {
                 const late = reply === 'acknowledged';
