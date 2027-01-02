@@ -6074,7 +6074,7 @@ describe('Studio tools on a brand-new Work', () => {
     );
 
     const checkoutArrivals = [
-        { arrival: 'Retry after a page read', timings: ['while waiting', 'while saving', 'queued footer', 'after failed Refresh'] },
+        { arrival: 'Retry after a page read', timings: ['while waiting', 'while saving', 'while retrying', 'queued footer', 'after failed Refresh'] },
         { arrival: 'Refresh', timings: ['after the notice', 'while saving'] },
         { arrival: 'Refresh after a failed Refresh', timings: ['after the notice', 'after failed Refresh', 'while saving'] },
         { arrival: 'read after saving a frame', timings: ['while waiting', 'while saving', 'queued footer'] },
@@ -6131,6 +6131,7 @@ describe('Studio tools on a brand-new Work', () => {
         let holdRead = false;
         let holdFooter = false;
         let footerOnDisk = false;
+        let retryRead: (() => Promise<void>) | undefined;
         let failEdit = false;
         let failRead = false;
         let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
@@ -6140,6 +6141,11 @@ describe('Studio tools on a brand-new Work', () => {
                 holdRead = false;
                 await releaseRead.promise;
                 if (pageRetry) throw offline;
+            }
+            if (id === DESIGN_ACTION_IDS.read && retryRead) {
+                const read = retryRead;
+                retryRead = undefined;
+                await read();
             }
             if (id === DESIGN_ACTION_IDS.read && failRead) {
                 failRead = false;
@@ -6285,7 +6291,21 @@ describe('Studio tools on a brand-new Work', () => {
                     await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
                     await typeText('heading', 'My heading');
                 }
-                if (queuedFooter) {
+                if (timing === 'while retrying') {
+                    const readStarted = Promise.withResolvers<void>();
+                    const resumeRead = Promise.withResolvers<void>();
+                    onTestFinished(resumeRead.resolve);
+                    retryRead = async () => {
+                        readStarted.resolve();
+                        await resumeRead.promise;
+                    };
+                    const retry = status.mock.lastCall?.[1];
+                    await act(async () => { void retry!.run(); });
+                    await readStarted.promise;
+                    await typeText('heading', 'My heading');
+                    expect.soft(canvas().heading).toBe('My heading');
+                    await act(async () => resumeRead.resolve());
+                } else if (queuedFooter) {
                     const retry = status.mock.lastCall?.[1];
                     expect(retry?.label).toBe('Retry');
                     // Its action settles after the queued footer's receipt returns.
