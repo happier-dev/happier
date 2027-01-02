@@ -61,7 +61,11 @@ export function projectActionFailureForAgentV1(
     }
   }
   if (failure.errorCode === 'action_disabled') {
-    const { reason } = readRecord(failure.details);
+    const { reason, featureDecision } = readRecord(failure.details);
+    // The Home is away for a moment: whether the Action is on isn't known, and the same call can work again.
+    if (readRecord(featureDecision).state === 'unknown') {
+      return { ...failure, error: 'Your Home did not answer, so this Action could not run now. Try again in a moment.' };
+    }
     if (reason === 'unknown_action') return { ...failure, error: voiceAvailabilityGuidance.unknown_action };
     if (reason === 'unsupported_surface' && !voice) {
       return { ...failure, error: 'This Action is unavailable here. Look up a supported Action before making another call.' };

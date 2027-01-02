@@ -26,6 +26,17 @@ it('gives Agent and CLI requesters the installed-client remedy for an unsigned d
   });
 });
 
+it.each([undefined, { actionId: 'workflow.run.start' }])('never tells an Agent that an Action is off while the Home only did not answer', voice => {
+  const refusal = { ok: false as const, errorCode: 'action_disabled', error: 'Action is disabled', details: {
+    available: false, reason: 'disabled_by_policy', actionId: 'workflow.run.start', surface: 'agent',
+    featureDecision: { featureId: 'workflows', state: 'unknown', blockedBy: 'server', blockerCode: 'probe_failed' } } };
+  const told = actionResults.projectActionFailureForAgentV1(refusal, voice);
+  expect(told).toMatchObject({ errorCode: 'action_disabled', details: refusal.details });
+  expect(told.error).toContain('Try again in a moment');
+  const off = { ...refusal, details: { ...refusal.details, featureDecision: { ...refusal.details.featureDecision, state: 'disabled', blockerCode: 'feature_disabled' } } };
+  expect(actionResults.projectActionFailureForAgentV1(off, voice).error).not.toContain('Try again');
+});
+
 describe('Action failure error adapter', () => {
   it('retains an explicitly public child failure in an adapter cause and excludes raw causes', () => {
     const publicFailure = actionResults.createActionExecuteFailureError({ ok: false,
