@@ -58,7 +58,8 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import type { ContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
 import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import { readTargetActionSecretInputs } from '@/plugins/runtime/invocation/targetActionSecretInputs';
-import { bindTargetActionRequester, type TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
+import { bindTargetActionRequester } from '@/plugins/runtime/invocation/bindTargetActionRequester';
+import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { isActionEnabledByActionsSettings, type ActionArtifactApprovalScopeV1, type ActionPluginTargetApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';

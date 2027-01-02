@@ -19,7 +19,7 @@ import { REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1, ReviewedArtifactDesig
 import type { DesignBuildAudiencePreparation } from './designBuildAudience';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { bindTargetActionRequester } from './bindTargetActionRequester';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugins-triage/manifest';
@@ -374,29 +374,6 @@ export type TargetActionInvocationPreparation = Readonly<
     | { kind: 'settled'; result: TargetActionInvocationResult }
     | { kind: 'ready'; run(options?: TargetActionRunOptions): Promise<TargetActionInvocationResult> }
 >;
-
-/** Replace every view of the same signed root before its admitted handler creates services. */
-export function bindTargetActionRequester(
-    invocation: InvokeTargetActionParams,
-    retained: ActionExecutorContext['externalActionExecutionAuthorization'],
-): InvokeTargetActionParams {
-    if (!retained) return invocation;
-    const { approvalContext, externalActionContext, requesterAccount } = invocation;
-    return {
-        ...invocation,
-        ...(approvalContext ? { approvalContext: {
-            ...approvalContext,
-            ...(approvalContext.externalActionExecutionAuthorization?.token === retained.token
-                ? { externalActionExecutionAuthorization: retained } : {}),
-            ...(approvalContext.callerInputAuthorization?.token === retained.token ? { callerInputAuthorization: retained } : {}),
-        } } : {}),
-        ...(externalActionContext?.externalActionExecutionAuthorization.token === retained.token
-            ? { externalActionContext: { ...externalActionContext, externalActionExecutionAuthorization: retained } } : {}),
-        ...(requesterAccount ? {
-            requesterAccount: readRequesterAccountActionContext(retained)?.savedSecretOperationContext,
-        } : {}),
-    };
-}
 
 function projectPluginOperationProgress(
     update: PluginActionOperationProgressUpdateV1,
