@@ -38,15 +38,15 @@ const APP_PX = 130;
 const FIRST_FLAGS = 5;
 
 /** How many get it in one Environment: a bar for a share, two dots for people chosen by name. */
-const AudienceBar = React.memo(function AudienceBar({ version, beside = false }: Readonly<{ version: DeploymentVersionView | undefined; /** Its words stand beside it. */ beside?: boolean }>) {
-    if (!version) return <View style={styles.column} />;
+const AudienceBar = React.memo(function AudienceBar({ version, beside = false, fills = false }: Readonly<{ version: DeploymentVersionView | undefined; /** Its words stand beside it. */ beside?: boolean; /** It is as wide as the place it stands in. */ fills?: boolean }>) {
+    if (!version) return <View style={fills ? null : styles.column} />;
     const chosenOnly = !version.off && version.audience.share === 0 && hasChosen(version.audience);
     const offFor = offForWords(version);
     const share = version.off ? 0 : version.audience.share;
     return (
-        <View style={beside ? styles.barBeside : styles.column}>
+        <View style={beside ? styles.barBeside : fills ? null : styles.column}>
             <ShareBar share={chosenOnly ? 'chosen' : share} />
-            <Text variant="meta" style={[styles.who, beside ? styles.whoBeside : null]} numberOfLines={1}>{audienceWords(version)}</Text>
+            <Text variant="meta" style={[styles.who, beside ? styles.whoBeside : null]} numberOfLines={beside ? 1 : 2}>{audienceWords(version)}</Text>
             {offFor ? <Text variant="meta" style={styles.who} numberOfLines={1}>{t('visitorVersions.offFor', { who: offFor })}</Text> : null}
         </View>
     );
@@ -168,11 +168,11 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     const bars = (change: DeploymentChangeView) => environments.map((environment) => {
         const version = change.environments.find((candidate) => candidate.environmentId === environment.id);
         return (
-            <View key={environment.id} style={phone ? styles.phoneColumn : null}>
+            <View key={environment.id} style={phone ? styles.phoneColumn : version ? styles.barColumn : null}>
                 {phone ? <Text variant="meta" style={styles.head} numberOfLines={1}>{environment.name}</Text> : null}
                 {!version && closedEnvironments.some((candidate) => candidate.environmentId === environment.id)
                     ? <View style={[styles.closed, phone ? null : styles.column]}><Icon name="lock" size={14} color={theme.colors.text.secondary} /><Text variant="body" style={styles.head} numberOfLines={1}>{t('visitorVersions.closedShort')}</Text></View>
-                    : <AudienceBar version={version} />}
+                    : <AudienceBar version={version} fills={phone} />}
             </View>
         );
     });
@@ -292,6 +292,8 @@ const styles = StyleSheet.create((theme) => ({
     groupHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginTop: theme.space.s8, marginBottom: theme.space.s4 },
     waits: { width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.state.warning.foreground },
     piles: { gap: theme.space.s10 },
+    // The bars of one row stay level, however many lines their words take.
+    barColumn: { alignSelf: 'flex-start' },
     closed: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     heads: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.space.s20, paddingRight: ACTION_PX + 20 },
     head: { color: theme.colors.text.secondary },

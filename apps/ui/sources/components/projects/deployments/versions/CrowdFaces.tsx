@@ -48,8 +48,8 @@ export function CrowdFaces({ us, end, gapPx, phone, children }: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     // Directly below the names of the two sides, over the first row of visitors.
-    row: { flexDirection: 'row', minHeight: 40, marginTop: -theme.space.s20, marginBottom: -theme.space.s20, paddingBottom: theme.space.s4 },
-    rowPhone: { minHeight: 36, marginTop: -theme.space.s10 },
+    row: { flexDirection: 'row', minHeight: 40, marginTop: -theme.space.s20, marginBottom: -theme.space.s20, paddingBottom: theme.space.s10 },
+    rowPhone: { minHeight: 36, marginTop: -theme.space.s10, paddingBottom: theme.space.s6 },
     half: { flex: 1, minWidth: 0 },
     chosen: { flexDirection: 'row', flexWrap: 'wrap', alignContent: 'flex-start', gap: theme.space.s6, paddingTop: theme.space.s4 },
     faces: { position: 'absolute', top: 2 },

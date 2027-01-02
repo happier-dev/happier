@@ -20,6 +20,7 @@ const { projectDeploymentVersionReadRow } = await import('./deploymentVersionRea
 const { Modal } = await import('@/modal');
 const { FlagPanel } = await import('./FlagPanel');
 const { FlagWhy } = await import('./FlagWhy');
+const { FlagFaces } = await import('./FlagFaces');
 const { VersionPicture } = await import('./VersionPicture');
 const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -517,6 +518,15 @@ it('says why a step waits, and what got worse once it went back by itself', asyn
     expect(text('visitor-flag.history')).not.toContain('Nora');
     await screen.pressByTestIdAsync('visitor-flag.went-back.look');
     expect(looks).toHaveLength(2);
+});
+
+it('tells two groups apart on a phone, where a person is a face', async () => {
+    const trade = { id: 'trade', name: 'Trade customers' };
+    const rule = { id: 'kept', kind: 'group' as const, versionId: 'a', off: false, groupIds: [trade.id], within: { scopes: [{ visitors: { device: 'phones' as const } }] } };
+    const screen = await renderScreen(<FlagFaces phone disabled={false} onRemove={() => {}} audience={{ us: false, people: [{ id: 'nora', name: 'Nora Lind' }], groups: [{ id: 'press', name: 'Press' }], share: 0, restricted: [{ rule, groups: [trade] }] }} />);
+    expect(screen.getTextContent(screen.findByTestId('visitor-flag.chosen.press')!)).toContain('Press');
+    expect(screen.getTextContent(screen.findByTestId('visitor-flag.chosen.kept')!)).toContain('Phones in Trade customers');
+    expect(screen.getTextContent(screen.findByTestId('visitor-flag.chosen.nora')!)).not.toContain('Nora Lind');
 });
 
 it('takes a rule with two conditions out like a group, and offers it again once it is off', async () => {
