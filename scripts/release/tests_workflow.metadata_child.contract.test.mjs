@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +56,121 @@ test('both core suites start from one prepared workspace and wait for it', () =>
     assert.equal(consumer.env.HAPPIER_WORKSPACE_BUILD_MODE, 'source-dev', id);
   }
   for (const id of ['gate', 'ci_summary']) assert.ok(workflow.jobs[id].needs.includes('e2e-core-prepare'), id);
+});
+
+test('the eight CLI parts reuse both prepared Iroh addons and rebuild only missing files', (t) => {
+  const producer = workflow.jobs['gate-prepare'];
+  const { cli } = workflow.jobs;
+  const fallback = cli.steps.find(step => step.run?.includes('build-node-addon.mjs --test-relay-fixture'));
+  const root = mkdtempSync(join(tmpdir(), 'happier-iroh-workspace-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const regular = 'packages/iroh-native/native/happier-iroh-native-lifecycle.linux-x64.node';
+  const fixture = cli.steps.find(step => step.name === 'Run integration tests')
+    .env.HAPPIER_TEST_IROH_NODE_ADDON_PATH.replace('${{ github.workspace }}/', '');
+  for (const artifact of [regular, fixture]) mkdirSync(join(root, artifact, '..'), { recursive: true });
+  const log = join(root, 'builds');
+  writeFileSync(join(root, 'node'), [
+    '#!/bin/sh',
+    'set -eu',
+    'case "$2" in',
+    '  --addon-only) output="$REGULAR";;',
+    '  --test-relay-fixture) output="$FIXTURE";;',
+    '  *) exit 99;;',
+    'esac',
+    'printf "%s\\n" "$2" >> "$BUILD_LOG"',
+    'printf "%s" rebuilt > "$output"',
+  ].join('\n') + '\n', { mode: 0o755 });
+  const run = (step, artifact = '') => {
+    writeFileSync(log, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+      cwd: root,
+      env: { ...process.env, PATH: `${root}:${process.env.PATH}`, BUILD_LOG: log, REGULAR: regular, FIXTURE: fixture, IROH_ARTIFACT: artifact },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+  };
+  writeFileSync(join(root, regular), 'prepared');
+  writeFileSync(join(root, fixture), 'prepared');
+  for (const part of cli.strategy.matrix.part) {
+    assert.deepEqual(run(fallback), [], `CLI part ${part} must reuse the prepared files`);
+  }
+  for (const artifact of [regular, fixture]) assert.equal(readFileSync(join(root, artifact), 'utf8'), 'prepared');
+
+  rmSync(join(root, fixture));
+  assert.deepEqual(run(fallback), ['--test-relay-fixture'], 'a workspace missing only the fixture');
+  rmSync(join(root, regular));
+  assert.deepEqual(run(fallback), ['--addon-only'], 'a workspace missing only the ordinary addon');
+  for (const artifact of [regular, fixture]) rmSync(join(root, artifact));
+  assert.deepEqual(run(fallback), ['--addon-only', '--test-relay-fixture'], 'no handoff');
+
+  const upload = producer.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')
+    && step.with.path?.includes(fixture));
+  const download = cli.steps.find(step => step.id === 'iroh-addons-download');
+  assert.ok(cli.needs.includes('gate-prepare'));
+  assert.equal(producer['runs-on'], cli['runs-on']);
+  assert.deepEqual(upload.with.path.trim().split('\n'), [regular, fixture]);
+  assert.equal(download.env.IROH_ARTIFACT_NAME, upload.with.name);
+  assert.match(download.run, /gh run download "\$GITHUB_RUN_ID".*--name "\$IROH_ARTIFACT_NAME"/);
+  assert.equal(download['continue-on-error'], true);
+  assert.equal(fallback.if, undefined);
+  const artifact = join(root, 'artifact');
+  for (const file of [regular, fixture]) {
+    const member = join(artifact, file.replace('packages/iroh-native/', ''));
+    mkdirSync(join(member, '..'), { recursive: true });
+    writeFileSync(member, 'gate');
+    rmSync(join(root, file));
+  }
+  for (const part of cli.strategy.matrix.part) {
+    assert.deepEqual(run(fallback, artifact), [], `CLI part ${part} must use the downloaded files`);
+    for (const file of [regular, fixture]) {
+      assert.equal(readFileSync(join(root, file), 'utf8'), 'gate');
+      rmSync(join(root, file));
+    }
+  }
+  rmSync(join(artifact, fixture.replace('packages/iroh-native/', '')));
+  assert.deepEqual(run(fallback, artifact), ['--test-relay-fixture'], 'download contains only the ordinary addon');
+  assert.equal(readFileSync(join(root, regular), 'utf8'), 'gate');
+  assert.equal(evaluate(fallback.env.IROH_ARTIFACT.replaceAll('steps.iroh-addons-download', "steps['iroh-addons-download']"), {}, {}, {}, {
+    'iroh-addons-download': { outcome: 'failure', outputs: { path: artifact } },
+  }), '', 'failed transfer cannot install partially downloaded files');
+
+  const gate = (whole_tree) => ({
+    ci_plan: { result: 'success', outputs: { whole_tree } },
+    'gate-prepare': { result: 'failure' },
+    'e2e-core-prepare': { result: 'success' },
+  });
+  const selected = (condition, wholeTree, hit, outcome = 'success') => evaluate(
+    condition.replaceAll('steps.iroh-native-cache.outputs.cache-hit', "steps['iroh-native-cache'].outputs['cache-hit']")
+      .replaceAll('steps.iroh-relay-fixture', "steps['iroh-relay-fixture']"),
+    {}, gate(wholeTree), { event_name: 'workflow_dispatch', ref_name: 'v0.3' },
+    { 'iroh-native-cache': { outputs: { 'cache-hit': hit } }, 'iroh-relay-fixture': { outcome } },
+  );
+  const prepare = producer.steps.find(step => step.id === 'iroh-relay-fixture');
+  const restore = producer.steps.find(step => step.id === 'iroh-native-cache');
+  const save = producer.steps.find(step => step.name === 'Save the canonical Iroh native outputs');
+  const key = producer.steps.find(step => step.id === 'iroh-native-key');
+  assert.match(producer.steps[producer.steps.indexOf(prepare) - 1].run, /iroh-native run build:native$/);
+  assert.ok(producer.steps.indexOf(prepare) < producer.steps.indexOf(upload));
+  assert.deepEqual(run(prepare), ['--test-relay-fixture']);
+  assert.equal(selected(prepare.if, 'true', 'false'), true);
+  assert.equal(selected(prepare.if, 'true', 'true'), false);
+  assert.equal(selected(prepare.if, 'false', 'false'), false);
+  assert.equal(selected(cli.if, 'true', 'false'), true, 'failed Gate must not cancel the full CLI matrix');
+  for (const transfer of [upload, download]) {
+    assert.equal(selected(transfer.if, 'true', 'true'), true);
+    assert.equal(selected(transfer.if, 'false', 'false'), false);
+  }
+  assert.equal(restore.with.path, save.with.path);
+  assert.equal(restore.with.key, save.with.key);
+  assert.match(restore.with.path, /whole_tree == 'true' && 'packages\/iroh-native\/native-test'/);
+  assert.equal(selected(key.env.IROH_CACHE_VERSION, 'false', 'false'), 'v1');
+  assert.equal(selected(key.env.IROH_CACHE_VERSION, 'true', 'true'), 'v2');
+  assert.match(key.run, /gate-iroh-native-\$\{IROH_CACHE_VERSION\}-ubuntu-24.04-/);
+  assert.equal(selected(save.if, 'true', 'false', 'failure'), false, 'a failed fixture must never populate the full cache');
+  const standaloneCache = cli.steps.find(step => step.id === 'iroh-addons');
+  assert.equal(selected(standaloneCache.if, 'true', 'true'), false);
+  assert.equal(selected(standaloneCache.if, 'false', 'true'), true);
 });
 
 test('a CLI part takes the core preparation\'s packages, and installs and builds them itself without it', () => {

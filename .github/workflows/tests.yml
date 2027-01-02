@@ -419,6 +419,8 @@ jobs:
         run: echo "Exact dependency cache hit=${{ steps.dependencies.outputs.cache-hit }}; mandatory frozen install and non-compiling postinstalls completed. Cold and warm install durations are distinct measurements."
       - name: Key the canonical Iroh native outputs
         id: iroh-native-key
+        env:
+          IROH_CACHE_VERSION: ${{ needs.ci_plan.outputs.whole_tree == 'true' && 'v2' || 'v1' }}
         # The build covers the Node addon and the host and cross-target Session holders.
         # Git objects exclude Cargo scratch outputs and cover the pinned toolchain and build owner.
         run: |
@@ -434,7 +436,7 @@ jobs:
               getconf GNU_LIBC_VERSION
             } | sha256sum | cut -d ' ' -f 1
           )"
-          echo "key=gate-iroh-native-v1-ubuntu-24.04-${RUNNER_ARCH}-${inputs}" >> "$GITHUB_OUTPUT"
+          echo "key=gate-iroh-native-${IROH_CACHE_VERSION}-ubuntu-24.04-${RUNNER_ARCH}-${inputs}" >> "$GITHUB_OUTPUT"
           node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
           import { readFileSync } from 'node:fs';
           import { readPinnedRustChannel } from './packages/iroh-native/scripts/ensure-rust-toolchain.mjs';
@@ -444,10 +446,11 @@ jobs:
         id: iroh-native-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
+          path: &gate-iroh-cache-paths |
             packages/iroh-native/native
             apps/cli/.project/tmp/session-holder-publication.json
             apps/cli/.project/tmp/session-target-holder-*-publication.json
+            ${{ needs.ci_plan.outputs.whole_tree == 'true' && 'packages/iroh-native/native-test' || '' }}
           key: ${{ steps.iroh-native-key.outputs.key }}
       - name: Setup pinned Rust for shared native preparation
         if: steps.iroh-native-cache.outputs.cache-hit != 'true'
@@ -457,6 +460,27 @@ jobs:
       - name: Prepare the canonical Iroh native runtime
         if: steps.iroh-native-cache.outputs.cache-hit != 'true'
         run: pnpm --filter @happier-dev/iroh-native run build:native
+      - name: Prepare the Iroh relay fixture for the full CLI matrix
+        id: iroh-relay-fixture
+        if: ${{ needs.ci_plan.outputs.whole_tree == 'true' && steps.iroh-native-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        run: node packages/iroh-native/scripts/build-node-addon.mjs --test-relay-fixture
+      - name: Upload the Iroh addons for the full CLI matrix
+        # Core preparation is on Ubuntu 22.04. Send the two Ubuntu 24.04 addons
+        # from Gate without making each CLI part download the Gate workspace.
+        if: ${{ needs.ci_plan.outputs.whole_tree == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: &iroh-cli-test-artifact ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}gate-iroh-cli-test-addons
+          path: |
+            packages/iroh-native/native/happier-iroh-native-lifecycle.linux-x64.node
+            packages/iroh-native/native-test/happier-iroh-native-lifecycle-test.linux-x64.node
+          if-no-files-found: warn
+          # Consumed only by this run's CLI parts.
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
       - name: Generate the Protocol source inputs unit suites import
         # Protocol's build runs this generator first; run it independently so a
         # compiler failure in an earlier package cannot remove it from unit suites.
@@ -535,13 +559,10 @@ jobs:
           "import { prepareNativeCustody } from './apps/cli/src/test-setup.ts'; await prepareNativeCustody(process.argv[1]);"
           "$GITHUB_WORKSPACE/apps/cli"
       - name: Save the canonical Iroh native outputs
-        if: ${{ github.event_name != 'pull_request' && steps.iroh-native-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name != 'pull_request' && steps.iroh-native-cache.outputs.cache-hit != 'true' && (needs.ci_plan.outputs.whole_tree != 'true' || steps.iroh-relay-fixture.outcome == 'success') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            packages/iroh-native/native
-            apps/cli/.project/tmp/session-holder-publication.json
-            apps/cli/.project/tmp/session-target-holder-*-publication.json
+          path: *gate-iroh-cache-paths
           key: ${{ steps.iroh-native-key.outputs.key }}
       - name: Load the prepared Iroh native runtime
         # The loader is iroh-native's built dist; CLI unit jobs recheck it themselves.
@@ -2704,13 +2725,14 @@ jobs:
         run: pnpm --dir apps/server run test:server:db-contract
 
   cli:
-    # Eight parts each built the same packages and plugin pages, 37 to 61 minutes a part. The core preparation
-    # builds them once; a part builds them itself only when that job did not run or failed.
-    needs: [ci_plan, e2e-core-prepare]
+    # Core provides the packages and plugin pages. Gate provides the Ubuntu 24.04
+    # Iroh addons on whole-tree runs. Each part can build missing outputs locally.
+    needs: [ci_plan, e2e-core-prepare, gate-prepare]
     if: ${{ !cancelled() && needs.ci_plan.result == 'success' && (needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'candidate/'))) || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli))) }}
     name: CLI Tests (unit + integration) / part ${{ matrix.part }}/8
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -2827,8 +2849,21 @@ jobs:
           node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform session-targets
           node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: true })'
 
-      - name: Restore the Iroh addons
+      - name: Download the Iroh addons that Gate prepared
+        id: iroh-addons-download
+        if: ${{ needs.ci_plan.outputs.whole_tree == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IROH_ARTIFACT_NAME: *iroh-cli-test-artifact
+        run: |
+          destination="$RUNNER_TEMP/gate-iroh-cli-test-addons"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$IROH_ARTIFACT_NAME" --dir "$destination"
+          echo "path=$destination" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Iroh addons for standalone CLI parts
         id: iroh-addons
+        if: ${{ needs.ci_plan.outputs.whole_tree != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -2836,15 +2871,27 @@ jobs:
             packages/iroh-native/native-test/*.node
           key: cli-tests-iroh-addons-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('packages/iroh-native/rust/**', 'packages/iroh-native/rust-toolchain.toml', 'packages/iroh-native/scripts/*.mjs', '!packages/iroh-native/rust/target/**') }}
 
-      - name: Build the Iroh addons the tests connect computers with
-        if: ${{ steps.iroh-addons.outputs.cache-hit != 'true' }}
+      - name: Build missing Iroh addons
+        env:
+          IROH_ARTIFACT: ${{ steps.iroh-addons-download.outcome == 'success' && steps.iroh-addons-download.outputs.path || '' }}
         run: |
-          node packages/iroh-native/scripts/build-node-addon.mjs --addon-only
-          node packages/iroh-native/scripts/build-node-addon.mjs --test-relay-fixture
+          regular=native/happier-iroh-native-lifecycle.linux-x64.node
+          fixture=native-test/happier-iroh-native-lifecycle-test.linux-x64.node
+          for addon in "$regular" "$fixture"; do
+            if [ -n "$IROH_ARTIFACT" ] && [ -s "$IROH_ARTIFACT/$addon" ]; then
+              install -D -m 0755 "$IROH_ARTIFACT/$addon" "packages/iroh-native/$addon"
+            fi
+          done
+          if [ ! -s "packages/iroh-native/$regular" ]; then
+            node packages/iroh-native/scripts/build-node-addon.mjs --addon-only
+          fi
+          if [ ! -s "packages/iroh-native/$fixture" ]; then
+            node packages/iroh-native/scripts/build-node-addon.mjs --test-relay-fixture
+          fi
 
-      - name: Keep the Iroh addons for later runs
-        # At once, not at the end of the job: a part with one red test never saved them, so all eight built them each time.
-        if: ${{ matrix.part == 1 && steps.iroh-addons.outputs.cache-hit != 'true' }}
+      - name: Keep the Iroh addons for standalone CLI parts
+        # Save before tests run: a failing test must not prevent reuse.
+        if: ${{ needs.ci_plan.outputs.whole_tree != 'true' && matrix.part == 1 && steps.iroh-addons.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
