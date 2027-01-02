@@ -2,7 +2,9 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
+import { buildAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
 import { renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { t } from '@/text';
@@ -60,6 +62,57 @@ describe('Team catalog private labels in the settings groups', () => {
 });
 
 describe('Team catalog private labels in the model picker', () => {
+    const museAgents = ['pi', 'opencode', 'codex', 'copilot', 'kilo', 'ohMyPi', 'claude', 'grok'];
+    const museShareCases = museAgents.flatMap(agent => [null, 'team-1'].map(teamId => ({ agent, teamId })));
+
+    it.each(museShareCases)('shows a shared Muse model catalog refusal for $agent (team=$teamId)', async ({ agent, teamId }) => {
+        const agentTargetKey = buildAgentUniverseBackendTargetKey(agent);
+        const serverId = await home.addHome({ name: 'Provider Home', serverUrl: 'https://muse-catalog.example.test',
+            accountId: 'recipient', accountEncryptionMode: 'plain', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', {
+            body: { items: teamId ? [teamSummaryFixture({ id: teamId })] : [], nextCursor: null },
+        });
+        const resources = [
+            { id: 'muse', name: 'Research models', service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
+            { id: 'other', name: 'Unrelated models', service: { pluginId: 'example.accounts', localId: 'another-service' } },
+        ].map(({ id, name, service }) => TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id, teamId, resourceRevision: 1, sourceOwnerDisplayName: 'Grace Hopper',
+            displayName: { content: { t: 'plain', v: name }, recipientEnvelope: null, legacyPlaintext: true },
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+            connectedServiceSelections: [{ source: 'team_resource', resourceId: id, deliveryMode: 'brokered' }],
+            sourcePresentation: { kind: 'connected_service', service },
+        }));
+        const page = { resources, nextCursor: null, failures: [] };
+        home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { select: input => {
+            const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+            const qualified = (query: NonNullable<typeof application>) => ({
+                nextCursor: null,
+                resources: resources.map(resource => TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+                    readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+                    recoveryAction: 'retry',
+                    ...('implementationIdentity' in query ? { deliveryUnavailableReason: 'provider_catalog_unavailable' } : {}),
+                })),
+            });
+            return { body: applications ? { ...page, applicationPages: applications.map(qualified) }
+                : application ? { ...page, ...qualified(application) } : page };
+        } });
+        function Picker() {
+            const catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true, agentTargetKey, declarationProjection: null });
+            return <SessionModelPicker agentTargetKey={agentTargetKey} declarationContext={catalog.declarationContext}
+                nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative selected={null} onSelect={vi.fn()}
+                teamCredentialResources={catalog.resources} teamCredentialDisplayNames={catalog.displayNames} />;
+        }
+        const screen = await renderScreen(<Picker />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(`${t('common.unavailable')} (1)`));
+        await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain('Research models');
+            expect(screen.getTextContent()).toContain('Couldn’t list models on this machine.');
+            expect(screen.getTextContent()).not.toContain('Unrelated models');
+        });
+    });
+
     it.each(['offline', 'catalog_unavailable'] as const)('shows readable Direct share names and the lender when %s', async outcome => {
         const agentTargetKey = 'agent:happier.agent.pi/pi';
         const serverId = await home.addHome({ name: 'Provider Home', serverUrl: 'https://direct-labels.example.test',

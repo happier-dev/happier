@@ -62,11 +62,13 @@ export function projectHomeCatalogSnapshots(
     }
     const pages = snapshots.map((snapshot, index) => {
         const resources = snapshot?.data ?? [];
-        return selections[index]?.application ? resources : { unqualifiedResources: resources };
+        const application = selections[index]?.application;
+        return application ? { application, resources } : { unqualifiedResources: resources };
     });
     const resourcesByKey = mergeTeamCredentialCatalogResourcesV1(pages, demand?.connectedServiceKeys ?? null, {
         requireProviderModels: Boolean(demand && demand.applications.length > 0),
         providerApplications: demand?.applications,
+        connectedServicesByApplication: demand?.connectedServicesByApplication,
     });
     for (const key of resourceStatusByKey.keys()) if (!resourcesByKey.has(key)) resourceStatusByKey.delete(key);
     return { resources: [...resourcesByKey.values()], resourceStatusByKey, current };

@@ -8,6 +8,7 @@ import type { AgentProviderRequirementsV1 } from '../../providers/compatibility/
 import type { AccountProviderDeclarationV1 } from '../../providers/catalog/accountModelProjectionV1.js';
 import { projectAgentProviderBrokerApplications } from '../../providers/catalog/brokerApplicationProjectionV1.js';
 import { parseProviderContributionIdentityV1 } from '../../providers/contributionIdentityV1.js';
+import { resolveProviderConnectedAccountDeclarationsV1 } from '../../providers/contributions/v1.js';
 import type { TeamCredentialResourceCatalogEntryV1 } from './resourceV1.js';
 
 type ProjectedAgentDeclaration = PluginProjectionV2['agentsById'][string];
@@ -51,6 +52,8 @@ export type AgentTeamCredentialDemandV1 = Readonly<{
   applications: readonly TeamCredentialProviderApplicationQueryV1[];
   /** Connected Account services the Agent declares (`null`: no declaration resolved, no filter). */
   connectedServiceKeys: readonly string[] | null;
+  /** Services a Provider declares for each admitted application, for retaining typed catalog failures. */
+  connectedServicesByApplication?: ReadonlyMap<string, ReadonlySet<string>>;
 }>;
 
 const UNKNOWN_DEMAND: AgentTeamCredentialDemandV1 = Object.freeze({ requirements: null, applications: Object.freeze([]), connectedServiceKeys: null });
@@ -108,15 +111,32 @@ export function resolveAgentTeamCredentialDemandV1(input: Readonly<{
     const parsed = parseProviderContributionIdentityV1(declaration.contributionKey);
     return parsed ? [{ identity: parsed.identity, definition: declaration.definition }] : [];
   });
+  const providerApplications = projectAgentProviderBrokerApplications({ providers, agentTargetKey: input.agentTargetKey,
+    acceptedProtocols: brokeredUse.requirements.acceptsProtocols });
+  const connectedServicesByApplication = new Map<string, ReadonlySet<string>>();
+  for (const provider of providers) {
+    const key = buildQualifiedPluginContributionKey(provider.identity);
+    const applications = providerApplications.filter(application =>
+      buildQualifiedPluginContributionKey(application.implementationIdentity) === key);
+    if (applications.length === 0) continue;
+    const { connectedAccounts } = resolveProviderConnectedAccountDeclarationsV1(provider);
+    for (const application of applications) {
+      const services = connectedAccounts.filter(account => account.endpointTemplateIds?.includes(application.endpointTemplateId));
+      if (services.length > 0) {
+        connectedServicesByApplication.set(teamCredentialProviderApplicationKeyV1(application),
+          new Set(readAgentConnectedAccountServiceKeysV1(services)));
+      }
+    }
+  }
   return {
     requirements: brokeredUse.requirements,
     applications: [
-      ...projectAgentProviderBrokerApplications({ providers, agentTargetKey: input.agentTargetKey,
-        acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
+      ...providerApplications,
       ...projectCustomDirectTeamCredentialApplicationsV1({ agentTargetKey: input.agentTargetKey,
         acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
     ],
     connectedServiceKeys,
+    connectedServicesByApplication,
   };
 }
 
@@ -168,21 +188,33 @@ export function selectActivePoolTeamModelV1(input: Readonly<{
  */
 export function mergeTeamCredentialCatalogResourcesV1(
   pages: Iterable<readonly TeamCredentialResourceCatalogEntryV1[]
-    | Readonly<{ unqualifiedResources: readonly TeamCredentialResourceCatalogEntryV1[] }>>,
+    | Readonly<{ unqualifiedResources: readonly TeamCredentialResourceCatalogEntryV1[] }>
+    | Readonly<{ application: TeamCredentialProviderApplicationQueryV1; resources: readonly TeamCredentialResourceCatalogEntryV1[] }>>,
   connectedServiceKeys: readonly string[] | null,
-  options?: Readonly<{ requireProviderModels: boolean; providerApplications?: readonly TeamCredentialProviderApplicationQueryV1[] }>,
+  options?: Readonly<{
+    requireProviderModels: boolean;
+    providerApplications?: readonly TeamCredentialProviderApplicationQueryV1[];
+    connectedServicesByApplication?: AgentTeamCredentialDemandV1['connectedServicesByApplication'];
+  }>,
 ): Map<string, TeamCredentialResourceCatalogEntryV1> {
   const merged = new Map<string, TeamCredentialResourceCatalogEntryV1>();
   const unqualifiedProjectionByKey = new Set<string>();
   for (const page of pages) {
     const unqualified = 'unqualifiedResources' in page;
-    for (const candidate of unqualified ? page.unqualifiedResources : page) {
+    const providerServices = 'application' in page && options?.connectedServicesByApplication?.get(
+      teamCredentialProviderApplicationKeyV1(page.application));
+    const resources = unqualified ? page.unqualifiedResources : 'resources' in page ? page.resources : page;
+    for (const candidate of resources) {
       let resource = candidate;
-      if (connectedServiceKeys !== null && resource.sourcePresentation?.kind === 'connected_service'
-        && !connectedServiceKeys.includes(buildQualifiedPluginContributionKey(resource.sourcePresentation.service))) {
+      const serviceKey = resource.sourcePresentation?.kind === 'connected_service'
+        ? buildQualifiedPluginContributionKey(resource.sourcePresentation.service) : null;
+      if (connectedServiceKeys !== null && serviceKey && !connectedServiceKeys.includes(serviceKey)) {
         const providerModels = resource.providerModels.filter(model => options?.providerApplications?.some(application =>
           matchesTeamCredentialProviderApplicationV1(application, model.application)));
-        if (providerModels.length === 0) continue;
+        // A broker can refuse an applicable service before it has models to describe.
+        const providerRefusal = resource.providerModels.length === 0 && resource.readiness.kind !== 'available'
+          && providerServices && providerServices.has(serviceKey);
+        if (providerModels.length === 0 && !providerRefusal) continue;
         resource = { ...resource, connectedServiceSelections: [], providerModels };
       }
       const key = `${resource.teamId}:${resource.id}`;
