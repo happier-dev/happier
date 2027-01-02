@@ -212,15 +212,15 @@ function NotReached({ features, context }: Readonly<{ features: readonly AppFeat
 }
 
 /** What is true for how many, in one sentence. Pressing a part of it leaves only those; pressing it again shows all. */
-function Sentence({ map, clock, only, onOnly, retry }: Readonly<{
-    map: AppMap; clock: AppMapClock; only: AppFeatureSay | null; onOnly: (say: AppFeatureSay | null) => void; retry: ReactNode;
+function Sentence({ map, clock, only, onOnly, retry, resultsComplete, reading }: Readonly<{
+    map: AppMap; clock: AppMapClock; resultsComplete: boolean; reading: boolean; only: AppFeatureSay | null; onOnly: (say: AppFeatureSay | null) => void; retry: ReactNode;
 }>): ReactElement {
     const t = usePluginTranslation();
     const { colors } = usePluginTheme();
     return (
         <View style={{ maxWidth: MAP.sentenceWidthPx }} testID="qa.map.sentence">
             <HappierText variant="lead" tone="secondary">
-                {mapSentence(t, map, clock).map(({ text, say }) => say === undefined ? text : (
+                {mapSentence(t, map, clock, resultsComplete).map(({ text, say }) => say === undefined ? text : (
                     <HappierPressable key={say} selected={only === say} onPress={() => onOnly(only === say ? null : say)} testID={`qa.map.only.${say}`}
                         hitReach={{ left: 0, right: 0 }}
                         style={({ hovered, focused }) => ({ borderBottomWidth: 1, borderBottomColor: only === say ? 'transparent' : hovered ? colors.text : colors.mutedText,
@@ -229,6 +229,7 @@ function Sentence({ map, clock, only, onOnly, retry }: Readonly<{
                         <HappierText variant="lead" emphasis="medium" tone="neutral">{text}</HappierText>
                     </HappierPressable>
                 ))}
+                {resultsComplete || reading ? null : <>{' '}{t('plugins.qa.needs.incompleteAlone', 'Not every result was read, so a test may need you.')}</>}
                 {retry ? <>{' '}{retry}</> : null}
             </HappierText>
         </View>
@@ -244,6 +245,9 @@ export type AppMapViewProps = Readonly<{
     pictures: AppPictures;
     /** Some of the Project's tests couldn't be read, so the sentence may still change. */
     testsPartial: boolean;
+    resultsComplete: boolean;
+    /** Results are still on their way, so a missing one says nothing yet. */
+    reading: boolean;
     clock: AppMapClock;
     phone: boolean;
     query: string;
@@ -312,7 +316,7 @@ export function AppMapView(props: AppMapViewProps): ReactElement {
                 <QuietLink label={t('plugins.qa.map.showAll', 'Show all')} onPress={props.onShowAll} testID="qa.map.showAll" />
             </View>
         ) : <>
-            <Sentence map={map} clock={props.clock} only={only} onOnly={props.onOnly}
+            <Sentence map={map} clock={props.clock} only={only} onOnly={props.onOnly} resultsComplete={props.resultsComplete} reading={props.reading}
                 retry={props.testsPartial ? <QuietLink label={retryLabel} onPress={props.onRetry} testID="qa.map.testsRetry" /> : null} />
             {groups.map((group, index) => <Group key={group.name ?? `group:${index}`} group={group} many={many} columns={columns} context={context} />)}
             {missed.length === 0 ? null : <NotReached features={missed} context={context} />}

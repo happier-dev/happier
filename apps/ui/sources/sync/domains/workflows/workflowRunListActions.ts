@@ -71,6 +71,7 @@ export type WorkflowRunListFilter = Readonly<{
     /** `attention: 'required'` asks the server's indexed predicate, not a cached page. */
     attention?: 'required';
     states?: readonly WorkflowRunStateV1[];
+    order?: WorkflowRunListRequestV1['order'];
     origin?: 'automation' | 'direct';
     automationId?: string;
     triggerId?: string;

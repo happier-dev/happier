@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -106,10 +107,32 @@ describe('QA overview page', () => {
             await requestedHistory.promise;
             await vi.waitFor(() => expect(byId('qa.test.saved:never-run')).not.toBeNull());
             expect(byId('qa.test.saved:never-run')?.textContent).not.toContain('No result here yet');
+            expect(text()).not.toContain('Not every result was read');
         } finally {
             await act(async () => releaseHistory.resolve());
         }
         await vi.waitFor(() => expect(byId('qa.test.saved:never-run')?.textContent).toContain('No result here yet'));
+    });
+
+    it.each(['a failed continuation', 'an older Home'] as const)('reports incomplete history for %s', async refusal => {
+        const history = Array.from({ length: 9 }, (_, index) => run(`page-${index}`, 'succeeded', index));
+        await mount({
+            saved: [savedRow('other', 'Other', 'test'), savedRow('never-run', 'Never run', 'test')],
+            runs: { other: history },
+            results: Object.fromEntries(history.map(({ runId }) => [runId, { outcome: 'passed' }])),
+        }, {}, undefined, (action, input) => {
+            if (action !== 'workflow.run.list' || !input || typeof input !== 'object') return;
+            if (refusal === 'a failed continuation' && 'cursor' in input) {
+                throw new Error('Membership page unavailable');
+            }
+            if (refusal === 'an older Home' && 'order' in input) {
+                throw new PluginError({ code: 'invalid_input', failureCause: {
+                    phase: 'workflow.run.list', errorClass: 'Error', errorCode: 'invalid-params', httpStatus: 400,
+                } });
+            }
+        });
+        await vi.waitFor(() => expect(text()).toContain('Not every result was read, so a test may need you.'));
+        expect(text()).not.toContain('No result here yet');
     });
 
     it.each([false, true])('shows the Suite’s unknown branch once in the phone Test row (named failure: %s)', async namedFailure => {
@@ -187,10 +210,10 @@ describe('QA overview page', () => {
                 ? releaseNextPage.promise : undefined);
             const groupedResult = () => document.querySelector<HTMLElement>('[data-testid^="qa.needsYou."][data-testid*="Save filter"]');
             try {
-                await vi.waitFor(() => expect(groupedResult()?.textContent).toContain('Test rename'));
+                await vi.waitFor(() => expect(groupedResult()?.textContent).toContain('Test filter'));
                 const group = groupedResult()!;
                 await act(async () => group.click());
-                expect(opened).toEqual(['/workflows/runs/older?serverId=home']);
+                expect(opened).toEqual(['/workflows/runs/newer?serverId=home']);
             } finally {
                 await act(async () => releaseNextPage.resolve());
             }
@@ -202,7 +225,7 @@ describe('QA overview page', () => {
             await act(async () => firstTest.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
             await choose('Open last result');
             expect(opened).toEqual([
-                '/workflows/runs/older?serverId=home',
+                '/workflows/runs/newer?serverId=home',
                 '/workflows/runs/newer?serverId=home',
                 '/workflows/runs/older?serverId=home',
             ]);
@@ -510,6 +533,27 @@ describe('Your app', () => {
         await mountApp({ map: undefined, read: 'loading' });
         expect(byId('qa.map.loading')).not.toBeNull();
         expect(opened).toEqual([]);
+    });
+
+    it('keeps the App Map from saying all tests passed when the available results are incomplete', async () => {
+        const map = { groups: [{ features: [ledgerFeature('a', 'A', 'passed')] }], notReached: [], unreadable: 0 };
+        await mountApp({ map, overview: { ...NO_TESTS, repositoryVerdicts: new Map([['ledger', { byKey: new Map(), complete: false }]]) } });
+        expect(byId('qa.map.sentence')?.textContent).toContain('Not every result was read, so a test may need you.');
+        expect(byId('qa.map.sentence')?.textContent).not.toContain('all of them passed');
+        expect(shown()).toEqual(['A']);
+    });
+
+    it('speaks only about the shown Project’s results, and only once reading is over', async () => {
+        const map = { groups: [{ features: [ledgerFeature('a', 'A', 'passed')] }], notReached: [], unreadable: 0 };
+        await mountApp({ map, overview: { ...NO_TESTS,
+            projects: { value: [LEDGER, { ...LEDGER, key: 'store', label: 'store', workspaceId: 'ref-store', offline: true }] } } });
+        expect(byId('qa.map.sentence')?.textContent).toContain('all of them passed');
+        expect(byId('qa.map.sentence')?.textContent).not.toContain('Not every result was read');
+        for (const page of mounted.splice(0)) await page.dispose();
+
+        await mountApp({ map, overview: { ...NO_TESTS, reading: true, repositoryVerdicts: new Map() } });
+        expect(byId('qa.map.sentence')?.textContent).not.toContain('Not every result was read');
+        expect(byId('qa.map.sentence')?.textContent).not.toContain('all of them passed');
     });
 
     it('says it once when no feature has a test, and that all passed only when all did', async () => {

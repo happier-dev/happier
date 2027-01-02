@@ -243,6 +243,12 @@ export function testsPartialIn(overview: QaOverview, project: QaProject): boolea
         || tests?.value?.requestedBranchUnavailable === true || tests?.value?.truncated === true || (tests?.value?.issues.length ?? 0) > 0;
 }
 
+/** Every result of this Project's tests was read, those of saved suites that run them included. */
+function resultsCompleteIn(overview: QaOverview, project: QaProject): boolean {
+    return overview.library?.value?.verdicts.complete === true
+        && overview.repositoryVerdicts?.get(qaCheckoutKey(project))?.complete === true;
+}
+
 export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const t = usePluginTranslation();
     const { locale, accountScope } = useSurfaceContext();
@@ -412,7 +418,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const rowActions = useMemo(() => ({ t, onOpenRun }), [onOpenRun, t]);
     const withTests = new Set(tests.flatMap(test => test.project ? [test.project.key] : [])).size;
     const waiting = tests.filter(test => test.needsYou);
-    const readDone = overview.library !== undefined && overview.repositoryVerdicts !== undefined;
+    const readDone = overview.library !== undefined && overview.reading !== true;
     // Grouped by it, the list itself starts with them.
     const needsYou = (flat || grouping !== 'needsYou') && !empty && (waiting.length + red.rows.length > 0 || readDone && !red.complete);
     const narrowed = query.trim() !== '' || conditions.model.rows.length > 0;
@@ -508,7 +514,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                 )}
                 empty={app && inApp ? (
                     <AppMapView map={map} read={app.read} project={app.project.label} pictures={app.pictures} clock={clock} phone={phone}
-                        testsPartial={testsPartialIn(overview, app.project)} query={appQuery} only={only} onOnly={setOnly} returnTo={returnTo.current?.projectKey === app.project.key ? returnTo.current.name : undefined}
+                        testsPartial={testsPartialIn(overview, app.project)} resultsComplete={resultsCompleteIn(overview, app.project)} reading={!readDone} query={appQuery} only={only} onOnly={setOnly} returnTo={returnTo.current?.projectKey === app.project.key ? returnTo.current.name : undefined}
                         onShowAll={() => { setAppQuery(''); setOnly(null); }} onOpen={({ page }) => app.onFeatureChange(page.name)} onRetry={app.onRetry}
                         {...(app.onMakeMap ? { onMakeMap: app.onMakeMap } : {})} {...(app.onGoAgain ? { onGoAgain: app.onGoAgain } : {})} />
                 ) : empty ? null : (

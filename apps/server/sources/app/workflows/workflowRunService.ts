@@ -2581,12 +2581,21 @@ function workflowRunActivityWhere(): Prisma.AutomationRunWhereInput {
     };
 }
 
-function compareWorkflowRunListOrder(a: { createdAt: Date; id: string }, b: { createdAt: Date; id: string }): number {
-    return b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+type WorkflowRunListTimeField = "createdAt" | "finishedAt";
+
+function compareWorkflowRunListOrder(
+    a: { createdAt: Date; finishedAt: Date | null; id: string },
+    b: { createdAt: Date; finishedAt: Date | null; id: string },
+    timeField: WorkflowRunListTimeField = "createdAt",
+): number {
+    const aTime = a[timeField]?.getTime() ?? -Infinity;
+    const bTime = b[timeField]?.getTime() ?? -Infinity;
+    return (aTime === bTime ? 0 : bTime - aTime) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 }
 
 export async function listWorkflowRuns(params: PageOptions & Readonly<{
     accountId: string; runId?: string; origin?: "automation" | "direct"; states?: readonly WorkflowRunState[]; attention?: "required";
+    order?: WorkflowRunListRequestV1["order"];
     starter?: WorkflowRunListRequestV1['starter'];
     occurrenceKey?: WorkflowRunListRequestV1['occurrenceKey'];
     occurrences?: WorkflowRunListRequestV1['occurrences'];
@@ -2621,7 +2630,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const includeHeld = !addressed && !publicSelection && (params.attention === "required" || params.runId !== undefined || params.runIds !== undefined);
     const includeInvocationProgress = addressed || params.includeActiveWaits || params.invocationProvenance || params.includeAnsweredReviews;
     const { subjectIndex: subject } = params;
-    if (publicSelection || params.repositoryWorkflowLookupKeys !== undefined || params.occurrences !== undefined || params.occurrenceKey !== undefined || params.includeAssignmentLinks) {
+    if (publicSelection || params.order !== undefined || params.repositoryWorkflowLookupKeys !== undefined
+        || params.occurrences !== undefined || params.occurrenceKey !== undefined || params.includeAssignmentLinks) {
         const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex,
             activeOrPendingCustody: _activeOrPendingCustody, authentication: _authentication, retainedHistory: _retainedHistory, ...request } = params;
         if (!WorkflowRunListRequestV1Schema.safeParse(request).success) throw new WorkflowRunServiceError("invalid_input");
@@ -2644,7 +2654,14 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, pair]) => pair);
     const repositoryRequiresSettledCustody = params.states?.every(state =>
         AUTOMATION_RUN_TERMINAL_STATES.some(terminal => terminal === state)) ?? true;
+    const finishOrder = params.order === "finished_at";
+    const timeField = finishOrder ? "finishedAt" : "createdAt";
+    const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [
+        finishOrder ? { finishedAt: { sort: "desc", nulls: "last" } } : { createdAt: "desc" },
+        { id: "desc" },
+    ];
     const queryKey = JSON.stringify({ accountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
+        ...(finishOrder ? { order: params.order } : {}),
         ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds: computeCanonicalDomainSeparatedDigest("workflow-run-list-sources-v1", sourceArtifactIds) }),
         ...(repositoryWorkflowLookupKeys === undefined ? {} : { repositoryWorkflowLookupKeys:
             computeCanonicalDomainSeparatedDigest("workflow-run-list-repository-sources-v1", repositoryWorkflowLookupKeys) }),
@@ -2670,7 +2687,25 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
-    if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
+    if (params.cursor && (afterDate === null || !afterId || (!finishOrder && !afterDate)
+        || (finishOrder && afterDate !== "" && !Number.isFinite(Date.parse(afterDate))))) {
+        throw new WorkflowRunServiceError("invalid_input");
+    }
+    // A terminal Run with an unknown finish sorts after every dated Run.
+    const cursorTime = (row: Pick<WorkflowRunListCapturedRow, "createdAt" | "finishedAt">): string =>
+        row[timeField]?.toISOString() ?? "";
+    const nextCursorFor = (row: Pick<WorkflowRunListCapturedRow, "id" | "createdAt" | "finishedAt">): string =>
+        encodeKeysetCursorV1({ queryKey, parts: [cursorTime(row), row.id] });
+    const afterRun = (time: string | null, id: string | null): Prisma.AutomationRunWhereInput[] => {
+        if (time === null || id === null) return [];
+        if (time === "") return [{ finishedAt: null, id: { lt: id } }];
+        const date = new Date(time);
+        return [{ OR: [
+            { [timeField]: { lt: date } },
+            { [timeField]: date, id: { lt: id } },
+            ...(finishOrder ? [{ finishedAt: null }] : []),
+        ] }];
+    };
     const accountId = params.accountId;
     // A repository source has no Artifact or frozen Team audience.
     const ownerOnly = params.starter === "current_account" || repositoryWorkflowLookupKeys !== undefined;
@@ -2711,10 +2746,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ...(params.attention === "required" ? [workflowRunAttentionWhere(accountId)] : []),
             ...(activity ? [workflowRunActivityWhere()] : []),
             ...custodyConditions,
-            ...(pageAfterDate && pageAfterId ? [{ OR: [
-                { createdAt: { lt: new Date(pageAfterDate) } },
-                { createdAt: new Date(pageAfterDate), id: { lt: pageAfterId } },
-            ] }] : []),
+            ...afterRun(pageAfterDate, pageAfterId),
         ],
     } satisfies Prisma.AutomationRunWhereInput);
     const workArms = params.workSessionId === undefined ? [{}] : workflowResultRecipientArms(params.workSessionId);
@@ -2740,15 +2772,23 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const batchSize = Math.min(remaining, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
         const scanSize = exactAttention ? WORKFLOW_PAGE_DATABASE_BATCH_ROWS : batchSize;
         const { AND: pageConditions, ...where } = filters(pageAfterDate, pageAfterId);
-        const readArm = (arm: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({
-            where: { ...where, ...arm, AND: [...pageConditions, callerScope] },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: scanSize + 1,
-            select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: addressed, workflowDisplaySummaryEnvelope: !membershipOnly,
-                repositoryWorkflowLookupKey: repositoryWorkflowLookupKeys !== undefined },
-        }) as Promise<WorkflowRunListCapturedRow[]>;
-        // Merge disjoint Work indexes or occurrence chunks in the list's existing cursor order.
+        const select = { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: addressed, workflowDisplaySummaryEnvelope: !membershipOnly,
+            repositoryWorkflowLookupKey: repositoryWorkflowLookupKeys !== undefined };
+        const readArm = async (arm: Prisma.AutomationRunWhereInput): Promise<WorkflowRunListCapturedRow[]> => {
+            const page = { where: { ...where, ...arm, AND: [...pageConditions, callerScope] }, orderBy, take: scanSize + 1 };
+            if (!finishOrder || getDbProviderFromEnv(process.env, "postgres") !== "postgres") {
+                return tx.automationRun.findMany({ ...page, select }) as Promise<WorkflowRunListCapturedRow[]>;
+            }
+            // Apply the limit before Prisma reads related data. Both reads share the admitted snapshot.
+            const keys = await tx.automationRun.findMany({ ...page, select: { id: true, finishedAt: true } });
+            if (keys.length === 0) return [];
+            const rows = await tx.automationRun.findMany({ where: { id: { in: keys.map(key => key.id) } }, select });
+            const byId = new Map(rows.map(row => [row.id, row as WorkflowRunListCapturedRow]));
+            return keys.map(key => byId.get(key.id)!);
+        };
+        // Merge disjoint Work indexes or occurrence chunks in the requested cursor order.
         const rows = selectionArms.length === 1 ? await readArm(selectionArms[0]!)
-            : (await Promise.all(selectionArms.map(readArm))).flat().sort(compareWorkflowRunListOrder);
+            : (await Promise.all(selectionArms.map(readArm))).flat().sort((a, b) => compareWorkflowRunListOrder(a, b, timeField));
         const scanned = rows.slice(0, scanSize);
         const index = await readWorkflowRunAttentionIndexInTx(tx, scanned.filter(row => row.workflowCustodyState !== null), accountId);
         // These query rows belong to this batch. Attach list facts before projecting the answer.
@@ -2932,7 +2972,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                             ...(includeHeld ? { heldProgressByRunId: {} } : {}),
                             ...(params.includeAssignmentLinks ? { assignmentResultEnvelopesByRunId: {} } : {}),
                             ...(includeInvocationProgress ? { invocationProgressByRunId: {} } : {}), ...(nextCursor ? { nextCursor } : {}) }),
-                        nextCursorFor: (row) => encodeKeysetCursorV1({ queryKey, parts: [row.createdAt.toISOString(), row.id] }),
+                        nextCursorFor,
                         hasMoreAfter: (candidateIndex) => candidateIndex < candidates.length - 1 || batchHasMore,
                     });
                     return bounded;
@@ -2942,7 +2982,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                 collectedBytes = bounded.bytes;
                 if (collected.length >= wanted || !batchHasMore || bodyBudgetShortened) return { rows: collected, hasMore: batchHasMore, triggerDispositions };
                 if (!scanLast) return { rows: collected, hasMore: false, triggerDispositions };
-                pageAfterDate = scanLast.createdAt.toISOString();
+                pageAfterDate = cursorTime(scanLast);
                 pageAfterId = scanLast.id;
                 captured = await inReadSnapshot(tx => captureBatch(tx, callerScope, readPageKeys, pageAfterDate, pageAfterId, wanted - collected.length),
                     { transactionClass: "workflow-list-runs" });
@@ -2969,7 +3009,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ? { heldProgressByRunId: Object.fromEntries(membershipOnly ? [] : workflowRows.map(row => [row.id, row.heldProgress])) } : {}),
         ...(includeInvocationProgress
             ? { invocationProgressByRunId: Object.fromEntries(workflowRows.map(row => [row.id, row.invocationProgress])) } : {}),
-        ...(page.hasMore && last ? { nextCursor: encodeKeysetCursorV1({ queryKey, parts: [last.createdAt.toISOString(), last.id] }) } : {}),
+        ...(page.hasMore && last ? { nextCursor: nextCursorFor(last) } : {}),
     };
 }
 

@@ -602,6 +602,14 @@ describe('workflow Action contracts', () => {
     expect(WorkflowRunListRequestV1Schema.parse(selection)).toEqual(selection);
   });
 
+  it('refuses a finish order for Machine control at the order field', () => {
+    const request = { projection: 'machine_control', machineId: 'machine-1' } as const;
+    expect(WorkflowRunListRequestV1Schema.safeParse(request).success).toBe(true);
+    const result = WorkflowRunListRequestV1Schema.safeParse({ ...request, order: 'finished_at' });
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues.map(issue => issue.path)).toEqual([['order']]);
+  });
+
   it('round-trips lifecycle and attention filters with decimal BigInt counters', () => {
     expect(WorkflowRunListRequestV1Schema.parse({ attention: 'required' }).attention).toBe('required');
     expect(WorkflowRunListRequestV1Schema.safeParse({ attention: 'suggested' }).success).toBe(false);

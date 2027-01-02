@@ -11761,16 +11761,19 @@ definition:
   it.each([
     { response: { status: 400, data: { error: 'invalid-params' } } },
     { status: 400, code: 'invalid-params' },
-  ])('preserves the older Home rejection of opaque repository history', async nativeRefusal => {
+  ])('preserves the older Home rejection of extended Run list selections', async nativeRefusal => {
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => {
       throw Object.assign(new Error('Home refused the list request'), nativeRefusal);
     } }));
-    const input = WorkflowActionInputSchemasV1['workflow.run.list'].parse({
-      projection: 'membership', repositoryWorkflows: [{ projectIdentity: 'acme/shop', branch: 'main', normalizedRef: 'repo:.happier/workflows/cart.yaml' }],
-    });
-    await expect(owner.execute({ actionId: 'workflow.run.list', input, context: { serverIdentityId: runFixtureHomeId } }))
-      .rejects.toMatchObject({ errorCode: 'invalid_input',
-        failureCause: { phase: 'workflow.run.list', errorCode: 'invalid-params', httpStatus: 400 } });
+    for (const selection of [
+      { repositoryWorkflows: [{ projectIdentity: 'acme/shop', branch: 'main', normalizedRef: 'repo:.happier/workflows/cart.yaml' }] },
+      { order: 'finished_at', states: ['succeeded', 'failed'], sourceArtifactIds: ['saved-workflow'] },
+    ]) {
+      const input = WorkflowActionInputSchemasV1['workflow.run.list'].parse({ projection: 'membership', ...selection });
+      await expect(owner.execute({ actionId: 'workflow.run.list', input, context: { serverIdentityId: runFixtureHomeId } }))
+        .rejects.toMatchObject({ errorCode: 'invalid_input',
+          failureCause: { phase: 'workflow.run.list', errorCode: 'invalid-params', httpStatus: 400 } });
+    }
     await expect(owner.execute({ actionId: 'workflow.run.list', input: { projection: 'membership' }, context: { serverIdentityId: runFixtureHomeId } }))
       .rejects.toMatchObject({ code: 'storage_unavailable' });
   });

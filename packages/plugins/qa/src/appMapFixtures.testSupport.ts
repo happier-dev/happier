@@ -65,5 +65,6 @@ export const NO_MAP: AppMap = { groups: [], notReached: [], unreadable: 0 };
 /** A Project whose tests were read and that has none. */
 export const NO_TESTS: QaOverview = {
     projects: { value: [LEDGER] }, tests: new Map([['ledger', { value: { definitions: [], issues: [], truncated: false } }]]),
+    repositoryVerdicts: new Map([['ledger', { byKey: new Map(), complete: true }]]),
     library: { value: { definitions: [], needsYou: [], verdicts: { byKey: new Map(), complete: true } } },
 } as unknown as QaOverview;

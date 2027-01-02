@@ -234,8 +234,7 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
         expect(listQaTests(refreshed)).toEqual(listQaTests(first));
         expect.soft(cold.pages()).toMatchObject([
             { projection: 'membership', states: goingStates },
-            { projection: 'membership', limit: 8, states: ['succeeded', 'failed'] },
-            ...(count > 8 ? [{ projection: 'membership', states: ['succeeded', 'failed'], cursor: '8' }] : []),
+            { projection: 'membership', limit: 8, order: 'finished_at', states: ['succeeded', 'failed'] },
         ]);
         expect.soft(cold.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(1);
         expect.soft(cold.opened()).toHaveLength(Math.min(8, count));
@@ -243,15 +242,16 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
         expect(warm.opened()).toEqual([]);
     });
 
-    it.each([2, 20])('keeps scanning after all %i members have verdicts for a Run that finished later', async size => {
+    it.each([2, 20])('uses the later finish beyond 136 newer-created Runs for %i members', async size => {
         const tests = Array.from({ length: size }, (_, i) => `check-${i}`);
-        const older = Array.from({ length: 7 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
-        const late = run('older-created-later-finished', 'failed', 20, { finishedAt: run('finish-time', 'failed', 0).finishedAt });
-        const suite = run('last-suite', 'failed', 1);
-        const tail = Array.from({ length: 128 }, (_, i) => run(`tail-${i}`, 'succeeded', 21 + i));
-        const going = run(late.runId, 'running', 20);
+        const older = Array.from({ length: 135 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
+        const late = run('older-created-later-finished', 'failed', 200, { finishedAt: run('finish-time', 'failed', 0).finishedAt });
+        const suite = run('last-suite', 'succeeded', 1);
+        const tail = Array.from({ length: 128 }, (_, i) => run(`tail-${i}`, 'succeeded', 201 + i));
+        const going = run(late.runId, 'running', 200);
         const memberRef = (name: string) => source === 'saved' ? name : fileRow(name).workflow;
         const results = {
+            ...Object.fromEntries([...older, ...tail].map(({ runId }) => [runId, { purpose: 'suite', outcome: 'passed' }])),
             'last-suite': { purpose: 'suite', outcome: 'passed',
                 memberResults: tests.map(name => member(memberRef(name), 'passed', 1)) },
             [late.runId]: { purpose: 'suite', outcome: 'failed',
@@ -265,15 +265,16 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
         const beforeSettlement = historyReader(history([suite, ...older, going, ...tail]));
         const previous = await beforeSettlement.read();
         expect(listQaNeedsYou(previous)).toEqual({ complete: true, rows: [] });
-        expect(beforeSettlement.pages()).toHaveLength(3);
+        expect(beforeSettlement.pages()).toHaveLength(2);
 
         const settledHistory = history([suite, ...older, late, ...tail]);
         const cold = historyReader(settledHistory);
         const first = await cold.read();
         expect(needsYou(first)).toEqual([{ tests: [tests[0]], runs: [late.runId] }]);
         expect(listQaNeedsYou(first).complete).toBe(true);
-        expect(cold.pages()).toHaveLength(4);
-        expect(cold.opened()).toEqual([suite.runId, ...older.map(({ runId }) => runId), late.runId]);
+        expect(cold.pages()).toHaveLength(2);
+        expect(cold.pages()[1]).toMatchObject({ order: 'finished_at', limit: 8 });
+        expect(cold.opened()).toEqual([suite.runId, late.runId, ...older.slice(0, 6).map(({ runId }) => runId)]);
 
         const warm = historyReader(settledHistory);
         const refreshed = await warm.read(undefined, previous);
@@ -511,7 +512,7 @@ describe('QA overview', () => {
             ['workflow.definition.list', {}],
             ['workflow.run.summaries', { sourceArtifactIds: ['qa-0', 'qa-1'], recent: 1 }],
             ['workflow.run.list', { sourceArtifactIds: ['qa-0', 'qa-1'], states: goingStates, projection: 'membership' }],
-            ['workflow.run.list', { sourceArtifactIds: ['qa-0', 'qa-1'], states: ['succeeded', 'failed'], projection: 'membership', limit: 8 }],
+            ['workflow.run.list', { sourceArtifactIds: ['qa-0', 'qa-1'], states: ['succeeded', 'failed'], projection: 'membership', limit: 8, order: 'finished_at' }],
             ['workflow.run.summaries', { runIds: ['run-qa-0', 'run-qa-1'] }],
         ]);
     });
@@ -530,7 +531,7 @@ describe('QA overview', () => {
             {}, { cursor: 'next' },
             { sourceArtifactIds: ['first', 'second'], recent: 1 }, { sourceArtifactIds: ['second'], recent: 1 },
             { sourceArtifactIds: ['first', 'second'], states: goingStates, projection: 'membership' },
-            { sourceArtifactIds: ['first', 'second'], states: ['succeeded', 'failed'], projection: 'membership', limit: 8 },
+            { sourceArtifactIds: ['first', 'second'], states: ['succeeded', 'failed'], projection: 'membership', limit: 8, order: 'finished_at' },
             { runIds: ['run-first', 'run-second'] },
         ]);
     });
@@ -982,7 +983,7 @@ describe.each(['saved', 'repository'] as const)('R1 %s suite result history', so
     });
 });
 
-it.each([false, true])('keeps an off-catalog member eligible on the next page when finish time is missing: %s', async missingFinish => {
+it.each([false, true])('reads the newest dated off-catalog member, including when a Run lacks a finish time: %s', async missingFinish => {
     const memberRef = fileRow('only-in-checkout').workflow;
     const head = run('latest-suite', 'succeeded', 1);
     const earlierMember = run('earlier-member', 'failed', 7);
@@ -996,15 +997,17 @@ it.each([false, true])('keeps an off-catalog member eligible on the next page wh
             [head.runId]: { purpose: 'suite', outcome: 'passed' },
             [earlierMember.runId]: { purpose: 'suite', outcome: 'failed', workspaceRefId: 'ledger-workspace',
                 memberResults: [member(memberRef, 'failed', 7)] },
-            [laterFinish.runId]: { purpose: 'suite', outcome: 'failed', at: finish,
+            [laterFinish.runId]: { purpose: 'suite', outcome: 'failed',
                 workspaceRefId: 'ledger-workspace', memberResults: [member(memberRef, 'failed', 4)] },
         },
     };
     const reader = historyReader(history);
     const overview = await reader.read();
     expect(overview.library?.value?.verdicts.complete).toBe(true);
-    expect(listQaNeedsYou(overview).rows.flatMap(row => row.runs.map(run => run.runId))).toContain(laterFinish.runId);
-    expect(reader.opened()).toHaveLength(9);
+    expect(listQaNeedsYou(overview).rows.flatMap(row => row.runs.map(run => run.runId)))
+        .toContain(missingFinish ? earlierMember.runId : laterFinish.runId);
+    expect(reader.opened()).toHaveLength(8);
+    expect(reader.opened()).not.toContain(missingFinish ? laterFinish.runId : earlierMember.runId);
 });
 
 it('keeps both repository failures visible when settled membership is interrupted on refresh', async () => {
@@ -1206,9 +1209,10 @@ describe('repository branch results', () => {
         expect(listQaNeedsYou(overview)).toMatchObject({ complete: true, rows: [
             { project: { branch: 'main' }, runs: [{ runId: late.runId }] },
         ] });
-        expect(reader.pages()).toContainEqual(expect.objectContaining({ cursor: '8',
+        expect(reader.pages()).toContainEqual(expect.objectContaining({ order: 'finished_at', limit: 8,
             repositoryWorkflows: [expect.objectContaining({ projectIdentity: 'ledger-repo', branch: 'main' })],
         }));
+        expect(reader.pages().filter(page => page.order === 'finished_at' && page.cursor)).toEqual([]);
         expect(reader.opened()).toContain(late.runId);
         expect(reader.opened()).not.toContain(stale.runId);
     });

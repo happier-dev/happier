@@ -2951,6 +2951,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           ] });
         case 'workflow.run.list':
           expect(call.input).toMatchObject({ automationId, origin: 'automation', states: ['succeeded'] });
+          if ((call.input as { order?: string }).order !== 'finished_at') return json({
+            runs: [{ id: 'earlier-finished-run', automationId, state: 'succeeded', machineId: null, finishedAt: new Date(NOW - 1000).toISOString() }],
+          });
           if (quietRun) return json({
             runs: [{ id: quietRunId, automationId, state: 'succeeded', machineId: null, finishedAt: new Date(NOW + 1000).toISOString() }],
           });
@@ -2959,6 +2962,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           expect(call.input).toEqual({ artifactIds: [latestLearningArtifactId] });
           return json({ items: [{ artifactId: latestLearningArtifactId, createdAt: NOW + 1000 }] });
         case 'workflow.run.get':
+          if ((call.input as { runId: string }).runId === 'earlier-finished-run') {
+            return json({ run: { id: 'earlier-finished-run', machineId: null }, result: {
+              status: 'written', changedPages: 2, insufficientSample: true, artifactId: 'earlier-takeaways',
+            } });
+          }
           if (quietRun && (call.input as { runId: string }).runId === quietRunId) {
             return json({ run: { id: quietRunId, machineId: null }, result: {
               status: 'no_eligible_deploys', artifactId: 'cloud-takeaways', artifactCreatedAt: NOW,

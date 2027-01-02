@@ -20,7 +20,7 @@ type VerdictSource = Readonly<{
 type VerdictRun = VerdictSource & Readonly<{ runId: string }>;
 type HistorySelection = Pick<PluginActionInputById['workflow.run.list'], 'projection' | 'states' | 'limit' | 'cursor'>;
 type HistoryPage = Pick<RunList, 'nextCursor'> & Readonly<{
-    runs: readonly (VerdictRun & Pick<RunList['runs'][number], 'visibleTeamId' | 'workflowCustodyState' | 'finishedAt'>)[];
+    runs: readonly (VerdictRun & Pick<RunList['runs'][number], 'visibleTeamId' | 'workflowCustodyState'>)[];
 }>;
 type RunVerdicts = readonly (readonly [string, QaVerdict])[];
 type HistoryRead = Readonly<{
@@ -128,6 +128,8 @@ function sourceReadInterrupted(error: unknown): boolean {
 
 /** Each part arrives on its own, so one slow computer never holds back the rest. A missing part is still being read. */
 export type QaOverview = Readonly<{
+    /** Parts are still being read, so what is missing now isn't known to stay missing. */
+    reading?: true;
     projects?: QaProjectCatalog & Readonly<{ error?: unknown }>;
     library?: QaRead<QaLibrary>;
     tests: ReadonlyMap<string, QaProjectTestRead>;
@@ -232,10 +234,11 @@ const GOING_RUN_SELECTION = {
     states: ['queued', 'claimed', 'running', 'pause_requested', 'paused', 'interrupted', 'waiting_for_review'],
 } satisfies HistorySelection;
 
-function settledRunSelection(cursor: string | undefined): HistorySelection {
+function settledRunSelection(cursor: string | undefined): HistorySelection & { order: 'finished_at' } {
     return {
         projection: 'membership',
         states: ['succeeded', 'failed'],
+        order: 'finished_at',
         // Home's ordinary page size also fits an addressed results read.
         ...(cursor === undefined ? { limit: FIRST_HISTORY_PAGE_SIZE } : { cursor }),
     };
@@ -246,7 +249,7 @@ function historyUnsupported(error: unknown): boolean {
     return cause?.httpStatus === 400 && cause.errorCode === 'invalid-params';
 }
 
-/** Read current membership in Run order. A repository Run can settle at any position in that order. */
+/** Read the newest finished verdicts for the catalog. */
 async function readVerdicts(input: Readonly<{
     hostApi: QaHostApi;
     signal: AbortSignal;
@@ -289,18 +292,13 @@ async function readVerdicts(input: Readonly<{
             retain = false;
             reusable = undefined;
         }
-        const oldestFinish = sourcesSeen === sourceCount && byKey.size > 0
-            ? [...byKey.values()].reduce((oldest, { at }) => Math.min(oldest, Date.parse(at)), Infinity)
-            : undefined;
-        const candidates = oldestFinish === undefined ? listed
-            : listed.filter(({ finishedAt }) => finishedAt == null || Date.parse(finishedAt) > oldestFinish);
         if (first) for (const card of cards) {
             const result = card.settled ? reusable?.settledCards.get(card.runId) : undefined;
             if (result) cardResults.set(card.runId, result);
         }
         const { read, error } = await readResults(hostApi, [
             ...(first ? cards.flatMap(({ runId }) => cardResults.has(runId) ? [] : [runId]) : []),
-            ...candidates.flatMap(({ runId, workflowCustodyState }) => cardResults.has(runId)
+            ...listed.flatMap(({ runId, workflowCustodyState }) => cardResults.has(runId)
                 || (workflowCustodyState === 'settled' && reusable?.settledVerdicts.has(runId)) ? [] : [runId]),
         ], signal);
         if (first) {
@@ -314,7 +312,7 @@ async function readVerdicts(input: Readonly<{
             }
             first = false;
         }
-        for (const run of candidates) {
+        for (const run of listed) {
             const { runId, workflowCustodyState } = run;
             const settled = workflowCustodyState === 'settled';
             let verdicts = settled ? reusable?.settledVerdicts.get(runId) : undefined;
@@ -331,8 +329,7 @@ async function readVerdicts(input: Readonly<{
         cursor = page.value?.nextCursor;
         const pageFailure = page.error ?? error;
         const failure = going?.error ?? pageFailure;
-        // An older Run that overlaps an entire page of newer Runs can fall beyond this stop.
-        const done = cursor === undefined || (oldestFinish !== undefined && candidates.length === 0);
+        const done = cursor === undefined || sourcesSeen === sourceCount;
         const complete = done && failure === undefined;
         let history: HistoryRead | undefined = complete && retain && settledVerdicts.size > 0 ? {
             catalog, settledVerdicts,
@@ -459,8 +456,8 @@ async function readLibrary(hostApi: QaHostApi, serverId: string | undefined, sig
             const page = await hostApi.executeAction('workflow.run.list', {
                 ...selection, sourceArtifactIds,
             }, { signal });
-            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, sourceArtifactId, visibleTeamId, workflowCustodyState, finishedAt }) =>
-                sourceArtifactId ? [{ key: savedTestKey(sourceArtifactId), keyOf, runId: id, visibleTeamId, workflowCustodyState, finishedAt }] : []) };
+            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, sourceArtifactId, visibleTeamId, workflowCustodyState }) =>
+                sourceArtifactId ? [{ key: savedTestKey(sourceArtifactId), keyOf, runId: id, visibleTeamId, workflowCustodyState }] : []) };
         },
         publish: (verdicts, results, historyError) => {
             cardFacts ??= projectLibraryCards(definitions, summaries, results);
@@ -576,10 +573,10 @@ async function readRepositoryVerdicts(hostApi: QaHostApi, key: string, tests: Qa
             const page = await hostApi.executeAction('workflow.run.list', {
                 ...selection, repositoryWorkflows,
             }, { signal });
-            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, visibleTeamId, workflowCustodyState, finishedAt }) => {
+            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, visibleTeamId, workflowCustodyState }) => {
                 const index = page.repositoryWorkflowIndexByRunId?.[id];
                 const source = index === undefined ? undefined : files[index];
-                return source ? [{ key: source.key, keyOf: source.keyOf, runId: id, visibleTeamId, workflowCustodyState, finishedAt }] : [];
+                return source ? [{ key: source.key, keyOf: source.keyOf, runId: id, visibleTeamId, workflowCustodyState }] : [];
             }) };
         },
         publish: (verdicts, _results, historyError) => {
@@ -610,6 +607,7 @@ export async function readQaOverview(input: Readonly<{
         overview = { ...overview, ...next };
         input.onChange(overview);
     };
+    settle({ reading: true });
     if (input.previous) {
         const library = overview.library?.value;
         settle({
@@ -682,4 +680,5 @@ export async function readQaOverview(input: Readonly<{
             }));
         })(),
     ]);
+    settle({ reading: undefined });
 }

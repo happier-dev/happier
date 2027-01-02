@@ -29,12 +29,14 @@ async function fixture(seoInstalled = true, learning?: { placement: 'machine' | 
         }
         if (action === 'workflow.run.list') {
             expect(input).toMatchObject({ origin: 'automation', states: ['succeeded'], limit: 1 });
-            const { automationId } = input as { automationId: string };
+            const { automationId, order } = input as { automationId: string; order?: string };
             if (automationId === 'no-runs') return { runs: [] };
-            return { runs: [{ id: automationId, machineId: (learning?.placement === 'cloud') === (automationId === 'learning-schedule') ? null : 'learning-machine' }] };
+            const id = order === 'finished_at' ? automationId : 'earlier-finished-run';
+            return { runs: [{ id, machineId: (learning?.placement === 'cloud') === (automationId === 'learning-schedule') ? null : 'learning-machine' }] };
         }
         if (action === 'workflow.run.get') {
             const { runId } = input as { runId: string };
+            if (runId === 'earlier-finished-run') return { result: { artifactId: 'earlier-takeaways', posts: 1 } };
             return { result: { artifactId: runId === 'other-schedule' ? 'other-artifact' : 'learning-artifact', posts: 1 } };
         }
         if (action === 'artifact.create' && learning) {
@@ -43,6 +45,7 @@ async function fixture(seoInstalled = true, learning?: { placement: 'machine' | 
         }
         if (action === 'artifact.get') {
             const { artifactId } = input as { artifactId: string };
+            if (artifactId === 'earlier-takeaways') return { artifact: { body: 'Earlier takeaways' } };
             return { artifact: { body: artifactId === 'other-artifact' ? learning?.otherBody : learning?.body } };
         }
         if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.list) { options?.cloudSocialPost?.openedPage?.({ rows: [] }); return { count: 0 }; }

@@ -43,7 +43,11 @@ export async function readHostedDeployLearning(
     const options = { signal };
     const latestBySite = new Map<string, { id: string; finishedAt: string }>();
     await Promise.all(schedules.map(async ({ siteId, set }) => {
-        const page = await read.listRuns({ automationId: set.automationId, origin: 'automation', states: ['succeeded'], limit: 1 }, options);
+        const selection = {
+            automationId: set.automationId, origin: 'automation' as const, states: ['succeeded' as const],
+            order: 'finished_at' as const, limit: 1,
+        };
+        const page = await read.listRuns(selection, options);
         if (isPluginActionApprovalRequestCreated(page)) return;
         const run = page.runs[0];
         if (!run?.finishedAt || run.machineId !== null) return;

@@ -50,9 +50,11 @@ async function readSavedTakeaways(context: PluginInvocationContext) {
     if (isPluginActionApprovalRequestCreated(schedules)) return schedules;
     const takeaways: string[] = [];
     for (const { automationId } of schedules.sets) {
-        const runs = await services.actions.execute('workflow.run.list', {
-            automationId, origin: 'automation', states: ['succeeded'], limit: 1,
-        }, { signal });
+        const selection = {
+            automationId, origin: 'automation' as const, states: ['succeeded' as const],
+            order: 'finished_at' as const, limit: 1,
+        };
+        const runs = await services.actions.execute('workflow.run.list', selection, { signal });
         if (isPluginActionApprovalRequestCreated(runs)) return runs;
         const run = runs.runs[0];
         if (!run) continue;

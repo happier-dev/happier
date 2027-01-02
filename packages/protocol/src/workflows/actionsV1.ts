@@ -460,6 +460,8 @@ const WorkflowRunListSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   includeAssignmentLinks: z.optional(z.literal(true)),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
+  /** Terminal Runs by finishedAt descending, with null finish times last and descending id as the tie-breaker. */
+  order: z.optional(z.literal('finished_at')),
   /** Membership or the content-free control list for an owned Machine. */
   projection: z.optional(z.enum(['membership', 'activity', 'machine_control'])),
   /**
@@ -514,6 +516,13 @@ function checkWorkflowRunListSelectionV1(
   value: z.infer<typeof WorkflowRunListSelectionV1Schema>,
   context: Pick<z.core.$RefinementCtx<unknown>, 'addIssue'>,
 ): void {
+  if (value.projection === 'machine_control' && value.order !== undefined) {
+    context.addIssue({ code: 'custom', path: ['order'], message: 'Machine control uses creation order' });
+    return;
+  }
+  if (value.order === 'finished_at' && !value.states?.every(isTerminalAutomationRunStateV3)) {
+    context.addIssue({ code: 'custom', path: ['states'], message: 'Finish order requires a filter of terminal states' });
+  }
   if (value.includeAssignmentLinks && !isWorkflowAssignmentRunListV1(value)) {
     context.addIssue({ code: 'custom', path: ['includeAssignmentLinks'], message: 'Assignment links require a private Workflow and Automation trigger selection' });
   }
@@ -723,7 +732,7 @@ export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummar
 
 export const WorkflowActivityListRequestV1Schema = lazyZodSchema(() => z.extend(z.omit(z.strictObject(WorkflowRunListRequestV1Schema.shape), {
   projection: true, originDiscussionId: true, targetSessionId: true, underSessionId: true, invocationProvenance: true, includeActiveWaits: true, includeAnsweredReviews: true, subject: true,
-  repositoryWorkflowLookupKeys: true, workSessionId: true, includeAssignmentLinks: true,
+  repositoryWorkflowLookupKeys: true, workSessionId: true, includeAssignmentLinks: true, order: true,
 }), { includeRunDisplay: z.optional(z.boolean()) }));
 export const WorkflowActivityListResultV1Schema: z.ZodMiniObject<{
     retained: typeof WorkflowRunListResultV1Schema;

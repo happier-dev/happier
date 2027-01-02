@@ -76,9 +76,9 @@ export type QaHostFixture = Readonly<{
 
 /** Answers the reads of the page. Any other Action is the test's own. */
 export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unknown, directory?: string): unknown {
-    const { repositoryOnly, sourceArtifactIds, runIds, repositoryWorkflows, recent: recentCount, states, cursor, limit } = (input ?? {}) as Readonly<{
+    const { repositoryOnly, sourceArtifactIds, runIds, repositoryWorkflows, recent: recentCount, states, cursor, limit, order } = (input ?? {}) as Readonly<{
         repositoryOnly?: boolean; sourceArtifactIds?: readonly string[]; recent?: number; runIds?: readonly string[];
-        repositoryWorkflows?: readonly RepositoryWorkflow[]; states?: readonly MembershipRow['state'][]; cursor?: string; limit?: number;
+        repositoryWorkflows?: readonly RepositoryWorkflow[]; states?: readonly MembershipRow['state'][]; cursor?: string; limit?: number; order?: 'finished_at';
     }>;
     const runsForFile = ({ projectIdentity, branch, normalizedRef }: RepositoryWorkflow) =>
         runsOf((fixture.fileRuns?.[JSON.stringify([projectIdentity, branch])] ?? fixture.fileRuns?.[projectIdentity])?.[normalizedRef]);
@@ -94,16 +94,26 @@ export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unk
         const addressed = repositoryWorkflows
             ? repositoryWorkflows.flatMap((source, index) => runsForFile(source).map(run => ({ run, id: null, index })))
             : (sourceArtifactIds ?? []).flatMap(id => runsOf(fixture.runs?.[id]).map(run => ({ run, id, index: null })));
+        const timeOf = (run: Run) => order === 'finished_at' ? run.finishedAt ?? '' : run.createdAt;
+        const compareDescending = (left: string, right: string) => left > right ? -1 : left < right ? 1 : 0;
+        const compare = (run: Run, time: string, id: string) =>
+            compareDescending(timeOf(run), time) || compareDescending(run.runId, id);
+        const [cursorOrder, time, id] = cursor === undefined ? [] : JSON.parse(cursor);
+        if (cursor !== undefined && (cursorOrder !== (order ?? null) || typeof time !== 'string' || typeof id !== 'string')) {
+            throw new Error('Invalid history cursor');
+        }
         const sorted = addressed.filter(({ run }) => (states === undefined || states.includes(run.state))
-            && (!repositoryWorkflows || !states?.includes('failed') || run.workflowCustodyState === 'settled'))
-            .sort((left, right) => right.run.createdAt.localeCompare(left.run.createdAt) || right.run.runId.localeCompare(left.run.runId));
-        const from = cursor === undefined ? 0 : Number(cursor);
-        const to = from + (limit ?? 128); // Home's ordinary storage page when the Action omits a limit.
-        const visible = sorted.slice(from, to);
+            && (!repositoryWorkflows || !states?.includes('failed') || run.workflowCustodyState === 'settled')
+            && (cursor === undefined || compare(run, time, id) > 0))
+            .sort(({ run: left }, { run: right }) => compare(left, timeOf(right), right.runId));
+        const pageSize = limit ?? 128; // Home's ordinary storage page when the Action omits a limit.
+        const visible = sorted.slice(0, pageSize);
         return {
             projection: 'membership', metadataByRunId: {}, runs: visible.map(({ run, id }) => membershipRow(run, id)),
             ...(repositoryWorkflows ? { repositoryWorkflowIndexByRunId: Object.fromEntries(visible.map(({ run, index }) => [run.runId, index])) } : {}),
-            ...(to < sorted.length ? { nextCursor: String(to) } : {}),
+            ...(pageSize < sorted.length ? {
+                nextCursor: JSON.stringify([order ?? null, timeOf(visible[pageSize - 1]!.run), visible[pageSize - 1]!.run.runId]),
+            } : {}),
         };
     }
     if (action === 'workflow.run.summaries' && runIds) {

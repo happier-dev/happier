@@ -1184,7 +1184,7 @@ async function assertAcceptedAuthorizationCurrent(
 function translateStorageError(error: unknown, options: Readonly<{
   unconfirmedWrite?: WorkflowOperationErrorCodeV1;
   confirmedStartRefusal?: boolean;
-  repositoryWorkflowList?: true;
+  extendedWorkflowList?: true;
 }> = {}): never {
   if (error instanceof AccountRecipientKeyUnavailableError) throw error;
   // Admission validation belongs to the Start failure owner; a malformed stored
@@ -1219,7 +1219,7 @@ function translateStorageError(error: unknown, options: Readonly<{
       { cause: error }, response === undefined ? {} : { response }, typeof status === 'number' ? { status } : {});
   }
   const httpStatus = response?.status ?? status;
-  if (options.repositoryWorkflowList && httpStatus === 400 && (responseError ?? code) === 'invalid-params') {
+  if (options.extendedWorkflowList && httpStatus === 400 && (responseError ?? code) === 'invalid-params') {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_input', error: 'invalid_input',
       failureCause: { phase: 'workflow.run.list', errorClass: 'Error', errorCode: 'invalid-params', httpStatus } });
   }
@@ -1773,15 +1773,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           // Exact Run reads own their not-found projection; all other transport
           // failures are classified here before any private content is opened.
           if (isNotFound(error)) throw error;
-          const repositoryWorkflowList = operation.operation === 'list'
-            && record(operation.request).repositoryWorkflowLookupKeys !== undefined;
+          const selection = operation.operation === 'list' ? record(operation.request) : undefined;
+          const extendedWorkflowList = selection?.repositoryWorkflowLookupKeys !== undefined || selection?.order !== undefined;
           const responseCode = (error as { response?: { data?: { error?: unknown } } })?.response?.data?.error;
           const errorCode = (error as { code?: unknown })?.code;
           translateStorageError(error, operation.operation === 'admit' || operation.operation === 'delivery.handover'
             ? { unconfirmedWrite: 'workflow_outcome_unresolved',
               confirmedStartRefusal: operation.operation === 'admit' && isConfirmedActionWriteRefusal(error)
                 && responseCode !== 'currentness_conflict' && errorCode !== 'currentness_conflict' }
-            : repositoryWorkflowList ? { repositoryWorkflowList: true } : {});
+            : extendedWorkflowList ? { extendedWorkflowList: true } : {});
         }
         deps.assertCurrent?.();
         return result;

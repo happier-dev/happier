@@ -83,19 +83,19 @@ const upperFirst = (text: string, locale: string) => text === '' ? text : text.c
 export const capitalised = upperFirst;
 
 /** The sentence over the map: how many features each thing is true for, every number a piece of its own. */
-export function mapSentence(t: QaTranslate, map: AppMap, clock: AppMapClock): readonly SentencePiece[] {
+export function mapSentence(t: QaTranslate, map: AppMap, clock: AppMapClock, resultsComplete: boolean): readonly SentencePiece[] {
     const all = featuresOf(map);
     const said = new Map<AppFeatureSay, AppFeature[]>();
     for (const feature of all) {
         const say = sayOf(feature);
-        if (say === null) continue;
+        if (say === null || (say === 'not_run' && !resultsComplete)) continue;
         const list = said.get(say);
         if (list) list.push(feature);
         else said.set(say, [feature]);
     }
     if (said.get('no_test')?.length === all.length) return [{ text: t('plugins.qa.map.say.noneAtAll', 'No feature has a test linked yet.') }];
     if (said.size === 0) {
-        if (!all.every(feature => feature.state === 'passed')) return [{ text: t('plugins.qa.map.say.allTested', 'Every feature has a test.') }];
+        if (!resultsComplete || !all.every(feature => feature.state === 'passed')) return [{ text: t('plugins.qa.map.say.allTested', 'Every feature has a test.') }];
         const day = sharedDay(t, all.flatMap(feature => feature.tests), clock);
         return [{ text: day === undefined ? t('plugins.qa.map.say.allPassedAnyDay', 'Every feature has a test, and all of them passed.')
             : t('plugins.qa.map.say.allPassed', 'Every feature has a test, and all of them passed {day}.', { day }) }];
