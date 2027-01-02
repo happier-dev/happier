@@ -5,7 +5,7 @@ import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { renderHook, renderScreen, flushHookEffects } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, flushHookEffects } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { projectSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import { SessionMessageReplyReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -147,6 +147,48 @@ describe('source Session messaging invocation', () => {
         await hook.rerender({ ...params, message: { ...message, tool: { ...message.tool, name: 'another_server_message_send' } } });
         expect(hook.getCurrent()).toEqual({ status: 'unavailable' });
     });
+    it.each([true, false])('settles the held invocation reply after the first Home connect (fails: %s)', async fail => {
+        const serverUrl = 'https://invocation-first-connect.test';
+        const serverId = await homes.addHome({ name: 'First connect', serverUrl, accountId: 'alice', currentAccount: true });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { publishAppliedActiveServerSnapshot, getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } =
+            await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const previousRuntime = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const previousState = storage.getState();
+        onTestFinished(() => {
+            publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable);
+            storage.setState(previousState, true);
+        });
+        const scope = { serverId, accountId: 'alice' };
+        storage.getState().activateProfileScope(scope);
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: previousRuntime.generation + 1 });
+        const response = createDeferred<void>();
+        const route = '/v2/sessions/messages/replies/read-batch';
+        let reads = 0;
+        homes.answer(serverId, `POST ${route}`, { select: input => ({
+            ...(++reads === 1 ? { respondAfter: response.promise, ...(fail ? { status: 503 } : {}) } : {}),
+            body: { results: SessionMessageReplyReadBatchRequestV1Schema.parse(input).requests.map(key => ({ ...key, reply: {
+                v: 1, status: 'available', progress: { v: 1, mode: 'return', humanOrigin: { sessionId: 'source' },
+                    disposition: 'returned', outcome: { kind: 'pass' } },
+            } })) },
+        }) });
+        try {
+            const hook = await renderHook(useSessionMessageInvocation, { initialProps: { scope, sessionId: 'source',
+                message: sourceEntry(serverId), active: true } });
+            await flushHookEffects({ cycles: 10 });
+            expect(reads).toBe(1);
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
+            await flushHookEffects({ cycles: 4 });
+            expect(reads).toBe(1);
+            response.resolve();
+            await flushHookEffects({ cycles: 20 });
+            expect(hook.getCurrent()).toMatchObject({ targets: [{ status: 'passed' }, { status: 'failed' }, { status: 'passed' }] });
+            expect(reads).toBe(fail ? 2 : 1);
+        } finally { response.resolve(); }
+    });
+
     it('refreshes on the actual matching Home hint, then uses admitted returns without another read', async () => {
         const serverId = await homes.addHome({ name: 'Hints', serverUrl: 'https://invocation-hints.test', accountId: 'alice', currentAccount: true });
         const otherHome = await homes.addHome({ name: 'Other', serverUrl: 'https://invocation-other.test', accountId: 'alice' });

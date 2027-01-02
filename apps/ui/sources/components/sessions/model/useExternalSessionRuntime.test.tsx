@@ -993,6 +993,80 @@ describe('useExternalSessionRuntime', () => {
     await harness.unmount();
   });
 
+  it.each([true, false])('settles the running wait after the first Home connect (fails: %s)', async fail => {
+    acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
+    const harness = await renderHarness();
+    await act(async () => {
+      const state = storage.getState();
+      storage.setState({ sessions: { ...state.sessions, 'session-1': { ...state.sessions['session-1']!,
+        active: true, latestTurnId: 'same-turn', latestTurnStatus: 'in_progress' } } });
+    });
+    try {
+      await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(1));
+      const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      await act(async () => { publishHomeAccountChange(servedHome!.serverId, undefined,
+        { source: 'connected', changesCatchUp: true, firstConnect: true }); });
+      expect(runningSessionFollows).toHaveLength(1);
+      const leaseId = Reflect.get(runningSessionFollows[0]!.params as object, 'leaseId');
+      expect(leaseId).toBeTypeOf('string');
+      await act(async () => {
+        if (fail) runningSessionFollows[0]!.fail();
+        else runningSessionFollows[0]!.answer();
+      });
+      await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(2));
+      if (fail) {
+        expect(runningSessionFollows[1]!.params).not.toHaveProperty('leaseId', leaseId);
+      } else {
+        expect(runningSessionFollows[1]!.params).toHaveProperty('leaseId', leaseId);
+        await act(async () => { runningSessionFollows[1]!.fail(); });
+        await flushHookEffects();
+        expect(runningSessionFollows).toHaveLength(2);
+      }
+    } finally { await harness.unmount(); }
+  });
+
+  it('recovers a Session opened before its Home is applied and respects Home and Account replacement', async () => {
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { getAppliedActiveServerSnapshot, publishApplyingActiveServerId, publishAppliedActiveServerSnapshot } =
+      await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const target = getAppliedActiveServerSnapshot();
+    publishApplyingActiveServerId(target.serverId, target.generation);
+    expect(getActiveServerAccountScope()).toBeNull();
+
+    acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
+    const follow = vi.spyOn(sync, 'followRunningSessionConversation');
+    const harness = await renderHarness();
+    try {
+      await act(async () => {
+        const state = storage.getState();
+        storage.setState({ sessions: { ...state.sessions, 'session-1': { ...state.sessions['session-1']!,
+          active: true, latestTurnId: 'same-turn', latestTurnStatus: 'in_progress' } } });
+      });
+      expect(follow).toHaveBeenCalledTimes(1);
+      expect(runningSessionFollows).toHaveLength(0);
+      await act(async () => { publishAppliedActiveServerSnapshot(target); });
+      expect(getActiveServerAccountScope()).toMatchObject({ serverId: target.serverId, accountId: 'account-a' });
+
+      const reconnect = (serverId: string) => act(async () => {
+        publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
+        await flushHookEffects();
+      });
+      await reconnect(servedHome!.homes['srv_server-2']!.id);
+      expect(follow).toHaveBeenCalledTimes(1);
+      expect(runningSessionFollows).toHaveLength(0);
+      await reconnect(target.serverId);
+      await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(1));
+
+      await act(async () => { await servedHome!.switchAccount('srv_server-owned', 'account-b'); });
+      expect(getActiveServerAccountScope()).toMatchObject({ serverId: target.serverId, accountId: 'account-b' });
+      expect(storage.getState().sessions['session-1']).toBeUndefined();
+      await reconnect(target.serverId);
+      expect(follow).toHaveBeenCalledTimes(2);
+      expect(runningSessionFollows).toHaveLength(1);
+    } finally { await harness.unmount(); }
+  });
+
   it('follows the running Session again at its next turn when the wait broke off', async () => {
     acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
     const setTurn = (latestTurnId: string) => act(async () => {

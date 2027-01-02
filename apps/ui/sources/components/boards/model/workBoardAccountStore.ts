@@ -163,6 +163,12 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             notify();
         }
     }
+    const demandedBodyIds = () => demand.has('all') ? summaries.map(item => item.id)
+        : [...demand.keys()].filter(id => id.startsWith('board:')).map(id => id.slice(6));
+
+    const getBoardReadState = (id: string): WorkBoardReadState => readState.status !== 'ready' ? readState
+        : bodyReadStates.get(id) ?? (!summaries.some(board => board.id === id) ? readState : UNREAD_BOARD);
+
     return {
         queue,
         acknowledgeProjectedBoard(board: WorkBoardV1) {
@@ -188,8 +194,7 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             return Boolean(held && held.headerVersion >= headerVersion && held.bodyVersion >= bodyVersion);
         },
         getReadState: () => readState,
-        getBoardReadState: (id: string): WorkBoardReadState => readState.status !== 'ready' ? readState
-            : bodyReadStates.get(id) ?? (!summaries.some(board => board.id === id) ? readState : UNREAD_BOARD),
+        getBoardReadState,
         subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         /** Artifact body-only changes also arrive through the canonical head invalidation. */
         invalidateBodies(ids: readonly string[] = summaries.map(item => item.id),
@@ -248,8 +253,7 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
                     readState = { status: 'ready', hasSnapshot: true };
                     notify();
                 }
-                const wanted = demand.has('all')
-                    ? summaries.map(item => item.id) : [...demand.keys()].filter(id => id.startsWith('board:')).map(id => id.slice(6));
+                const wanted = demandedBodyIds();
                 // Join exact reads here; a slow body cannot hold its readable neighbours hostage.
                 const readBody = async (id: string): Promise<void> => {
                     // Views can close while the inventory or an earlier body is pending.
@@ -302,6 +306,8 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
                 notify();
             }
         },
+        hasUnreadyDemand: () => readState.status !== 'ready'
+            || demandedBodyIds().some(id => getBoardReadState(id).status !== 'ready'),
         /** View subscriptions stop on navigation; already-admitted writes remain owned by the Account lifetime. */
         isDemanded: (bodyDemand: string): boolean => demand.has(bodyDemand),
         retainView(start: () => () => void, bodyDemand = 'all') {

@@ -20,7 +20,10 @@ import {
     machineExternalSessionStatusGet,
 } from '@/sync/ops/machineExternalSessions';
 import { isRunningOutsideHome } from '@/sync/ops/runningSessionFollow';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { createHomeReadRecovery } from '@/sync/runtime/homeReadRecovery';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
@@ -377,14 +380,29 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         return followSignal(activity, (active) => {
             if (!active) return undefined;
             let current: AbortController | null = null;
+            const readRecovery = createHomeReadRecovery(() => follow());
             const follow = () => {
                 current?.abort();
                 const own = current = new AbortController();
-                fireAndForget(sync.followRunningSessionConversation(normalizedSessionId, own.signal)
+                readRecovery.beginRead();
+                fireAndForget(sync.followRunningSessionConversation(normalizedSessionId, own.signal, () => {
+                    if (current === own && !own.signal.aborted) readRecovery.beginRead();
+                }).then(() => {
+                    if (current === own && !own.signal.aborted) readRecovery.settle('ready');
+                }, error => {
+                    if (current === own && !own.signal.aborted) readRecovery.settle('failed');
+                    throw error;
+                })
                     .finally(() => { if (current === own) current = null; }),
                     { tag: 'externalSession.followRunningSession', logError: false });
             };
-            const unsubscribe = apiSocket.onReconnected(follow);
+            const unsubscribe = isEmbedWindowContext() ? apiSocket.onReconnected(follow) : subscribeHomeAccountChange(event => {
+                if (event.source !== 'connected') return;
+                if (event.firstConnect) readRecovery.onFirstConnect();
+                else follow();
+            }, { serverIds: [sessionServerId ?? getActiveServerSnapshot().serverId],
+                reconnect: { readNotCurrent: () => true },
+            });
             const followAgain = () => { if (!current) follow(); };
             followAgainRef.current = followAgain;
             follow();
@@ -393,7 +411,7 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
                 if (followAgainRef.current === followAgain) followAgainRef.current = null;
             };
         });
-    }, [activity, normalizedSessionId, runningOutsideHome, runtimeEnabled]);
+    }, [activity, normalizedSessionId, runningOutsideHome, runtimeEnabled, sessionServerId]);
     // A wait breaks off when the Session's host is replaced; the turn that starts or ends next shows it is there again.
     React.useEffect(() => { if (outsideTurn !== null) followAgainRef.current?.(); }, [outsideTurn]);
 

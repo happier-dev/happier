@@ -2,10 +2,11 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import type { Socket } from 'socket.io-client';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const homes = createHomeGovernanceHarness();
@@ -14,7 +15,8 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { storage } = await import('@/sync/domains/state/storage');
-const { apiSocket } = await import('@/sync/api/session/apiSocket');
+const { publishHomeAccountChange, subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { retryActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { useHomeHubArtifactLayout } = await import('./useHomeHubArtifactLayout');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 afterEach(async () => {
@@ -23,28 +25,6 @@ afterEach(async () => {
     await connection?.dispose();
     connection = undefined;
     await homes.reset();
-});
-
-it('re-reads the Home layout Artifact on a socket reconnect only while its last read did not succeed', async () => {
-    const serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://home-layout-reconnect.test', accountId: 'account-a' });
-    connection = await restoreServerAccountForTest({ serverUrl: 'https://home-layout-reconnect.test', accountId: 'account-a', request: homes.request });
-    installHomeGovernanceBoundaries(homes);
-    const scope = { serverId, accountId: 'account-a' };
-    storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
-    // The socket transport is the boundary: capture the reconnect signal it delivers to subscribers.
-    const reconnected: (() => unknown)[] = [];
-    const onReconnected = apiSocket.onReconnected.bind(apiSocket);
-    vi.spyOn(apiSocket, 'onReconnected').mockImplementation(listener => { reconnected.push(listener); return onReconnected(listener); });
-    const hook = await renderHook(useHomeHubArtifactLayout, { wrapper: ({ children }: React.PropsWithChildren) =>
-        <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
-    await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
-    expect(reconnected.length).toBeGreaterThan(0);
-    const layoutReads = () => homes.requests.filter(request => request.serverId === serverId && request.path.startsWith('/v1/artifacts')).length;
-    const before = layoutReads();
-    for (const listener of reconnected) await listener();
-    await new Promise(resolve => setTimeout(resolve, 50));
-    // A ready layout receives its Artifact's changes through the changes catch-up after a reconnect.
-    expect(layoutReads()).toBe(before);
 });
 
 it.each(['revision', 'absence'] as const)('reuses the held Home layout %s when its card is presented again', async (initial) => {
@@ -142,40 +122,91 @@ it.each(['revision', 'absence'] as const)('reuses the held Home layout %s when i
     await vi.waitFor(() => expect(layoutReads()).toBe(readsOnReturn + 1));
 });
 
-it('keeps one cold layout read when the Home socket reconnects during the missing Artifact response', async () => {
-    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
-    const { encodeBase64 } = await import('@/encryption/base64');
-    const accountId = 'account-home';
-    const serverUrl = 'https://home-layout-cold-absence.test';
-    const artifact = createHomeHubArtifactHttpBoundary(accountId);
-    const secret = new Uint8Array(32).fill(7);
-    const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret) };
-    const currentness = createLegacyAccountEncryptionCurrentnessFixture({ secret });
-    const reconnected: (() => unknown)[] = [];
-    let reconnectDelivered = false;
-    let layoutReads = 0;
-    connection = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request: async (url, init) => {
-        const path = new URL(String(url)).pathname;
-        if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
-        if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
-        const isBatch = path === '/v1/artifacts/read' && init?.method === 'POST'
-            && JSON.parse(String(init.body)).artifactIds?.includes(artifact.artifactId);
-        if (isBatch && ++layoutReads === 1) {
-            for (const listener of reconnected) {
-                reconnectDelivered = true;
-                void listener();
+it.each(['saved sign-in', 'ordinary reconnect', 'Retry', 'successful cold read', 'failed cold read', 'failed read at reconnect', 'layout already ready'] as const)(
+    'reads the layout once per needed attempt after %s',
+    async scenario => {
+        const accountId = 'layout-account';
+        const serverUrl = 'https://home-layout-cold.test';
+        const artifact = createHomeHubArtifactHttpBoundary(accountId);
+        const firstRead = createDeferred<void>();
+        const baseline = scenario === 'saved sign-in' || scenario.endsWith('cold read');
+        const pending = scenario.endsWith('cold read') || scenario === 'failed read at reconnect';
+        let allowConnect = !baseline;
+        const expectedFailure = scenario !== 'successful cold read' && scenario !== 'layout already ready';
+        let unavailable = expectedFailure;
+        let layoutReads = 0;
+        const sockets = new Map<Socket, () => Socket>();
+        connection = await restoreServerAccountForTest({
+            serverUrl, accountId,
+            configureSocket(socket) {
+                configureConnectedServerSocketBoundary(socket);
+                if (typeof socket.auth !== 'object' || socket.auth.clientType !== 'user-scoped'
+                    || socket.auth.clientPurpose !== 'sync') return;
+                const connect = socket.connect.bind(socket);
+                sockets.set(socket, connect);
+                socket.connect = () => allowConnect ? connect() : socket;
+            },
+            async request(url, init) {
+                const path = new URL(String(url)).pathname;
+                const batch = path === '/v1/artifacts/read' && init?.method === 'POST' ? JSON.parse(String(init.body)) : null;
+                if ((batch && (!pending || batch.projection !== 'headers') && batch.artifactIds?.includes(artifact.artifactId))
+                    || (path === `/v1/artifacts/${artifact.artifactId}` && (!init?.method || init.method === 'GET'))) {
+                    layoutReads++;
+                    const fails = unavailable;
+                    if (pending && layoutReads === 1) await firstRead.promise;
+                    if (fails) return Response.json({ error: 'artifact_content_unavailable' }, { status: pending ? 409 : 503 });
+                }
+                return artifact.request(url, init);
+            },
+        });
+        const scope = { serverId: connection.home.id, accountId };
+        storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope, artifacts: {} });
+        const connects: boolean[] = [];
+        const detach = subscribeHomeAccountChange(event => {
+            if (event.source === 'connected') connects.push(event.firstConnect === true);
+        }, { serverIds: [scope.serverId], reconnect: { readNotCurrent: () => true } });
+        try {
+            const hook = await renderHook(useHomeHubArtifactLayout, { wrapper: ({ children }: React.PropsWithChildren) =>
+                <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
+            await vi.waitFor(() => expect(layoutReads).toBeGreaterThan(0));
+            if (!baseline) await vi.waitFor(() => expect([...sockets.keys()].some(socket => socket.connected)).toBe(true));
+            if (!pending) {
+                await vi.waitFor(() => expect(hook.getCurrent().status).toBe(expectedFailure ? 'error' : 'ready'));
             }
+            const before = layoutReads;
+            unavailable = false;
+            connects.length = 0;
+            if (scenario === 'Retry') {
+                const beforeRetry = [...sockets.keys()];
+                await retryActiveServerConnection();
+                await vi.waitFor(() => expect([...sockets.keys()].some(socket => !beforeRetry.includes(socket) && socket.connected)).toBe(true));
+            } else if (scenario === 'failed read at reconnect') {
+                // Isolate this wake from the socket's separate Artifact catch-up.
+                publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+            } else {
+                await vi.waitFor(() => expect(sockets.size).toBeGreaterThan(0));
+                if (!baseline) {
+                    const socket = [...sockets.keys()].find(candidate => candidate.connected)!;
+                    socket.connected = false;
+                    for (const listener of socket.listeners('disconnect')) listener('transport close');
+                }
+                allowConnect = true;
+                for (const [socket, connect] of sockets) {
+                    if (socket.listeners('connect').length > 0) connect();
+                }
+            }
+            await vi.waitFor(() => expect(connects).toContain(baseline || scenario === 'Retry'));
+            if (pending) {
+                expect(layoutReads).toBe(1);
+                expect(hook.getCurrent().status).toBe('loading');
+            }
+            firstRead.resolve();
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            await flushHookEffects({ cycles: 4 });
+            expect(layoutReads).toBe(before + (expectedFailure ? 1 : 0));
+        } finally {
+            firstRead.resolve();
+            detach();
         }
-        return artifact.request(url, init);
-    } });
-    const scope = { serverId: connection.home.id, accountId };
-    storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope, artifacts: {} });
-    const subscribe = apiSocket.onReconnected.bind(apiSocket);
-    vi.spyOn(apiSocket, 'onReconnected').mockImplementation(listener => { reconnected.push(listener); return subscribe(listener); });
-    const hook = await renderHook(useHomeHubArtifactLayout, { wrapper: ({ children }: React.PropsWithChildren) =>
-        <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
-    await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
-    await flushHookEffects({ cycles: 4 });
-    expect(reconnectDelivered).toBe(true);
-    expect(layoutReads).toBe(1);
-});
+    },
+);

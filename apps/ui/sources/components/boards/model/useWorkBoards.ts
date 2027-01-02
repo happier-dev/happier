@@ -11,7 +11,7 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
-import { apiSocket } from '@/sync/api/session/apiSocket';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
@@ -202,7 +202,10 @@ function useBoardStore(bodyDemand = 'headers') {
                     reconcileArtifacts(storage.getState().artifactWorkBoardArtifacts);
                     // Board changes made while the socket was down reach `storage.artifacts` through the changes
                     // catch-up above; a reconnect re-reads only a read that did not succeed.
-                    const unsubscribeReconnect = apiSocket.onReconnected(() => invalidate(false));
+                    const readNotCurrent = () => shouldContinue() && domain.hasUnreadyDemand();
+                    const unsubscribeReconnect = subscribeHomeAccountChange(event => {
+                        if (event.source === 'connected' && readNotCurrent()) invalidate(false);
+                    }, { serverIds: [scope.serverId], reconnect: { readNotCurrent } });
                     return () => { invalidation.stop(); refresh = null; unsubscribeArtifacts(); unsubscribeReconnect(); };
                 }, demand);
                 if (!held) refresh?.();

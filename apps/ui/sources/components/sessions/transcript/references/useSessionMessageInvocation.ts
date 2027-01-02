@@ -8,12 +8,11 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/references';
 import { readSessionMessageReplies, sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
 import { readReturnedAnswerRequestKey } from '@/sync/domains/session/input/returnedAnswer';
+import { createHomeReadRecovery } from '@/sync/runtime/homeReadRecovery';
 import { subscribeSessionMessageReplyInvalidation } from '@/sync/runtime/sessionMessageReplyInvalidation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionMessageInvocation, type SessionMessageInvocationEntry } from './readSessionMessageInvocation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
-import { apiSocket } from '@/sync/api/session/apiSocket';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 
 export type SessionMessageInvocationTarget = Readonly<{
     target: SessionMessageInvocationV1['targets'][number]['target'];
@@ -77,25 +76,26 @@ export function useSessionMessageInvocation(input: Readonly<{
     const [reading, setReading] = React.useState(false);
     const scopeKey = JSON.stringify([input.scope?.serverId, input.scope?.accountId]);
 
+    const recovery = React.useRef<ReturnType<typeof createHomeReadRecovery> | null>(null);
+
     React.useEffect(() => {
         if (!input.scope || !input.active || !requests.length) return;
         const scope = input.scope;
-        const unsubscribe = subscribeSessionMessageReplyInvalidation(scope, requests, refresh);
-        const disconnected = apiSocket.onReconnected(() => {
-            const active = getActiveServerAccountScope();
-            if (active?.accountId === scope.accountId && areServerProfileIdentifiersEquivalent(active.serverId, scope.serverId)) refresh();
+        return subscribeSessionMessageReplyInvalidation(scope, requests, refresh, {
+            onFirstConnect: () => recovery.current?.onFirstConnect(),
         });
-        return () => { unsubscribe(); disconnected(); };
     }, [input.scope?.serverId, input.scope?.accountId, input.active, requests]);
     React.useEffect(() => {
         if (!input.scope || !input.active || !invocation || !requests.length) return;
         let current = true;
+        const readRecovery = recovery.current = createHomeReadRecovery(refresh);
         setReading(true);
         void readSessionMessageReplies({ scope: input.scope, requests, isCurrent: () => current }).then(replies => {
             if (!current) return;
             setSnapshot({ invocation, scopeKey, replies }); setReading(false);
+            readRecovery.settle([...replies.values()].some(reply => reply.status === 'unavailable') ? 'failed' : 'ready');
         });
-        return () => { current = false; };
+        return () => { current = false; recovery.current = null; };
     }, [input.scope?.serverId, input.scope?.accountId, input.active, invocation, requests, revision]);
 
     const returns = input.returnedAnswers ?? EMPTY_RETURNS;

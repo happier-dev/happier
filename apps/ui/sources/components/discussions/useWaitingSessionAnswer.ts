@@ -4,11 +4,11 @@ import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sess
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { readSessionInputResultForAction } from '@/sync/api/session/sessionInputResultActions';
 import { readSessionMessageReplies, sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
-import { apiSocket } from '@/sync/api/session/apiSocket';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { executeSessionMessageReplyReview } from '@/sync/ops/actions/sessionMessageReplyReview';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
+import { createHomeReadRecovery } from '@/sync/runtime/homeReadRecovery';
 import { subscribeSessionMessageReplyInvalidation } from '@/sync/runtime/sessionMessageReplyInvalidation';
 
 type Question = Readonly<{ sessionId: string; localId: string; messageId: string }>;
@@ -53,6 +53,7 @@ export function useWaitingSessionAnswer(input: Readonly<{
     [active, discussionId, input.sessionIds, input.messages]);
     const questions = React.useMemo(() => JSON.parse(questionsKey) as readonly Question[], [questionsKey]);
     const [revision, refresh] = React.useReducer((value: number) => value + 1, 0);
+    const recovery = React.useRef<ReturnType<typeof createHomeReadRecovery> | null>(null);
     const [answer, setAnswer] = React.useState<ReadAnswer | null>(null);
     const shown = answer && questions.some(question => sessionMessageReplyKey(question) === answer.key) ? answer : null;
     const shownRef = React.useRef(shown);
@@ -60,34 +61,45 @@ export function useWaitingSessionAnswer(input: Readonly<{
 
     React.useEffect(() => {
         if (!questions.length) return;
-        const unsubscribe = subscribeSessionMessageReplyInvalidation(scope, questions, refresh);
-        const disconnected = apiSocket.onReconnected(refresh);
-        return () => { unsubscribe(); disconnected(); };
+        return subscribeSessionMessageReplyInvalidation(scope, questions, refresh, {
+            onFirstConnect: () => recovery.current?.onFirstConnect(),
+        });
     }, [scope.serverId, scope.accountId, questions]);
     React.useEffect(() => {
         if (!questions.length) return;
         let current = true;
+        const readRecovery = recovery.current = createHomeReadRecovery(refresh);
         void (async () => {
             const replies = await readSessionMessageReplies({ scope, requests: questions, isCurrent: () => current });
             if (!current) return;
+            let failed = [...replies.values()].some(reply => reply.status === 'unavailable');
             for (const question of questions) {
                 const key = sessionMessageReplyKey(question);
                 const reply = replies.get(key);
                 if (reply?.status !== 'available' || !reply.awaitsPersonReview) continue;
                 const { acceptedTurnId, outcome } = reply.progress;
                 if (!acceptedTurnId || outcome?.kind !== 'answer' || !('result' in outcome)) continue;
-                if (shownRef.current?.key === key && shownRef.current.acceptedTurnId === acceptedTurnId) return;
+                if (shownRef.current?.key === key && shownRef.current.acceptedTurnId === acceptedTurnId) {
+                    readRecovery.settle('ready');
+                    return;
+                }
                 const read = await readSessionInputResultForAction({ sessionId: question.sessionId, localId: question.localId }, scope);
                 if (!current) return;
-                if (!read.ok || !('result' in read) || read.result.kind !== 'final_text'
+                if (!read.ok) {
+                    failed = true;
+                    continue;
+                }
+                if (!('result' in read) || read.result.kind !== 'final_text'
                     || read.result.messageRef?.messageId !== outcome.result.messageId) continue;
+                readRecovery.settle('ready');
                 setAnswer({ key, question, acceptedTurnId, text: read.result.text });
                 return;
             }
             // A Home that couldn't be read says nothing about the answer on screen.
             if ([...replies.values()].some(reply => reply.status !== 'unavailable')) setAnswer(null);
+            readRecovery.settle(failed ? 'failed' : 'ready');
         })();
-        return () => { current = false; };
+        return () => { current = false; recovery.current = null; };
     }, [scope.serverId, scope.accountId, questions, revision]);
 
     return React.useMemo(() => shown && discussionId ? { key: shown.key, sessionId: shown.question.sessionId, text: shown.text,

@@ -15,7 +15,7 @@ import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/doma
 import { loadHomeHubLayoutWarmCache, peekHomeHubLayoutWarmCache, saveHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
-import { apiSocket } from '@/sync/api/session/apiSocket';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { waitForPendingAuthenticatedHomeDescriptor } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readConfirmedUsagePlanCount, subscribeUsagePlanCount } from '@/sync/api/account/usageQueryInvalidation';
 import { InvalidateSync } from '@/utils/sessions/sync';
@@ -235,7 +235,13 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
                     }, { artifacts: [artifactId] });
                     // The layout Artifact's changes while away arrive through the changes catch-up into
                     // `storage` above; a reconnect re-reads only a layout whose last read did not succeed.
-                    const reconnect = apiSocket.onReconnected(() => { if (domain.getSnapshot().status !== 'ready') invalidate(); });
+                    const readNotCurrent = () => {
+                        const state = domain.getSnapshot();
+                        return isCurrent() && (state.status !== 'ready' || state.preview === true) && !state.failedIntent;
+                    };
+                    const reconnect = subscribeHomeAccountChange(event => {
+                        if (event.source === 'connected' && readNotCurrent()) invalidate();
+                    }, { serverIds: [scope.serverId], reconnect: { readNotCurrent } });
                     detach = () => { invalidation.stop(); unsubscribe(); reconnect(); };
                     invalidate();
                 }

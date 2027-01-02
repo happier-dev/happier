@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { ReactNode } from 'react';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createArtifactStoreBoundary, createArtifactBodyUpdateFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -15,9 +15,12 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Socket } from 'socket.io-client';
 import { configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+
 const requests: string[] = [];
 const unreadable = new Set<string>();
 let pendingList: Readonly<{ started: () => void; response: Promise<void> }> | null = null;
+let pendingRead: Readonly<{ path: string; fail: boolean; response: Promise<void> }> | null = null;
 const homeSockets: Socket[] = [];
 const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 // Real Account, Artifact store, sync and Action owners run; only the Home HTTP boundary is observed.
@@ -34,6 +37,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
             pendingList = null;
             pending.started();
             await pending.response;
+        }
+        if (pendingRead?.path === url.pathname && (!init?.method || init.method === 'GET')) {
+            const pending = pendingRead;
+            pendingRead = null;
+            await pending.response;
+            if (pending.fail) return Response.json({ error: 'invalid_request' }, { status: 400 });
         }
         if (unreadable.has(url.pathname)) return Response.json({ error: 'invalid_request' }, { status: 400 });
         return await artifacts.handle(`${url.pathname}${url.search}`, init);
@@ -280,6 +289,45 @@ describe('Board body reads', () => {
         } finally {
             unreadable.delete(path);
             await screen.unmount();
+        }
+    });
+
+    it.each([
+        { connection: 'first connect', resource: 'body', fail: true },
+        { connection: 'reconnect', resource: 'inventory', fail: true },
+        { connection: 'first connect', resource: 'body', fail: false },
+    ])('settles a held Board $resource read after $connection (fails: $fail)', async ({ connection, resource, fail }) => {
+        const id = '22222222-2222-4222-8222-222222222231';
+        const path = resource === 'body' ? `/v1/artifacts/${id}` : '/v1/artifacts';
+        expect(await createDefaultActionExecutor().execute('boards.apply', { intent: { kind: 'create', board: { id, name: 'Pending Board' } } },
+            { serverId: runtime.serverId, surface: 'ui', bypassApprovals: true })).toMatchObject({ ok: true });
+        requests.length = 0;
+        const response = createDeferred<void>();
+        const reads = () => requests.filter(request => request === `GET ${path}`).length;
+        pendingRead = { path, fail, response: response.promise };
+        const hook = await renderHook<ReturnType<typeof useWorkBoard> | ReturnType<typeof useWorkBoardSummaries>>(
+            resource === 'body' ? () => useWorkBoard(id) : () => useWorkBoardSummaries(),
+            { wrapper: runtime.Wrapper });
+        try {
+            await vi.waitFor(() => expect(reads()).toBe(1));
+            expect(hook.getCurrent()).toEqual(resource === 'body' ? null : []);
+            await act(async () => {
+                publishHomeAccountChange(runtime.serverId, undefined, { source: 'connected', changesCatchUp: true,
+                    ...(connection === 'first connect' ? { firstConnect: true } : {}) });
+            });
+            expect(reads()).toBe(1);
+            response.resolve();
+            const board = { id, name: 'Pending Board' };
+            await vi.waitFor(() => {
+                if (resource === 'body') expect(hook.getCurrent()).toMatchObject(board);
+                else expect(hook.getCurrent()).toEqual(expect.arrayContaining([expect.objectContaining(board)]));
+            });
+            await flushHookEffects({ cycles: 4 });
+            expect(reads()).toBe(fail ? 2 : 1);
+        } finally {
+            pendingRead = null;
+            response.resolve();
+            await hook.unmount();
         }
     });
 

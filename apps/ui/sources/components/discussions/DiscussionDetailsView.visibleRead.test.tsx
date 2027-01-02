@@ -22,6 +22,7 @@ import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sess
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { useWaitingSessionAnswer } from './useWaitingSessionAnswer';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import {
@@ -330,11 +331,12 @@ describe('DiscussionDetailsView visible read', () => {
     });
 
     /** The Home after the person's own Session finished its answer on somebody else's computer while no App was open. */
-    function answerWaits({ answerPolicy = 'drafts_for_approval', computer = 'restricted', reviewer = 'session', ownSession = true }: Readonly<{
+    function answerWaits({ answerPolicy = 'drafts_for_approval', computer = 'restricted', reviewer = 'session', ownSession = true, holdFirstReply }: Readonly<{
         answerPolicy?: 'drafts_for_approval' | 'when_addressed';
         computer?: 'restricted' | 'full' | 'own';
         reviewer?: 'session' | 'model';
         ownSession?: boolean;
+        holdFirstReply?: Readonly<{ response: Promise<void>; fail: boolean }>;
     }> = {}) {
         const sessionId = 'guest-reviewer', acceptedTurnId = 'finished-turn', answerText = 'The migration misses an index.';
         const asked: DiscussionOpenedMessageV1 = { ...message(1, true), localId: 'asked', content: { v: 1, parts: [
@@ -375,8 +377,15 @@ describe('DiscussionDetailsView visible read', () => {
             : { disposition: 'returned', outcome: { kind: 'answer', publicationRef: { kind: 'discussion',
                 discussion: { serverId: address.serverId, discussionId: 'discussion-a' }, messageId: 'message-2' } } }) });
         const input = `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(requestLocalId)}`;
-        homes.answer(address.serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: () => ({ body: { results: [{ sessionId, localId: requestLocalId,
-            reply: { v: 1, status: 'available', progress: progress(), ...(home.state === 'waiting' && answerPolicy === 'drafts_for_approval' ? { awaitsPersonReview: true } : {}) } }] } }) });
+        let first = true;
+        homes.answer(address.serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: () => {
+            const held = first ? holdFirstReply : undefined;
+            first = false;
+            return { ...(held ? { respondAfter: held.response, ...(held.fail ? { status: 503 } : {}) } : {}),
+                body: { results: [{ sessionId, localId: requestLocalId,
+                    reply: { v: 1, status: 'available', progress: progress(),
+                        ...(home.state === 'waiting' && answerPolicy === 'drafts_for_approval' ? { awaitsPersonReview: true } : {}) } }] } };
+        } });
         homes.answer(address.serverId, `POST ${input}/reply`, { select: () => {
             home.state = 'declined';
             return { body: { v: 1, ok: true, progress: progress() } };
@@ -396,6 +405,36 @@ describe('DiscussionDetailsView visible read', () => {
         await vi.waitFor(() => expect(viewableHumanMessages().length).toBeGreaterThan(0));
         return screen;
     }
+
+    it.each([true, false])('shows the waiting answer when the first Home connect precedes the reply (fails: %s)', async fail => {
+        const { publishAppliedActiveServerSnapshot, getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } =
+            await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const previousRuntime = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const previousState = getStorage().getState();
+        const scope = { serverId: address.serverId, accountId: 'viewer' };
+        getStorage().getState().activateProfileScope(scope);
+        publishAppliedActiveServerSnapshot({ serverId: address.serverId, serverUrl: 'https://discussion.test', generation: previousRuntime.generation + 1 });
+        const response = createDeferred<void>();
+        const waiting = answerWaits({ holdFirstReply: { response: response.promise, fail } });
+        const repository = { reply: async () => { throw new Error('Viewing the answer must not post it'); } };
+        const hook = await renderHook(() => useWaitingSessionAnswer({ scope, active: true, discussionId: 'discussion-a',
+            sessionIds: [waiting.sessionId], messages: [waiting.asked], repository }));
+        try {
+            await vi.waitFor(() => expect(waiting.readsReplies()).toBe(1));
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            await act(async () => { publishHomeAccountChange(address.serverId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true }); });
+            expect(waiting.readsReplies()).toBe(1);
+            response.resolve();
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ text: waiting.answerText }));
+            expect(waiting.readsReplies()).toBe(fail ? 2 : 1);
+        } finally {
+            response.resolve();
+            await hook.unmount();
+            publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable);
+            getStorage().setState(previousState, true);
+        }
+    });
 
     it.each(['session', 'model'] as const)('shows the waiting answer of a %s reviewer on a Restricted computer and posts it once across reloads', async reviewer => {
         const waiting = answerWaits({ reviewer });

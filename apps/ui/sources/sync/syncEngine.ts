@@ -14576,7 +14576,7 @@ class Sync {
       }
 
       /** While the person looks at a conversation the Home doesn't keep, the running Session tells the page when its Agent adds something. */
-      async followRunningSessionConversation(sessionId: string, signal: AbortSignal): Promise<void> {
+      async followRunningSessionConversation(sessionId: string, signal: AbortSignal, onReadSucceeded?: () => void): Promise<void> {
           if (!isRunningOutsideHome(storage.getState().sessions[sessionId])) return;
           const leaseId = randomUUID();
           while (!signal.aborted) {
@@ -14585,6 +14585,7 @@ class Sync {
                   sessionId, serverId: this.getExternalSessionServerScope(sessionId), leaseId, signal: requestSignal ?? signal,
               }));
               await this.getOrCreateMessagesSync(sessionId).invalidateAndAwait({ signal });
+              onReadSucceeded?.();
           }
       }
 
