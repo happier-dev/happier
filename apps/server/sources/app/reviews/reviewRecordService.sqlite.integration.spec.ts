@@ -379,6 +379,12 @@ describe('durable Review lifecycle metadata', () => {
         // A Review in a later round also names that round's Run; one in its first round has nothing to add.
         expect(byLaterRun.items[0]?.currentRoundWorkflowRunId).toBe('run-2');
         expect(byRun.items.find(item => item.reviewId === directId)).not.toHaveProperty('currentRoundWorkflowRunId');
+        // A round started from the Review's own page names no Session: the Review stays with the one it came from.
+        const { sourceSessionId: _named, ...unnamed } = start;
+        expect(await inTx(tx => writeReviewRoundState(tx, { reviewId: directId, actorAccountId: accountId,
+            metadata: { ...unnamed, currentRoundOrdinal: 2, startedAt: 30, workflowRunId: 'run-3' } }))).toBe(true);
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId: directId } }))
+            .toMatchObject({ currentRoundOrdinal: 2, sourceSessionId: session.id, sourceSessionSeq: 7 });
         expect((await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, sourceSessionId: session.id, limit: 5 })))
             .items.map(item => item.reviewId).sort()).toEqual([artifactId, directId].sort());
 

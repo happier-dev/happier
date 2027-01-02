@@ -31,11 +31,14 @@ export async function assertReviewRoundBinding(binding: ReviewRoundBindingV1): P
     await assertReviewRoundBindingInTx(db, binding);
 }
 
-/** A round covers its source Session up to that Session's seq at round start. The writer must be able to read it. */
+/**
+ * A round covers its source Session up to that Session's seq at round start. The writer must be able to read it.
+ * A round that names no Session, such as one started from the Review's own page, leaves the stored one as it is.
+ */
 async function readSourceSessionPosition(tx: Tx, input: Readonly<{ metadata: ReviewRoundStartMetadataV1;
     actorAccountId: string; authentication?: SessionAccessAuthentication }>) {
     const sessionId = input.metadata.sourceSessionId;
-    if (!sessionId) return { sourceSessionId: null, sourceSessionSeq: null };
+    if (!sessionId) return {};
     const access = await buildSessionAccessWhere({ mode: 'effective_access_v1', tx, accountId: input.actorAccountId, capability: 'readTranscript',
         authentication: input.authentication ?? { env: process.env, authority: 'account_automation', authenticationEvidence: undefined } });
     const session = await tx.session.findFirst({ where: { AND: [{ id: sessionId }, access] }, select: { seq: true } });
