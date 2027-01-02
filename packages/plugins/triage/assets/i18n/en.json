@@ -418,6 +418,7 @@
   "plugins.triage.surface.reviewChooser.refused": "The pull request changed or the review could not be started. The linked session is still available.",
   "plugins.triage.surface.reviewChooser.partial": "Some of the review engines you chose did not start. Trying again starts only those, and the reviews already running are left alone.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier could not confirm whether the review started. It will not be started a second time.",
+  "plugins.triage.surface.reviewChooser.unknownRetry": "We couldn’t confirm whether the review started. Start it again: if it’s already there, it opens.",
   "plugins.triage.surface.reviewChooser.openFailed": "The linked session could not be opened.",
   "plugins.triage.surface.reviewChooser.preparing": "Getting the pull request’s code and a session ready. This can take a minute.",
   "plugins.triage.surface.reviewChooser.open": "Open session",

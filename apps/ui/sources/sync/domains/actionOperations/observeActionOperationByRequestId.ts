@@ -29,6 +29,8 @@ type RequestObservation = Readonly<{
     requesterScopedLookup?: true;
     /** Keep following an issued request after its exact lookup returns no operation. */
     waitForPublication?: boolean;
+    /** A foreground receipt check returns to its caller when the owner cannot answer. */
+    returnOnUnavailable?: true;
     /** A successful exact miss on the initial recovery read or a reconnect read. */
     onRecoveryMiss?: (signal: AbortSignal) => Promise<'settled' | 'observe'>;
     /** A domain may publish its own request change when the controller cannot push to this Account. */
@@ -98,7 +100,7 @@ export function observeActionOperation(input: OperationObservation & (
                         finish(retained, retainedComplete);
                         return;
                     }
-                    if (!retained && page.items.length === 0 && recoveryWake && input.onRecoveryMiss) {
+                    if (!retained && page.items.length === 0 && page.nextCursor === null && recoveryWake && input.onRecoveryMiss) {
                         recoveryWake = false;
                         if (await input.onRecoveryMiss(readController.signal) === 'settled') {
                             finish(null);
@@ -148,6 +150,11 @@ export function observeActionOperation(input: OperationObservation & (
             } catch (error) {
                 if (finished) return;
                 const code = readRpcErrorCode(error);
+                if (input.requestIdentity && input.returnOnUnavailable) {
+                    if (code) input.onUnavailable?.(code);
+                    finish(retained && retainedComplete && isActionOperationTerminal(retained.state) ? retained : null);
+                    return;
+                }
                 if (isActionOutcomeUnknownErrorCodeV1(readActionErrorCodeV1(error) ?? code)) {
                     // The operation may have published before this read lost its reply.
                     if (!rereadAfterUnknown) {
@@ -189,7 +196,7 @@ export function observeActionOperation(input: OperationObservation & (
         if (finished) { releaseObservation(); return; }
         releases.push(releaseObservation);
         const wake = () => { void read(); };
-        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => {
+        if (!(input.requestIdentity && input.returnOnUnavailable)) releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => {
             recoveryWake = Boolean(input.requestIdentity && input.onRecoveryMiss);
             wake();
         }));

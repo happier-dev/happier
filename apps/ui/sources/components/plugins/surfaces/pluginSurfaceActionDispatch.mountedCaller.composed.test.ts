@@ -852,7 +852,8 @@ it.each([
     expect(outcome).toMatchObject({ ok: false, code: 'unavailable', reason, retryable, actionHandlerInvocation: 'notStarted' });
 });
 
-it('presents the checkout Ask from a confirmed mounted Start while its signed reply waits for the linked Session', async () => {
+it.each(['delivered', 'cut', 'abort', 'lookup lost', 'computer away', 'reachable miss', 'filtered guest miss'] as const)(
+    'settles a mounted tracked Start with %s', async delivery => {
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -863,6 +864,10 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
     const { createActionOperationRunner } = await import('../../../../../cli/src/daemon/actionOperations/actionOperationRunner');
     const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
     const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { createRpcCallError, MACHINE_RPC_UNREACHABLE_ERROR_CODE } = await import('@happier-dev/protocol/rpcErrors');
+    const { createPluginSurfaceActionDispatchHandler } = await import('./pluginSurfaceActionDispatch');
+    const guest = delivery === 'filtered guest miss';
+    const manual = delivery === 'lookup lost' || delivery === 'computer away' || delivery === 'reachable miss' || guest;
     const home = rpcHomes.get('server-client-action')!;
     const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
     const scope = { accountId: lifetime.scope.accountId, machineId: 'mounted-start-machine' };
@@ -910,9 +915,43 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
     });
     accountBrowserRelay.enabled = true;
     onTestFinished(() => { accountBrowserRelay.enabled = false; });
+    const { ACTION_OPERATION_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/operations/actionIdsV1');
+    let guestReads = 0;
+    const guestList = guest ? await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
+        serverIdentityId: 'srv_client_action', accountId: scope.accountId, machineId: scope.machineId, installationId,
+        actionId: ACTION_OPERATION_LIST_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'none',
+        custodian: { accountId: 'shared-custodian', displayName: 'Machine owner' },
+        execute(value) {
+            guestReads++;
+            expect(value).toMatchObject({ requestIdentity: { actionId, requestId } });
+            // The requester carrier hides settled receipts once a Machine share is withdrawn.
+            return { items: [], nextCursor: null };
+        },
+    }) : undefined;
+    const submitted: Array<RequestInit['body']> = [];
     network.setHttpResponder(async (url, init) => {
         const request = new URL(String(url));
-        return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
+        if (request.pathname === '/v1/actions/action.invoke') {
+            submitted.push(init?.body);
+            if (delivery === 'reachable miss' && submitted.length === 1) throw new TypeError('Failed to fetch');
+            const answer = await boundary.handle(request, init);
+            if (guestList && submitted.length === 1) {
+                await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+                    id: scope.machineId, accountId: scope.accountId, machine: {
+                        activeAt: Date.now(), access: guestList.machine.access, installationId,
+                        installationMlDsa65PublicKey: guestList.machine.installationMlDsa65PublicKey,
+                    },
+                })]);
+            }
+            if (delivery === 'cut' || delivery === 'lookup lost' || delivery === 'computer away' || guest) {
+                throw new TypeError('Failed to fetch');
+            }
+            if (delivery === 'abort') throw new DOMException('Response aborted before headers', 'AbortError');
+            if (answer) return answer;
+        }
+        return await boundary.handle(request, init) ?? await guestList?.handle(request, init)
+            ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init)
+            ?? (request.pathname.startsWith('/v1/artifacts/') ? Response.json({}, { status: 404 }) : null);
     });
     await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
         id: scope.machineId, accountId: scope.accountId, machine: {
@@ -920,8 +959,14 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
             installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         },
     })]);
+    let operationReads = 0;
     daemonRpc.mockImplementation(async request => {
         if (request.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+            operationReads++;
+            expect(request.payload).toMatchObject({ requestIdentity: { actionId, requestId } });
+            if (guest || delivery === 'computer away' || (delivery === 'lookup lost' && operationReads === 1)) {
+                throw createRpcCallError({ errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE, error: 'computer away' });
+            }
             return store.list({ ...scope, ...(request.payload as { requestIdentity?: { actionId: string; requestId: string } }) });
         }
         if (request.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
@@ -944,17 +989,54 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
     });
     let confirmations = 0;
     const dispatchAbort = new AbortController();
-    const dispatch = dispatchPluginSurfaceAction({ action: identity, input, actionRequestId: requestId,
-        signal: dispatchAbort.signal,
-        activeMountedUi: true, callerPluginId: caller.pluginId, callerContributionLocalId: caller.contributionLocalId,
-        callerBinding: mountedBinding, callerPageOrigin: { kind: 'machine', machineId: scope.machineId }, actionAccountLifetime: lifetime,
-        requestCurrentIntent: async ({ fingerprint }) => {
+    const bindings = { callerBinding: mountedBinding,
+        callerPageOrigin: { kind: 'machine' as const, machineId: scope.machineId }, actionAccountLifetime: lifetime,
+        requestCurrentIntent: async ({ fingerprint }: Parameters<NonNullable<Parameters<typeof dispatchPluginSurfaceAction>[0]['requestCurrentIntent']>>[0]) => {
             expect(store.list(scope).items).toEqual([]);
             confirmations++;
-            return { status: 'approved', fingerprint };
+            return { status: 'approved' as const, fingerprint };
         },
         contributedAction: { ...scope, serverId: home.id, accountLifetime: lifetime,
-            onApprovalPending: pendingApproval.requestApproval }, resolveContributedAction: () => declaration,
+            onApprovalPending: pendingApproval.requestApproval }, resolveContributedAction: () => declaration };
+    if (manual) {
+        const dispatch = createPluginSurfaceActionDispatchHandler({ ...bindings, pluginId: caller.pluginId,
+            contributionId: caller.contributionLocalId });
+        const press = () => dispatch({ version: 1, method: 'executeAction',
+            surface: surfaceContext(caller.pluginId), requestId, payload: { action: identity, input } },
+        { activeMountedUi: true, signal: dispatchAbort.signal });
+        try {
+            releaseCheckout();
+            const unknown = { retryable: true, requestId, diagnostics: ['plugin_ui_action_outcome_unknown'] };
+            const first = await press();
+            expect(first, JSON.stringify({ submissions: submitted.length, guestReads, operationReads })).toMatchObject(unknown);
+            expect(submitted).toHaveLength(1);
+            expect(guest ? guestReads : operationReads).toBe(1);
+            const recovered = await press();
+            if (guest || delivery === 'computer away') {
+                expect(recovered).toMatchObject(unknown);
+            } else {
+                expect(recovered).toEqual({ type: 'linked', ...relation });
+                // Losing the retry response at the bridge still keeps this settled press.
+                expect(await press()).toEqual(recovered);
+            }
+            expect(submitted).toHaveLength(delivery === 'reachable miss' ? 2 : 1);
+            if (guest) expect(guestReads).toBe(2);
+            else expect(operationReads).toBe(2);
+            expect(confirmations).toBe(1);
+            expect(linked).toEqual([relation]);
+            if (delivery === 'reachable miss') expect(submitted[1]).toEqual(submitted[0]);
+        } finally {
+            stopRecording();
+            dispatchAbort.abort();
+            lifetime.retire();
+            pendingApproval.dispose();
+            actionOperationStore.reset();
+        }
+        return;
+    }
+    const dispatch = dispatchPluginSurfaceAction({ ...bindings, action: identity, input, actionRequestId: requestId,
+        signal: dispatchAbort.signal,
+        activeMountedUi: true, callerPluginId: caller.pluginId, callerContributionLocalId: caller.contributionLocalId,
     });
     let dispatchResult: Awaited<typeof dispatch> | undefined;
     let dispatchError: unknown;
@@ -1005,6 +1087,7 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
         releaseCheckout();
         expect(await dispatch, dispatchEvidence()).toEqual({ ok: true, result: { type: 'linked', ...relation } });
         expect(linked).toEqual([relation]);
+        expect(submitted).toHaveLength(1);
         expect(presented).toEqual([approval.artifactId]);
     } finally {
         stopRecording();

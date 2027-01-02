@@ -419,6 +419,7 @@
   "plugins.triage.surface.reviewChooser.refused": "Запрос на слияние изменился или проверку не удалось запустить. Связанная сессия по-прежнему доступна.",
   "plugins.triage.surface.reviewChooser.partial": "Некоторые из выбранных движков проверки не запустились. Повторная попытка запустит только их, а уже идущие проверки останутся без изменений.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier не смог подтвердить запуск проверки и не будет запускать её повторно.",
+  "plugins.triage.surface.reviewChooser.unknownRetry": "Не удалось подтвердить, началось ли ревью. Запустите его ещё раз: если оно уже есть, оно откроется.",
   "plugins.triage.surface.reviewChooser.openFailed": "Не удалось открыть связанную сессию.",
   "plugins.triage.surface.reviewChooser.preparing": "Готовим код запроса на слияние и сессию. Это может занять минуту.",
   "plugins.triage.surface.reviewChooser.open": "Открыть сессию",

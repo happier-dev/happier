@@ -417,6 +417,7 @@
   "plugins.triage.surface.reviewChooser.refused": "El pull request cambió o no se pudo iniciar la revisión. La sesión vinculada sigue disponible.",
   "plugins.triage.surface.reviewChooser.partial": "Algunos de los motores de revisión que elegiste no se iniciaron. Volver a intentarlo inicia solo esos y deja intactas las revisiones ya en curso.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier no pudo confirmar si comenzó la revisión y no la iniciará por segunda vez.",
+  "plugins.triage.surface.reviewChooser.unknownRetry": "No pudimos confirmar si la revisión se inició. Iníciala de nuevo: si ya existe, se abrirá.",
   "plugins.triage.surface.reviewChooser.openFailed": "No se pudo abrir la sesión vinculada.",
   "plugins.triage.surface.reviewChooser.preparing": "Preparando el código de la pull request y una sesión. Puede tardar un minuto.",
   "plugins.triage.surface.reviewChooser.open": "Abrir sesión",

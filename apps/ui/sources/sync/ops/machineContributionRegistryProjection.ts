@@ -22,6 +22,7 @@ import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/
 import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { FilesystemUploadOutputAnswerSchema, type FileUploadSourceV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { observeActionOperation, observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { listActionOperations } from '@/sync/ops/actionOperations';
 import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperations/subscribeActionOperationByRequestId';
 import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, readEnvironmentTelemetryActionCarrier, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
 import type { PluginUiHostApiErrorPayloadV1, PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
@@ -67,7 +68,9 @@ export type { DeferredDaemonProjection, DaemonProjectionSectionCache } from './m
 import type { DaemonProjectionSectionStore } from './machineProjectionSectionStore';
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+import { createApprovalArtifactAccess } from '@/sync/ops/actions/approvalReading';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { readHttpRequestHeaderRevisions, readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
@@ -78,7 +81,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { isEnvironmentDatabaseAdmissionV1, projectDeploymentReadAdmissionV1, projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { PluginActionFailureResponseV1Schema } from '@happier-dev/protocol/plugins/actions/failureResponse';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { executeOriginalAccountMachineAction, projectPortableActionHomeInput } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, projectPortableActionHomeInput, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
 // The projection revision/listener registry lives in its own dependency-light
 // owner so the canonical machine-state writer can advance it without importing
@@ -240,7 +243,8 @@ export type MachinePluginSecretDeleteResult =
 
 export type MachinePluginStructuredMessageActionResult =
     | Readonly<{ supported: true; result: DaemonPluginStructuredMessageActionExecuteResponse }>
-    | Readonly<{ supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown'; failureCause?: ActionFailureCauseV1 }>;
+    | Readonly<{ supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown'; failureCause?: ActionFailureCauseV1;
+        resumeResponse?: (signal?: AbortSignal) => Promise<MachinePluginStructuredMessageActionResult> }>;
 
 export type MachinePluginActionSchemasReadResult =
     | Readonly<{ supported: true; result: DaemonPluginActionSchemasReadResponse }>
@@ -1088,8 +1092,10 @@ function projectMachinePluginActionExecutionResponse(result: ActionExecuteResult
     });
 }
 
-function projectObservedMachinePluginActionResult(operation: ActionOperationSnapshotV1 | null): MachinePluginStructuredMessageActionResult {
-    const terminal = operation ? readActionOperationTerminalResultV1(operation) : null;
+function projectObservedMachinePluginActionResult(
+    operation: ActionOperationSnapshotV1 | null,
+    terminal = operation ? readActionOperationTerminalResultV1(operation) : null,
+): MachinePluginStructuredMessageActionResult {
     if (!terminal) return { supported: false, reason: 'outcomeUnknown' };
     if (!terminal.ok) {
         const refusal = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(operation?.result);
@@ -1108,6 +1114,8 @@ export async function machinePluginStructuredMessageActionExecute(
     opts: Readonly<MachinePluginActionExecuteOptions & {
         /** The mounted host presents and observes the existing durable approval. */
         onApprovalPending?: (registration: ActionApprovalRegistration) => void;
+        /** Only the mounted host can keep the sealed press for foreground recovery. */
+        retainResponseRecovery?: true;
         /** Host-owned declaration; never part of the plugin invocation DTO. */
         operation?: ActionOperationDeclarationV1;
         /** The mounted host is presenting this exact Environment request for a Person. */
@@ -1120,13 +1128,56 @@ export async function machinePluginStructuredMessageActionExecute(
     }>,
 ): Promise<MachinePluginStructuredMessageActionResult> {
     let issued = false;
+    let operationRequestId = opts.requestId ?? (opts.operation ? randomUUID() : undefined);
+    const lookupOperation = async (lifetime: ServerAccountScopeLifetime | null | undefined, signal: AbortSignal | undefined,
+        onMiss?: () => void): Promise<ActionOperationSnapshotV1 | null> => {
+        if (!issued || !opts.operation || !lifetime?.isCurrent() || !operationRequestId
+            || signal?.aborted || opts.isCurrent?.() === false) return null;
+        const requestIdentity = { actionId: opts.qualifiedActionId, requestId: operationRequestId };
+        const { scope } = lifetime;
+        const requesterScopedLookup = opts.foreignPage || isUiAccountActionForeignMachine(scope, machineId);
+        const operation = await withActionAccountRequestSignal({ accountLifetime: lifetime }, signal, ownedSignal =>
+            observeActionOperationByRequestId({
+                ...scope, machineId, requestIdentity, signal: ownedSignal,
+                ...(requesterScopedLookup ? { requesterScopedLookup: true } : {}),
+                waitForPublication: false, returnOnUnavailable: true,
+                ...(onMiss ? { onRecoveryMiss: async lookupSignal => {
+                    // A requester-scoped list can omit a receipt when the Machine share is unlisted.
+                    // An exact Machine RPC under the same Account can confirm an authoritative miss.
+                    if (requesterScopedLookup) {
+                        const page = await listActionOperations({
+                            ...scope, machineId, signal: lookupSignal, request: { requestIdentity },
+                        });
+                        if (page.items.length > 0 || page.nextCursor !== null) return 'settled';
+                    }
+                    onMiss();
+                    return 'settled';
+                } } : {}),
+                onUpdate: snapshot => {
+                    if (snapshot.state === 'running' && snapshot.progress?.kind === 'phase' && snapshot.progress.approval) {
+                        opts.onApprovalPending?.(snapshot.progress.approval.artifactId);
+                    }
+                },
+            }));
+        return lifetime.isCurrent() && !signal?.aborted && opts.isCurrent?.() !== false ? operation : null;
+    };
+    const readSettlement = (operation: ActionOperationSnapshotV1 | null) => {
+        if (!operation) return null;
+        const terminal = readActionOperationTerminalResultV1(operation);
+        return terminal && (terminal.ok || !isActionOutcomeUnknownErrorCodeV1(terminal.errorCode))
+            ? { terminal, projected: projectObservedMachinePluginActionResult(operation, terminal) } : null;
+    };
+    const recoverDirectSettlement = async () =>
+        readSettlement(await lookupOperation(opts.accountLifetime, opts.signal))?.projected
+        ?? { supported: false as const, reason: 'outcomeUnknown' as const };
     try {
         if (!isMachinePluginActionScopeCurrent(opts)) {
             return { supported: false, reason: 'error' };
         }
+        const requestOptions = operationRequestId ? { ...opts, requestId: operationRequestId } : opts;
         const machineRequest = opts.expectedContributorOccurrenceId === undefined
             ? undefined : buildMachinePluginActionExecuteRequest(machineId, opts.actionFile
-                ? { ...opts, fileUploadSourceId: opts.actionFile.source.sourceId } : opts);
+                ? { ...requestOptions, fileUploadSourceId: opts.actionFile.source.sourceId } : requestOptions);
         const payload = machineRequest ?? opts;
         if (opts.actionFile && (!machineRequest || payload.invocation?.kind !== 'clientPluginAction'
             || !opts.accountLifetime || opts.mountedHostedUiAction)) {
@@ -1206,7 +1257,8 @@ export async function machinePluginStructuredMessageActionExecute(
                     const portableInput = projectPortableActionHomeInput(telemetryCarrier.actionInput, account);
                     actionInput = { ...actionInput, input: projectNativeJsonValueForTransport(portableInput) as typeof actionInput.input };
                 }
-                const requestId = payload.requestId ?? randomUUID();
+                const requestId = payload.requestId ?? operationRequestId ?? randomUUID();
+                operationRequestId = requestId;
                 // The containing Session belongs to requester context. The
                 // Action wrapper carries only the contributor and its operands.
                 const target = { kind: 'machine' as const, machineId };
@@ -1265,7 +1317,10 @@ export async function machinePluginStructuredMessageActionExecute(
                         unsubscribe();
                     };
                 };
-                let result = await executeOriginalAccountMachineAction({ account, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                const responseRecovery: UiActionResponseRecovery | undefined = opts.operation && opts.retainResponseRecovery
+                    ? {} : undefined;
+                const originalInput = actionInput;
+                const response = await executeOriginalAccountMachineAction({ account, actionId: ACTION_INVOKE_ACTION_ID_V1,
                     requestId, machineId, authority, input: actionInput,
                     ...(pluginInvocation ? { pluginInvocation } : {}),
                     ...(invocation ? { invocation: { ...invocation,
@@ -1274,14 +1329,73 @@ export async function machinePluginStructuredMessageActionExecute(
                         } } : {}),
                     } } : {}),
                     ...(opts.signal ? { signal: opts.signal } : {}),
+                    ...(responseRecovery ? { responseRecovery } : {}),
                     ...(opts.timeoutMs == null ? {} : { timeoutMs: opts.timeoutMs }), onTransportIssued: onSignedTransportIssued });
                 stopObservingCheckoutApproval?.();
                 stopObservingCheckoutApproval = undefined;
-                result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
-                    requestId, scope: account.accountLifetime.scope, signal: opts.signal, onApprovalPending });
-                if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown',
+                const { scope } = account.accountLifetime;
+                const followApproval = (result: ActionExecuteResult, signal?: AbortSignal) =>
+                    resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput: originalInput,
+                        requestId, scope, signal, onApprovalPending });
+                const result = await followApproval(response, opts.signal);
+                if (result.ok || !isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+                    return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
+                }
+                const unknown = { supported: false as const, reason: 'outcomeUnknown' as const,
                     ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
-                return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
+                if (result.effectAttempted === false || !issued) return unknown;
+                const settlement = readSettlement(await lookupOperation(account.accountLifetime, opts.signal));
+                if (settlement) return settlement.projected;
+                const resume = responseRecovery?.resume;
+                if (!resume || opts.signal?.aborted || !account.accountLifetime.isCurrent()) return unknown;
+                return { ...unknown, resumeResponse: async signal => {
+                    if (!isMachinePluginActionScopeCurrent(opts) || opts.isCurrent?.() === false || signal?.aborted) return unknown;
+                    const retryAccount = await captureLazyActionAccountContext(serverId, signal, undefined, scope).catch(() => null);
+                    if (!retryAccount) return unknown;
+                    try {
+                        return await withActionAccountRequestSignal(retryAccount, signal, async ownedSignal => {
+                            const approvals = createApprovalArtifactAccess({
+                                read: artifactId => retryAccount.fetchArtifact(artifactId, { signal: ownedSignal, prepareRecipientKeys: false }),
+                            });
+                            const observation: { settlement: ReturnType<typeof readSettlement>; missing: boolean } = {
+                                settlement: null, missing: false,
+                            };
+                            const resumed = await resume({
+                                account: retryAccount, signal: ownedSignal,
+                                readApproval: async (artifactId, originalRequestId) => {
+                                    const saved = await approvals.read(artifactId);
+                                    if (saved.kind === 'missing') return null;
+                                    const request = saved.kind === 'found' ? saved.request : null;
+                                    if (!request || request.v !== 2 || !('actionId' in request) || request.actionId !== ACTION_INVOKE_ACTION_ID_V1
+                                        || request.executionOriginV1?.requestId !== originalRequestId) throw new Error('action_approval_unavailable');
+                                    return buildActionExecuteResultFromRecordedApprovalExecution(request) ?? {
+                                        ok: true, result: { kind: 'approval_request_created', artifactId, actionId: request.actionId },
+                                    };
+                                },
+                                readOperation: async (_machineId, _requestId, initial) => {
+                                    observation.settlement = readSettlement(await lookupOperation(retryAccount.accountLifetime, ownedSignal,
+                                        () => { observation.missing = true; }));
+                                    // The transport can rejoin the sealed request only after the owner answered with an exact miss.
+                                    return observation.settlement?.terminal ?? (observation.missing ? initial : { ...initial });
+                                },
+                            });
+                            if (observation.settlement) return observation.settlement.projected;
+                            const settled = await followApproval(resumed, ownedSignal);
+                            if (settled.ok || !isActionOutcomeUnknownErrorCodeV1(settled.errorCode)) {
+                                return { supported: true, result: projectMachinePluginActionExecutionResponse(settled) };
+                            }
+                            if (observation.missing && settled.effectAttempted !== false) {
+                                const joined = readSettlement(await lookupOperation(retryAccount.accountLifetime, ownedSignal));
+                                if (joined) return joined.projected;
+                            }
+                            return unknown;
+                        });
+                    } catch {
+                        return unknown;
+                    } finally {
+                        retryAccount.dispose();
+                    }
+                } };
             } finally {
                 stopObservingCheckoutApproval?.();
                 account.dispose();
@@ -1299,7 +1413,12 @@ export async function machinePluginStructuredMessageActionExecute(
         });
         if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
         const parsed = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(response);
-        if (!parsed.success) return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
+        if (!parsed.success) return issued ? await recoverDirectSettlement() : { supported: false, reason: 'error' };
+        if (issued && opts.operation && !parsed.data.ok && parsed.data.effectAttempted !== false
+            && isActionOutcomeUnknownErrorCodeV1(parsed.data.code)) {
+            return readSettlement(await lookupOperation(opts.accountLifetime, opts.signal))?.projected
+                ?? { supported: true, result: parsed.data };
+        }
         if (opts.actionFile && opts.accountLifetime && parsed.data.ok) {
             const { file, source } = opts.actionFile;
             const scope = opts.accountLifetime.scope;
@@ -1362,7 +1481,11 @@ export async function machinePluginStructuredMessageActionExecute(
         // Home's definite admission refusal is a typed cause, never an unknown outcome.
         const homeRefusal = readHomeRpcAdmissionRefusal(error);
         if (homeRefusal) return { supported: true, result: homeRefusal };
-        return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
+        const failure = opts.operation ? parseActionExecuteFailure(error) : null;
+        if (failure?.effectAttempted === false) {
+            return { supported: true, result: projectMachinePluginActionExecutionResponse(failure) };
+        }
+        return issued ? recoverDirectSettlement() : { supported: false, reason: 'error' };
     }
 }
 

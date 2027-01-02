@@ -428,7 +428,11 @@ function isSameActionFileSource(file: MountedActionFile, input: unknown): boolea
 
 type MountedActionFile = Readonly<{ file: Blob; source: import('@happier-dev/protocol/actions/filesystemActionFamily').FileUploadSourceV1 }>;
 
+type ResumeMountedActionResponse = (signal?: AbortSignal) => Promise<Readonly<{ outcome: PluginSurfaceActionDispatchOutcome; unresolved?: true }>>;
+
 export type DispatchPluginSurfaceActionInput = Readonly<{
+    /** Owned by the mounted facade for a press that has lost its response. */
+    retainActionResponse?: (resume: ResumeMountedActionResponse) => boolean;
     /** The bound Environment placement may relay its own contributed page reads. */
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     actionFile?: MountedActionFile;
@@ -3830,6 +3834,7 @@ async function executeContributedAction(
                 ...(input.actionFile ? { actionFile: input.actionFile } : {}),
                 ...(presentedByPerson ? { presentedByPerson: true } : {}),
                 ...(mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),
+                ...(input.retainActionResponse && admittedOperation ? { retainResponseRecovery: true } : {}),
                 ...(caller && readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) ? { foreignPage: true } : {}),
                 // Local admission consumes the view's currentness. The finite result
                 // belongs to its Account after this point, even if that view detaches.
@@ -3887,27 +3892,41 @@ async function executeContributedAction(
                 result = await execute(binding.machineId, { ...options, presentUserIntent: confirmed.presentUserIntent });
             }
 
-            if (!result.supported) {
-                if (result.reason === 'outcomeUnknown') {
-                    return actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput, { failureCause: result.failureCause })
-                        ?? actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput)!;
+            const projectSettlement = (settlement: Awaited<ReturnType<typeof execute>>): PluginSurfaceActionDispatchOutcome => {
+                if (!settlement.supported) {
+                    if (settlement.reason === 'outcomeUnknown') {
+                        return actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput, { failureCause: settlement.failureCause })
+                            ?? actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput)!;
+                    }
+                    return failure('unavailable', 'plugin_ui_action_host_unavailable');
                 }
-                return failure('unavailable', 'plugin_ui_action_host_unavailable');
-            }
-            if (result.result.ok) {
-                // The daemon response is the canonical action settlement. Once it reports
-                // success, a later local abort or generation observation must not hide an
-                // outward result already known — that would invite a blind mutation retry.
-                if (binding.accountLifetime?.isCurrent()) {
-                    acknowledgeActionWorkspaceFileWrite(binding.accountLifetime.scope, actionInput, result.result.result, binding.machineId, projectedAction);
+                if (settlement.result.ok) {
+                    // The daemon response is the canonical action settlement. Once it reports
+                    // success, a later local abort or generation observation must not hide an
+                    // outward result already known — that would invite a blind mutation retry.
+                    if (binding.accountLifetime?.isCurrent()) {
+                        acknowledgeActionWorkspaceFileWrite(binding.accountLifetime.scope, actionInput, settlement.result.result, binding.machineId, projectedAction);
+                    }
+                    return { ok: true, result: settlement.result.result as PluginUiJsonValueV1 };
                 }
-                return { ok: true, result: result.result.result as PluginUiJsonValueV1 };
+                const metadata = projectPluginActionFailure({ ...settlement.result, requestId: settlement.result.requestId ?? input.actionRequestId });
+                // Refresh a superseded Machine projection even when the daemon supplied a typed refusal.
+                const stale = staleDaemonProjectionFailure(settlement.result.code, projectionScope, projectionRevision, binding.accountLifetime);
+                return actionOutcomeUnknownFailure(settlement.result.code, projectedAction, actionInput, metadata)
+                    ?? (metadata.failureCause ? metadata : stale ?? metadata);
+            };
+            const outcome = projectSettlement(result);
+            if (!outcome.ok && !result.supported && result.resumeResponse && input.retainActionResponse) {
+                const resume = result.resumeResponse;
+                const uncertain = { ...outcome, requestId: admittedRequestId, retryable: true } as const;
+                const retained = input.retainActionResponse(async signal => {
+                    const recovered = await resume(signal);
+                    return !recovered.supported && recovered.reason === 'outcomeUnknown'
+                        ? { outcome: uncertain, unresolved: true } : { outcome: projectSettlement(recovered) };
+                });
+                if (retained) return uncertain;
             }
-            const metadata = projectPluginActionFailure({ ...result.result, requestId: result.result.requestId ?? input.actionRequestId });
-            // Refresh a superseded Machine projection even when the daemon supplied a typed refusal.
-            const stale = staleDaemonProjectionFailure(result.result.code, projectionScope, projectionRevision, binding.accountLifetime);
-            return actionOutcomeUnknownFailure(result.result.code, projectedAction, actionInput, metadata)
-                ?? (metadata.failureCause ? metadata : stale ?? metadata);
+            return outcome;
         };
         if (input.spokenActionRequest && (input.invocationSurface ?? 'ui') === 'voice') {
             return executePreparedPluginSurfaceAction({ input, identity, action: projectedAction,
@@ -3916,6 +3935,12 @@ async function executeContributedAction(
         return runPrepared(input);
     }
 }
+
+type RetainedMountedActionResponse = {
+    payload: string;
+    resume: ResumeMountedActionResponse;
+    pending?: Promise<PluginUiJsonValueV1>;
+};
 
 export type CreatePluginSurfaceActionDispatchHandlerInput = Readonly<{
     pluginId: string;
@@ -3956,6 +3981,7 @@ export type CreatePluginSurfaceActionDispatchHandlerInput = Readonly<{
  */
 export function createPluginSurfaceActionDispatchHandler(
     input: CreatePluginSurfaceActionDispatchHandlerInput,
+    retainedResponses = new Map<string, RetainedMountedActionResponse>(),
 ): PluginSurfaceHostApiMethodHandler {
     return async (
         request: PluginUiHostApiRequestEnvelopeV1,
@@ -4013,9 +4039,33 @@ export function createPluginSurfaceActionDispatchHandler(
                     ? { externalActionTarget } : {}) } }
             : input.hostAction;
         const cancellation = mergeAbortSignals([input.lifetimeSignal, options?.signal]);
+        const retained = retainedResponses.get(request.requestId);
+        if (retained) {
+            if (!options?.activeMountedUi || retained.payload !== JSON.stringify(payload.data)
+                || input.isCurrent?.() === false || input.actionAccountLifetime?.isCurrent() === false) {
+                cancellation.dispose();
+                return createPluginSurfaceHostApiError('unavailable', ['plugin_ui_generation_retired']);
+            }
+            if (retained.pending) {
+                cancellation.dispose();
+                return retained.pending;
+            }
+            retained.pending = retained.resume(cancellation.signal).then(({ outcome, unresolved }) => {
+                if (unresolved) retained.pending = undefined;
+                return outcome.ok ? outcome.result : createPluginSurfaceActionFailurePayload(outcome);
+            }).finally(cancellation.dispose);
+            return retained.pending;
+        }
         let connectionPendingEligible = false;
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
+            ...(options?.activeMountedUi ? {
+                retainActionResponse: (resume: ResumeMountedActionResponse) => {
+                    if (input.isCurrent?.() === false || input.lifetimeSignal?.aborted) return false;
+                    retainedResponses.set(request.requestId, { payload: JSON.stringify(payload.data), resume });
+                    return true;
+                },
+            } : {}),
             ...(options?.onHeld ? { onHeld: options.onHeld, mountedDepartureSignal: options.mountedDepartureSignal } : {}),
             ...(!options?.onHeld && !targetedOperation && !addressed && input.environmentDatabaseTarget
                 ? { environmentDatabaseTarget: input.environmentDatabaseTarget } : {}),
@@ -4291,6 +4341,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     const mountedDisposeHostResource: PluginSurfaceHostApiMethodHandler = (request, options) =>
         readMountedHandlers().disposeHostResource?.(request, options) ?? null;
     const resourceDisposeHostResource = resourceWatch?.disposeHostResource;
+    const retainedResponses = new Map<string, RetainedMountedActionResponse>();
     const createExecuteAction = (machine: PluginSurfaceMachineHostApiBindings) => createPluginSurfaceActionDispatchHandler({
         pluginId: input.surfaceContext.pluginId,
         environmentDatabaseTarget: input.environmentDatabaseTarget,
@@ -4357,8 +4408,8 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             }
             return { ok: true, binding: machineBindings.contributedAction };
         },
-        ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
-    });
+        isCurrent: () => hostAdmissionCurrent && input.isCurrent?.() !== false,
+    }, retainedResponses);
     let executeCurrentAction = createExecuteAction(machineBindings);
     let returnWordCopy: ReturnType<typeof import('@/components/artifacts/wordCopyReturn').createWordCopyReturn> | undefined;
     const executeAction: PluginSurfaceHostApiMethodHandler = async (request, options) => {
@@ -4491,6 +4542,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         },
         onDispose: () => {
             hostAdmissionCurrent = false;
+            retainedResponses.clear();
             resourceWatch?.dispose();
             feedback.dispose();
             input.disposeMountedHostApiHandlers?.();

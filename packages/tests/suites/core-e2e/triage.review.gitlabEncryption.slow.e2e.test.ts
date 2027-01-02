@@ -12,6 +12,7 @@ import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/con
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import {
   projectTriagePrepareReviewWorkspaceInputV1,
   TriageListInstancesResultV1Schema,
@@ -72,7 +73,9 @@ beforeAll(async () => {
     .toMatchObject({ pluginFailures: [] });
 });
 
-it.each(['plain', 'e2ee'] as const)('starts a captured private GitLab Review on the owner’s %s Machine', async mode => {
+it.each([
+  { mode: 'plain', delivery: 'cut' }, { mode: 'e2ee', delivery: 'abort' },
+] as const)('recovers a captured private GitLab Review after the $mode Machine response is $delivery', async ({ mode, delivery }) => {
   const testDir = run.testDir(mode);
   const checkout = await mkdtemp(join(tmpdir(), 'happier-gitlab-review-'));
   onTestFinished(() => rm(checkout, { recursive: true, force: true }));
@@ -132,9 +135,22 @@ it.each(['plain', 'e2ee'] as const)('starts a captured private GitLab Review on 
   const undici: typeof import('undici') = createRequire(new URL('../../../../apps/cli/package.json', import.meta.url))('undici/index.js');
   const originalFetch = globalThis.fetch.bind(globalThis);
   const dispatcher = new undici.ProxyAgent({ uri: gitlab.url, requestTls: { ca: await readFile(gitlab.caCertPath) } });
-  const providerFetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+  let pressInFlight = false;
+  let submissions = 0;
+  const providerFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const address = new URL(input instanceof Request ? input.url : String(input));
-    if (address.hostname !== gitlabHost) return originalFetch(input, init);
+    if (address.hostname !== gitlabHost) {
+      if (!pressInFlight || address.pathname !== '/v1/actions/action.invoke') return originalFetch(input, init);
+      submissions++;
+      const answer = await originalFetch(input, init);
+      if (!answer.ok) return answer;
+      try {
+        await answer.body?.cancel();
+      } finally {
+        if (delivery === 'abort') throw new DOMException('Response aborted before headers reached the App', 'AbortError');
+        throw new TypeError('Failed to fetch');
+      }
+    }
     return undici.fetch(address.href, { ...init, dispatcher } as import('undici').RequestInit) as unknown as Promise<Response>;
   });
   onTestFinished(async () => {
@@ -293,7 +309,10 @@ it.each(['plain', 'e2ee'] as const)('starts a captured private GitLab Review on 
   expect(prepared.input).not.toHaveProperty('comparisonId');
   const precedingProviderRequests = gitlab.entries().length;
   try {
-    const reviewed = TriageStartPullRequestReviewResultV1Schema.parse(await client.pressInOwnPage(TRIAGE_APP_PAGE_LOCAL_ID_V1, prepared.input));
+    pressInFlight = true;
+    const reply = await client.pressInOwnPage(TRIAGE_APP_PAGE_LOCAL_ID_V1, prepared.input);
+    pressInFlight = false;
+    const reviewed = TriageStartPullRequestReviewResultV1Schema.parse(reply);
     expect(reviewed, JSON.stringify(reviewed)).toMatchObject({
       status: 'accepted', reviewResult: {
         admission: 'created',
@@ -301,7 +320,13 @@ it.each(['plain', 'e2ee'] as const)('starts a captured private GitLab Review on 
         reviewTarget: { headOid: headSha },
       },
     });
+    expect(submissions).toBe(1);
+    if (reviewed.status !== 'accepted' || !reviewed.review) throw new Error('Review receipt omitted its admitted ID');
+    const list = ReviewListResponseV1Schema.parse(await action('reviews.list', { sourceSessionId: started.sessionId }));
+    expect(list.cursor).toBeNull();
+    expect(list.items.map(item => item.reviewId)).toEqual([reviewed.review.reviewId]);
   } finally {
+    pressInFlight = false;
     const daemonLogPath = machine.daemon.state.daemonLogPath;
     const log = daemonLogPath ? await readFile(daemonLogPath, 'utf8').catch(() => '') : '';
     const completion = log.split('\n').findLast(line => line.includes('[RPC] Request completed')

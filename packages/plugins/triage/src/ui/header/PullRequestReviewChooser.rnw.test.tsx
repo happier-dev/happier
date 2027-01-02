@@ -106,6 +106,7 @@ async function settle(): Promise<void> {
 async function mountChooser(executeAction: (
   action: string,
   input: unknown,
+  requestId: string,
 ) => Promise<unknown>, selectActionInput: (
   request: SelectActionInputRequest,
 ) => Promise<SelectActionInputResult> = async () => ({ kind: 'reviewComposition', input: DEFAULT_REVIEW_INPUT }),
@@ -172,9 +173,9 @@ taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | '
         },
       }),
       notify: async ({ message }) => { notifications.push(message); },
-      executeAction: async ({ action, input }) => testkitTriageActionId(action) === 'actions/read-v1'
+      executeAction: async ({ action, input, requestId }) => testkitTriageActionId(action) === 'actions/read-v1'
         ? await readTriageActionsForSurface({ v: 1 }, { catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) })
-        : await executeAction(String(action), input),
+        : await executeAction(String(action), input, requestId),
       selectActionInput: async ({ request }) => await selectActionInput(request),
       openResource: async ({ resource }) => { await openResource(resource); },
     },
@@ -438,6 +439,29 @@ describe('the mounted selected-PR review chooser', () => {
     ]);
     expect(starts).toHaveLength(disabled ? 1 : 2);
     expect(calls.includes('session.open')).toBe(!disabled);
+  });
+
+  it('uses the original request and selection when the host can recover a lost Review reply', async () => {
+    const requests: Array<{ requestId: string; input: unknown }> = [];
+    const opened: unknown[] = [];
+    let forms = 0;
+    const { fixture } = await mountChooser(async (action, input, requestId) => {
+      expect(action).toBe(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
+      requests.push({ requestId, input });
+      if (requests.length === 1) throw new PluginError({ code: 'action_outcome_unknown', retryable: true, details: { requestId } });
+      return { v: 1, status: 'accepted', reviewResult: TESTKIT_REVIEW_WORKFLOW_RECEIPT,
+        review: TESTKIT_REVIEW_WORKFLOW_RECEIPT.reviewRound };
+    }, async () => {
+      forms++;
+      return { kind: 'reviewComposition', input: DEFAULT_REVIEW_INPUT };
+    }, undefined, undefined, undefined, undefined, async resource => { opened.push(resource); });
+
+    await fixture.getByRole('button', { name: 'Open session' });
+    await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+    await settle();
+    expect(forms).toBe(1);
+    expect(requests).toEqual([requests[0], requests[0]]);
+    expect(opened).toEqual([{ kind: 'artifact', artifactId: TESTKIT_REVIEW_WORKFLOW_RECEIPT.reviewRound.reviewId }]);
   });
 
   it.each([false, true])('never repeats a canonical unknown review start and offers only Session open (partial=%s)', async partial => {

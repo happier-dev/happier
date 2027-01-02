@@ -1056,7 +1056,7 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
                 if (!isPluginProjectedActionExecutable(declaration) || !declaration.surfaces.includes('ui')
                     || !executionOrigin || getPluginMachineExecutionOriginRef(executionOrigin).machineId !== machineProjection.machineId
                     || installed?.occurrenceId !== occurrenceId || !installed.sourceCustody) return null;
-                return { occurrenceId, sourceCustody: installed.sourceCustody, executionOrigin };
+                return { occurrenceId, sourceCustody: installed.sourceCustody, executionOrigin, operation: declaration.operation };
             }
             const machineAction = { machineId: machineProjection.machineId, identity: presented.action };
             const current = resolveCurrentContributedAction(
@@ -1087,6 +1087,7 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
                     accountLifetime, serverId: accountLifetime.scope.serverId, mountedHostedUiAction: true,
                     qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId, localId }), expectedContributorOccurrenceId: occurrenceId,
                     input: PluginJsonValueV2Schema.parse(input), executionSurface: 'ui', presentUserIntent: 'confirmed',
+                    ...('operation' in supply && supply.operation ? { operation: supply.operation } : {}),
                     invocation: { kind: 'mountedPluginSurface', mountedBinding: { pluginId, contributionLocalId: pageLocalId, occurrenceId, sourceCustody,
                         ...('materializationRef' in executionOrigin ? { materializationRef: executionOrigin.materializationRef } : {}) } },
                 });

@@ -67,6 +67,11 @@ export function TriagePullRequestReviewChooser(
   const recoveryFocus = usePluginUiFocusTarget();
 
   const compositionDraft = React.useRef<ReviewStartInput | undefined>(undefined);
+  const retainedPress = React.useRef<{
+    host: typeof host;
+    input: Parameters<typeof startReview.execute>[0];
+    requestId: string;
+  } | null>(null);
   const lifetime = React.useRef<AbortController | null>(null);
   React.useEffect(() => {
     const current = new AbortController();
@@ -74,11 +79,12 @@ export function TriagePullRequestReviewChooser(
     return () => { current.abort(); };
   }, []);
   const failed = phase.kind === 'failed' ? phase : null;
-  const mustOnlyOpen = isTriageReviewChooserOpenOnlyV1(phase);
+  const recovering = isTriageReviewChooserOpenOnlyV1(phase);
+  const retry = recovering && retainedPress.current?.host === host ? retainedPress.current : null;
   const busy = isTriageReviewChooserBusyV1(phase);
   React.useEffect(() => {
-    if (mustOnlyOpen) recoveryFocus.focus();
-  }, [mustOnlyOpen, recoveryFocus]);
+    if (recovering) recoveryFocus.focus();
+  }, [recovering, recoveryFocus]);
 
   const openSession = async (holderSessionId?: typeof pending.sessionId): Promise<void> => {
     setPhase({ kind: 'settled' });
@@ -131,19 +137,14 @@ export function TriagePullRequestReviewChooser(
     await (reviewId === undefined ? openSession() : openReview(reviewId));
   };
 
-  const runForm = async (): Promise<void> => {
-    const signal = lifetime.current?.signal;
-    if (signal === undefined || signal.aborted) return;
-    setPhase({ kind: 'choosing' });
-    const prepared = await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined,
-      { signal, draft: compositionDraft.current, fixIssue: props.fixIssue });
-    if (signal.aborted) { setPhase({ kind: 'idle' }); return; }
-    if (prepared.draft !== undefined) compositionDraft.current = prepared.draft;
-    if (prepared.kind !== 'ready') { await settleReview(prepared); return; }
+  const submitReview = async (input: Parameters<typeof startReview.execute>[0], requestId?: string): Promise<void> => {
     setPhase({ kind: 'starting' });
     // The form's button was the person's press, and the host counts a call from this page as that press. Leaving
     // the page doesn't take a submitted Review back, so the start isn't tied to this mount.
-    const execution = await startReview.execute(prepared.input);
+    let issuedRequestId: string | undefined;
+    const execution = await startReview.execute(input, { requestId, onIssued: issued => { issuedRequestId = issued; } });
+    retainedPress.current = execution.status === 'outcomeUnknown' && execution.retryable === true
+      && issuedRequestId && execution.requestId === issuedRequestId ? { host, input, requestId: issuedRequestId } : null;
     if (execution.status === 'success') {
       await settleReview(settleTriagePullRequestReviewContinuationV1(execution.result));
       return;
@@ -158,11 +159,21 @@ export function TriagePullRequestReviewChooser(
     const mayHaveStarted = execution.status === 'outcomeUnknown' || hostFailure?.effectAttempted === true;
     await settleReview({ kind: mayHaveStarted ? 'unknown' : 'unavailable' }, hostFailure);
   };
+  const runForm = async (): Promise<void> => {
+    const signal = lifetime.current?.signal;
+    if (signal === undefined || signal.aborted) return;
+    setPhase({ kind: 'choosing' });
+    const prepared = await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined,
+      { signal, draft: compositionDraft.current, fixIssue: props.fixIssue });
+    if (signal.aborted) { setPhase({ kind: 'idle' }); return; }
+    if (prepared.draft !== undefined) compositionDraft.current = prepared.draft;
+    if (prepared.kind !== 'ready') { await settleReview(prepared); return; }
+    await submitReview(prepared.input);
+  };
   const latestRunForm = React.useRef(runForm);
   latestRunForm.current = runForm;
   React.useEffect(() => {
-    // A Review that may have started is never started again: the way on is its Session.
-    if (mustOnlyOpen) { recoveryFocus.focus(); return undefined; }
+    if (recovering) { recoveryFocus.focus(); return undefined; }
     let current = true;
     // After the effects of this commit, so a probed mount doesn't spend the ask on a form it closes at once.
     queueMicrotask(() => { if (current && takeFormRequest()) void latestRunForm.current(); });
@@ -176,12 +187,14 @@ export function TriagePullRequestReviewChooser(
     : <Status tone="muted" labelKey="plugins.triage.surface.reviewChooser.opening" label="Opening…" />;
   const notice = {
     labelKey: failed?.failure === 'reviewRefused' ? 'plugins.triage.surface.reviewChooser.refused'
-      : failed?.failure === 'reviewUnknown' ? 'plugins.triage.surface.reviewChooser.unknown'
+      : failed?.failure === 'reviewUnknown'
+        ? retry ? 'plugins.triage.surface.reviewChooser.unknownRetry' : 'plugins.triage.surface.reviewChooser.unknown'
         : 'plugins.triage.surface.reviewChooser.openFailed',
     label: failed?.failure === 'reviewRefused'
       ? 'The pull request changed or the review could not be started. The linked session is still available.'
       : failed?.failure === 'reviewUnknown'
-        ? 'Happier could not confirm whether the review started. It will not be started a second time.'
+        ? retry ? 'We couldn’t confirm whether the review started. Start it again: if it’s already there, it opens.'
+          : 'Happier could not confirm whether the review started. It will not be started a second time.'
         : 'The linked session could not be opened.',
   };
 
@@ -224,7 +237,7 @@ export function TriagePullRequestReviewChooser(
         <Status tone="warning" labelKey={TRIAGE_SEVERAL_TASKS_COPY_V1.key} label={TRIAGE_SEVERAL_TASKS_COPY_V1.fallback} />
       ) : taskCopy !== undefined ? (
         <Status tone="warning" {...taskCopy} />
-      ) : failed?.hostFailure === undefined ? (
+      ) : failed?.hostFailure === undefined || retry !== null ? (
         <Status tone="warning" {...notice} />
       ) : (
         <ActionFailureDetails {...failed.hostFailure} showReason={refusalReason === undefined}
@@ -233,13 +246,14 @@ export function TriagePullRequestReviewChooser(
       {holderTitle ? <Status tone="muted"
         label={text('plugins.triage.tasks.give.started', '{session} started on it.', { session: holderTitle })} /> : null}
       <Row gap="small" align="center" wrap>
-        {mustOnlyOpen ? null : (
+        {!recovering || retry ? (
           <Button titleKey="plugins.triage.surface.loadMore.retry" title="Try again" variant="primary"
-            onPress={props.requestForm} />
-        )}
+            focusTarget={retry ? recoveryFocus : undefined}
+            onPress={retry ? () => { void submitReview(retry.input, retry.requestId); } : props.requestForm} />
+        ) : null}
         <Button titleKey="plugins.triage.surface.reviewChooser.open" title="Open session"
-          variant={mustOnlyOpen ? 'primary' : 'secondary'}
-          focusTarget={recoveryFocus} onPress={() => {
+          variant={recovering && !retry ? 'primary' : 'secondary'}
+          focusTarget={retry ? undefined : recoveryFocus} onPress={() => {
             void openSession(openHolder && take?.status === 'task_claimed' ? take.holder.sessionId : undefined);
           }} />
       </Row>
