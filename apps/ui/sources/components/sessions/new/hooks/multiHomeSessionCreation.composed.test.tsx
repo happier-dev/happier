@@ -3142,8 +3142,8 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
-    it.each(['Machine', 'Home', 'Home wizard section', 'Home wizard footer'] as const)(
-        'opens the Cursor vendor model picker on the %s as the requester', async entryPoint => {
+    it.each(['Machine', 'Home', 'Home wizard section', 'Home wizard footer', 'Home pinned draft', 'Home unpinned draft'] as const)(
+        'opens the Cursor vendor model picker or sends a resumed draft on the %s as the requester', async entryPoint => {
         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
         const { AgentModelsProbeObservationSchema } = await import('@happier-dev/protocol/capabilities');
         const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
@@ -3170,6 +3170,8 @@ describe('multi-Home Session creation composition', () => {
         const onHome = entryPoint !== 'Machine';
         const wizardSection = entryPoint === 'Home wizard section';
         const wizardFooter = entryPoint === 'Home wizard footer';
+        const sendsDraft = entryPoint === 'Home pinned draft' || entryPoint === 'Home unpinned draft';
+        const starts: { requestId: string; input: unknown }[] = [];
         const availableModels = [{ id: 'vendor-cloud-model', name: 'Cursor hosted fixture model', searchRank: 0 },
             ...Array.from({ length: wizardSection ? 8 : 0 }, (_, index) => ({
                 id: `vendor-model-${index + 2}`, name: `Cursor hosted model ${index + 2}`, searchRank: index + 1,
@@ -3222,6 +3224,14 @@ describe('multi-Home Session creation composition', () => {
                                 },
                             } });
                         }
+                        if (url.pathname === '/v1/actions/session.spawn_new') {
+                            const { input, requestId } = JSON.parse(String(init?.body));
+                            starts.push({ input, requestId });
+                            return Response.json(projectExternalActionResponseEnvelopeV1({
+                                v: 1, actionId: 'session.spawn_new', requestId,
+                                execution: { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' },
+                            }));
+                        }
                         if (url.pathname === '/v1/actions/agents.models.list') {
                             const authorization = new Headers(init?.headers).get('authorization') ?? '';
                             expect(parseToken(authorization.replace(/^Bearer /, ''))).toBe('account-a');
@@ -3271,6 +3281,34 @@ describe('multi-Home Session creation composition', () => {
         await storage.getState().activateSettingsScope(scope);
         storage.getState().applySettings(storage.getState().settings, 1);
         const draftId = crypto.randomUUID();
+        const record = { kind: 'artifact', id: 'release-notes' };
+        const pinned = entryPoint === 'Home pinned draft';
+        const reopenDraft = async () => {
+            const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const { createAppShellAction } = await import('@/sync/ops/actions/appShellAction');
+            await drafts.flushSessionDraftLocally({ scope, address: { kind: 'newSession', draftId } });
+            drafts.resetSessionDraftRepositoryForTests();
+            await expect(createAppShellAction()({
+                actionId: 'session.draft.open', input: { draftId }, context: { surface: 'ui', serverId: scope.serverId },
+            })).resolves.toEqual({ status: 'opened', draftId });
+            const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+            routeBoundary.params = route.params;
+        };
+        if (sendsDraft) {
+            const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            writeNewSessionDraftToRepository({ scope, draftId, draft: {
+                input: 'Check the release details', selectedMachineId: null, selectedPath: null, directoryKind: 'managed',
+                targetServerId: scope.serverId,
+                backendNewSessionOptionStateByTargetKey: { [targetKey]: {
+                    cloudSelected: true,
+                    providerEnvironment: { selection: { savedEnvironmentId: 'env_fixture' } },
+                } },
+                selectedProfileId: null, selectedSecretId: null, agentType: 'cursor', agentTarget,
+                permissionMode: 'default', acpSessionModeId: null, updatedAt: Date.now(),
+                ...(pinned ? { recordAssociation: record } : {}),
+            } });
+            await reopenDraft();
+        }
         const { Pressable } = await import('react-native');
         const { NewSessionWizard } = await import('../components/NewSessionWizard');
         const { OverlayPortalHost, OverlayPortalProvider } = await import('@/components/ui/popover/OverlayPortal');
@@ -3294,6 +3332,9 @@ describe('multi-Home Session creation composition', () => {
                 <Pressable testID="c11-open-where" accessibilityLabel={selectedAgent} onPress={() => { where?.onRequestOpen?.(); setOpen('where'); }} />
                 <Pressable testID="c11-open-model" onPress={() => setOpen('model')} />
                 <Pressable testID="c11-close-model" onPress={close} />
+                {sendsDraft ? <Pressable testID="send-reopened-cloud-draft"
+                    onPress={() => (model.variant === 'wizard' ? model.wizardProps.footer.handleCreateSession : model.simpleProps.handleCreateSession)()}
+                /> : null}
                 {agent ? <View testID="c11-picked-model"
                     accessibilityLabel={agent.modelSelection?.ref.modelId ?? agent.modelMode} /> : null}
                 <View testID="c11-options" accessibilityHint={(model.variant === 'wizard' ? model.wizardProps.footer : model.simpleProps)
@@ -3321,10 +3362,20 @@ describe('multi-Home Session creation composition', () => {
             </>;
         }
 
-        const composer = <InjectedAuthProvider credentials={credentials}><ComposerInputPickers /></InjectedAuthProvider>;
+        const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const Context = sendsDraft ? await createMountedCurrentUiContextWrapper() : React.Fragment;
+        const currentRecord = { recordRef: { ...record, id: 'another-artifact' }, recordScope: scope };
+        function ActiveRecord() {
+            usePublishCurrentUiContext(currentRecord);
+            return null;
+        }
+        const composer = <InjectedAuthProvider credentials={credentials}>
+            <Context>{sendsDraft ? <ActiveRecord /> : null}<ComposerInputPickers /></Context>
+        </InjectedAuthProvider>;
         const restorePopoverGlobals = wizardSection || wizardFooter ? withPopoverWebGlobals() : undefined;
         onTestFinished(() => restorePopoverGlobals?.());
-        const screen = wizardSection || wizardFooter
+        let screen = wizardSection || wizardFooter
             ? await renderScreen(<OverlayPortalProvider>{composer}<OverlayPortalHost /></OverlayPortalProvider>, {
                 // Test Renderer has no browser geometry for the popover anchor.
                 createNodeMock: () => ({
@@ -3337,27 +3388,49 @@ describe('multi-Home Session creation composition', () => {
             : await renderScreen(composer);
         try {
             expect(screen.findByTestId('c11-open-where')?.props.accessibilityLabel).toBe(targetKey);
-            await screen.pressByTestIdAsync('c11-open-where');
-            await flushHookEffects({ frames: 2, cycles: 2 });
-            expect(screen.findByTestId('new-session-where-agent-cloud'), 'Cursor Cloud can be selected in Where').not.toBeNull();
-            await screen.pressByTestIdAsync('new-session-where-agent-cloud');
-            expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
-            if (onHome) {
-                const { SelectionList } = await import('@/components/ui/selectionList');
-                await screen.pressByTestIdAsync('new-session-where-cloud-controller');
-                await vi.waitFor(() => {
-                    const { sections } = screen.findByType(SelectionList).props.rootStep;
-                    const rows = sections.flatMap(section => section.kind === 'static' ? section.options : []);
-                    expect(rows, screen.getTextContent()).toContainEqual(expect.objectContaining({
-                        testID: 'new-session-where-cloud-home', selected: true,
-                    }));
-                });
-                await vi.waitFor(() => {
-                    expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', stale: false });
-                    expect(storage.getState().profile.connectedAccountsV4).toEqual(connectedProfile.connectedAccountsV4);
-                });
+            if (!sendsDraft) {
+                await screen.pressByTestIdAsync('c11-open-where');
+                await flushHookEffects({ frames: 2, cycles: 2 });
+                expect(screen.findByTestId('new-session-where-agent-cloud'), 'Cursor Cloud can be selected in Where').not.toBeNull();
+                await screen.pressByTestIdAsync('new-session-where-agent-cloud');
+                expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+                if (onHome) {
+                    const { SelectionList } = await import('@/components/ui/selectionList');
+                    await screen.pressByTestIdAsync('new-session-where-cloud-controller');
+                    await vi.waitFor(() => {
+                        const { sections } = screen.findByType(SelectionList).props.rootStep;
+                        const rows = sections.flatMap(section => section.kind === 'static' ? section.options : []);
+                        expect(rows, screen.getTextContent()).toContainEqual(expect.objectContaining({
+                            testID: 'new-session-where-cloud-home', selected: true,
+                        }));
+                    });
+                    await vi.waitFor(() => {
+                        expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', stale: false });
+                        expect(storage.getState().profile.connectedAccountsV4).toEqual(connectedProfile.connectedAccountsV4);
+                    });
+                }
             }
             expect(requests).toEqual([]);
+
+            if (sendsDraft) {
+                const { deriveSessionRecordAssociationKeyV1 } = await import('@happier-dev/protocol/sessions/listing/recordHistory');
+                await screen.pressByTestIdAsync('c11-close-model');
+                await screen.pressByTestIdAsync('send-reopened-cloud-draft');
+                await vi.waitFor(() => expect(starts, JSON.stringify(modalBoundary.alert.mock.calls)).toHaveLength(1));
+                const input = starts[0]?.input as { initialInput?: { text: string }; recordAssociationKey?: string };
+                expect(input.initialInput?.text).toBe('Check the release details');
+                expect(input.recordAssociationKey).toBe(pinned ? deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record }) : undefined);
+                await screen.pressByTestIdAsync('send-reopened-cloud-draft');
+                await vi.waitFor(() => expect(starts).toEqual([starts[0], starts[0]]));
+                if (pinned) {
+                    await screen.unmount();
+                    await reopenDraft();
+                    screen = await renderScreen(composer);
+                    await screen.pressByTestIdAsync('send-reopened-cloud-draft');
+                    await vi.waitFor(() => expect(starts).toEqual([starts[0], starts[0], starts[0]]));
+                }
+                return;
+            }
 
             if (wizardSection || wizardFooter) {
                 await screen.pressByTestIdAsync('c11-show-wizard');

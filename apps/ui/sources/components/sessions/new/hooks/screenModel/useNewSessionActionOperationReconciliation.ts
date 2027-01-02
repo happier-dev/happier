@@ -88,8 +88,10 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
     const address = { kind: 'newSession' as const, draftId: input.draftId };
     const readSubmission = () => {
         const capture = readSessionDraftLaunchCapture({ scope: draftScope, address, userAttemptId: requestId });
-        // The picture-bearing Start must settle its own capture against the exact first input.
-        return capture?.homePictureStart ? null : capture?.currentness;
+        // A Start with pictures or a prepared prerequisite settles its own capture against the exact first input.
+        const retained = capture?.homePictureStart;
+        return retained && (retained.sourceIds.length > 0 || retained.taskStart || retained.privateStart)
+            ? null : capture?.currentness;
     };
     if (!input.isStillActive() || !readSubmission()) return false;
     const draft = readNewSessionDraftFromRepository({ scope: draftScope, draftId: input.draftId });

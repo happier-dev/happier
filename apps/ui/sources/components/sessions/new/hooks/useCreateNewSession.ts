@@ -89,7 +89,7 @@ import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } f
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionSpawnNewHomeActionInputV2, SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionAgentUpdateNoticeV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { awaitManualSessionSpawnOperation, readManualSessionSpawnOperation } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
@@ -2819,7 +2819,7 @@ export function useCreateNewSession(params: Readonly<{
                         && 'kind' in submittedPostCreateAction.intent.input.take
                         && submittedPostCreateAction.intent.input.take.kind === 'outside';
                     const currentAttempt = launchAttemptRef.current;
-                    const attempt = isNewSessionLaunchAttemptInScope(currentAttempt, launchScopeKey)
+                    let attempt = isNewSessionLaunchAttemptInScope(currentAttempt, launchScopeKey)
                         && (!retainedStart || retainedStart.userAttemptId === currentAttempt.attemptId)
                         ? currentAttempt
                         : createNewSessionLaunchAttempt({
@@ -2844,7 +2844,8 @@ export function useCreateNewSession(params: Readonly<{
                     let initialInput: SessionSpawnNewInitialInputDispositionV1 = { status: 'notRequested' };
                     let authoredFirstTurn: NonNullable<ReturnType<typeof buildHomeCloudSessionSpawnFromAuthoringDraft>>['initialInput'];
                     if (!sessionId) {
-                        const authoredStart = !retainedPictures && (resolvedInitialMessage === null || resolvedInitialMessage.kind === 'send')
+                        const replayInput = retainedPictures?.input ?? attempt.submittedHomeStart;
+                        const authoredStart = !replayInput && (resolvedInitialMessage === null || resolvedInitialMessage.kind === 'send')
                             && !current.authoringOrigin && !current.sourceContext?.continuation && !embeddedHost?.sideChatUiRouteV1
                             ? buildHomeCloudSessionSpawnFromAuthoringDraft({
                                 draft: { ...homeCloudDraft, sessionName: submittedSessionName
@@ -2858,7 +2859,7 @@ export function useCreateNewSession(params: Readonly<{
                                 initialReviewComments: beforeFirstMessage ? undefined : opts?.initialInputReviewComments,
                             })
                             : null;
-                        let input = retainedPictures?.input;
+                        let input = replayInput;
                         if (authoredStart) {
                             const { initialTriggers, ...start } = authoredStart;
                             const firstTriggers = initialTriggers?.length
@@ -2872,11 +2873,13 @@ export function useCreateNewSession(params: Readonly<{
                             }));
                             return;
                         }
-                        const startInput: typeof input & Pick<StrictSessionSpawnNewInput, 'reviewHandover'> = current.reviewHandover ? {
-                            ...input, reviewHandover: current.reviewHandover,
-                            ...(resolveRecordAssociationKey ? { recordAssociationKey: await resolveRecordAssociationKey(
-                                executionAccountScope, sourceDraftCancellation.signal) } : {}),
-                        } : input;
+                        const recordAssociationKey = !replayInput && resolveRecordAssociationKey
+                            ? await resolveRecordAssociationKey(executionAccountScope, sourceDraftCancellation.signal) : undefined;
+                        const startInput: SessionSpawnNewHomeActionInputV2 & Pick<StrictSessionSpawnNewInput, 'reviewHandover'> = replayInput ?? {
+                            ...input,
+                            ...(current.reviewHandover ? { reviewHandover: current.reviewHandover } : {}),
+                            ...(recordAssociationKey === undefined ? {} : { recordAssociationKey }),
+                        };
                         if (!retainedPictures?.taskStart) {
                             const prepared = await prepareComposerTaskStart(
                                 { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true },
@@ -2926,10 +2929,11 @@ export function useCreateNewSession(params: Readonly<{
                                 currentness: submittedDraftCurrentness,
                                 configurationUpdatedAtMs: attempt.configurationUpdatedAtMs,
                             });
-                            if (admittedTaskStartForLaunch !== undefined && !retainedPictures?.taskStart) {
+                            if ((!hasInitialPictures && sourceDraftExisted) || (admittedTaskStartForLaunch !== undefined && !retainedPictures?.taskStart)) {
                                 await retainStart(startInput);
                             }
                         }
+                        attempt = { ...attempt, submittedHomeStart: startInput };
                         submittedLaunch.attemptId(attempt.attemptId);
                         submittedLaunch.attempt(markNewSessionLaunchAttemptSpawning(attempt));
                         const result = await executeSessionSpawnNewAction(startInput, {
@@ -3201,7 +3205,7 @@ export function useCreateNewSession(params: Readonly<{
                         }
                     }
                     submittedLaunch.attempt(null);
-                    const replaySettlement = retainedPictures ? {
+                    const replaySettlement = retainedPictures && (retainedPictures.sourceIds.length || retainedPictures.taskStart || retainedPictures.privateStart) ? {
                         settledReplayPictureDraftIds: acceptedFirstTurn || transferredPictureDrafts ? retainedPictures.sourceIds : [],
                     } : {};
                     const firstTurnRejected = retainedTaskFirstMessage || (deferredTaskInput ? hasInitialPictures && !deferredPicturesAccepted

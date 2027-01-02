@@ -30,7 +30,7 @@ import { ProjectOpenDraftDocumentV2Schema, type ProjectOpenDraftDocumentV2 } fro
 import { ActionResolvedSessionTargetsV1Schema, ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { createActionExecuteResultSchema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewHomeAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { ReviewCommentDraftMessageV1Schema, type ReviewCommentDraftMessageV1 } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
@@ -111,7 +111,7 @@ export type SessionDraftLaunchCurrentnessCapture = Readonly<{
 const homePictureStartSchema = z.strictObject({
     scope: z.strictObject({ serverId: z.string(), accountId: z.string() }),
     sourceIds: z.array(z.string()),
-    input: SessionSpawnNewHomeActionInputV2Schema,
+    input: SessionSpawnNewHomeAuthoringInputV2Schema,
     taskStart: z.optional(z.strictObject({
         admission: InternalTaskStartAdmissionV1Schema,
         provenance: SessionStartProvenanceV1Schema.shape.base,

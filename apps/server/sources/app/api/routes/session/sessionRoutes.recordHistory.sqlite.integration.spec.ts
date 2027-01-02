@@ -18,6 +18,9 @@ import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 
 import { db } from '@/storage/db';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { eventRouter, type ClientConnection } from '@/app/events/eventRouter';
@@ -77,6 +80,37 @@ describe('record Session history over the ordinary Session routes', () => {
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('lists an ordinary Home Cloud birth under its pinned record and rejoins the same Session', async () => {
+        const owner = await createAccount();
+        const homeId = await getOrCreateServerIdentityId();
+        const providerSessionId = `bc-${crypto.randomUUID()}`;
+        const key = (id: string) => deriveSessionRecordAssociationKeyV1({ accountId: owner.id, record: { kind: 'artifact', id } });
+        const tag = `cloud-${crypto.randomUUID()}`;
+        const create = () => createHomeCloudSessionBirth({
+            homeId, providerSessionId, authentication: createPresentUserSessionAccessAuthentication(),
+            input: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' }, recordAssociationKey: key('pinned'),
+            },
+            descriptor: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId } },
+            birth: { accountId: owner.id, tag, accountEncryptionMode: 'plain', defaultAccountMode: 'plain', storagePolicy: 'optional' },
+        });
+        const first = await create();
+        expect(first.kind).toBe('created');
+        if (first.kind !== 'created') throw new Error('Expected the Home Session birth');
+        await expect(create()).resolves.toMatchObject({ kind: 'rejoined', session: { id: first.session.id } });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const list = async (id: string) => {
+                const page = await app.inject({ method: 'POST', url: SESSION_RECORD_HISTORY_PATH_V1, headers: owner.headers,
+                    payload: { associationKey: key(id) } });
+                expect(page.statusCode, page.body).toBe(200);
+                return SessionRecordHistoryResponseV1Schema.parse(page.json()).sessions.map(row => row.sessionId);
+            };
+            await expect(list('pinned')).resolves.toEqual([first.session.id]);
+            await expect(list('active')).resolves.toEqual([]);
+        }, authentication);
+    });
 
     it('sends one exact pinned birth to its Account without publishing a second birth on rejoin', async () => {
         const [owner, other] = await Promise.all([createAccount(), createAccount()]);
