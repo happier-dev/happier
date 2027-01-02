@@ -260,7 +260,8 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
                 glyph="house"
                 onBack={goBackHome}
                 primary={repairAction ?? { testID: 'team-sign-in-unreachable-home-action', label: t('common.retry'), onPress: home.retry }}
-                secondary={{ testID: 'team-sign-in-unreachable-home-secondary-action', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
+                // Only the certificate's problem names an address on this page; otherwise the person types it.
+                secondary={{ testID: 'team-sign-in-unreachable-home-secondary-action', label: t('server.addServerTitle'), onPress: () => openAddHome(router, { address: repair?.address }) }}
             />
         );
     }

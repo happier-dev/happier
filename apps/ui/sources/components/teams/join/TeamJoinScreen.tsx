@@ -258,15 +258,17 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
                 />
             );
         }
+        // Add Home starts with the address this page names; the person still connects.
+        const address = repair?.address ?? target.canonicalServerUrl;
         return (
             <TeamJoinStateStep
                 stepId="acquisition-failed"
                 testID="team-join-unreachable-home"
                 title={problem?.title ?? t('teams.join.unknownHomeTitle')}
-                subtitle={repair ? `${repair.address}\n${problem?.body ?? t('teams.join.unknownHomeBody')}` : `${target.canonicalServerUrl}\n${t('teams.join.unknownHomeBody')}`}
+                subtitle={`${address}\n${problem?.body ?? t('teams.join.unknownHomeBody')}`}
                 onBack={exit}
                 primary={repairAction ?? { testID: 'team-join-retry-home', label: t('common.retry'), onPress: target.retry }}
-                secondary={{ testID: 'team-join-add-home', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
+                secondary={{ testID: 'team-join-add-home', label: t('server.addServerTitle'), onPress: () => openAddHome(router, { address }) }}
             />
         );
     }

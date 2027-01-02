@@ -1026,6 +1026,11 @@ const resolveAppRequest = (context, moduleName, platform) => {
       mainFields: context.mainFields.filter((field) => field !== "react-native"),
     };
   }
+  // Radix keeps its open layers and focus scopes in module state. A route sheet reaches it by `import` (Vaul) and an app
+  // dialog by `require` (`utils/web/radixCjs`); two copies would leave the sheet below holding the focus.
+  if (platform === "web" && moduleName.startsWith("@radix-ui/")) {
+    context = { ...context, isESMImport: true };
+  }
   // Resolve runtime peers from the app, preserving Metro platform/export rules.
   // Hoisted dependencies must not introduce their own React or native renderers.
   if (/^(react|react-dom|react-native)(?:\/|$)/u.test(moduleName)) {

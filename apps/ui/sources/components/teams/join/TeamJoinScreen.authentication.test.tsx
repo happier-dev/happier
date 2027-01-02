@@ -247,6 +247,8 @@ it.each([
         else {
             expect(navigation.push).not.toHaveBeenCalled();
             expect(vi.mocked(Modal.show)).toHaveBeenLastCalledWith(expect.objectContaining({ chrome: expect.objectContaining({ testID: 'add-home-sheet' }) }));
+            // Neither page knows an address here, so the person types it.
+            expect(vi.mocked(Modal.show).mock.lastCall?.[0]).not.toHaveProperty('props.initialAddress', expect.anything());
         }
     };
     const credentials = signedIn ? { token: createAccountTokenForTests('home-add-account', { currentAccount: true }) } : null;
@@ -278,6 +280,52 @@ it.each([
         expect(inWelcome).not.toHaveBeenCalled();
         expectOpened();
     } else expect(inWelcome).toHaveBeenCalledOnce();
+});
+
+it.each([
+    { page: 'invitation', answer: 503, signedIn: true, named: true },
+    { page: 'invitation', answer: 503, signedIn: false, named: true },
+    { page: 'invitation', answer: 400, signedIn: true, named: true },
+    { page: 'sign-in', answer: 400, signedIn: true, named: true },
+    { page: 'sign-in', answer: 400, signedIn: false, named: true },
+    { page: 'sign-in', answer: 503, signedIn: true, named: false },
+] as const)('hands Add a Home the address the $page page names ($answer, signedIn: $signedIn, named: $named)', async ({ page, answer, signedIn, named }) => {
+    const address = 'https://out-of-reach.example:8443';
+    // A server that refuses the connection for want of a certificate answers 400; 503 is a Home that is down.
+    const asked: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== address) return home.request(input, init);
+        asked.push(url.pathname);
+        return url.pathname === '/v1/features' || answer === 503 ? new Response(null, { status: answer }) : Response.json({ ok: true });
+    });
+    try {
+        const credentials = signedIn ? { token: createAccountTokenForTests('home-add-account', { currentAccount: true }) } : null;
+        if (credentials) await home.addHome({ name: 'Current Home', serverUrl: 'https://home-add.test', accountId: 'home-add-account', credentials });
+        const homeTarget = JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor: {
+            v: 1, homeServerIdentityId: 'srv_out_of_reach', canonicalServerUrl: address, revision: 1, endpoints: [{ kind: 'https', url: address }],
+        } });
+        const token = 'a'.repeat(43);
+        navigation.params = { teamId: 'team-add-home', target: homeTarget };
+        const screen = await renderScreen(<AuthProvider initialCredentials={credentials}>{page === 'sign-in' ? <TeamSignInRoute />
+            : <TeamJoinScreen token={token} homeTarget={homeTarget} targetBinding={createTeamInvitationTargetBindingV1({ token, homeTarget })} />}</AuthProvider>);
+        const addHome = page === 'sign-in' ? 'team-sign-in-unreachable-home-secondary-action' : 'team-join-add-home';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(addHome), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent().includes(address)).toBe(named);
+        const askedBefore = asked.length;
+        await screen.pressByTestIdAsync(addHome);
+        if (signedIn) {
+            const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+            expect(sheet).toMatchObject({ chrome: { testID: 'add-home-sheet' } });
+            expect(sheet && 'props' in sheet ? sheet.props : undefined).toEqual(named ? { initialAddress: address } : {});
+        } else {
+            expect(navigation.push).toHaveBeenLastCalledWith(`/?${new URLSearchParams({ step: 'home', ...(named ? { server: address } : {}) })}`);
+        }
+        // Handing the address over asks that Home nothing; the person still presses Connect.
+        expect(asked).toHaveLength(askedBefore);
+    } finally {
+        setRuntimeFetch(home.request);
+    }
 });
 
 let restoreLocks: () => void;
