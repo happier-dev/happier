@@ -245,7 +245,8 @@ it('accepts existing V2 history and rejects unvalidated diagnostic payloads', ()
 
 it.each(['provider', 'carrier'] as const)('prints a failed spawn with its typed %s refusal through the real CLI Action envelope', async kind => {
   await withConfiguredDaemonTestHome({ prefix: 'cli-provider-spawn-refusal-' }, async () => {
-    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+    const claims = { sub: 'owner', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+    const credentials = { token: `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`, encryption: null };
     const providerError = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'pc_work', machineId: 'machine' });
     const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
       capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_provider_refusal' },
