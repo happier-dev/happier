@@ -1,4 +1,4 @@
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema, BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { FeaturesResponseSchema, type BrowserEventV1 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,7 @@ describe('browser daemon control routes', () => {
       supportsOpenView: () => true,
       dispatchCommand: command => ({ v: 1, commandId: command.commandId,
         status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] }) });
-    const parse = vi.spyOn(BrowserCommandDispatchResultV1Schema, 'safeParse');
+    const parse = vi.spyOn(BrowserCommandDispatchResultV1AnswerSchema, 'safeParse');
     try {
       expect(await createBrowserDaemonControlRoutes({ broker }).dispatchCommand({ kind: 'focusView',
         commandId: 'focus', browserSessionId: 'session', viewId: 'view' })).toMatchObject({ status: 'dispatched' });
