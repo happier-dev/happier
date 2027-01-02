@@ -248,6 +248,29 @@ describe('VoiceTransport', () => {
         expect(voice.onToggleMute).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ['a reply that speech can interrupt', true, true],
+        ['a reply that only a tap can end', false, true],
+    ])('ends %s with one tap in the capsule and the top bar', async (_case, canBargeIn, canCancelTurn) => {
+        const voice = { ...projection('speaking'), canBargeIn, canCancelTurn, onBargeIn: vi.fn(), onCancelTurn: vi.fn() };
+        const render = (shown: VoiceAttemptControlProjection) => <>
+            <VoiceTopBarPresence voice={shown} />
+            <VoiceIsland voice={shown} phone width={330} anchorRef={React.createRef<View>()}
+                sectionOpen={false} onOpenSection={() => {}} shouldSuppressPress={() => false} />
+        </>;
+        screen = await renderScreen(render(voice));
+        screen.pressByTestId('voice-top-bar-transport-stop-reply');
+        screen.pressByTestId('voice-island-transport-stop-reply');
+        expect(canBargeIn ? voice.onBargeIn : voice.onCancelTurn).toHaveBeenCalledTimes(2);
+        expect(canBargeIn ? voice.onCancelTurn : voice.onBargeIn).not.toHaveBeenCalled();
+        expect(voice.onToggle).not.toHaveBeenCalled();
+
+        // Nothing is being said: there is no reply to stop.
+        await screen.update(render({ ...voice, ...projection('listening'), canBargeIn: false, canCancelTurn: false }));
+        expect(screen.findByTestId('voice-top-bar-transport-stop-reply')).toBeNull();
+        expect(screen.findByTestId('voice-island-transport-stop-reply')).toBeNull();
+    });
+
     it('puts the admitted recovery in Mute’s place and keeps End while the call can still be ended', async () => {
         const voice = projection('reconnecting');
         screen = await renderScreen(<VoiceTransport voice={voice} size="island" />);

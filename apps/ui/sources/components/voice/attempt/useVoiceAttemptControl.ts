@@ -246,7 +246,15 @@ const VOICE_CONVERSING_SURFACE_STATES: ReadonlySet<VoiceSurfaceState> = new Set<
 export const VOICE_ATTEMPT_IDLE_TARGET_GLOBAL: VoiceAttemptIdleTarget = Object.freeze({ kind: 'global' });
 export const VOICE_ATTEMPT_IDLE_TARGET_DEFAULT: VoiceAttemptIdleTarget = Object.freeze({ kind: 'default' });
 
-export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
+/** The controls of the reply being made or said, apart from the call's own Mute and End. */
+export type VoiceTurnControls = Readonly<{
+    canBargeIn: boolean;
+    canCancelTurn: boolean;
+    onBargeIn: () => void | Promise<boolean>;
+    onCancelTurn: () => void | Promise<boolean>;
+}>;
+
+export type VoiceAttemptControlProjection = VoiceAttemptControl & Partial<VoiceTurnControls> & Readonly<{
     canUseBrowserTools?: boolean;
     quotaRecovery?: ReturnType<typeof getVoiceSessionSnapshot>['hostedQuotaRecovery'];
     /** Idle Start refusal and remedy, projected from the admission owner. */
@@ -364,12 +372,7 @@ const selectVoiceAttemptSettings = ({ voice }: Pick<Settings, 'voice'>) => {
     return attempt;
 };
 
-export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): VoiceAttemptControlProjection & Readonly<{
-    canBargeIn: boolean;
-    canCancelTurn: boolean;
-    onBargeIn: () => void | Promise<boolean>;
-    onCancelTurn: () => void | Promise<boolean>;
-}> {
+export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): VoiceAttemptControlProjection & VoiceTurnControls {
     const ownsVoiceRuntime = resolveDesktopWindowContext().role === 'primary';
     const router = useRouter();
     const navigateWithFocusReturn = useNavigationFocusReturn();

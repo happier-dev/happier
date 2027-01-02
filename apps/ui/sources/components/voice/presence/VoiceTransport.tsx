@@ -51,7 +51,8 @@ const GLANCE_WELL_SIZE = 26;
  * An admitted recovery (Retry while reconnecting, Allow microphone, Set up) takes Mute's place and End
  * stays; a failed attempt that can no longer be ended offers its recovery and its dismissal. The person's
  * own End offers no dismissal: its container leaves by itself (lab ST).
- * A call waiting on the person's Send carries it too, even at the compact sizes.
+ * A call waiting on the person's Send carries it too, even at the compact sizes, and so does the Stop of a
+ * reply being said: short words spoken over a reply are often missed, a tap never is.
  */
 function resolveVoiceTransportControls(voice: VoiceAttemptControlProjection) {
     const recovery = voice.recoveryAvailable && voice.recoveryLabel ? voice.recoveryLabel : null;
@@ -66,7 +67,8 @@ function resolveVoiceTransportControls(voice: VoiceAttemptControlProjection) {
 /**
  * Mute · End — always two separate controls, drawn at the size of the container that hosts them.
  * Every fact and every handler is the canonical projection's; the transport decides only how to
- * draw them. The labelled sizes also carry the turn's own controls (Send, Interrupt, Cancel reply).
+ * draw them. The labelled sizes name the turn's own controls (Send, Interrupt, Cancel reply); the
+ * compact ones show one Stop while Voice speaks.
  */
 export const VoiceTransport = React.memo(function VoiceTransport(props: Readonly<{
     voice: VoiceAttemptControlProjection;
@@ -126,6 +128,21 @@ export const VoiceTransport = React.memo(function VoiceTransport(props: Readonly
 
     const muteLabel = voice.muted ? t('voiceSurface.a11y.unmute') : t('voiceSurface.a11y.mute');
     const endLabel = t('voiceAssistant.endVoice');
+    const onStopReply = voice.surfaceState !== 'speaking' ? undefined
+        : voice.canBargeIn ? voice.onBargeIn : voice.canCancelTurn ? voice.onCancelTurn : undefined;
+    const stopReply = onStopReply ? (
+        <IconButton
+            testID={`${testID}-stop-reply`}
+            iconName="stop"
+            accessibilityLabel={t('common.stop')}
+            tooltip={t('common.stop')}
+            size={geometry.size}
+            iconSize={geometry.icon}
+            {...(filled ? { fill: 'neutral' as const } : { variant: 'plain' as const })}
+            interactiveTargetGapPx={geometry.gap}
+            onPress={() => { void onStopReply(); }}
+        />
+    ) : null;
     const sendLabel = voice.commitInputLabel;
     const send = controls.send && sendLabel && voice.onCommitInput ? (
         // The composer's own Send: one filled arrow, nearest the words that ask for it.
@@ -145,6 +162,7 @@ export const VoiceTransport = React.memo(function VoiceTransport(props: Readonly
     return (
         <View testID={testID} style={[styles.row, { gap: geometry.gap }]}>
             {readAloudStop}
+            {stopReply}
             {recovery}
             {send}
             {controls.mute ? (
