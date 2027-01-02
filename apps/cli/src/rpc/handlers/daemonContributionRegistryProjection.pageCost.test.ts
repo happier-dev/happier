@@ -132,23 +132,25 @@ it('keeps Describe pages local to their advertised revision and fitting bodies f
                 sectionRead: { digest: digests[0], offset: 0 },
             })));
         }
+        const fittingPeerDigest = admitted.sections.base!;
+        expect(fittingPeerDigest).toEqual(expect.any(String));
         const peerRows = [];
         let firstPeerPage: unknown;
         for (const peerCount of [4, 16, digests.length - 1]) {
             peerRows.push(await measure(`warm-body-with-${peerCount}-peer-candidates`, 1, async () => {
                 const page = DaemonProjectionSectionBodyResponseSchema.parse(await read({
                     sectionRead: { digest: digests[0], offset: 0,
-                        includeDigests: digests.slice(1, peerCount + 1) },
+                        includeDigests: [...digests.slice(1, peerCount + 1), fittingPeerDigest] },
                 }));
-                // Packing remains live: prepared byte lengths must not buy
-                // zero work by suppressing peers that actually fit.
-                if (peerCount === 4) expect(page.bodies?.length).toBeGreaterThan(0);
+                // Whole Action bodies are now grouped by plugin and exceed
+                // the frame. The small base section still has to be delivered.
+                expect(page.bodies?.map(body => body.digest)).toEqual([fittingPeerDigest]);
                 if (firstPeerPage === undefined) firstPeerPage = page;
                 else expect(page).toEqual(firstPeerPage);
             }));
         }
         expect(cold.fullProjectionSerializations).toBe(1);
-        expect(cold.actionBodySerializations).toBe(616);
+        expect(cold.actionBodySerializations).toBe(pluginIds.length);
         expect(body.fullProjectionSerializations).toBe(0);
         expect(catalogReads).toBe(1);
         for (const row of warmRows) {
