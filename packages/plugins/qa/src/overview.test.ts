@@ -2,7 +2,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '../
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { describe, expect, it, vi } from 'vitest';
 
-import { EMPTY_QA_OVERVIEW, checkoutTestKey, readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
+import { EMPTY_QA_OVERVIEW, readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
 import { listQaNeedsYou, listQaTests, qaRunHref, qaTestHref } from './qaTests.js';
 import { answerQaRead, fileRow, member, projectRow, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
 
@@ -684,6 +684,9 @@ describe('QA overview', () => {
                 && Array.isArray(input.runIds) && input.runIds.includes(runId));
             expect(addressed.map(([, input]) => input.runIds)).toEqual([[runId]]);
         }
+        console.info(`Project Actions (${count}): ${calls.length}; ${JSON.stringify(Object.fromEntries(
+            [...new Set(calls.map(([id]) => id))].map(id => [id, calls.filter(call => call[0] === id).length]),
+        ))}`);
         expect(calls.filter(([id]) => id === 'workflow.run.summaries')).toHaveLength(2 * count);
         expect(reader.pages()).toHaveLength(2 * count);
     });
@@ -780,9 +783,9 @@ describe('QA overview', () => {
         expect(large.workflowSetCount).toBe(small.workflowSetCount);
         expect(large.workflowSetCount).toBe(2);
         expect(listQaNeedsYou(large.last).complete).toBe(true);
-        expect(large.last.repositoryVerdicts?.get('ledger')?.byKey.get('project:ledger:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-ledger');
-        expect(large.last.repositoryVerdicts?.get('storefront')?.byKey.get('project:storefront:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-store');
-        expect(large.last.repositoryVerdicts?.get('ledger')?.byKey.has('project:ledger:repo:.happier/workflows/missing.yaml')).toBe(false);
+        expect(listQaTests(large.last).find(test => test.project?.key === 'ledger' && test.open.kind === 'repository' && test.open.workflow === 'repo:.happier/workflows/shared-1.yaml')?.verdict?.run.runId).toBe('run-ledger');
+        expect(listQaTests(large.last).find(test => test.project?.key === 'storefront' && test.open.kind === 'repository' && test.open.workflow === 'repo:.happier/workflows/shared-1.yaml')?.verdict?.run.runId).toBe('run-store');
+        expect(listQaTests(large.last).some(test => test.project?.key === 'ledger' && test.open.kind === 'repository' && test.open.workflow === 'repo:.happier/workflows/missing.yaml')).toBe(false);
 
         // Missing source on a Project with files marks complete: false; empty definitions without source keeps complete: true.
         const missingSource = async (withFile: boolean) => {
@@ -833,7 +836,7 @@ describe('suite failures in Needs you', () => {
         const small = await measure(2);
         const large = await measure(20);
         expect(small.reads).toBe(large.reads);
-        expect([small.rowCount, large.rowCount]).toEqual([1, 1]);
+        expect([small.rowCount, large.rowCount]).toEqual(source === 'repository' ? [2, 2] : [1, 1]);
         console.info(`Mixed ${source} suites, 2 and 20 members: ${small.reads} and ${large.reads} Action reads`);
         expect(small.opened).toEqual(['suite-run']);
         expect(large.opened).toEqual(['suite-run']);
@@ -873,7 +876,7 @@ describe.each(['saved', 'repository'] as const)('R1 %s suite result history', so
             saved: [savedRow('release', 'Release', 'suite'),
                 ...(!repoMembers ? [savedRow('payment', 'Payment', 'test'), savedRow('settings', 'Settings', 'test')] : [])],
             runs: { release: runs },
-        } : { fileRuns: { ledger: { [suiteFile.workflow]: runs } } }),
+        } : { fileRuns: { '["ledger","main"]': { [suiteFile.workflow]: runs } } }),
         ...(repoMembers ? {
             projects: [projectRow('ledger', checkout), projectRow('ledger', featureCheckout, {
                 workspaceAddress: { serverId: 'home', workspaceId: 'ref-feature', machineId: 'machine', rootPath: featureCheckout },
@@ -943,18 +946,26 @@ describe.each(['saved', 'repository'] as const)('R1 %s suite result history', so
         ]);
     });
 
-    it('passes the admitted checkout to the repository link, even when the Project is read on main', async () => {
+    it('keeps the file link on its own checkout and opens the original result', async () => {
         const suite = run('on-feature', 'failed', 20);
-        const overview = await historyReader(suiteHistory([suite], {
-            'on-feature': { purpose: 'suite', outcome: 'failed', workspaceRefId: 'ref-feature', memberResults: [
-                failing(payment.workflow, 21, 'feature-payment'),
-            ] },
-        }, true)).read();
-        expect(overview.projects?.value?.[0]?.workspaceId).toBe('ref-ledger');
-        const tests = listQaTests(overview);
-        const test = tests.find(test => test.title === 'Payment')!;
-        expect.soft(listQaNeedsYou(overview, tests).rows[0]?.tests.map(test => test.title)).toEqual(['Payment']);
-        expect(new URL(qaTestHref(test.open, 'home'), 'https://happier.invalid').searchParams.get('projectSourceId')).toBe('ref-feature');
+        const histories = suiteHistory([suite], {
+            'on-feature': { purpose: 'suite', outcome: 'failed',
+                workspaceRefId: repoSuite ? 'ref-ledger' : 'ref-feature', memberResults: [
+                    failing(payment.workflow, 21, 'member-payment'),
+                ] },
+        }, true);
+        const overview = await historyReader({ ...histories, files: { ...histories.files, [featureCheckout]: [payment] } }).read();
+        const test = listQaTests(overview).find(test => test.title === 'Payment' && test.project?.branch === (repoSuite ? 'main' : 'feature'))!;
+        const row = listQaNeedsYou(overview).rows[0]!;
+        expect(row.tests.map(test => test.title)).toEqual(['Payment']);
+        expect(row.runs[0]).toMatchObject({ runId: 'on-feature', failedStepInvocationId: 'member-payment' });
+        expect(new URL(qaTestHref(test.open, 'home'), 'https://happier.invalid').searchParams.get('projectSourceId'))
+            .toBe(repoSuite ? 'ref-ledger' : 'ref-feature');
+        if (!repoSuite) {
+            expect(test.verdict).toBeUndefined();
+            expect(test.unassignedResults).toMatchObject([{ suiteTitle: 'Release', verdict: { outcome: 'failed' } }]);
+            expect(row.project?.branch).toBeUndefined();
+        }
     });
 
     it('ranks competing Needs you links for one control by the Run finish, using each member’s step', async () => {
@@ -990,9 +1001,9 @@ it.each([false, true])('keeps an off-catalog member eligible on the next page wh
         },
     };
     const reader = historyReader(history);
-    const verdicts = (await reader.read()).library?.value?.verdicts;
-    expect(verdicts?.complete).toBe(true);
-    expect(verdicts?.byKey.get(checkoutTestKey('ledger-workspace', memberRef))?.run.runId).toBe(laterFinish.runId);
+    const overview = await reader.read();
+    expect(overview.library?.value?.verdicts.complete).toBe(true);
+    expect(listQaNeedsYou(overview).rows.flatMap(row => row.runs.map(run => run.runId))).toContain(laterFinish.runId);
     expect(reader.opened()).toHaveLength(9);
 });
 
@@ -1062,4 +1073,175 @@ it('keeps both repository failures visible when settled membership is interrupte
     expect(links(reloaded)).toEqual([
         ['Paid', 'failed', 'paid-only', 'chosen-paid'], ['Open', undefined, undefined, undefined],
     ]);
+});
+
+describe('repository branch results', () => {
+    const other = '/work/ledger-feature';
+    const branches = { [checkout]: 'main', [other]: 'feature' };
+    const shared = {
+        projects: [projectRow('ledger', checkout), projectRow('ledger', other, {
+            workspaceAddress: { serverId: 'home', workspaceId: 'ref-feature', machineId: 'machine', rootPath: other },
+        })],
+        branches,
+        projectKeys: { [checkout]: 'ledger-repo', [other]: 'ledger-repo' },
+        files: { [checkout]: [testFile], [other]: [testFile] },
+        fileRuns: {
+            '["ledger-repo","main"]': { [testFile.workflow]: run('main-red', 'failed', 20) },
+            '["ledger-repo","feature"]': { [testFile.workflow]: run('feature-green', 'succeeded', 1) },
+        },
+        results: {
+            'main-red': { outcome: 'failed', at: timestamp, workspaceRefId: 'ref-ledger' },
+            'feature-green': { outcome: 'passed', at: timestamp, workspaceRefId: 'ref-feature' },
+        },
+    } satisfies QaHostFixture;
+
+    const branchResults = (overview: QaOverview) => listQaTests(overview).filter(test => test.project).map(test => ({
+        ...test.project, status: test.status, run: test.lastRun?.runId,
+    }));
+    const expectBoth = (overview: QaOverview) => {
+        expect(branchResults(overview)).toEqual([
+            expect.objectContaining({ branch: 'main', status: 'failed', run: 'main-red' }),
+            expect.objectContaining({ branch: 'feature', status: 'passed', run: 'feature-green' }),
+        ]);
+        expect(listQaNeedsYou(overview).rows[0]?.project).toMatchObject({ branch: 'main' });
+    };
+
+    it('shows opposite results for the same file and Project on two branches', async () => {
+        expectBoth(await historyReader(shared).read());
+    });
+
+    it('reads only the Project checkout selected by the host and reports a stale branch selection', async () => {
+        const reader = historyReader(shared);
+        const read = async (branch: string) => {
+            let last = EMPTY_QA_OVERVIEW;
+            await readQaOverview({ hostApi: { executeAction: reader.executeAction } as unknown as QaHostApi,
+                serverId: 'home', active: true, signal: new AbortController().signal,
+                projectScope: { workspaceId: 'ref-feature', branch }, onChange: state => { last = state; } });
+            return last;
+        };
+        expect(branchResults(await read('feature'))).toEqual([
+            expect.objectContaining({ branch: 'feature', status: 'passed' }),
+        ]);
+        expect(reader.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.definition.list' && input.repositoryOnly)
+            .map(([, , options]) => options?.externalActionTarget?.project?.directory)).toEqual([other]);
+        const mismatch = await read('main');
+        expect(branchResults(mismatch)).toEqual([]);
+        expect(mismatch.tests.get('ledger')?.value?.requestedBranchUnavailable).toBe(true);
+    });
+
+    it('credits a saved Suite member to its recorded branch even when its checkout is now on another branch', async () => {
+        const suite = run('saved-suite', 'failed', 0);
+        const overview = await historyReader({ ...shared, saved: [savedRow('nightly', 'Nightly', 'suite')], runs: { nightly: suite },
+            results: { ...shared.results, 'saved-suite': {
+                outcome: 'failed', workspaceRefId: 'ref-feature', memberResults: [
+                    { ...member(testFile.workflow, 'failed', 0), failedStepInvocationId: 'main-stop',
+                        repositorySource: { branch: 'main', checkout: { projectKey: 'ledger-repo',
+                            workspace: { serverId: 'home', workspaceId: 'ref-feature' } } } },
+                ],
+            } },
+        }).read();
+        expect(branchResults(overview)).toEqual([
+            expect.objectContaining({ branch: 'main', status: 'failed', run: 'saved-suite' }),
+            expect.objectContaining({ branch: 'feature', status: 'passed', run: 'feature-green' }),
+        ]);
+        expect(listQaNeedsYou(overview).rows).toEqual([
+            expect.objectContaining({ project: expect.objectContaining({ branch: 'main' }),
+                runs: [expect.objectContaining({ runId: 'saved-suite', failedStepInvocationId: 'main-stop' })] }),
+        ]);
+    });
+
+    it('drops the previous branch as soon as the same checkout reports switching branches', async () => {
+        const previous = await historyReader({ ...shared, projects: shared.projects.slice(0, 1) }).read();
+        const switched = await historyReader({ ...shared, projects: shared.projects.slice(0, 1),
+            branches: { [checkout]: 'feature' } }).read(state => {
+            if (branchResults(state).some(row => 'branch' in row && row.branch === 'feature')) {
+                expect(branchResults(state).some(row => row.run === 'main-red')).toBe(false);
+            }
+        }, previous);
+        expect(branchResults(switched)).toEqual([expect.objectContaining({ branch: 'feature', status: 'passed', run: 'feature-green' })]);
+        expect(listQaNeedsYou(switched).rows).toEqual([]);
+    });
+
+    it('does not keep another branch’s verdicts when history refresh is interrupted after a switch', async () => {
+        const single = { ...shared, projects: shared.projects.slice(0, 1) };
+        const before = await historyReader(single).read();
+        expect(branchResults(before)).toEqual([
+            expect.objectContaining({ branch: 'main', status: 'failed', run: 'main-red' }),
+        ]);
+        expect(listQaNeedsYou(before).complete).toBe(true);
+
+        const switched = await historyReader({
+            ...single, branches: { [checkout]: 'feature' }, fileRuns: { ...shared.fileRuns, '["ledger-repo","feature"]': {} },
+        }, (id, input) => {
+            if (id === 'workflow.run.list' && input.repositoryWorkflows
+                && Array.isArray(input.states) && input.states.includes('failed')) {
+                throw new PluginError({ code: 'plugin_ui_action_read_failed', retryable: true });
+            }
+        }).read(undefined, before);
+        expect(branchResults(switched)).toEqual([
+            expect.objectContaining({ branch: 'feature', status: undefined, run: undefined }),
+        ]);
+        expect(listQaNeedsYou(switched)).toMatchObject({ complete: false, rows: [] });
+    });
+
+    it('finds an older-started later-finished failure without opening older results or borrowing another branch’s finish time', async () => {
+        const head = run('main-green', 'succeeded', 1);
+        const fillers = Array.from({ length: 7 }, (_, index) => run(`main-filler-${index}`, 'succeeded', index + 2));
+        const late = run('main-late-red', 'failed', 20, { finishedAt: timestamp });
+        const stale = run('main-stale-red', 'failed', 21);
+        const feature = run('feature-newer-green', 'succeeded', 0, { finishedAt: '2026-12-29T10:01:00.000Z' });
+        const reader = historyReader({ ...shared, fileRuns: {
+            '["ledger-repo","main"]': { [testFile.workflow]: [head, ...fillers, late, stale] },
+            '["ledger-repo","feature"]': { [testFile.workflow]: feature },
+        }, results: {
+            ...Object.fromEntries([head, ...fillers, feature].map(row => [row.runId, { outcome: 'passed' }])),
+            [late.runId]: { outcome: 'failed' },
+            [stale.runId]: { outcome: 'failed' },
+        } });
+        const overview = await reader.read();
+        expect(branchResults(overview)).toEqual([
+            expect.objectContaining({ branch: 'main', status: 'failed', run: late.runId }),
+            expect.objectContaining({ branch: 'feature', status: 'passed', run: feature.runId }),
+        ]);
+        expect(listQaNeedsYou(overview)).toMatchObject({ complete: true, rows: [
+            { project: { branch: 'main' }, runs: [{ runId: late.runId }] },
+        ] });
+        expect(reader.pages()).toContainEqual(expect.objectContaining({ cursor: '8',
+            repositoryWorkflows: [expect.objectContaining({ projectIdentity: 'ledger-repo', branch: 'main' })],
+        }));
+        expect(reader.opened()).toContain(late.runId);
+        expect(reader.opened()).not.toContain(stale.runId);
+    });
+
+    it('removes withdrawn checkout results even when a sibling checkout remains', async () => {
+        const previous = await historyReader(shared).read();
+        const retained = await historyReader({ ...shared, projects: shared.projects.slice(1) }).read(undefined, previous);
+        expect(branchResults(retained)).toEqual([expect.objectContaining({ branch: 'feature', status: 'passed' })]);
+        expect(listQaNeedsYou(retained).rows).toEqual([]);
+    });
+
+    it('retains the last proven branch for an interrupted checkout without borrowing its siblings’ results', async () => {
+        const previous = await historyReader(shared).read();
+        const offline = await historyReader({ ...shared, files: { ...shared.files, [checkout]: new PluginError({ code: 'machine_offline' }) } }).read(undefined, previous);
+        expectBoth(offline);
+        expect(listQaNeedsYou(offline).complete).toBe(false);
+    });
+
+    it('keeps an unknown-branch member and its failed occurrence in Needs you while the named branch stays green', async () => {
+        const suite = run('saved-suite', 'failed', 0);
+        const overview = await historyReader({ ...shared,
+            saved: [savedRow('nightly', 'Nightly', 'suite')], runs: { nightly: suite },
+            results: { ...shared.results, 'saved-suite': {
+                outcome: 'failed', workspaceRefId: 'ref-feature', memberResults: [
+                    { ...member(testFile.workflow, 'failed', 0), failedStepInvocationId: 'unknown-branch-stop' },
+                ],
+            } },
+        }).read();
+        expectBoth(overview);
+        const feature = listQaTests(overview).find(test => test.lastRun?.runId === 'feature-green');
+        expect(feature).toMatchObject({ unassignedResults: [{ suiteTitle: 'Nightly', verdict: { outcome: 'failed' } }] });
+        expect(listQaNeedsYou(overview).rows).toEqual(expect.arrayContaining([
+            expect.objectContaining({ runs: [expect.objectContaining({ runId: 'saved-suite', failedStepInvocationId: 'unknown-branch-stop' })] }),
+        ]));
+    });
 });

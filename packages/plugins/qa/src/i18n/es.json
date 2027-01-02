@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "En curso",
   "plugins.qa.status.skipped": "Omitida",
   "plugins.qa.status.stopped": "Detenida antes de acabar",
+  "plugins.qa.failed.branch": "No se pudo leer la rama seleccionada.",
+  "plugins.qa.status.suiteBranchUnknown": "{result} en {suite} · Rama desconocida",
   "plugins.qa.status.unknown": "Aún sin resultado aquí",
   "plugins.qa.status.waiting": "Te espera",
   "plugins.qa.tests": "Pruebas",

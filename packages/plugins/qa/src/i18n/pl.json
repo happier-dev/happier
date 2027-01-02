@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "W toku",
   "plugins.qa.status.skipped": "Pominięty",
   "plugins.qa.status.stopped": "Przerwany",
+  "plugins.qa.failed.branch": "Nie udało się odczytać wybranej gałęzi.",
+  "plugins.qa.status.suiteBranchUnknown": "{result} w {suite} · Nieznana gałąź",
   "plugins.qa.status.unknown": "Brak wyniku",
   "plugins.qa.status.waiting": "Czeka na ciebie",
   "plugins.qa.tests": "Testy",

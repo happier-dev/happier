@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "Läuft",
   "plugins.qa.status.skipped": "Übersprungen",
   "plugins.qa.status.stopped": "Vorzeitig beendet",
+  "plugins.qa.failed.branch": "Der ausgewählte Zweig konnte nicht gelesen werden.",
+  "plugins.qa.status.suiteBranchUnknown": "{result} in {suite} · Zweig unbekannt",
   "plugins.qa.status.unknown": "Hier noch kein Ergebnis",
   "plugins.qa.status.waiting": "Wartet auf dich",
   "plugins.qa.tests": "Tests",

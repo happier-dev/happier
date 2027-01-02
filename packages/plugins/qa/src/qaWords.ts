@@ -35,6 +35,9 @@ export function resultWords(t: QaTranslate, test: QaTest): string | null {
 /** One problem that asks for the person: what is wrong with which test, or the control several tests stopped at. */
 export function needsYouWords(t: QaTranslate, { tests, outcome, failedStepTitle, missingControl }: QaNeedsYouRow): Readonly<{ title: string; reason: string }> {
     const [test] = tests;
+    const unassigned = test?.unassignedSuite;
+    if (unassigned !== undefined) return { title: nameOf(t, test!),
+        reason: unassignedResultWords(t, unassigned, outcome) };
     if (!missingControl) return { title: nameOf(t, test!), reason: failureWords(t, { ...test!, status: outcome, failedStepTitle })
         ?? (outcome === 'not_set_up' ? t('plugins.qa.needs.notStarted', 'Couldn’t start') : statusWord(t, outcome)) };
     const { name } = describeWorkflowLocator(missingControl.locator);
@@ -46,8 +49,14 @@ export function needsYouWords(t: QaTranslate, { tests, outcome, failedStepTitle,
 
 /** A saved test whose name can't be read here still has a row to open. */
 export function nameOf(t: QaTranslate, test: QaTest): string {
-    if (test.duplicateTitleFile !== undefined) return `${test.title} · ${test.duplicateTitleFile}`;
-    return test.title || t('plugins.qa.untitled', 'Untitled test');
+    const title = test.title || t('plugins.qa.untitled', 'Untitled test');
+    return [title, test.duplicateTitleFile, test.project?.branch].filter(Boolean).join(' · ');
+}
+
+export function unassignedResultWords(t: QaTranslate, suite: string, outcome: QaStatus): string {
+    return t('plugins.qa.status.suiteBranchUnknown', '{result} in {suite} · Branch unknown', {
+        result: statusWord(t, outcome), suite: suite || t('plugins.qa.kind.suite', 'Suite'),
+    });
 }
 
 export function savedLabel(t: QaTranslate): string {

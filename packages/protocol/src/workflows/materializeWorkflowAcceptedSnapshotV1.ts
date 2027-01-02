@@ -1,3 +1,4 @@
+import { isSavedSuiteForRepositoryMemberSources } from './workflowDefinitionV1.js';
 import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivilege.js';
 import type { RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { resolveWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
@@ -39,7 +40,7 @@ import { readRoleStartKindRefusalV1, roleEffortToSessionConfigOptionOverridesV1,
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../providers/catalog/reasoningEffort.js';
 import { findAssignedProviderModelCredentialBinding, mergeSessionTeamCredentialBindingIntents, needsOwnStartTeamKeyV1, readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
-import { formatWorkflowDefinitionRefV1, hasWorkflowPullRequestEventInputs, parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import { formatWorkflowDefinitionRefV1, hasWorkflowPullRequestEventInputs, parseWorkflowDefinitionRefV1, type WorkflowAcceptedRepositorySourceV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, WorkflowRoleOverridesV1Schema, WorkflowReplayAgentOverrideV1Schema, deriveWorkflowAcceptedPermissionCeilingV1,
   type WorkflowAcceptedAuthorizationV1, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1, type WorkflowDefinitionSavedByV1,
   type WorkflowMaterializedLeafV1, type WorkflowResolvedInputsV1, type WorkflowRoleOverridesV1,
@@ -134,7 +135,8 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   /** Admission against the original caller's canonical Session corpus, not Account access. */
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1, signal?: AbortSignal) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string;
-    savedBy?: WorkflowDefinitionSavedByV1 | null }> | null>;
+    savedBy?: WorkflowDefinitionSavedByV1 | null; acceptedSource?: Pick<WorkflowAcceptedRepositorySourceV1, 'branch' | 'checkout'> }> | null>;
+  readReplayRepositorySource?: (ref: string) => Promise<WorkflowAcceptedRepositorySourceV1 | undefined>;
   readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
   jobPresetWorkSettings?: WorkflowJobPresetWorkSettingsV1;
   readDefaultSessionAgentTarget?: () => Promise<AgentExecutionTargetV1 | undefined>;
@@ -826,7 +828,9 @@ type WorkflowDefinitionForestInput = Readonly<{
   includeRootLeaf?: (leaf: WorkflowLeafV1) => boolean;
   sourceRef?: string;
   ingressContext?: MaterializeWorkflowAcceptedSnapshotV1Input['ingressContext'];
-  readChild?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; savedBy?: WorkflowDefinitionSavedByV1 | null }> | null>;
+  readChild?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; savedBy?: WorkflowDefinitionSavedByV1 | null;
+    acceptedSource?: Pick<WorkflowAcceptedRepositorySourceV1, 'branch' | 'checkout'> }> | null>;
+  captureRepositoryTests?: boolean;
 }>;
 
 /**
@@ -855,12 +859,14 @@ export async function readArmedWorkflowCopyV1(input: Readonly<{
   return { ok: true, copy: { ...(input.target ? { target: { ...input.target, definition: omitWorkflowSavedFromV1(input.definition) } } : {}), children } };
 }
 
-async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild, includeRootLeaf, executionProgram }: WorkflowDefinitionForestInput):
+async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild, includeRootLeaf, captureRepositoryTests, executionProgram }: WorkflowDefinitionForestInput):
   Promise<Readonly<{ ok: true; definitions: ReadonlyMap<string, WorkflowDefinitionV1>;
     /** Whose authority a child carries. Authored inline children and unknown authors are null. */
-    childSavedBy: ReadonlyMap<string, WorkflowDefinitionSavedByV1 | null> }> | WorkflowMaterializationFailure> {
+    childSavedBy: ReadonlyMap<string, WorkflowDefinitionSavedByV1 | null>;
+    repositoryTestSources: ReadonlyMap<string, Pick<WorkflowAcceptedRepositorySourceV1, 'branch' | 'checkout'>> }> | WorkflowMaterializationFailure> {
   const definitions = new Map<string, WorkflowDefinitionV1>([['$root', root]]);
   const childSavedBy = new Map<string, WorkflowDefinitionSavedByV1 | null>();
+  const repositoryTestSources = new Map<string, Pick<WorkflowAcceptedRepositorySourceV1, 'branch' | 'checkout'>>();
   const visiting = new Set<string>(sourceRef === undefined ? [] : [sourceRef]);
   type ResolveTask = { kind: 'enter'; leaf: Extract<WorkflowLeafV1, { kind: 'workflow' }> }
     | { kind: 'exit'; ref: string };
@@ -881,6 +887,10 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
     const child = validateWorkflowDefinition(source.definition, { context: ingressContext });
     if (!child.valid || !child.normalizedDefinition) return invalidDefinition(child.issues, task.leaf.id);
     definitions.set(key, executionProgram ? omitWorkflowSavedFromV1(child.normalizedDefinition) : child.normalizedDefinition);
+    const location = source.acceptedSource;
+    if (captureRepositoryTests && ref.kind === 'repo' && child.normalizedDefinition.purpose === 'test' && location?.checkout) {
+      repositoryTestSources.set(key, { ...(location.branch === undefined ? {} : { branch: location.branch }), checkout: location.checkout });
+    }
     if (source.savedBy !== undefined || ref.kind === 'artifact' || ref.kind === 'repo') childSavedBy.set(key, source.savedBy ?? null);
     visiting.add(key);
     pending.push({ kind: 'exit', ref: key });
@@ -888,7 +898,7 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
       .reverse().map((leaf): ResolveTask => ({ kind: 'enter', leaf })));
   }
 
-  return { ok: true, definitions, childSavedBy };
+  return { ok: true, definitions, childSavedBy, repositoryTestSources };
 }
 
 /** Trigger Save validates the same source graph before persisting a placement without Session access. */
@@ -1116,11 +1126,18 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const includeRootLeaf = insertion ? (leaf: WorkflowLeafV1) => insertion.blockIds.has(leaf.id)
     : selectedIds ? (leaf: WorkflowLeafV1) =>
       selectedIds.size > 0 && (!testBlockIds.has(leaf.id) || selectedIds.has(leaf.id)) : undefined;
-  const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext, includeRootLeaf, executionProgram: purpose === 'run',
+  const captureRepositoryTests = isSavedSuiteForRepositoryMemberSources(input.context.source, root.purpose, input.context.origin?.kind);
+  const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext, includeRootLeaf, captureRepositoryTests, executionProgram: purpose === 'run',
     readChild: replay ? async ref => {
       const key = formatWorkflowDefinitionRefV1(ref);
       const definition = replay.snapshot.frozenChildren[key];
-      return definition ? { definition, savedBy: replay.snapshot.frozenChildrenSavedBy?.[key] } : null;
+      if (!definition) return null;
+      const location = !captureRepositoryTests || ref.kind !== 'repo' || definition.purpose !== 'test' ? undefined
+        : replay.reviewedStart
+          ? ('frozenRepositoryTestSources' in replay.snapshot ? replay.snapshot.frozenRepositoryTestSources?.[key] : undefined)
+          : await input.effects.readReplayRepositorySource?.(key);
+      return { definition, savedBy: replay.snapshot.frozenChildrenSavedBy?.[key],
+        ...(location ? { acceptedSource: location } : {}) };
     } : input.effects.readWorkflowDefinition,
   });
   if (!forest.ok) return forest;
@@ -2742,6 +2759,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     definition: concrete.get('$root'), authoredDefinition: root, materializedLeaves, frozenChildren, workDepth,
     ...(workCapacityShareV1 === undefined ? {} : { workCapacityShareV1 }),
     ...(forest.childSavedBy.size > 0 ? { frozenChildrenSavedBy } : {}),
+    ...(forest.repositoryTestSources.size > 0 ? { frozenRepositoryTestSources: Object.fromEntries(forest.repositoryTestSources) } : {}),
     requiresMachineStartCapacity: workflowRequiresMachineStartCapacityV1(materializedLeaves, input.context, cause),
     targetSessionIds: deriveWorkflowDestinationsV1({ definition: concrete.get('$root')!, materializedLeaves,
       originSessionId: input.context.origin?.originSessionId }).targetSessionIds,

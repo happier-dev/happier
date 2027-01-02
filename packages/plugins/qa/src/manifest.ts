@@ -29,6 +29,13 @@ export const plugin = definePlugin({
             title: { key: 'plugins.qa.title', fallback: 'QA' },
             icon: 'flask',
             placement: { kind: 'rail' },
+        }, {
+            id: 'qa-project',
+            container: 'appPage',
+            target: { kind: 'project' },
+            renderer: 'qa-native',
+            title: { key: 'plugins.qa.title', fallback: 'QA' },
+            icon: 'flask',
         }],
         renderers: [{
             id: 'qa-native',

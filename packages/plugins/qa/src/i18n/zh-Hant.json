@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "執行中",
   "plugins.qa.status.skipped": "已略過",
   "plugins.qa.status.stopped": "提前停止",
+  "plugins.qa.failed.branch": "無法讀取選取的分支。",
+  "plugins.qa.status.suiteBranchUnknown": "{suite}中的結果：{result} · 分支未知",
   "plugins.qa.status.unknown": "此處尚無結果",
   "plugins.qa.status.waiting": "等你處理",
   "plugins.qa.tests": "測試",

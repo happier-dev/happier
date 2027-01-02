@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "Em execução",
   "plugins.qa.status.skipped": "Ignorado",
   "plugins.qa.status.stopped": "Interrompido antes do fim",
+  "plugins.qa.failed.branch": "Não foi possível ler a branch selecionada.",
+  "plugins.qa.status.suiteBranchUnknown": "{result} em {suite} · Branch desconhecida",
   "plugins.qa.status.unknown": "Ainda sem resultado aqui",
   "plugins.qa.status.waiting": "Esperando você",
   "plugins.qa.tests": "Testes",

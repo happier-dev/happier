@@ -3006,14 +3006,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (managedWorkspace && !replayWorkspace && !reviewedSnapshot) prepared = await managedWorkspace.prepare();
         return prepared.project;
       };
-      const admitWorkspace = async (projectTarget: WorkflowProjectTargetV1) => {
-        if (replayWorkspace || reviewedSnapshot || (!deps.admitProjectWorkspace && projectTarget.sessionPlacement?.kind !== 'in_place')) return null;
+      const admitWorkspace = async (projectTarget: WorkflowProjectTargetV1, observeReplay = false) => {
+        if ((!observeReplay && (replayWorkspace || reviewedSnapshot))
+          || (!deps.admitProjectWorkspace && projectTarget.sessionPlacement?.kind !== 'in_place')) return null;
         const admission = await measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
           deps.assertCurrent?.();
           const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
             ...(inputSource.kind === 'repo' ? { repositorySource: true as const } : {}),
             ...(prepared.withoutFolder ? { withoutFolder: true } : {}),
-            ...(prepareWorkflowStartRepository ? { prepareWorkflowStartRepository } : {}),
+            ...(!observeReplay && prepareWorkflowStartRepository ? { prepareWorkflowStartRepository } : {}),
             ...(args.context.signal ? { signal: args.context.signal } : {}) });
           deps.assertCurrent?.();
           args.context.signal?.throwIfAborted();
@@ -3042,11 +3043,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       let materializationPromise = !requestSelection ? resolveMaterialization() : null;
       const repositoryFiles = new Map<string, Promise<WorkflowRepositoryDefinitionGetResultV1>>();
       let repository: Promise<WorkflowRepositoryRunSourceV1 | undefined> | undefined;
+      const openRepository = () => repository ??= readWorkspaceAdmission().then(admitted => admitted?.openRepository?.(ingressContext));
       const readRepository = async (workflow: string): Promise<WorkflowResolvedRepositoryDefinitionV1> => {
         if (!repositoryFiles.has(workflow)) {
           repositoryFiles.set(workflow, (async () => {
-            repository ??= readWorkspaceAdmission().then(admitted => admitted?.openRepository?.(ingressContext));
-            const checkout = await repository;
+            const checkout = await openRepository();
             if (!checkout) throw workflowError('source_unavailable');
             return await checkout.get(workflow);
           })());
@@ -3112,6 +3113,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           },
         } : {}),
         readWorkflowDefinition: readMaterializedChild,
+        readReplayRepositorySource: async workflow => {
+          try {
+            const file = await (await readReplayRepository())?.get(workflow);
+            return file ? projectWorkflowRepositoryDefinitionV1(file).acceptedSource : undefined;
+          } catch {
+            // Frozen replay still runs when the checkout cannot describe the old member's file.
+            args.context.signal?.throwIfAborted();
+            return undefined;
+          }
+        },
       } };
       if (requestSelection && replaySource) throw workflowError('invalid_input');
       const priorSuite = requestSelection?.kind === 'failed_in_run' && !reviewedSnapshot
@@ -3366,6 +3377,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           details: { blockId: refusedStepId, ...(blockTitle ? { blockTitle } : {}), issues: startIssues } });
       }
       // Profile bodies remain in the held Artifact catalog, never frozen Run rules.
+      let replayRepository: Promise<WorkflowRepositoryRunSourceV1 | undefined> | undefined;
+      const readReplayRepository = () => replayRepository ??= (async () => {
+        const { project, sessionPlacement } = preparedWorkspace.workspaceTarget;
+        // A replay reads its resolved checkout, without opening a fresh Pool checkout or copying a preset's files.
+        const admitted = await admitWorkspace({
+          ...project, ...(sessionPlacement?.kind === 'in_place' ? { sessionPlacement } : {}),
+        }, true);
+        return admitted?.openRepository?.(ingressContext);
+      })();
       const materialized = await measureActionStartPhaseV1(args.context, 'workflow_materialization',
         () => materializeWorkflowAcceptedSnapshotV1({
         definition, definitionValidation, ...materialization,
@@ -4006,7 +4026,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             const at = current?.updatedAt ?? run.finishedAt;
             if (member.outcome && at) {
               const row = scope.flatMap(marker => marker.kind === 'iteration' ? [{ blockId: marker.blockId, index: marker.index }] : []);
-              memberResults.push({ workflowRef: block.workflowRef, blockId: block.id, ...(row.length ? { row } : {}), ...member,
+              const location = 'frozenRepositoryTestSources' in accepted
+                ? accepted.frozenRepositoryTestSources?.[block.workflowRef] : undefined;
+              const checkout = location?.checkout;
+              const repositorySource = location && checkout ? {
+                ...(location.branch === undefined ? {} : { branch: location.branch }),
+                checkout: { projectKey: checkout.projectKey,
+                  workspace: { serverId: checkout.workspace.serverId, workspaceId: checkout.workspace.workspaceId } },
+              } : undefined;
+              memberResults.push({ workflowRef: block.workflowRef, ...(repositorySource ? { repositorySource } : {}),
+                blockId: block.id, ...(row.length ? { row } : {}), ...member,
                 outcome: member.outcome, ...(current ? { invocationId: current.id } : {}), at });
             }
           }

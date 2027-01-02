@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { QualifiedProjectKeyV1Schema, WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
+import { QualifiedProjectKeyV1Schema, WorkspaceAddressV1Schema, WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 import { WorkflowInputNameSchema } from './workflowReferenceV1.js';
 
 export type WorkflowDefinitionRefV1 =
@@ -45,6 +45,15 @@ export const WorkflowRepositorySourceLocationV1Schema = lazyZodSchema(() => z.st
     projectKey: QualifiedProjectKeyV1Schema.shape.projectKey,
     workspace: WorkspaceAddressV2Schema,
   })),
+}));
+
+/** The address a Run viewer needs to place a Suite result. It never includes a folder. */
+export const WorkflowSuiteRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
+  branch: WorkflowRepositorySourceLocationV1Schema.shape.branch,
+  checkout: z.strictObject({
+    projectKey: QualifiedProjectKeyV1Schema.shape.projectKey,
+    workspace: z.pick(WorkspaceAddressV1Schema, { serverId: true, workspaceId: true }),
+  }),
 }));
 
 const repositoryApprovingAccountId = preservedBoundedNfcString(191, 'Account ids');

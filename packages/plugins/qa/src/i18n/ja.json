@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "実行中",
   "plugins.qa.status.skipped": "スキップ",
   "plugins.qa.status.stopped": "途中で停止",
+  "plugins.qa.failed.branch": "選択したブランチを読み込めませんでした。",
+  "plugins.qa.status.suiteBranchUnknown": "{suite}での結果: {result} · ブランチ不明",
   "plugins.qa.status.unknown": "結果はまだありません",
   "plugins.qa.status.waiting": "あなたを待っています",
   "plugins.qa.tests": "テスト",

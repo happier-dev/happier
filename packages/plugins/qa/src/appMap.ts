@@ -1,6 +1,6 @@
 import type { AppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 
-import { isRed, repositoryTestKey, type QaProject } from './overview.js';
+import { isRed, type QaProject } from './overview.js';
 import type { QaTest } from './qaTests.js';
 
 export type AppFeatureState = 'passed' | 'failed' | 'not_run' | 'no_test' | 'unread' | 'moved';
@@ -31,7 +31,7 @@ export function buildAppMap({ project, pages, tests, testsComplete, unreadable, 
 }): AppMap {
     const byPath = new Map<string, QaTest>();
     for (const test of tests) {
-        if (test.path && test.open.kind === 'repository' && test.key === repositoryTestKey(project.key, test.open.workflow)) {
+        if (test.path && test.open.kind === 'repository' && test.project?.key === project.key && (test.checkoutIds ?? [test.open.workspaceId]).includes(project.workspaceId)) {
             byPath.set(test.path, test);
         }
     }

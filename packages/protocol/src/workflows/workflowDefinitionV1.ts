@@ -64,7 +64,7 @@ import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleOverridesV1Schema } from './workflowRoleOverridesV1.js';
 export { WorkflowRoleOverridesV1Schema, type WorkflowRoleOverridesV1 } from './workflowRoleOverridesV1.js';
 import { ResolvedRoleV1Schema, RoleEngineUnavailableDisplayV1Schema } from '../prompts/roles/rolesV1.js';
-import { WorkflowAcceptedRepositorySourceV1Schema, WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
+import { WorkflowAcceptedRepositorySourceV1Schema, WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema, WorkflowRepositorySourceLocationV1Schema } from './workflowDefinitionRefV1.js';
 import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -559,6 +559,15 @@ export const WorkflowAcceptedInlineSourceV1Schema = lazyZodSchema(() => z.strict
   sourceSavedBy: zMini.optional(zMini.nullable(WorkflowDefinitionSavedByV1Schema)),
 }));
 
+export function isSavedSuiteForRepositoryMemberSources(
+  source: z.infer<typeof WorkflowAcceptedDirectSourceV1Schema> | z.infer<typeof WorkflowAcceptedAutomationSourceV1Schema>,
+  purpose: WorkflowDefinitionV1['purpose'],
+  originKind: string | undefined,
+): boolean {
+  return purpose === 'suite' && originKind !== 'automation'
+    && (source.kind === 'saved' || (source.kind === 'inline' && source.sourceArtifactId !== undefined));
+}
+
 export const WorkflowAcceptedDirectSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   WorkflowAcceptedInlineSourceV1Schema,
   WorkflowAcceptedRepositorySourceV1Schema,
@@ -580,6 +589,8 @@ const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObjec
   /** Inline sources may have no display metadata; admission freezes that absence. */
   metadata: z.nullable(WorkflowDefinitionMetadataV1Schema),
   source: WorkflowAcceptedDirectSourceV1Schema,
+  frozenRepositoryTestSources: z.optional(z.partialRecord(WorkflowRepositoryRefV1Schema,
+    z.pick(WorkflowRepositorySourceLocationV1Schema, { branch: true, checkout: true }))),
   inputs: WorkflowResolvedInputsV1Schema,
   machineId: preservedBoundedNfcString(191, 'Machine ids'),
   executionTarget: WorkflowRunExecutionTargetV1Schema,
@@ -590,6 +601,10 @@ const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObjec
   executionSeed: z.optional(WorkflowRunExecutionSeedV1Schema),
   startChoicesReceipt: z.optional(z.string().check(z.base64())),
 }).check(z.superRefine((value, context) => {
+  if (value.frozenRepositoryTestSources && (!isSavedSuiteForRepositoryMemberSources(value.source, value.definition.purpose, value.origin?.kind)
+    || Object.keys(value.frozenRepositoryTestSources).some(ref => value.frozenChildren[ref]?.purpose !== 'test'))) {
+    context.addIssue({ code: 'custom', path: ['frozenRepositoryTestSources'], message: 'Sources must describe repository Tests in a saved Suite' });
+  }
   if (value.workspaceTarget.project.machineId !== value.machineId) {
     context.addIssue({
       code: 'custom',

@@ -80,7 +80,8 @@ export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unk
         repositoryOnly?: boolean; sourceArtifactIds?: readonly string[]; recent?: number; runIds?: readonly string[];
         repositoryWorkflows?: readonly RepositoryWorkflow[]; states?: readonly MembershipRow['state'][]; cursor?: string; limit?: number;
     }>;
-    const runsForFile = ({ projectIdentity, normalizedRef }: RepositoryWorkflow) => runsOf(fixture.fileRuns?.[projectIdentity]?.[normalizedRef]);
+    const runsForFile = ({ projectIdentity, branch, normalizedRef }: RepositoryWorkflow) =>
+        runsOf((fixture.fileRuns?.[JSON.stringify([projectIdentity, branch])] ?? fixture.fileRuns?.[projectIdentity])?.[normalizedRef]);
     if (action === 'projects.list') return { items: fixture.projects ?? [], truncated: false, coverage: 'complete' };
     if (action === 'workflow.definition.list' && repositoryOnly) {
         const files = fixture.files?.[directory ?? ''] ?? [];

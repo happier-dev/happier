@@ -11,7 +11,7 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import type { AppMap } from './appMap.js';
 import german from './i18n/de.json' with { type: 'json' };
 import { LEDGER, LEDGER_MAP, ledgerFeature, NO_MAP, NO_TESTS } from './appMapFixtures.testSupport.js';
-import { answerQaRead, LEDGER_AND_STORE, NOW, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
+import { answerQaRead, fileRow, LEDGER_AND_STORE, member, NOW, projectRow, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
 import { readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
 import { QaOverviewPage, type QaAppView } from './QaOverviewPage.js';
 import { listQaTests } from './qaTests.js';
@@ -110,6 +110,27 @@ describe('QA overview page', () => {
             await act(async () => releaseHistory.resolve());
         }
         await vi.waitFor(() => expect(byId('qa.test.saved:never-run')?.textContent).toContain('No result here yet'));
+    });
+
+    it.each([false, true])('shows the Suite’s unknown branch once in the phone Test row (named failure: %s)', async namedFailure => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(390);
+        window.dispatchEvent(new Event('resize'));
+        const path = '/work/ledger';
+        const test = fileRow('pay', 'test');
+        const failure = { outcome: 'failed', failedStepTitle: 'Pay' };
+        await mount({
+            projects: [projectRow('ledger', path)], branches: { [path]: 'main' }, files: { [path]: [test] },
+            saved: [savedRow('nightly', 'Nightly', 'suite')], runs: { nightly: run('nightly-run', 'failed', 1) },
+            fileRuns: namedFailure ? { [path]: { [test.workflow]: run('main-run', 'failed', 0) } } : {},
+            results: {
+                'main-run': failure,
+                'nightly-run': { outcome: 'failed', workspaceRefId: 'ref-ledger',
+                    memberResults: [member(test.workflow, 'failed', 1)] },
+            },
+        });
+        const row = () => document.querySelector('[data-testid^="qa.test.repo:"]')?.textContent ?? '';
+        if (namedFailure) await vi.waitFor(() => expect(row()).toContain('Didn’t pass at “Pay”'));
+        await vi.waitFor(() => expect(row().match(/in Nightly · Branch unknown/g)).toHaveLength(1));
     });
 
     it('groups every test by Project and opens its Workflow or its Run', async () => {

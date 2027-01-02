@@ -1,6 +1,8 @@
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 import { serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
 import { editWorkflowYamlLocatorsV1 } from '../../workflows/workflowDocumentYaml.js';
+import { createHash } from 'node:crypto';
+import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { ASSIGNED_ISSUE_INPUT_V1 } from '../../workflows/builtins/examples.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../../workflows/workflowStarterOriginV1.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
@@ -11329,6 +11331,156 @@ definition:
     expect(await owner.execute({ actionId: 'workflow.run.summaries', input, context: {} })).toEqual({
       runSummaries: [{ runId, purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed', at: run.finishedAt,
         memberResults: ['failed', 'not_set_up', 'passed', 'not_run'].map((outcome, position) => ({
+          workflowRef: childRefs[position], blockId: `test-${position}`, outcome, at: run.finishedAt,
+          ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up' } : {}),
+          ...(outcome === 'not_run' ? {} : { invocationId: `member-${position}` }),
+        })),
+      }],
+    });
+    expect(reads).toEqual(['summaries']);
+  });
+
+  it('preserves the Run bytes outside repository Tests inside saved Suites and measures 100 member addresses', async () => {
+    const stored = runSnapshot();
+    const repoRef = 'repo:.happier/workflows/payment.yaml';
+    const savedRef = 'bbb97ead-1bd4-4010-863b-6e8acceb41b7';
+    const source = { kind: 'repo' as const, workflow: repoRef, digest: 'a'.repeat(64), branch: 'main',
+      checkout: { projectKey: 'project', workspace: { serverId: 'home', workspaceId: 'checkout',
+        machineId: 'machine-a', rootPath: '/private/folder' } } };
+    const saved = { kind: 'saved' as const, definitionId: 'c30d9c4c-e422-4730-b9e5-5da4d4a0cdc2',
+      revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null };
+    const automation = { kind: 'automation' as const, automationId: 'automation' };
+    const context = { inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' as const },
+      workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' as const }, authorization: { principal: { kind: 'host' as const } } };
+    const root = storedRootInvocation(stored);
+    const execute = async (acceptedEnvelope: string) => {
+      const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => ({
+        runs: [{ ...stored.run, state: 'succeeded', finishedAt: stored.run.updatedAt }],
+        acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope }, keyCensusByRunId: { [runId]: stored.keyCensus },
+        invocationProgressByRunId: { [runId]: [root] },
+      }) }));
+      return JSON.stringify(await owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] }, context: {} }));
+    };
+    const record = async (rootSource: typeof source | typeof saved | typeof automation, ref: string, count: number,
+      observation?: Omit<typeof source, 'branch'> & { branch: string | null }) => {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition: count === 0 ? { ...definition, purpose: 'test' } : { version: 1, purpose: 'suite',
+          blocks: Array.from({ length: count }, (_, position) => ({ kind: 'workflow', id: `test-${position}`, workflowRef: ref,
+            input: {}, onFailure: { then: 'continue' } })) },
+        admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true,
+          readWorkflowDefinition: async child => ({ definition: { ...definition, purpose: 'test' },
+            sourceKey: formatWorkflowDefinitionRefV1(child), ...(observation ? { acceptedSource: observation } : {}) }) },
+        context: { ...context, source: rootSource },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const envelopes = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: stored.keyCensus.ownerAccountId,
+        runId, acceptedSnapshot: accepted.snapshot });
+      return { envelopes, summary: await execute(envelopes.acceptedEnvelope) };
+    };
+    for (const [label, rootSource, ref, count] of [
+      ['direct repository Test', source, repoRef, 0],
+      ['repository Suite', { ...source, workflow: 'repo:.happier/workflows/release.yaml' }, repoRef, 1],
+      ['saved Suite with saved members', saved, savedRef, 1],
+      ['automation Run', automation, repoRef, 1],
+    ] as const) {
+      const before = await record(rootSource, ref, count);
+      const after = await record(rootSource, ref, count, source);
+      expect(after, label).toEqual(before);
+      expect(after.envelopes.acceptedEnvelope, label).not.toContain('frozenRepositoryTestSources');
+      expect(after.summary, label).not.toContain('repositorySource');
+      const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+      console.info(`Unchanged Run bytes (${label}): ${hash(JSON.stringify(after.envelopes))} ${hash(after.summary)}`);
+    }
+    const before = await record(saved, repoRef, 100);
+    const after = await record(saved, repoRef, 100, source);
+    expect(JSON.parse(before.summary).runSummaries[0].memberResults).toHaveLength(100);
+    expect(JSON.parse(after.summary).runSummaries[0].memberResults).toHaveLength(100);
+    const sizes = [Buffer.byteLength(before.summary), Buffer.byteLength(after.summary)];
+    console.info(`Addressed summary, 100 members: ${sizes[0]} → ${sizes[1]} bytes`);
+    const oldMembers = JSON.parse(before.summary).runSummaries[0].memberResults;
+    const newMembers = JSON.parse(after.summary).runSummaries[0].memberResults;
+    const detached = await record(saved, repoRef, 1, { ...source, branch: null });
+    expect(detached.summary).not.toContain('/private/folder');
+    expect(JSON.parse(detached.summary).runSummaries[0].memberResults[0]).toHaveProperty('repositorySource.branch', null);
+    expect(oldMembers[0]).not.toHaveProperty('repositorySource');
+    expect(newMembers[0]).toHaveProperty('repositorySource.branch', 'main');
+  });
+
+  it.each(['plain', 'e2ee'] as const)('retains only repository Test source in addressed saved Suites (%s)', async mode => {
+    const stored = runSnapshot();
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const envelope = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const keyCensus = { ...census, dataEncryptionKey: envelope, callerDataEncryptionKey: envelope };
+    const childRefs = ['repo:.happier/workflows/bad.yaml', 'bbb97ead-1bd4-4010-863b-6e8acceb41b7', 'builtin:good', 'builtin:unreached'];
+    const definitionId = 'c30d9c4c-e422-4730-b9e5-5da4d4a0cdc2';
+    const workspace = { serverId: 'home', workspaceId: 'checkout', machineId: 'machine-a', rootPath: '/private/folder' };
+    const branch = 'original-branch';
+    const suite = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, purpose: 'suite', blocks: childRefs.map((workflowRef, position) => ({
+        kind: 'workflow', id: `test-${position}`, workflowRef, input: {}, onFailure: { then: 'continue' },
+      })) },
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async ref => ({ definition: { ...definition, purpose: 'test' }, sourceKey: formatWorkflowDefinitionRefV1(ref),
+          ...(ref.kind === 'repo' ? { acceptedSource: { kind: 'repo' as const, workflow: childRefs[0]!, digest: 'a'.repeat(64),
+            branch, checkout: { projectKey: 'project', workspace } } } : {}) }) },
+      context: { source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!suite.ok) throw new Error(JSON.stringify(suite.error));
+    const runCrypto = { ...key.runCrypto, randomBytes };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...runCrypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+      acceptedSnapshot: suite.snapshot,
+    }));
+    if (mode === 'e2ee') {
+      expect(acceptedEnvelope).not.toContain(branch);
+      expect(acceptedEnvelope).not.toContain(workspace.rootPath);
+    }
+    const root = storedRootInvocation(stored);
+    const invocation = (index: typeof root.index, progress: typeof root.progress) => ({
+      index,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        ...runCrypto, binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId,
+          recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+          memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress,
+      })),
+    });
+    const rootProgress = invocation({ ...root.index, lifecycle: 'failed' },
+      { ...root.progress, reason: { code: 'workflow_tests_failed' } });
+    const members = ['failed', 'failed', 'completed'] as const;
+    const memberRows = members.map((lifecycle, position) => {
+      const id = `member-${position}`;
+      return invocation({ ...root.index, id, lifecycle, parentRecordId: root.index.id,
+        sequence: String(position + 1), memberOrdinal: String(position) },
+      { ...root.progress, logicalInvocationRecordId: id, blockKind: 'workflow',
+        invocationPath: { blockId: `test-${position}`, scope: [] },
+        ...(position === 1 ? { reason: { code: 'workflow_not_set_up' } } : {}) });
+    });
+    const reads: string[] = [];
+    const run = { ...stored.run, state: 'failed' as const, finishedAt: stored.run.updatedAt };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        reads.push(operation.operation);
+        return { runs: [run], acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope },
+          keyCensusByRunId: { [runId]: keyCensus }, rootProgressByRunId: { [runId]: rootProgress },
+          invocationProgressByRunId: { [runId]: [rootProgress, ...memberRows] } };
+      } }),
+      resolveEncryption: async () => encryption, randomBytes,
+    });
+    const input = WorkflowRunSummariesRequestV1Schema.parse({ runIds: [runId] });
+    const result = await owner.execute({ actionId: 'workflow.run.summaries', input, context: {} });
+    expect(JSON.stringify(result)).not.toContain(workspace.rootPath);
+    expect(result).toEqual({
+      runSummaries: [{ runId, purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed', at: run.finishedAt,
+        memberResults: ['failed', 'not_set_up', 'passed', 'not_run'].map((outcome, position) => ({
+          ...(position === 0 ? { repositorySource: { branch, checkout: {
+            projectKey: 'project', workspace: { serverId: 'home', workspaceId: 'checkout' },
+          } } } : {}),
           workflowRef: childRefs[position], blockId: `test-${position}`, outcome, at: run.finishedAt,
           ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up' } : {}),
           ...(outcome === 'not_run' ? {} : { invocationId: `member-${position}` }),

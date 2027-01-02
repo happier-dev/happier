@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "En curs",
   "plugins.qa.status.skipped": "Omesa",
   "plugins.qa.status.stopped": "Aturada abans d’acabar",
+  "plugins.qa.failed.branch": "No s’ha pogut llegir la branca seleccionada.",
+  "plugins.qa.status.suiteBranchUnknown": "{result} a {suite} · Branca desconeguda",
   "plugins.qa.status.unknown": "Encara sense resultat aquí",
   "plugins.qa.status.waiting": "T’espera",
   "plugins.qa.tests": "Proves",

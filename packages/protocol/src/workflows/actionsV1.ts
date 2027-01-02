@@ -144,7 +144,7 @@ export type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResul
   WorkflowReviewCaptureRequestV1, WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
 import { WorkflowDocumentAuthoredDetailsV1Schema, WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema,
-  WorkflowRepositoryRefV1Schema, WorkflowRepositorySourceLocationV1Schema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+  WorkflowRepositoryRefV1Schema, WorkflowRepositorySourceLocationV1Schema, WorkflowSuiteRepositorySourceV1Schema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { QualifiedProjectKeyV1Schema } from '../workspaces/workspaceRefV1.js';
 import { WorkflowPluginSourceV1Schema } from './workflowPluginSourceContractV1.js';
 import { ProjectWorkflowTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
@@ -876,6 +876,7 @@ const testSummaryFailureFields = () => ({
 });
 const WorkflowSuiteMemberResultV1Schema = lazyZodSchema(() => z.strictObject({
   workflowRef: WorkflowDefinitionRefV1StringSchema,
+  repositorySource: z.optional(WorkflowSuiteRepositorySourceV1Schema),
   blockId: WorkflowBlockIdSchema,
   /** Outermost to innermost iteration, using the retained zero-based index. */
   row: z.optional(z.array(z.strictObject({ blockId: WorkflowBlockIdSchema, index: z.number().check(z.int(), z.nonnegative()) }))),

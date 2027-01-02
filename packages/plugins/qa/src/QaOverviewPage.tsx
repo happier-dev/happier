@@ -15,13 +15,13 @@ import { featuresOf, type AppFeatureSay } from './appMapWords.js';
 import { AppMapView, type AppMapRead } from './AppMapView.js';
 import { QaViewSwitch, type QaView } from './QaViewSwitch.js';
 import type { AppPictures } from './AppPicture.js';
-import { hasCompleteProjectCatalog, type QaOverview, type QaProject, type QaVerdictRun } from './overview.js';
+import { hasCompleteProjectCatalog, qaCheckoutKey, qaCheckouts, type QaOverview, type QaProject, type QaVerdictRun } from './overview.js';
 import { StatusMark } from './QaStatusMark.js';
 import {
     compileQaTestMatch, countQaFilterValues, listQaFailures, listQaNeedsYou, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
     type QaFilter, type QaOpen, type QaStatus, type QaTest,
 } from './qaTests.js';
-import { ageWords, consentWords, failureWords, nameOf, needsYouWords, savedLabel, resultWords, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
+import { ageWords, consentWords, failureWords, nameOf, needsYouWords, savedLabel, resultWords, statusWord, testCount, unassignedResultWords, whereLabel, type QaTranslate } from './qaWords.js';
 
 /** "Your app" beside the list of tests: the pages of one Project's app, and what the person can do with them. */
 export type QaAppView = Readonly<{
@@ -76,10 +76,23 @@ const RowActionsContext = createContext<Readonly<{ t: QaTranslate; onOpenRun: Qa
 function useQaRowActions(test: QaTest): CollectionRowActions {
     const context = useContext(RowActionsContext);
     const run = test.lastRun;
-    return useMemo(() => run === undefined || context === null ? {} : {
-        secondaryActions: [{ id: 'result', label: context.t('plugins.qa.action.lastResult', 'Open last result') }],
-        onSecondaryAction: () => context.onOpenRun(run),
-    }, [context, run]);
+    const unassigned = test.unassignedResults;
+    return useMemo(() => {
+        if (context === null) return {};
+        const results = [
+            ...(run ? [{ id: 'result', label: context.t('plugins.qa.action.lastResult', 'Open last result'), run }] : []),
+            ...(unassigned ?? []).map(({ suiteTitle, verdict }, index) => ({
+                id: `suite-result-${index}`, label: unassignedResultWords(context.t, suiteTitle, verdict.outcome), run: verdict.run,
+            })),
+        ];
+        return results.length === 0 ? {} : {
+            secondaryActions: results.map(({ id, label }) => ({ id, label })),
+            onSecondaryAction: id => {
+                const selected = results.find(result => result.id === id);
+                if (selected) context.onOpenRun(selected.run);
+            },
+        };
+    }, [context, run, unassigned]);
 }
 
 /**
@@ -146,7 +159,7 @@ function NeedsYou({ waiting, red, readDone, phone, onOpenRun }: Readonly<{
         ...waiting.map(test => ({ id: `waiting.${test.key}`, status: 'waiting' as QaStatus, title: nameOf(t, test), reason: waitingWords(t, test),
             where: whereLabel(t, test), action: open, run: test.needsYou! as QaVerdictRun })),
         ...red.rows.map(row => ({ id: `needsYou.${row.key}`, status: row.outcome as QaStatus, ...needsYouWords(t, row),
-            where: row.project?.label ?? savedLabel(t), action: row.missingControl ? t('plugins.qa.needs.repair', 'Find a repair') : open, run: row.runs[0]! })),
+            where: row.project ? [row.project.label, row.project.branch].filter(Boolean).join(' · ') : savedLabel(t), action: row.missingControl ? t('plugins.qa.needs.repair', 'Find a repair') : open, run: row.runs[0]! })),
     ];
     const { rows, hidden } = leadHappierListRows(all, expanded);
     const title = t('plugins.qa.needs.title', 'Needs you');
@@ -182,7 +195,7 @@ function ProjectReadFailure({ project, error, onRetry }: Readonly<{ project: QaP
     const t = usePluginTranslation();
     const execution = useMemo(() => projectPluginActionRejectionV1(error, t), [error, t]);
     const title = t('plugins.qa.failed.project', 'The tests in {project} couldn’t be read.', { project: project.label });
-    const testID = `qa.notice.${project.key}`;
+    const testID = `qa.notice.${qaCheckoutKey(project)}`;
     const label = t('plugins.qa.action.retry', 'Try again');
     // While the page's own connection is being replaced the host has no reason to give.
     return execution.status === 'error' || execution.status === 'outcomeUnknown'
@@ -205,13 +218,16 @@ function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onR
     else if (overview.projects && !hasCompleteProjectCatalog(overview)) {
         say('projects', t('plugins.qa.failed.projectsPartial', 'Some projects aren’t shown here.'), false);
     }
-    for (const project of overview.projects?.value ?? []) {
-        const { key, label, offline, target } = project;
+    for (const project of qaCheckouts(overview)) {
+        const key = qaCheckoutKey(project);
+        const { label, offline, target } = project;
         const tests = overview.tests.get(key);
         if (target === undefined) say(key, t('plugins.qa.failed.noComputer', 'The tests in {project} can’t be shown, because no computer has its folder.', { project: label }), false);
         else if (tests?.error !== undefined && offline) say(key,
             t('plugins.qa.failed.offline', 'The tests in {project} can’t be shown while its computer is offline.', { project: label }), true);
         else if (tests?.error !== undefined) notices.push(<ProjectReadFailure key={key} project={project} error={tests.error} onRetry={onRetry} />);
+        else if (tests?.value?.requestedBranchUnavailable) say(key,
+            t('plugins.qa.failed.branch', 'The selected branch couldn’t be read.'), false);
         else if (tests?.value?.truncated) say(key, t('plugins.qa.failed.truncated', '{project} has more Workflow files than are shown here.', { project: label }), false);
         else if (tests?.value?.issues.length) say(key, tests.value.issues.length === 1
             ? t('plugins.qa.failed.file', '1 Workflow file in {project} couldn’t be read.', { project: label })
@@ -222,9 +238,9 @@ function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onR
 
 /** Whether some of a Project's tests couldn't be read, so what stands behind its features may still change. */
 export function testsPartialIn(overview: QaOverview, project: QaProject): boolean {
-    const tests = overview.tests.get(project.key);
+    const tests = overview.tests.get(qaCheckoutKey(project));
     return !hasCompleteProjectCatalog(overview) || tests?.error !== undefined
-        || tests?.value?.truncated === true || (tests?.value?.issues.length ?? 0) > 0;
+        || tests?.value?.requestedBranchUnavailable === true || tests?.value?.truncated === true || (tests?.value?.issues.length ?? 0) > 0;
 }
 
 export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
@@ -259,9 +275,9 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const red = useMemo(() => listQaNeedsYou(overview, tests), [overview, tests]);
     const projects = overview.projects?.value;
     const settled = overview.library !== undefined && overview.projects !== undefined
-        && (projects ?? []).every(project => overview.tests.has(project.key));
+        && qaCheckouts(overview).every(project => overview.tests.has(qaCheckoutKey(project)));
     const complete = settled && overview.library?.error === undefined && hasCompleteProjectCatalog(overview)
-        && (projects ?? []).every(project => overview.tests.get(project.key)?.error === undefined);
+        && qaCheckouts(overview).every(project => overview.tests.get(qaCheckoutKey(project))?.error === undefined);
     const loading = !settled && tests.length === 0;
     const empty = settled && tests.length === 0;
 
@@ -332,11 +348,14 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     });
 
     const anatomy = useMemo<CollectionAnatomy<QaTest>>(() => {
-        const note = (test: QaTest) => consentWords(t, test);
+        const related = (test: QaTest) => test.unassignedResults?.map(({ suiteTitle, verdict }) =>
+            unassignedResultWords(t, suiteTitle, verdict.outcome)).join(' · ');
+        const note = (test: QaTest) => [consentWords(t, test), related(test)].filter(Boolean).join(' · ') || null;
         const unknownResult = red.complete ? t('plugins.qa.status.unknown', 'No result here yet') : null;
         const word = (test: QaTest) => test.status === undefined ? note(test) ?? unknownResult : resultWords(t, test);
         const toned = (test: QaTest, value: string | null) => value === null ? null : <Text variant="meta" numberOfLines={1} value={value}
             tone={test.status === undefined || test.status === 'not_run' ? 'muted' : TONE[test.status] ?? 'secondary'} />;
+        const failureLine = (test: QaTest) => toned(test, [word(test), related(test)].filter(Boolean).join(' · '));
         // A wide row has the note under the name, so its column says only what is known about the result.
         const result = (test: QaTest) => toned(test, test.status === undefined ? unknownResult : statusWord(t, test.status));
         const age = (test: QaTest) => test.lastRun ? ageWords(t, test.lastRun.at, now, locale) : null;
@@ -348,8 +367,9 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
             titleSuffixOnTitleLine: () => true,
             // On a phone the state leads the second line; the table says it in its own column. What went wrong is a
             // sentence, not a word that stays whole, so it is the line itself and ends in an ellipsis.
-            bylineLead: test => failureWords(t, test) === null ? toned(test, word(test)) : null,
-            byline: test => failureWords(t, test) !== null ? toned(test, word(test)) : [byProject ? null : whereLabel(t, test), test.status !== undefined ? note(test) : null].filter(Boolean).join(' · ') || null,
+            bylineLead: test => failureWords(t, test) === null && (test.status !== undefined || !test.unassignedResults)
+                ? toned(test, word(test)) : null,
+            byline: test => failureWords(t, test) !== null ? failureLine(test) : [byProject ? null : whereLabel(t, test), (test.status !== undefined || test.unassignedResults) ? note(test) : null].filter(Boolean).join(' · ') || null,
             fields: [
                 { key: 'runBy', title: t('plugins.qa.column.runBy', 'Run by'), minWidth: 200, priority: 1,
                     render: test => test.runBy.length === 0 ? null
@@ -365,7 +385,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                         <Text variant="label" numberOfLines={1} value={nameOf(t, test)} />
                         {test.purpose === 'suite' ? <Badge>{t('plugins.qa.kind.suite', 'Suite')}</Badge> : null}
                     </Row>
-                    {failureWords(t, test) !== null ? toned(test, word(test))
+                    {failureWords(t, test) !== null ? failureLine(test)
                         : under(test) === null ? null : <Text variant="meta" tone="secondary" numberOfLines={1} value={under(test)!} />}
                 </View>
             ) },

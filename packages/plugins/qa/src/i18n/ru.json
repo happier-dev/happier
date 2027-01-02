@@ -142,6 +142,8 @@
   "plugins.qa.status.running": "Выполняется",
   "plugins.qa.status.skipped": "Пропущен",
   "plugins.qa.status.stopped": "Остановлен раньше времени",
+  "plugins.qa.failed.branch": "Не удалось прочитать выбранную ветку.",
+  "plugins.qa.status.suiteBranchUnknown": "{result} в {suite} · Ветка неизвестна",
   "plugins.qa.status.unknown": "Результата пока нет",
   "plugins.qa.status.waiting": "Ждёт вас",
   "plugins.qa.tests": "Тесты",

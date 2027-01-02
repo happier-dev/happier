@@ -10,7 +10,13 @@ type RunSummaries = PluginActionResultById['workflow.run.summaries'];
 type SourceSummary = Extract<RunSummaries, { summaries: unknown }>['summaries'][number];
 type AddressedSummary = Extract<RunSummaries, { runSummaries: unknown }>['runSummaries'][number];
 type RunList = PluginActionResultById['workflow.run.list'];
-type VerdictSource = Readonly<{ key: string; keyOf: (workflowRef: string, summary: AddressedSummary) => string | undefined }>;
+type SuiteMember = NonNullable<AddressedSummary['memberResults']>[number];
+type UnassignedMember = Readonly<{ suiteKey: string; workflow: string; workspaceId?: string }>;
+type MemberAddress = string | UnassignedMember;
+type VerdictSource = Readonly<{
+    key: string;
+    keyOf: (workflowRef: string, summary: AddressedSummary, member: SuiteMember, suiteKey: string) => MemberAddress | undefined;
+}>;
 type VerdictRun = VerdictSource & Readonly<{ runId: string }>;
 type HistorySelection = Pick<PluginActionInputById['workflow.run.list'], 'projection' | 'states' | 'limit' | 'cursor'>;
 type HistoryPage = Pick<RunList, 'nextCursor'> & Readonly<{
@@ -36,8 +42,8 @@ export type QaProject = Readonly<{
     label: string;
     /** The Account's own row for this checkout: the Workflow page finds the folder by it. */
     workspaceId: string;
-    /** Other listed checkouts of this Project can also have run a saved suite. */
-    checkoutIds?: readonly string[];
+    /** Distinguishes additional listed checkouts within the same Project. */
+    checkoutKey?: string;
     /** None of the computers that have it can be reached. */
     offline: boolean;
     /** Missing when the Project has no computer to read its files from. */
@@ -57,6 +63,7 @@ export type QaVerdict = QaVerdictProblem & Readonly<{
     /** The tests of this suite that didn't pass in that Run. */
     redTests: readonly Readonly<{ key: string; outcome: QaOutcome }>[];
     hasUnlistedRedTests?: true;
+    unassigned?: UnassignedMember;
     /** Actionable stops from the rows of this test in the same Run. */
     controlFailures?: readonly QaVerdictProblem[];
 }>;
@@ -92,6 +99,7 @@ export type QaProjectTests = Readonly<{
     definitions: readonly QaRepositoryTest[];
     issues: readonly QaRepositoryIssue[];
     truncated: boolean;
+    requestedBranchUnavailable?: true;
     /** The Project and branch the files stand on. Missing for a detached checkout and an older computer. */
     source?: DefinitionList['repoSource'];
 }>;
@@ -99,7 +107,11 @@ export type QaProjectTests = Readonly<{
 export type QaRead<T> = Readonly<{ value: T; error?: undefined }> | Readonly<{ error: unknown; value?: undefined }>;
 
 type QaProjectTestRead = QaRead<QaProjectTests> | Readonly<{ value: QaProjectTests; error: unknown }>;
-type QaProjectCatalog = Readonly<{ value: readonly QaProject[]; incomplete?: true }>;
+type QaProjectCatalog = Readonly<{ value: readonly QaProject[]; checkouts?: readonly QaProject[]; incomplete?: true }>;
+type QaProjectScope = Readonly<{ workspaceId?: string; branch?: string }>;
+
+export const qaCheckoutKey = (project: QaProject) => project.checkoutKey ?? project.key;
+export const qaCheckouts = ({ projects }: QaOverview): readonly QaProject[] => projects?.checkouts ?? projects?.value ?? [];
 
 function sameCheckout(project: QaProject, prior: QaProject | undefined): boolean {
     const { target } = project;
@@ -119,6 +131,8 @@ export type QaOverview = Readonly<{
     projects?: QaProjectCatalog & Readonly<{ error?: unknown }>;
     library?: QaRead<QaLibrary>;
     tests: ReadonlyMap<string, QaProjectTestRead>;
+    serverId?: string;
+    projectScoped?: true;
     /** Each Project's results arrive as soon as its checkout answers. */
     repositoryVerdicts?: ReadonlyMap<string, RepositoryVerdicts>;
 }>;
@@ -137,7 +151,28 @@ const FIRST_HISTORY_PAGE_SIZE = 8;
 export const savedTestKey = (definitionId: string) => `saved:${definitionId}`;
 export const repositoryTestKey = (projectKey: string, workflow: string) => `project:${projectKey}:${workflow}`;
 
-export const checkoutTestKey = (workspaceId: string, workflow: string) => `checkout:${workspaceId}:${workflow}`;
+const repositoryBranchKey = (home: string | undefined, project: string, branch: string, workflow: string) =>
+    `repo:${JSON.stringify([home, project, branch, workflow])}`;
+
+export function qaRepositoryKey(legacyKey: string, workflow: string, source: QaProjectTests['source'], home?: string): string {
+    return source ? repositoryBranchKey(home, source.checkout.projectKey, source.branch, workflow) : repositoryTestKey(legacyKey, workflow);
+}
+
+function readSavedSuiteMemberSource(member: SuiteMember, home: string | undefined) {
+    if (!('repositorySource' in member)) return undefined;
+    const source = member.repositorySource;
+    if (!source || typeof source !== 'object' || !('checkout' in source) || !source.checkout || typeof source.checkout !== 'object') return undefined;
+    const { checkout } = source;
+    if (!('projectKey' in checkout) || typeof checkout.projectKey !== 'string' || !('workspace' in checkout)
+        || !checkout.workspace || typeof checkout.workspace !== 'object' || !('serverId' in checkout.workspace)
+        || checkout.workspace.serverId !== home || !('workspaceId' in checkout.workspace)
+        || typeof checkout.workspace.workspaceId !== 'string') return undefined;
+    return {
+        workspaceId: checkout.workspace.workspaceId,
+        key: 'branch' in source && typeof source.branch === 'string'
+            ? repositoryBranchKey(home, checkout.projectKey, source.branch, member.workflowRef) : undefined,
+    };
+}
 
 export const isRed = (outcome: string | undefined) => outcome === 'failed' || outcome === 'not_set_up';
 /** A Run that was stopped or skipped the test says nothing about it. */
@@ -159,12 +194,14 @@ function visitRunVerdicts({ key, runId, keyOf }: VerdictRun, result: AddressedSu
     let hasUnlistedRedTests = false;
     for (const member of memberResults ?? []) {
         if (!isVerdict(member.outcome)) continue;
-        const test = keyOf(member.workflowRef, result);
-        if (test === undefined) {
+        const address = keyOf(member.workflowRef, result, member, key);
+        if (address === undefined) {
             hasUnlistedRedTests ||= isRed(member.outcome);
             continue;
         }
-        const problem = { run: readRunAddress(runId, result, member.failedStepInvocationId), outcome: member.outcome,
+        const unassigned = typeof address === 'string' ? undefined : address;
+        const test = typeof address === 'string' ? address : JSON.stringify([address.suiteKey, address.workspaceId, address.workflow]);
+        const problem = { run: readRunAddress(runId, result, member.failedStepInvocationId ?? member.invocationId), outcome: member.outcome,
             errorCode: member.errorCode, failedStepTitle: member.failedStepTitle, missingControl: member.missingControl, memberAt: member.at };
         if (member.missingControl && isRed(member.outcome)) {
             const failures = controlFailures.get(test);
@@ -173,7 +210,7 @@ function visitRunVerdicts({ key, runId, keyOf }: VerdictRun, result: AddressedSu
         }
         const known = members.get(test);
         if (known && OUTCOMES.indexOf(known.outcome) <= OUTCOMES.indexOf(member.outcome)) continue;
-        members.set(test, { ...problem, at, redTests: [] });
+        members.set(test, { ...problem, at, redTests: [], ...(unassigned ? { unassigned } : {}) });
     }
     for (const [test, verdict] of members) {
         const failures = controlFailures.get(test);
@@ -340,31 +377,40 @@ function projectLabel(label: string | null | undefined, rootPath: string): strin
     return name.split(/[/\\]+/u).filter(Boolean).at(-1) ?? name;
 }
 
-async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortSignal): Promise<QaProjectCatalog> {
+async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortSignal,
+    scope: QaProjectScope | undefined): Promise<QaProjectCatalog> {
     const page = ProjectsListOutputV1Schema.parse(await hostApi.executeAction('projects.list', { serverId }, { signal }));
     type Row = (typeof page.items)[number];
-    // The same files stand in every checkout of a Project, so one is read: one that answers, then one linked to a Source.
     const rank = (row: Row) => (row.machineId ? 4 : 0) + (row.reachable === false ? 0 : 2) + (row.sourceId ? 1 : 0);
-    const chosen = new Map<string, Row>();
-    const checkoutIds = new Map<string, Set<string>>();
+    const groups = new Map<string, Map<string, Row>>();
     for (const row of page.items) {
-        if (!row.listed || row.hidden) continue;
-        const ids = checkoutIds.get(row.project.projectKey);
-        if (ids) ids.add(row.workspaceAddress.workspaceId);
-        else checkoutIds.set(row.project.projectKey, new Set([row.workspaceAddress.workspaceId]));
-        const current = chosen.get(row.project.projectKey);
-        if (!current || rank(row) > rank(current)) chosen.set(row.project.projectKey, row);
+        const { workspaceId } = row.workspaceAddress;
+        if (!row.listed || row.hidden || (scope && workspaceId !== scope.workspaceId)) continue;
+        const key = row.project.projectKey;
+        const rows = groups.get(key) ?? new Map<string, Row>();
+        groups.set(key, rows);
+        const current = rows.get(workspaceId);
+        if (!current || rank(row) > rank(current)) rows.set(workspaceId, row);
     }
-    const projects = [...chosen.values()].map(({ project, label, rootPath, machineId, reachable, workspaceAddress }): QaProject => ({
-        key: project.projectKey,
-        label: projectLabel(label, rootPath),
-        workspaceId: workspaceAddress.workspaceId,
-        ...((checkoutIds.get(project.projectKey)?.size ?? 0) > 1 ? { checkoutIds: [...checkoutIds.get(project.projectKey)!] } : {}),
-        offline: reachable === false,
-        ...(machineId ? { target: { kind: 'machine', machineId,
-            project: { machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId } } } : {}),
-    }));
-    return { value: projects, ...(page.truncated || page.coverage !== 'complete' ? { incomplete: true } : {}) };
+    const projects: QaProject[] = [];
+    const checkouts: QaProject[] = [];
+    for (const rows of groups.values()) {
+        const ranked = [...rows.values()].sort((left, right) => rank(right) - rank(left));
+        ranked.forEach(({ project, label, rootPath, machineId, reachable, workspaceAddress }, index) => {
+            const { workspaceId } = workspaceAddress;
+            const checkout: QaProject = {
+                key: project.projectKey, label: projectLabel(label, rootPath), workspaceId,
+                ...(index === 0 ? {} : { checkoutKey: JSON.stringify([project.projectKey, workspaceId]) }),
+                offline: reachable === false,
+                ...(machineId ? { target: { kind: 'machine', machineId,
+                    project: { machineId, directory: rootPath, workspaceRefId: workspaceId } } } : {}),
+            };
+            checkouts.push(checkout);
+            if (index === 0) projects.push(checkout);
+        });
+    }
+    return { value: projects, ...(checkouts.length > projects.length ? { checkouts } : {}),
+        ...(page.truncated || page.coverage !== 'complete' || (scope && projects.length === 0) ? { incomplete: true } : {}) };
 }
 
 async function readLibrary(hostApi: QaHostApi, serverId: string | undefined, signal: AbortSignal,
@@ -397,8 +443,12 @@ async function readLibrary(hostApi: QaHostApi, serverId: string | undefined, sig
 
     const sourceArtifactIds = definitions.map(({ definitionId }) => definitionId);
     const savedIds = new Set(sourceArtifactIds);
-    const keyOf = (ref: string, { workspaceRefId }: AddressedSummary) => savedIds.has(ref) ? savedTestKey(ref)
-        : workspaceRefId !== undefined && ref.startsWith('repo:') ? checkoutTestKey(workspaceRefId, ref) : undefined;
+    const keyOf: VerdictSource['keyOf'] = (ref, { workspaceRefId }, member, suiteKey) => {
+        if (savedIds.has(ref)) return savedTestKey(ref);
+        if (!ref.startsWith('repo:')) return undefined;
+        const source = readSavedSuiteMemberSource(member, serverId);
+        return source?.key ?? { suiteKey, workflow: ref, workspaceId: source?.workspaceId ?? workspaceRefId };
+    };
     let cardFacts: Pick<QaLibrary, 'definitions' | 'needsYou'> | undefined;
     await readVerdicts({
         hostApi, signal, previous, sourceKeys: new Set(sourceArtifactIds.map(savedTestKey)),
@@ -499,10 +549,10 @@ async function readRepositoryVerdicts(hostApi: QaHostApi, key: string, tests: Qa
         return;
     }
     const called = new Set(definitions.map(definition => definition.workflow));
-    const keyOf = (ref: string) => called.has(ref) ? repositoryTestKey(key, ref)
+    const keyOf = (ref: string) => called.has(ref) ? qaRepositoryKey(key, ref, source, serverId)
         : ref.includes(':') ? undefined : savedTestKey(ref);
     const files = definitions.map(({ workflow, purpose }) => ({
-        key: repositoryTestKey(key, workflow),
+        key: qaRepositoryKey(key, workflow, source, serverId),
         keyOf, purpose,
         asked: { projectIdentity: source.checkout.projectKey, branch: source.branch, normalizedRef: workflow },
     }));
@@ -520,7 +570,8 @@ async function readRepositoryVerdicts(hostApi: QaHostApi, key: string, tests: Qa
     await readVerdicts({
         hostApi, signal, previous, sourceKeys: new Set(files.map(file => file.key)), cards,
         retainOnInterruption: cardRead.error === undefined || sourceReadInterrupted(cardRead.error) ? true : undefined,
-        catalog: JSON.stringify([serverId, files.map(({ key, purpose, asked }) => JSON.stringify([key, purpose, asked])).sort()]),
+        catalog: JSON.stringify([serverId, source.checkout.projectKey, source.branch,
+            files.map(({ purpose, asked }) => JSON.stringify([asked.normalizedRef, purpose])).sort()]),
         list: async selection => {
             const page = await hostApi.executeAction('workflow.run.list', {
                 ...selection, repositoryWorkflows,
@@ -545,13 +596,15 @@ export async function readQaOverview(input: Readonly<{
     /** The Home and Account this page is open for. */
     serverId?: string;
     active: boolean;
+    projectScope?: QaProjectScope;
     signal: AbortSignal;
     previous?: QaOverview;
     onChange: (overview: QaOverview) => void;
 }>): Promise<void> {
-    const { hostApi, serverId, signal } = input;
+    const { hostApi, serverId, signal, projectScope } = input;
     if (!input.active || signal.aborted) return;
-    let overview = input.previous ?? EMPTY_QA_OVERVIEW;
+    let overview: QaOverview = { ...input.previous ?? EMPTY_QA_OVERVIEW, ...(serverId === undefined ? {} : { serverId }),
+        ...(projectScope ? { projectScoped: true } : {}) };
     const settle = (next: Partial<QaOverview>) => {
         if (signal.aborted) return;
         overview = { ...overview, ...next };
@@ -570,44 +623,61 @@ export async function readQaOverview(input: Readonly<{
         }),
         (async () => {
             const catalog: QaRead<QaProjectCatalog> = serverId === undefined ? { value: { value: [] } }
-                : await readSource(() => readProjects(hostApi, serverId, signal));
+                : await readSource(() => readProjects(hostApi, serverId, signal, projectScope));
             if (!catalog.value) {
-                const previous = sourceReadInterrupted(catalog.error) ? overview.projects?.value : undefined;
+                const previous = sourceReadInterrupted(catalog.error) ? overview.projects : undefined;
                 settle({
-                    projects: { value: previous ?? [], error: catalog.error, incomplete: true },
+                    projects: { ...previous, value: previous?.value ?? [], error: catalog.error, incomplete: true },
                     ...(previous === undefined ? { tests: new Map(), repositoryVerdicts: new Map() } : {}),
                 });
                 return;
             }
             const projects = catalog.value;
-            const listed = projects.value;
-            const priorProjects = new Map(overview.projects?.value?.map(project => [project.key, project]));
-            const sameCheckouts = new Set(listed.filter(project => sameCheckout(project, priorProjects.get(project.key))).map(project => project.key));
-            settle({
-                projects,
-                tests: new Map([...overview.tests].filter(([key]) => sameCheckouts.has(key))),
-                repositoryVerdicts: new Map([...overview.repositoryVerdicts ?? []].filter(([key]) => sameCheckouts.has(key))),
-            });
+            const listed = projects.checkouts ?? projects.value;
+            const priorProjects = new Map(qaCheckouts(overview).map(project => [JSON.stringify([project.key, project.workspaceId]), project]));
+            const retainedTests = new Map<string, QaProjectTestRead>();
+            const retainedVerdicts = new Map<string, RepositoryVerdicts>();
+            const previousVerdicts = new Map<string, RepositoryVerdicts>();
+            for (const project of listed) {
+                const prior = priorProjects.get(JSON.stringify([project.key, project.workspaceId]));
+                if (!prior || !sameCheckout(project, prior)) continue;
+                const tests = overview.tests.get(qaCheckoutKey(prior));
+                const verdicts = overview.repositoryVerdicts?.get(qaCheckoutKey(prior));
+                if (tests) retainedTests.set(qaCheckoutKey(project), tests);
+                if (verdicts) retainedVerdicts.set(qaCheckoutKey(project), verdicts);
+                const previous = input.previous?.repositoryVerdicts?.get(qaCheckoutKey(prior));
+                if (previous) previousVerdicts.set(qaCheckoutKey(project), previous);
+            }
+            settle({ projects, tests: retainedTests, repositoryVerdicts: retainedVerdicts });
             await Promise.all(listed.map(async project => {
+                const key = qaCheckoutKey(project);
                 const tests = await readSource(() => readProjectTests(hostApi, project, signal));
                 if (signal.aborted) return;
                 const currentTests = new Map(overview.tests);
+                const old = currentTests.get(key)?.value;
                 if (!tests.value) {
-                    const prior = currentTests.get(project.key)?.value;
-                    if (prior && sourceReadInterrupted(tests.error)) {
-                        settle({ tests: currentTests.set(project.key, { value: prior, error: tests.error }) });
+                    if (old && sourceReadInterrupted(tests.error)) {
+                        settle({ tests: currentTests.set(key, { value: old, error: tests.error }) });
                     } else {
                         const repositoryVerdicts = new Map(overview.repositoryVerdicts);
-                        repositoryVerdicts.delete(project.key);
-                        settle({ tests: currentTests.set(project.key, tests), repositoryVerdicts });
+                        repositoryVerdicts.delete(key);
+                        settle({ tests: currentTests.set(key, tests), repositoryVerdicts });
                     }
                     return;
                 }
-                settle({ tests: currentTests.set(project.key, tests) });
-                const previous = sameCheckouts.has(project.key) ? input.previous?.repositoryVerdicts?.get(project.key) : undefined;
+                const source = tests.value.source;
+                const sameSource = source?.branch === old?.source?.branch
+                    && source?.checkout.projectKey === old?.source?.checkout.projectKey;
+                const branchUnavailable = projectScope?.branch !== undefined && source?.branch !== projectScope.branch;
+                const repositoryVerdicts = new Map(overview.repositoryVerdicts);
+                if (!sameSource || branchUnavailable) repositoryVerdicts.delete(key);
+                const previous = sameSource && !branchUnavailable ? previousVerdicts.get(key) : undefined;
+                settle({ tests: currentTests.set(key, branchUnavailable ? { value: { ...tests.value, definitions: [], requestedBranchUnavailable: true } } : tests),
+                    repositoryVerdicts });
+                if (branchUnavailable) return;
                 const publish = (value: RepositoryVerdicts) =>
-                    settle({ repositoryVerdicts: new Map(overview.repositoryVerdicts).set(project.key, value) });
-                const { error } = await readSource(() => readRepositoryVerdicts(hostApi, project.key, tests.value, serverId, signal, previous, publish));
+                    settle({ repositoryVerdicts: new Map(overview.repositoryVerdicts).set(key, value) });
+                const { error } = await readSource(() => readRepositoryVerdicts(hostApi, key, tests.value, serverId, signal, previous, publish));
                 if (error !== undefined) publish({ byKey: new Map(), complete: false, runSummariesError: error });
             }));
         })(),

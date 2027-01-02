@@ -17,7 +17,10 @@ describe('QA plugin package', () => {
             id: 'happier.qa',
             version: pkg.version,
             contributes: { ui: {
-                views: [{ container: 'appPage', target: { kind: 'app' }, placement: { kind: 'rail' }, title: { key: 'plugins.qa.title', fallback: 'QA' }, renderer: 'qa-native' }],
+                views: [
+                    { container: 'appPage', target: { kind: 'app' }, placement: { kind: 'rail' }, title: { key: 'plugins.qa.title', fallback: 'QA' }, renderer: 'qa-native' },
+                    { container: 'appPage', target: { kind: 'project' }, title: { key: 'plugins.qa.title', fallback: 'QA' }, renderer: 'qa-native' },
+                ],
                 renderers: [{ id: 'qa-native', kind: 'reactNative', artifact: 'qa-page', requiredHostMethods: ['executeAction', 'openNewSession', 'replacePageLocation'] }],
             } },
         } });

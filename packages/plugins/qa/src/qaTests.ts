@@ -3,7 +3,7 @@ import {
     createWorkflowInvocationRoute, createWorkflowRunRoute, defineEntityFilterFieldV1,
     matchEntityFilterKnownV1, matchEntityFilterSetV1, resolveWorkflowRunOccurrenceTarget, type EntityFilterRegistryV1, type SetSelectionV1,
 } from '@happier-dev/plugin-ui';
-import { checkoutTestKey, hasCompleteProjectCatalog, includeQaResults, isRed, repositoryTestKey, savedTestKey,
+import { hasCompleteProjectCatalog, includeQaResults, isRed, qaCheckoutKey, qaCheckouts, qaRepositoryKey, savedTestKey,
     type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdictRun } from './overview.js';
 
 type LastRun = NonNullable<QaSavedDefinition['lastRun']>;
@@ -21,7 +21,10 @@ export type QaTest = Readonly<{
     purpose: QaPurpose;
     title: string;
     /** Null: saved in the person's Workflows, which belong to no Project. */
-    project: Readonly<{ key: string; label: string }> | null;
+    project: Readonly<{ key: string; label: string; branch?: string }> | null;
+    checkoutIds?: readonly string[];
+    unassignedResults?: readonly Readonly<{ suiteTitle: string; verdict: QaVerdict }>[];
+    unassignedSuite?: string;
     /** The file it is kept in. */
     path?: string;
     duplicateTitleFile?: string;
@@ -80,28 +83,32 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
     const savedDefinitions = library?.definitions ?? [];
     const needsYou = new Map(library?.needsYou.map(entry => [entry.definitionId, entry]));
     const titles = new Map(savedDefinitions.map(({ definitionId, metadata }) => [definitionId, metadata?.title]));
-    const projects = overview.projects?.value ?? [];
-    const aliases = new Map<string, string>();
-    const repository = projects.flatMap(project => {
-        const definitions = overview.tests.get(project.key)?.value?.definitions ?? [];
+    const repository = new Map<string, QaTest>();
+    for (const project of qaCheckouts(overview)) {
+        const checkoutKey = qaCheckoutKey(project);
+        const { definitions = [], source } = overview.tests.get(checkoutKey)?.value ?? {};
         const titleCounts = new Map<string, number>();
         for (const { title } of definitions) {
             if (title !== undefined) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
         }
-        const checkoutIds = project.checkoutIds ?? [project.workspaceId];
-        return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => {
-            const key = repositoryTestKey(project.key, workflow);
-            for (const id of checkoutIds) aliases.set(checkoutTestKey(id, workflow), key);
-            return {
+        for (const { workflow, purpose, title, path, consent } of definitions) {
+            const key = qaRepositoryKey(checkoutKey, workflow, source, overview.serverId);
+            const known = repository.get(key);
+            if (known) {
+                repository.set(key, { ...known, checkoutIds: [...known.checkoutIds ?? [], project.workspaceId] });
+                continue;
+            }
+            repository.set(key, {
                 key, purpose, title: title ?? fileTitle(path), path,
                 ...(title !== undefined && (titleCounts.get(title) ?? 0) > 1
                     ? { duplicateTitleFile: path.slice(path.lastIndexOf('/') + 1) } : {}),
-                project: { key: project.key, label: project.label }, runBy: [],
+                project: { key: project.key, label: project.label, ...(source ? { branch: source.branch } : {}) }, runBy: [],
+                checkoutIds: [project.workspaceId],
                 open: { kind: 'repository', workflow, workspaceId: project.workspaceId },
                 ...(consent === 'trusted' ? {} : { consent }),
-            };
-        });
-    });
+            });
+        }
+    }
     const saved = savedDefinitions.map((definition): QaTest => {
         const { definitionId } = definition;
         const needs = needsYou.get(definitionId);
@@ -115,21 +122,33 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
             ...(needs ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
         };
     });
-    const testKey = (key: string) => aliases.get(key) ?? key;
     const results = new Map<string, QaVerdict>();
     const merge = (verdicts: ReadonlyMap<string, QaVerdict> | undefined) => {
-        for (const [key, latest] of verdicts ?? []) includeQaResults(results, testKey(key), latest);
+        for (const [key, latest] of verdicts ?? []) includeQaResults(results, key, latest);
     };
     merge(library?.verdicts.byKey);
     for (const project of overview.repositoryVerdicts?.values() ?? []) merge(project.byKey);
 
-    const tests = [...saved, ...repository];
+    const unassigned = new Map<string, Array<{ suiteTitle: string; verdict: QaVerdict }>>();
+    for (const verdict of results.values()) {
+        const origin = verdict.unassigned;
+        if (!origin?.workspaceId) continue;
+        const memberKey = JSON.stringify([origin.workspaceId, origin.workflow]);
+        const records = unassigned.get(memberKey) ?? [];
+        records.push({ suiteTitle: saved.find(suite => suite.key === origin.suiteKey)?.title ?? '', verdict });
+        unassigned.set(memberKey, records);
+    }
+    const tests = [...(overview.projectScoped ? [] : saved), ...repository.values()];
     const byKey = new Map(tests.map(({ key, title }, index) => [key, { title, index }]));
     return tests.map((test): QaTest => {
-        const latest = results.get(test.key);
-        if (!latest) return test;
-        const redTests = latest.redTests.map(member => ({ ...member, key: testKey(member.key) }));
-        const verdict = { ...latest, redTests };
+        const { open } = test;
+        const occurrences = open.kind === 'repository' ? (test.checkoutIds ?? []).flatMap(id =>
+            unassigned.get(JSON.stringify([id, open.workflow])) ?? []) : [];
+        const row = occurrences.length ? { ...test, unassignedResults: occurrences } : test;
+        const verdict = results.get(test.key);
+        if (!verdict) return row;
+        const latest = verdict;
+        const { redTests } = latest;
         const failed = redTests.flatMap(({ key, outcome }) => {
             const member = byKey.get(key);
             return member && (test.project || outcome === 'failed') ? [{ key, ...member }] : [];
@@ -137,10 +156,8 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
         if (!test.project) failed.sort((left, right) => left.index - right.index);
         const live = (test.status === 'waiting' || test.status === 'running') && test.lastRun
             && Date.parse(test.lastRun.at) >= Date.parse(latest.at);
-        const open = test.open.kind === 'repository' && latest.run.workspaceRefId
-            ? { ...test.open, workspaceId: latest.run.workspaceRefId } : test.open;
         return {
-            ...test, open, verdict,
+            ...row, verdict,
             ...(live ? {} : { status: latest.outcome, failedStepTitle: latest.failedStepTitle, lastRun: { ...latest.run, at: latest.at } }),
             ...(failed.length === 0 ? {} : { failedTests: failed.map(({ key, title }) => ({ key, title })) }),
         };
@@ -178,15 +195,32 @@ export function listQaNeedsYou(
     const saved = overview.library?.value?.verdicts;
     const repository = overview.repositoryVerdicts;
     const projectByCheckout = new Map<string, NonNullable<QaTest['project']>>();
-    for (const project of overview.projects?.value ?? []) {
-        for (const id of project.checkoutIds ?? [project.workspaceId]) projectByCheckout.set(id, project);
+    for (const { key, label, workspaceId } of qaCheckouts(overview)) projectByCheckout.set(workspaceId, { key, label });
+    let suiteTitles: Map<string, { definitionId: string; title: string }> | undefined;
+    const all = [...tests];
+    for (const [key, verdict] of saved?.byKey ?? []) {
+        const member = verdict.unassigned;
+        if (!member || !isRed(verdict.outcome)) continue;
+        const project = member.workspaceId ? projectByCheckout.get(member.workspaceId) : undefined;
+        if (overview.projectScoped && !project) continue;
+        suiteTitles ??= new Map(overview.library?.value?.definitions.map(({ definitionId, metadata }) =>
+            [savedTestKey(definitionId), { definitionId, title: metadata?.title ?? '' }]));
+        const suite = suiteTitles.get(member.suiteKey);
+        if (!suite) continue;
+        all.push({
+            key, verdict, purpose: 'test',
+            title: tests.find(test => test.open.kind === 'repository' && test.open.workflow === member.workflow
+                && test.checkoutIds?.includes(member.workspaceId ?? ''))?.title ?? fileTitle(member.workflow),
+            project: project ?? null,
+            open: { kind: 'saved', definitionId: suite.definitionId }, runBy: [suite.title], unassignedSuite: suite.title,
+        });
     }
-    const byKey = new Map(tests.map(test => [test.key, test.verdict]));
+    const byKey = new Map(all.map(test => [test.key, test.verdict]));
     const rows = new Map<string, Omit<QaNeedsYouRow, 'tests' | 'runs'> & {
         tests: QaTest[];
         runs: Map<string, { run: QaVerdictRun; at: number; memberAt?: string }>;
     }>();
-    for (const test of tests) {
+    for (const test of all) {
         const { verdict } = test;
         if (!verdict || !isRed(verdict.outcome)) continue;
         const members = verdict.redTests.map(({ key }) => byKey.get(key));
@@ -194,9 +228,9 @@ export function listQaNeedsYou(
         if (!verdict.hasUnlistedRedTests && members.length > 0
             && members.every(member => member && Date.parse(member.at) > Date.parse(verdict.at))) continue;
         const workspaceId = verdict.run.workspaceRefId;
-        const project = (workspaceId === undefined ? undefined : projectByCheckout.get(workspaceId)) ?? test.project;
+        const project = test.project ?? (workspaceId === undefined ? undefined : projectByCheckout.get(workspaceId)) ?? null;
         for (const { run, outcome, errorCode, failedStepTitle, missingControl, memberAt } of verdict.controlFailures ?? [verdict]) {
-            const problem = missingControl ? JSON.stringify([project?.key ?? QA_SAVED_GROUP, missingControl], sortedKeys) : test.key;
+            const problem = missingControl ? JSON.stringify([project?.key ?? QA_SAVED_GROUP, project?.branch, missingControl], sortedKeys) : test.key;
             let row = rows.get(problem);
             if (!row) {
                 row = { key: problem, project, tests: [], runs: new Map(), outcome, errorCode, failedStepTitle, missingControl };
@@ -212,7 +246,7 @@ export function listQaNeedsYou(
     }
     const complete = saved?.complete === true
         && hasCompleteProjectCatalog(overview)
-        && overview.projects?.value?.every(project => repository?.get(project.key)?.complete === true) === true;
+        && qaCheckouts(overview).every(project => repository?.get(qaCheckoutKey(project))?.complete === true);
     return {
         rows: [...rows.values()].map(row => ({
             ...row, runs: [...row.runs.values()].sort((left, right) => right.at - left.at).map(({ run }) => run),
@@ -290,7 +324,7 @@ export function compileQaTestMatch(query: string, filter: QaFilter): (test: QaTe
     return test => {
         if (matches(test) !== 'match') return false;
         if (words.length === 0) return true;
-        const text = [test.title, test.path, test.project?.label].filter(Boolean).join('\n').toLocaleLowerCase();
+        const text = [test.title, test.path, test.project?.label, test.project?.branch].filter(Boolean).join('\n').toLocaleLowerCase();
         return words.every(word => text.includes(word));
     };
 }

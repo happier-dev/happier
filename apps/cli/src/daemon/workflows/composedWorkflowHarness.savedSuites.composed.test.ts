@@ -1,12 +1,12 @@
 import './composedWorkflowHarnessCases.composed.testkit';
-import { accountId, currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sessionInputBoundary, step, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
+import { accountId, createDirectRunKeyFixture, currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sessionInputBoundary, step, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
 import { expect, it, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, ActionIdSchema, type WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunStartRequestV1Schema, WorkflowRunAddressedSummariesRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
@@ -216,4 +216,101 @@ it('runs commands added to Starting state around the saved suite test', async ()
   const [before, after] = machineCommandRun.mock.invocationCallOrder;
   expect(before).toBeLessThan(sessionInput.enqueue.mock.invocationCallOrder[0]!);
   expect(after).toBeGreaterThan(sessionInput.enqueue.mock.invocationCallOrder[0]!);
+});
+
+it.each(['plain', 'e2ee'] as const)('settles saved Suite tests on the branch that each Run admitted (%s)', async mode => {
+  const checkoutRootPath = await projectDirectory();
+  const workflow = 'repo:.happier/workflows/billing.yaml';
+  const projectKey = randomUUID();
+  const workspaceId = randomUUID();
+  const serverId = 'server-1';
+  const project = { machineId, directory: checkoutRootPath, workspaceRefId: workspaceId };
+  const definitionId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const definition: WorkflowDefinitionV1 = { version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'workflow', id: 'billing', workflowRef: workflow, input: {}, onFailure: { then: 'continue' } }] };
+  const child: WorkflowDefinitionV1 = { version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [step('charge')] };
+  const keys = await createDirectRunKeyFixture(mode);
+  const stores = new Map<string, ReturnType<typeof createWorkflowRunStorageTestkit>>();
+  const branchNames = ['billing-review-branch', 'billing-fixed-branch', 'billing-retry-branch', 'billing-replay-branch'] as const;
+  let branch: string = branchNames[0];
+  let canOpenProject = true;
+  const admitProjectWorkspace = vi.fn(async () => canOpenProject ? {
+    ok: true as const, prepareWorkspace: async () => ({ ok: true as const, workspaceTarget: { project: { ...project, checkoutRootPath } } }),
+    openRepository: async () => ({ get: async (ref: string) => {
+      expect(ref).toBe(workflow);
+      return { workflow, path: workflow.slice('repo:'.length), digest: 'c'.repeat(64), consent: 'trusted' as const, yaml: 'billing',
+        branch, checkout: { projectKey, workspace: { serverId, workspaceId, machineId, rootPath: checkoutRootPath } },
+        document: { kind: 'happier.workflow' as const, version: 1 as const, definition: child } };
+    } }),
+  } : { ok: false as const, code: 'workspace_unavailable' as const });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage: { execute: async (operation, options) => {
+      const id = operation.operation === 'summaries'
+        ? WorkflowRunAddressedSummariesRequestV1Schema.parse(operation.request).runIds[0] : operation.runId;
+      return stores.get(String(id))!.execute(operation, options);
+    } },
+    definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Billing' } }) },
+    resolveEncryption: async () => keys.encryption, randomBytes,
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    admitProjectWorkspace,
+  });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project } } as const;
+  const newStore = () => {
+    const id = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId: id, machineId, origin: { kind: 'direct' }, keyCensus: keys.admissionCensus(id) });
+    stores.set(id, storage);
+    return { id, storage };
+  };
+  const first = newStore();
+  const second = newStore();
+  const retry = newStore();
+  const replay = newStore();
+  const source = { kind: 'saved', definitionId, revision } as const;
+  const reviewed = { kind: 'inline', definition, sourceArtifactId: definitionId } as const;
+  const start = (id: string, input: object = {}) => owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+    input: WorkflowRunStartRequestV1Schema.parse({ runId: id, source, ...input }), context });
+  const settle = async ({ id, storage }: ReturnType<typeof newStore>, fail = false) => {
+    const sessionInput = sessionInputBoundary(fail ? { charge: 'failed' } : {});
+    await expect(workflowDaemonProcess({ directory: checkoutRootPath, storage, sessionInput, encryption: keys.encryption })({
+      runId: id, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: keys.encryption.witness,
+      acceptedEnvelope: storage.acceptedEnvelope()!,
+    })).resolves.toMatchObject({ state: fail ? 'failed' : 'succeeded' });
+  };
+  await expect(start(first.id)).resolves.toMatchObject({ admission: 'created' });
+  await settle(first, true);
+  const firstBytes = first.storage.acceptedEnvelope();
+  branch = branchNames[1];
+  await expect(start(first.id)).resolves.toMatchObject({ admission: 'existing' });
+  expect(first.storage.acceptedEnvelope()).toBe(firstBytes);
+  await expect(start(second.id, { source: reviewed })).resolves.toMatchObject({ admission: 'created' });
+  await settle(second);
+  branch = branchNames[2];
+  await expect(start(retry.id, { testSelection: { kind: 'failed_in_run', runId: first.id } })).resolves.toMatchObject({
+    admission: 'created', testSelection: { tests: [{ blockId: 'billing', scope: [] }] },
+  });
+  await settle(retry);
+  branch = branchNames[3];
+  await expect(start(replay.id, { source: { kind: 'inline', definition, replay: { runId: first.id } } }))
+    .resolves.toMatchObject({ admission: 'created' });
+  await settle(replay);
+
+  canOpenProject = false;
+  admitProjectWorkspace.mockClear();
+  for (const [position, { id, storage }] of [first, second, retry, replay].entries()) {
+    const result = await owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [id] }, context: {} });
+    expect(result).toMatchObject({ runSummaries: [{ runId: id, memberResults: [{ workflowRef: workflow,
+      outcome: position === 0 ? 'failed' : 'passed', invocationId: expect.any(String),
+      repositorySource: { branch: branchNames[position], checkout: { projectKey, workspace: { serverId, workspaceId } } },
+    }] }] });
+    expect(JSON.stringify(result)).not.toContain(checkoutRootPath);
+    if (mode === 'e2ee') {
+      const home = JSON.stringify(storage.calls);
+      expect(home).not.toContain(checkoutRootPath);
+      for (const branchName of branchNames) expect(home).not.toContain(branchName);
+    }
+  }
+  expect(admitProjectWorkspace).not.toHaveBeenCalled();
 });

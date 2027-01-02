@@ -55,7 +55,7 @@ describe('active Account transition Workflow participant', () => {
     expect(parse(run).error?.issues).toMatchObject([{ code: 'too_big', path: ['runs', 0, 'resultEnvelope'] }]);
   });
 
-  it('reseals current content and the result recipient with one transferable Run key and returns to keyless plain', async () => {
+  it.each(['inline', 'saved Suite'] as const)('reseals %s content and the result recipient with one transferable Run key', async kind => {
     const runId = '11111111-1111-4111-8111-111111111111';
     const id = '22222222-2222-4222-8222-222222222222';
     const accountId = 'owner';
@@ -65,14 +65,26 @@ describe('active Account transition Workflow participant', () => {
     const resultRecipientEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
       mode: 'plain', binding: recipientBinding, recipientSessionId,
     }));
-    const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: { version: 1,
-      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: ['Work'] },
-      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
-      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
+    const work = { version: 1, defaults: { agentTarget: { kind: 'agent',
+      identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: ['Work'] };
+    const ref = 'repo:.happier/workflows/probe.yaml';
+    const location = { branch: 'private-member-branch', checkout: { projectKey: 'project',
+      workspace: { serverId: 'home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/private/member-folder' } } };
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition: kind === 'inline' ? work : { version: 1, purpose: 'suite',
+        blocks: [{ kind: 'workflow', id: 'probe', workflowRef: ref, input: {} }] },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async () => ({ definition: { ...work, purpose: 'test' }, sourceKey: ref, acceptedSource: location }) },
+      context: { source: kind === 'inline' ? { kind: 'inline' } : { kind: 'saved',
+        definitionId: '44444444-4444-4444-8444-444444444444', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
+        inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
         workspaceTarget: { project: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } },
         authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(materialized.error.code);
+    if (kind === 'saved Suite') {
+      expect(materialized.snapshot).toMatchObject({ frozenRepositoryTestSources: { [ref]: location } });
+    }
     const plain = { kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } };
     const index = { id, runId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '3',
       lifecycle: 'completed' as const, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
@@ -121,6 +133,13 @@ describe('active Account transition Workflow participant', () => {
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
     const encrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, run, sourceEncryption: plain, homeId,
       targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(targetBinding), targetContentRoot: material.material.contentRoot, randomBytes });
+    if (kind === 'saved Suite') {
+      expect(encrypted.workflow.sourceAcceptedSnapshotEnvelope).toBe(run.workflow!.acceptedSnapshotEnvelope);
+      const target = JSON.stringify([encrypted.workflow.acceptedSnapshotEnvelope, encrypted.workflow.displaySummaryEnvelope]);
+      expect(target).not.toContain(location.branch);
+      expect(target).not.toContain(location.checkout.workspace.rootPath);
+      expect(JSON.stringify(projectWorkflowRunDisplaySummaryV1(materialized.snapshot))).not.toContain(location.branch);
+    }
     const envelope = encrypted.workflow.recipientKeyEnvelopes[0].encryptedDataKey;
     const census = { ...run.workflow!.keyCensus, encryptionMode: 'e2ee' as const, ownerAccountCurrentness: target.witness,
       dataEncryptionKey: envelope, callerDataEncryptionKey: envelope };
@@ -196,6 +215,9 @@ describe('active Account transition Workflow participant', () => {
     expect(openWorkflowRunDisplaySummaryStoredEnvelopeV1({ mode: 'plain', binding: displayBinding,
       envelope: parseWorkflowStoredContentEnvelopeV1(decrypted.workflow.displaySummaryEnvelope) }))
       .toEqual({ kind: 'available', content: display });
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' },
+      envelope: parseWorkflowStoredContentEnvelopeV1(decrypted.workflow.acceptedSnapshotEnvelope) }))
+      .toEqual({ kind: 'available', content: { ...materialized.snapshot, visibleTeamId: 'team-a' } });
     expect(decrypted.workflow.recipientKeyEnvelopes).toEqual([]);
     expect(decrypted.workflow.invocations.map(row => row.id)).toEqual([editId, id]);
     expect(decrypted.workflow.resultRecipient).toEqual({ sourceEnvelope: encryptedRecipient, envelope: resultRecipientEnvelope });
