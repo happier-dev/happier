@@ -548,7 +548,6 @@ export async function runSessionChangesSyncOnConnect(params: {
     }
 
     let transcriptCatchUpFailed = false;
-    let snapshotSyncFailed = false;
     const catchUpSessionMessages = async (request: SessionCatchUpRequest): Promise<void> => {
         try {
             await params.catchUpSessionMessages(request);
@@ -608,24 +607,15 @@ export async function runSessionChangesSyncOnConnect(params: {
         return;
     }
 
-    if (hasRelevantSessionChange && params.reason === 'reconnect') {
-        await catchUpSessionMessages({
-            afterSeq: params.lastObservedMessageSeq,
-        });
-        const snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
-        snapshotSyncFailed = !snapshotSucceeded;
-    }
-
-    if (shouldCatchUpSessionMessages && params.reason !== 'reconnect') {
+    const reconnectNeedsSnapshot = hasRelevantSessionChange && params.reason === 'reconnect';
+    if (reconnectNeedsSnapshot || (shouldCatchUpSessionMessages && params.reason !== 'reconnect')) {
         await catchUpSessionMessages({
             afterSeq: params.lastObservedMessageSeq,
         });
     }
 
-    if (shouldSyncSnapshotFallback) {
-        const snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
-        snapshotSyncFailed = snapshotSyncFailed || !snapshotSucceeded;
-    }
+    const snapshotSucceeded = !(reconnectNeedsSnapshot || shouldSyncSnapshotFallback)
+        || await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
 
     // Follow source changes publish a change for each destination; workflow
     // delivery publishes one for its origin. Unrelated Account activity cannot
@@ -635,7 +625,7 @@ export async function runSessionChangesSyncOnConnect(params: {
         else params.onSessionFollowInvalidated?.(false);
     }
 
-    if (!transcriptCatchUpFailed && !snapshotSyncFailed) {
+    if (!transcriptCatchUpFailed && snapshotSucceeded) {
         if (catalogsSucceeded) await params.writeChangesCursor(accountId, nextCursor);
     }
 }

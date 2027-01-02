@@ -604,6 +604,30 @@ describe('runSessionChangesSyncOnConnect', () => {
     expect(events).toEqual(['target:run-offline', 'cursor:8']);
   });
 
+  it.each([true, false])('reads one snapshot after transcript catch-up for a reconnect with a share change (success: %s)', async (snapshotSucceeded) => {
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 6, changes: [
+      { cursor: 4, kind: 'share', entityId: 's1', changedAt: 123 },
+    ] } });
+    const changesCursor = createChangesCursorStore();
+    const events: string[] = [];
+    const catchUpSessionMessages = vi.fn(async () => { events.push('transcript'); });
+    const syncSessionSnapshotFromServer = vi.fn(async () => {
+      events.push('snapshot');
+      return snapshotSucceeded;
+    });
+
+    await runSessionChangesSyncOnConnect({
+      reason: 'reconnect', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 9,
+      getAccountId: async () => 'account-1', ...changesCursor,
+      catchUpSessionMessages, syncSessionSnapshotFromServer, onDebug: vi.fn(),
+    });
+
+    expect(catchUpSessionMessages).toHaveBeenCalledWith({ afterSeq: 9 });
+    expect(syncSessionSnapshotFromServer).toHaveBeenCalledWith({ reason: 'reconnect' });
+    expect(await changesCursor.readChangesCursor('account-1')).toBe(snapshotSucceeded ? 6 : 3);
+    expect(events).toEqual(['transcript', 'snapshot']);
+  });
+
   it('does not advance the changes cursor when reconnect transcript catch-up fails', async () => {
     const changesCursor = createChangesCursorStore();
     const syncSessionSnapshotFromServer = vi.fn();
