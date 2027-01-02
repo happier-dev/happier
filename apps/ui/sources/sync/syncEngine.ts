@@ -1827,7 +1827,11 @@ class Sync {
     private pendingSettingsDirty = false;
     private sessionMaterializedMaxSeqById: Record<string, number> = {};
     private deferredTranscriptState: DeferredTranscriptState = createDeferredTranscriptState();
-    private readonly activeDeferredRepairs = new WeakMap<Readonly<Record<string, number>>, () => boolean>();
+    private readonly activeDeferredRepairs = new Map<string, {
+        snapshot: Readonly<Record<string, number>>;
+        isCurrent: () => boolean;
+        readAgain: boolean;
+    }>();
     private deferredSessionStateHydrationState: DeferredSessionStateHydrationState = createDeferredSessionStateHydrationState();
     private notifiedReadySeqByAddressKey: Record<string, number> = {};
     private sessionMaterializedMaxSeqFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -16533,7 +16537,12 @@ class Sync {
           // that still owns its Home, Account and exact Session reader can serve a reopen.
           const state = this.deferredTranscriptState;
           const snapshot = readStaleTranscriptMessageSeqs(state, sessionId);
-          let currentPage: (() => boolean) | undefined;
+          const active = this.activeDeferredRepairs.get(sessionId);
+          if (active?.isCurrent()) {
+              if (active.snapshot !== snapshot) active.readAgain = true;
+              return;
+          }
+          let repair: NonNullable<typeof active> | undefined;
           let resolved: ReadonlySet<string> | undefined;
           try {
               resolved = await this.refetchStaleTranscriptRegion(
@@ -16543,20 +16552,30 @@ class Sync {
                   snapshot,
                   isCurrent => {
                       // Secondary Home authority acquisition can yield before the first page.
-                      if (currentPage) return currentPage();
-                      if (this.activeDeferredRepairs.get(snapshot)?.()) return false;
-                      currentPage = isCurrent;
-                      this.activeDeferredRepairs.set(snapshot, isCurrent);
+                      if (repair) return repair.isCurrent();
+                      const current = this.activeDeferredRepairs.get(sessionId);
+                      if (current?.isCurrent()) {
+                          if (current.snapshot !== snapshot) current.readAgain = true;
+                          return false;
+                      }
+                      if (readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId) !== snapshot) return false;
+                      repair = { snapshot, isCurrent, readAgain: false };
+                      this.activeDeferredRepairs.set(sessionId, repair);
                       return true;
                   },
               );
           } finally {
-              if (currentPage && this.activeDeferredRepairs.get(snapshot) === currentPage) {
-                  this.activeDeferredRepairs.delete(snapshot);
+              if (repair && this.activeDeferredRepairs.get(sessionId) === repair) {
+                  this.activeDeferredRepairs.delete(sessionId);
                   if (resolved?.size) {
                       this.deferredTranscriptState = clearResolvedStaleTranscriptMessageIds(
                           this.deferredTranscriptState, sessionId, resolved, snapshot,
                       );
+                  }
+                  // A response can contain bytes read before the next socket gap. Keep
+                  // that newer demand and let all admissions join one follow-up.
+                  if (repair.readAgain && resolveSessionLiveConsumption(sessionId).isFullContentConsumer) {
+                      this.repairStaleTranscriptIfNeeded(sessionId);
                   }
               }
           }
@@ -16568,19 +16587,30 @@ class Sync {
        */
       private markTranscriptsRevisedDuringOutage(sessionIds: readonly string[]): void {
           if (this.liveRevisionsMissedSinceMs === null) return;
-          for (const sessionId of sessionIds) {
-              const transcript = storage.getState().sessionMessages[sessionId];
-              if (!transcript?.isLoaded) continue;
-              let pageStartSeq: number | null = null;
-              for (const id of transcript.messageIdsOldestFirst) {
-                  const message = transcript.messagesById[id];
-                  if (!message?.realID || typeof message.seq !== 'number') continue;
-                  if (pageStartSeq !== null && message.seq - pageStartSeq < SESSION_MESSAGES_PAGE_SIZE) continue;
-                  pageStartSeq = message.seq;
-                  this.markSessionTranscriptStale(sessionId, {
-                      updateType: 'message-updated', messageId: message.realID, seq: message.seq,
-                  });
+          for (const sessionId of sessionIds) this.markHeldTranscriptRangesStale(sessionId);
+      }
+
+      markRetainedTranscriptsAfterSecondarySocketGap(serverId: string): void {
+          const state = storage.getState();
+          for (const sessionId of Object.keys(state.sessionMessages)) {
+              if (areServerProfileIdentifiersEquivalent(state.sessions[sessionId]?.serverId, serverId)) {
+                  this.markHeldTranscriptRangesStale(sessionId);
               }
+          }
+      }
+
+      private markHeldTranscriptRangesStale(sessionId: string): void {
+          const transcript = storage.getState().sessionMessages[sessionId];
+          if (!transcript?.isLoaded) return;
+          let pageStartSeq: number | null = null;
+          for (const id of transcript.messageIdsOldestFirst) {
+              const message = transcript.messagesById[id];
+              if (!message?.realID || typeof message.seq !== 'number') continue;
+              if (pageStartSeq !== null && message.seq - pageStartSeq < SESSION_MESSAGES_PAGE_SIZE) continue;
+              pageStartSeq = message.seq;
+              this.markSessionTranscriptStale(sessionId, {
+                  updateType: 'message-updated', messageId: message.realID, seq: message.seq,
+              });
           }
       }
 

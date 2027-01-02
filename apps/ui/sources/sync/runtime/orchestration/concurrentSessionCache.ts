@@ -199,6 +199,7 @@ type ManagedConcurrentServer = {
     readonly homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     credentials: AuthCredentials;
     socket: ConcurrentServerSocket | null;
+    hasConnectedSessionSocket: boolean;
     socketTransport: ManagedConnectionTransport | null;
     socketSupervisor: ManagedConnectionSupervisor | null;
     accountEncryptionObservation: ReturnType<typeof createSocketAccountEncryptionObservation> | null;
@@ -1437,6 +1438,7 @@ function createManagedServer(
     previous: ManagedConcurrentServer | undefined,
 ): ManagedConcurrentServer {
     const normalizedServerUrl = normalizeServerUrl(target.serverUrl) || target.serverUrl;
+    const accountId = readCredentialAccountId(credentials);
     const entry: ManagedConcurrentServer = {
         id: target.id,
         snapshotDemanded: target.observationOnly !== true,
@@ -1447,6 +1449,8 @@ function createManagedServer(
         homeConnectionDescriptor: target.homeConnectionDescriptor,
         credentials,
         socket: null,
+        hasConnectedSessionSocket: Boolean(previous?.hasConnectedSessionSocket && accountId
+            && readCredentialAccountId(previous.credentials) === accountId),
         socketTransport: null,
         socketSupervisor: null,
         accountEncryptionObservation: null,
@@ -1669,6 +1673,7 @@ async function connectManagedServer(
                 });
                 entry.socket = socket;
                 entry.socketTransport = transport;
+                let missedSessionUpdates = entry.hasConnectedSessionSocket;
                 const statusDemandTransport = registerExternalSessionStatusDemandTransport(
                     entry.id,
                     (event, payload) => {
@@ -1995,6 +2000,13 @@ async function connectManagedServer(
                     }),
                     transport.onConnected(() => {
                         if (!isManagedServerActive(entry) || entry.socket !== socket) return;
+                        // An authenticated secondary socket carries no history of edits during its gap.
+                        // Mark held pages before the consumption ACK starts any catch-up.
+                        if (missedSessionUpdates) {
+                            missedSessionUpdates = false;
+                            getSyncSingleton().markRetainedTranscriptsAfterSecondarySocketGap(entry.id);
+                        }
+                        entry.hasConnectedSessionSocket = true;
                         accountEncryptionObservation?.connected();
                         if (ingressAccountId) clearMachineRequestReachabilityForScope({ serverId: entry.id, accountId: ingressAccountId });
                         notifyExecutionRunActivityReconnect(entry.id);
@@ -2012,6 +2024,7 @@ async function connectManagedServer(
                     }),
                     transport.onDisconnected(() => {
                         if (!isManagedServerActive(entry) || entry.socket !== socket) return;
+                        missedSessionUpdates = entry.hasConnectedSessionSocket;
                         accountEncryptionObservation?.disconnected();
                     }),
                     () => statusDemandTransport.dispose(),

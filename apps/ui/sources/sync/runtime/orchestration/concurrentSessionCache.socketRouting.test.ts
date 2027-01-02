@@ -543,7 +543,10 @@ describe('concurrent session cache socket routing', () => {
             .flatMap(message => message.kind === 'agent-text' ? [message.text] : []);
         const record = (text: string) => ({ role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } } });
         try {
-            await vi.waitFor(() => expect(h.storage.getState().sessions[id]?.serverId).toBe(h.homeB.id));
+            await vi.waitFor(() => {
+                expect(h.storage.getState().sessions[id]?.serverId).toBe(h.homeB.id);
+                expect(h.storage.getState().sessionMessages[id]?.isLoaded).toBe(true);
+            });
             const shellReads = h.requests(`/v2/sessions/${id}`).length;
             h.socket().trigger('update', UpdateContainerSchema.parse({ id: 'secondary-full', seq: 1, createdAt: 2,
                 body: { t: 'new-message', sid: id, delivery: 'full', message: { id: 'message-live', seq: 1, localId: null,
@@ -603,6 +606,202 @@ describe('concurrent session cache socket routing', () => {
                 expect(h.storage.getState().sessionMessages[id]).toBe(foreignMessages);
             } finally { releaseScm(); scmDiffCache.invalidateSession(target.workspaceCacheKey); }
         } finally { release(); }
+    });
+
+    it('repairs two held edits when the secondary Home replaces its socket without an edit hint', async () => {
+        const { registerSessionRealtimeTranscriptConsumer } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        const { UpdateContainerSchema } = await import('@happier-dev/protocol/updates');
+        const id = 'secondary-revised-through-replacement';
+        const address = h.homeB.serverUrl;
+        const identity = 'srv_secondary_revisions';
+        const descriptor = { v: 1 as const, revision: 1, homeServerIdentityId: identity, canonicalServerUrl: address,
+            endpoints: [{ kind: 'https' as const, url: address }] };
+        const secondary = await h.network.addHome(address, h.homeB.accountId, {
+            serverIdentityId: identity, credentials: { token: h.homeB.token },
+        });
+        await h.profiles.adoptHomeProfile({ descriptor, source: 'qr' });
+        const scope = h.profiles.resolveServerProfileScopeIdForIdentifier(secondary.id);
+        await h.select([h.homeA.id, scope]);
+        const record = (seq: number, text: string, updatedAt = seq) => ({
+            id: 'm' + seq, seq, localId: null, createdAt: seq, updatedAt,
+            content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text } } },
+        });
+        let records = [record(2, 'old earlier'), record(300, 'old later')];
+        h.setSessions(h.homeB, [h.session({ id, seq: 300 })]);
+        h.setResponder(async input => {
+            const url = new URL(String(input));
+            if (url.pathname.endsWith('/pending')) return Response.json({ pending: [], pendingVersion: 0 });
+            if (url.pathname !== `/v1/sessions/${id}/messages`) return null;
+            const after = url.searchParams.get('afterSeq');
+            const before = url.searchParams.get('beforeSeq');
+            const messages = after !== null ? records.filter(row => row.seq > Number(after))
+                : before !== null ? records.filter(row => row.seq < Number(before)) : records.slice(-1);
+            return Response.json({ messages, hasMore: after === null && before === null,
+                nextBeforeSeq: after === null && before === null ? 300 : null });
+        });
+        await h.start();
+        const release = registerSessionRealtimeTranscriptConsumer(id, scope);
+        const texts = () => Object.values(h.storage.getState().sessionMessages[id]?.messagesMap ?? {})
+            .flatMap(message => message.kind === 'user-text' ? [message.text] : []);
+        try {
+            await vi.waitFor(() => expect(texts()).toContain('old later'));
+            expect(await getSyncSingleton().loadOlderMessagesFromCursor(id, 300)).toMatchObject({ loaded: 1 });
+            expect(texts()).toContain('old earlier');
+            const incumbent = h.socket();
+            const oldShellReads = h.requests('/v2/sessions/read-batch').length + h.requests(`/v2/sessions/${id}`).length;
+            const before = h.network.socketBoundaries.length;
+            records = [record(2, 'edited earlier', 301), record(300, 'edited later', 302)];
+
+            // Adopt a newer descriptor through the profile owner, keeping the Home and its credentials.
+            await h.profiles.adoptHomeProfile({ descriptor: { ...descriptor, revision: 2 }, source: 'qr' });
+            const replacement = await vi.waitFor(() => {
+                const replacement = h.socket();
+                expect(replacement).not.toBe(incumbent);
+                expect(replacement.socket.connected).toBe(true);
+                return replacement;
+            });
+            await vi.waitFor(() => expect(h.requests('/v2/sessions/read-batch').length
+                + h.requests(`/v2/sessions/${id}`).length).toBeGreaterThan(oldShellReads));
+            expect(incumbent.socket.connected).toBe(false);
+            expect(h.network.socketBoundaries).toHaveLength(before + 1);
+            expect(h.profiles.getActiveServerSnapshot().serverId).toBe(h.homeA.id);
+
+            const appended = record(301, 'new append', 303);
+            records = [...records, appended];
+            replacement.trigger('update', UpdateContainerSchema.parse({ id: 'secondary-append', seq: 4, createdAt: 303,
+                body: { t: 'new-message', sid: id, delivery: 'full', message: appended } }));
+            await vi.waitFor(() => expect(texts()).toContain('new append'));
+            await vi.waitFor(() => expect(texts()).toEqual(expect.arrayContaining(['edited earlier', 'edited later', 'new append'])));
+        } finally { release(); getSyncSingleton().retireLocalSession(id, scope); }
+    });
+
+    it('repairs only the secondary Home that reconnects and defers closed transcripts until open', async () => {
+        const { registerSessionRealtimeTranscriptConsumer } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        const sync = getSyncSingleton();
+        const id = 'secondary-reconnect-300';
+        const otherId = 'another-home-held-transcript';
+        const { SESSION_CONSUMPTION_REPLACE_EVENT } = await import('@happier-dev/protocol/sessions');
+        const path = `/v1/sessions/${id}/messages`;
+        const otherPath = `/v1/sessions/${otherId}/messages`;
+        const data = (seq: number, text = `row ${seq}`, updatedAt = seq) => ({
+            id: `row-${seq}`, seq, localId: null, createdAt: seq, updatedAt,
+            content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text } } },
+        });
+        let records = Array.from({ length: 300 }, (_, index) => data(index + 1));
+        const firstRepairRead = createDeferred<void>();
+        const releaseFirstRepairRead = createDeferred<void>();
+        let holdFirstPage = false;
+        await h.select([h.homeA.id, h.homeB.id, h.homeC.id]);
+        h.setSessions(h.homeB, [h.session({ id, seq: 300 })]);
+        h.setSessions(h.homeC, [h.session({ id: otherId, seq: 1 })]);
+        h.setResponder(async input => {
+            const url = new URL(String(input));
+            if (url.pathname.endsWith('/pending')) return Response.json({ pending: [], pendingVersion: 0 });
+            if (url.pathname === otherPath && url.origin === h.homeC.serverUrl) {
+                return Response.json({ messages: [data(1, 'other Home')], hasMore: false });
+            }
+            if (url.pathname !== path || url.origin !== h.homeB.serverUrl) return null;
+            const after = url.searchParams.get('afterSeq');
+            const before = url.searchParams.get('beforeSeq');
+            const limit = Number(url.searchParams.get('limit') ?? 150);
+            const messages = after !== null ? records.filter(row => row.seq > Number(after)).slice(0, limit)
+                : records.filter(row => before === null || row.seq < Number(before)).slice(-limit);
+            const hasMore = after === null && (messages[0]?.seq ?? 0) > 1;
+            if (holdFirstPage && after === '0' && url.searchParams.get('scope') === 'all') {
+                holdFirstPage = false;
+                firstRepairRead.resolve();
+                await releaseFirstRepairRead.promise;
+            }
+            return Response.json({ messages, hasMore, nextBeforeSeq: hasMore ? messages[0]?.seq : null });
+        });
+        const texts = (sid: string) => Object.values(h.storage.getState().sessionMessages[sid]?.messagesMap ?? {})
+            .flatMap(message => message.kind === 'user-text' ? [message.text] : []);
+        const repairs = () => h.requests(path).filter(({ url }) =>
+            url.searchParams.get('scope') === 'all' && url.searchParams.has('afterSeq'));
+        const repairStarts = () => repairs().map(({ url }) => url.searchParams.get('afterSeq'));
+        const reconnect = async () => {
+            const ended = h.socket();
+            ended.trigger('disconnect', 'transport close');
+            await vi.waitFor(() => {
+                const replacement = h.socket();
+                expect(replacement).not.toBe(ended);
+                expect(replacement.socket.connected).toBe(true);
+            });
+        };
+        const releaseBurstAdmission = createDeferred<void>();
+        let holdAdmission = false;
+        h.network.setSocketAckResponder(async ({ serverUrl, event }) => {
+            if (holdAdmission && serverUrl === h.homeB.serverUrl && event === SESSION_CONSUMPTION_REPLACE_EVENT) {
+                await releaseBurstAdmission.promise;
+            }
+            return null;
+        });
+
+        // Open demand is waiting at the initial socket admission.
+        let release = registerSessionRealtimeTranscriptConsumer(id, h.homeB.id);
+        const releaseOther = registerSessionRealtimeTranscriptConsumer(otherId, h.homeC.id);
+        try {
+            await h.start();
+            await vi.waitFor(() => expect(texts(id)).toContain('row 300'));
+            await vi.waitFor(() => expect(texts(otherId)).toContain('other Home'));
+            expect(await sync.loadOlderMessagesFromCursor(id, 151)).toMatchObject({ loaded: 150 });
+            expect(texts(id)).toHaveLength(300);
+            expect(repairStarts()).toEqual([]);
+            h.socket().trigger('connect');
+            await h.refresh();
+            expect(repairStarts()).toEqual([]);
+            const otherReads = h.requests(otherPath).length;
+
+            // Ten physical connections before the next admission share two held pages.
+            holdAdmission = true;
+            for (let index = 0; index < 10; index++) await reconnect();
+            expect(repairStarts()).toEqual([]);
+            holdAdmission = false;
+            releaseBurstAdmission.resolve();
+            await vi.waitFor(() => {
+                expect(repairStarts()).toEqual(['0', '150']);
+                expect(h.storage.getState().sessionCatchUpNewerInFlight[id]).toBeUndefined();
+            });
+            expect(repairs().map(({ url }) => url.searchParams.get('limit'))).toEqual(['150', '150']);
+
+            // Capture an older HTTP response, then change an earlier row during a second
+            // gap. Production must keep that demand if the first response arrives late.
+            holdFirstPage = true;
+            await reconnect();
+            await vi.waitFor(() => expect(repairStarts()).toEqual(['0', '150', '0']));
+            await firstRepairRead.promise;
+            records = records.map(row => row.seq === 20 ? data(20, 'edited in overlapping gap', 301) : row);
+            await reconnect();
+            expect(repairStarts()).toEqual(['0', '150', '0']);
+            releaseFirstRepairRead.resolve();
+            await vi.waitFor(() => {
+                expect(texts(id)).toContain('edited in overlapping gap');
+                expect(h.storage.getState().sessionCatchUpNewerInFlight[id]).toBeUndefined();
+            });
+
+            release();
+            const closedReads = h.requests(path).length;
+            records = records.map(row => row.seq === 170 ? data(170, 'edited while closed', 302) : row);
+            await reconnect();
+            expect(h.socket().socket.connected).toBe(true);
+            // Await the existing reconnect refresh while this retained transcript is closed.
+            await h.refresh();
+            expect(h.requests(path)).toHaveLength(closedReads);
+            expect(texts(id)).not.toContain('edited while closed');
+
+            release = registerSessionRealtimeTranscriptConsumer(id, h.homeB.id);
+            await vi.waitFor(() => expect(texts(id)).toContain('edited while closed'));
+            expect(h.requests(otherPath)).toHaveLength(otherReads);
+        } finally {
+            releaseBurstAdmission.resolve();
+            releaseFirstRepairRead.resolve();
+            release();
+            releaseOther();
+            sync.retireLocalSession(id, h.homeB.id);
+            sync.retireLocalSession(otherId, h.homeC.id);
+        }
     });
 
     it('retires the previous Home transcript and watermark when an ACK opens the same id in another Home', async () => {
