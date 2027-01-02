@@ -13,7 +13,7 @@ import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountD
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { adoptHomeProfile, getActiveServerId, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, getActiveServerId, getDeviceDefaultServerId, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -1668,6 +1668,8 @@ it.each([
 });
 
 it('opens the proven Home after a Home-owned certificate return while another Home is focused', async () => {
+    // The browser tab keeps its own Home selection.
+    restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
     const fixture = createDirectoryHttpFixture();
     const homeA = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
         homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test',
@@ -1676,6 +1678,7 @@ it('opens the proven Home after a Home-owned certificate return while another Ho
         source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
     await setActiveServerId(homeA.id, { scope: 'device' });
     expect(getActiveServerId()).toBe(homeA.serverIdentityId);
+    const deviceDefault = getDeviceDefaultServerId();
     const target = { serverId: fixture.home.homeServerIdentityId, serverUrl: homeB.serverUrl };
     createdCredentialTarget = target;
     await TokenStorage.setPendingExternalAuth({ provider: 'mtls', proof: 'initiating-home-b-proof', ...target, returnTo: '/' }, target);
@@ -1699,6 +1702,7 @@ it('opens the proven Home after a Home-owned certificate return while another Ho
     }, { timeout: 5_000 });
     expect(boundary.request.mock.calls.filter(([, path]) => path === '/v1/auth/mtls/claim')).toHaveLength(1);
     expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(getDeviceDefaultServerId()).toBe(deviceDefault);
     expect(Modal.alert).not.toHaveBeenCalled();
     expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id })).toBeNull();
 });
