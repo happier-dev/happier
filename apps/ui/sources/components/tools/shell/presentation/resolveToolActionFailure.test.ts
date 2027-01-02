@@ -22,6 +22,18 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
 }
 
 describe('resolveToolActionFailure', () => {
+    it('says the Home could not be reached when the host never learned whether the feature is on', () => {
+        const startWith = (featureDecision: Record<string, unknown>) => resolveToolActionFailure(actionCall('workflow.run.start', {
+            ok: false, errorCode: 'action_disabled', error: 'Action is disabled',
+            details: { available: false, reason: 'disabled_by_policy', actionId: 'workflow.run.start', featureDecision: {
+                featureId: 'workflows', diagnostics: [], evaluatedAt: 1, scope: { scopeKind: 'runtime' }, ...featureDecision } },
+        }));
+        expect(startWith({ state: 'unknown', blockedBy: 'server', blockerCode: 'probe_failed', diagnostics: ['server_probe:missing'] }))
+            .toMatchObject({ outcome: 'failed', summary: t('settingsPlugins.targetSelection.unreachableThisHome') });
+        expect(startWith({ state: 'disabled', blockedBy: 'server', blockerCode: 'feature_disabled' }))
+            .toMatchObject({ outcome: 'refused', summary: t('actionConfirmations.turnedOffUnnamedMessage') });
+    });
+
     it('says what an Agent can save when its file lies outside the folder', () => {
         const error = 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.';
         const tool = actionCall('artifact.publish_from_file', { ok: false, errorCode: 'artifact_source_forbidden', error });

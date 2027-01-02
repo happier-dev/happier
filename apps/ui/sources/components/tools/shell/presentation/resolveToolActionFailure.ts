@@ -3,6 +3,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
+import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { isChangeTitleToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
 import type { ActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -76,9 +77,10 @@ export function toolActionOutcomeLabel(outcome: ToolActionOutcome, code?: string
     return outcome === 'refused' ? t('toolView.actionOutcome.refused') : t('toolView.actionOutcome.failed');
 }
 
-function resolveTypedFailureSummary(code: string | null): string | null {
+function resolveTypedFailureSummary(code: string | null, featureDecision?: unknown): string | null {
     if (!code) return null;
-    return resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, '', { closedCodesOnly: true }) || null;
+    return resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code,
+        ...(featureDecision === undefined ? {} : { details: { featureDecision } }) }, '', { closedCodesOnly: true }) || null;
 }
 
 function presentKeptTitle(code: string | null | undefined): ToolActionFailurePresentation | null {
@@ -107,7 +109,9 @@ export function resolveToolActionFailure(
     }
     const keptTitle = presentKeptTitle(failure.code);
     if (keptTitle) return keptTitle;
-    const refused = failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
+    // Nobody refused when the host could not learn whether the feature is on.
+    const undecided = FeatureDecisionSchema.safeParse(failure.featureDecision).data?.state === 'unknown';
+    const refused = undecided ? false : failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
     const featureSummary = failure.code === 'feature_disabled' && failure.featureId === 'workflows'
         ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;
     // A Run whose Agent couldn't start says itself what was missing; the general sentence would contradict it.
@@ -127,6 +131,6 @@ export function resolveToolActionFailure(
             // The general sentence tells a person to choose a lower mode; here an Agent asked, for example while its plan waits.
             : failure.code === 'permission_exceeds_ceiling' ? t('toolView.actionOutcome.cause.beyondAgentMode')
             : agentToldWhatInstead ? t('toolView.actionOutcome.cause.agentToldWhatInstead') : resolveCauseSummary(failure.cause))
-            ?? describeFileOutsideSessionFolder(failure.code, failure.message) ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
+            ?? describeFileOutsideSessionFolder(failure.code, failure.message) ?? resolveTypedFailureSummary(failure.code, failure.featureDecision) ?? resolveTypedFailureSummary(failure.cause),
     };
 }
