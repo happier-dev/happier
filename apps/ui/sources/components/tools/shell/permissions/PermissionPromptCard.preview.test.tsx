@@ -406,13 +406,13 @@ describe('PermissionPromptCard (preview)', () => {
             expect(name).toBe(await run(command));
         });
 
-        it.each([{ command }, { command, description: 'execute' }, { command, description: command }])(
-            'is titled by its first line on one line without a description of its own (%#)', async (input) => {
+        it.each([{ command: 'pwd' }, { command }, { command, description: 'execute' }, { command, description: command }])(
+            'does not repeat the command in its title without a description of its own (%#)', async (input) => {
                 toolDetailSetting = 'summary';
                 const { screen, title, lines } = await head(input);
-                expect(title).toBe(await run('sed -i "s/a/b/" index.html sale.html'));
+                expect(title).toBe((await import('@/text')).t('tools.common.permissionSummary.runBelow'));
                 expect(lines).toBe(1);
-                expect(screen.getTextContent()).toContain(command);
+                expect(screen.getTextContent()).toContain(input.command);
             });
 
         it('stays titled by the whole command where no block shows it', async () => {

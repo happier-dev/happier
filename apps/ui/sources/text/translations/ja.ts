@@ -13489,6 +13489,7 @@ localTailscale: {
         network: ({ destination }: { destination: string }) => `${destination} へのネットワークアクセス`,
         agentSays: ({ words }: { words: string }) => `Agent の説明: ${words}`,
         run: ({ command }: { command: string }) => `実行: ${command}`,
+        runBelow: 'このコマンドを実行',
         read: ({ path }: { path: string }) => `読み取り: ${path}`,
         write: ({ path }: { path: string }) => `書き込み: ${path}`,
         edit: ({ path }: { path: string }) => `編集: ${path}`,

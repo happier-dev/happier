@@ -71,8 +71,8 @@ export function formatPermissionRequestDisplaySummary(
  * What a pending permission request asks, as a card title ("Edit: src/billing/webhooks.ts"), in the
  * viewer's language and with a path shown from the Session's folder. Null when the request only has
  * the generic "Permission required" line, so the card keeps the tool's own title.
- * With `commandBelow` the host shows the whole command right under the title, which then only names it: by what the
- * Agent says it is for, or by its first line.
+ * With `commandBelow` the host shows the whole command right under the title, which then doesn't repeat it: it says what
+ * the Agent says the command is for, or only that a command wants to run.
  */
 export function formatPermissionRequestDisplayHeadline(
   request: Readonly<{ toolName: string; toolInput: unknown; metadata: Metadata | null;
@@ -85,8 +85,8 @@ export function formatPermissionRequestDisplayHeadline(
     toolInput: request.toolInput,
     labels: {
       ...PERMISSION_SUMMARY_LABELS,
-      ...(commandBelow ? { run: (command: string) => commandBelow.purpose
-        ?? PERMISSION_SUMMARY_LABELS.run(command.trim().split(/\r?\n/, 1)[0] ?? '') } : {}),
+      ...(commandBelow ? { run: () => commandBelow.purpose
+        ?? t('tools.common.permissionSummary.runBelow') } : {}),
       read: (value) => PERMISSION_SUMMARY_LABELS.read(path(value)),
       write: (value) => PERMISSION_SUMMARY_LABELS.write(path(value)),
       edit: (value) => PERMISSION_SUMMARY_LABELS.edit(path(value)),

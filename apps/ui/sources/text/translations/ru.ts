@@ -13033,6 +13033,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         network: ({ destination }: { destination: string }) => `Сетевой доступ к ${destination}`,
         agentSays: ({ words }: { words: string }) => `Агент сообщает: ${words}`,
         run: ({ command }: { command: string }) => `Выполнить: ${command}`,
+        runBelow: 'Выполнить эту команду',
         read: ({ path }: { path: string }) => `Прочитать: ${path}`,
         write: ({ path }: { path: string }) => `Записать: ${path}`,
         edit: ({ path }: { path: string }) => `Изменить: ${path}`,

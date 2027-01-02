@@ -41,11 +41,11 @@ describe('pending request tool name', () => {
             .toBeNull();
     });
 
-    it('only names a command that stands below the title: by its purpose, else by its first line', () => {
+    it('never repeats a command that stands below the title: it says its purpose, else only that it runs', () => {
         const request = { toolName: 'Bash', metadata: null, toolInput: { command: '\ncd site\ngit diff; cat style.css' } };
         const purpose = 'Show the changes';
         expect(formatPermissionRequestDisplayHeadline({ ...request, commandBelow: { purpose } })).toBe(purpose);
-        expect(formatPermissionRequestDisplayHeadline({ ...request, commandBelow: { purpose: null } })).toBe('Run: cd site');
+        expect(formatPermissionRequestDisplayHeadline({ ...request, commandBelow: { purpose: null } })).toBe('Run this command');
         expect(formatPermissionRequestDisplayHeadline(request)).toContain('git diff; cat style.css');
     });
 });

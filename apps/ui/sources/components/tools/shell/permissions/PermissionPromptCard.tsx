@@ -130,7 +130,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
             : previewDetailLevel;
     const isPreviewVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
     // The whole command stands right below: the title says what it is for instead of repeating it (the transcript row's
-    // own words for the call), or names its first line. With nothing below, the title is the command.
+    // own words for the call), or only that a command wants to run. With nothing below, the title is the command.
     const commandTitle = React.useMemo(() => {
         if (!shellCommand || !isShellToolNameAlias(props.request.tool.trim()) || !(inputPreview || isPreviewVisible)) return null;
         const purpose = readToolCallPurpose(normalizeToolCallForRendering(model.tool).description, shellCommand);

@@ -11047,6 +11047,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 network: ({ destination }: { destination: string }) => `存取網路位址 ${destination}`,
                 agentSays: ({ words }: { words: string }) => `Agent 的說明：${words}`,
                 run: ({ command }: { command: string }) => `執行：${command}`,
+                runBelow: '執行此命令',
                 read: ({ path }: { path: string }) => `讀取：${path}`,
                 write: ({ path }: { path: string }) => `寫入：${path}`,
                 edit: ({ path }: { path: string }) => `編輯：${path}`,

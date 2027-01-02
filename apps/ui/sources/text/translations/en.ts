@@ -14058,6 +14058,7 @@ const enTools = {
       network: ({ destination }: { destination: string }) => `Network access to ${destination}`,
       agentSays: ({ words }: { words: string }) => `The Agent says: ${words}`,
       run: ({ command }: { command: string }) => `Run: ${command}`,
+      runBelow: 'Run this command',
       read: ({ path }: { path: string }) => `Read: ${path}`,
       write: ({ path }: { path: string }) => `Write: ${path}`,
       edit: ({ path }: { path: string }) => `Edit: ${path}`,

@@ -12843,6 +12843,7 @@ export const zhHans: TranslationStructure = {
         network: ({ destination }: { destination: string }) => `访问网络地址 ${destination}`,
         agentSays: ({ words }: { words: string }) => `Agent 的说明：${words}`,
         run: ({ command }: { command: string }) => `运行：${command}`,
+        runBelow: '运行此命令',
         read: ({ path }: { path: string }) => `读取：${path}`,
         write: ({ path }: { path: string }) => `写入：${path}`,
         edit: ({ path }: { path: string }) => `编辑：${path}`,
