@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_01a041b4a8cbc176, ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_175fa041960c1e19, ActionDtoShape_33f0200aa9190579, ActionDtoShape_34627941eda9cda4, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_76d900f0b94630d4, ActionDtoShape_78a89a18914fec14, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a62b75f93da7ba5c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_cc2e9925c8d0c820, ActionDtoShape_ced0351403049665, ActionDtoShape_da684a12beaf534f, ActionDtoShape_f771517d79087036 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_01a041b4a8cbc176, ActionDtoShape_0c6f43683b0a2e64, ActionDtoShape_10e542b5bc984329, ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_33f0200aa9190579, ActionDtoShape_34627941eda9cda4, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_76d900f0b94630d4, ActionDtoShape_78a89a18914fec14, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a62b75f93da7ba5c, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_ced0351403049665, ActionDtoShape_da684a12beaf534f, ActionDtoShape_f771517d79087036 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
@@ -140,7 +140,7 @@ export type WorkflowDiagnosticsActionResultById = {
             key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'fix-assigned-issue' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-a-job' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition?: ActionDtoShape_175fa041960c1e19;
+            definition?: ActionDtoShape_0c6f43683b0a2e64;
             eventSeed?: ActionDtoShape_c5d2958fc47b97ec;
             triggerSeed?: ActionDtoShape_f771517d79087036;
         }[];
@@ -155,7 +155,7 @@ export type WorkflowDiagnosticsActionResultById = {
             key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'fix-assigned-issue' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-a-job' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition: Readonly<ActionDtoShape_cc2e9925c8d0c820>;
+            definition: Readonly<ActionDtoShape_10e542b5bc984329>;
             eventSeed?: ActionDtoShape_c5d2958fc47b97ec;
             triggerSeed?: ActionDtoShape_f771517d79087036;
             trigger?: undefined | ActionDtoShape_a62b75f93da7ba5c | ActionDtoShape_cb56d64bd481aeb7 | ActionDtoShape_bdbd1bb27034516a | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_01a041b4a8cbc176 | ActionDtoShape_33f0200aa9190579 | ActionDtoShape_78a89a18914fec14 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;

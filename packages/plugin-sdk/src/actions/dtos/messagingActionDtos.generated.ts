@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0581a4e2c51c97c5, ActionDtoShape_74b7f5e0848afc9b, ActionDtoShape_8d4fd76d411d6604, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_b874adb8e223fb18, ActionDtoShape_bc50603e61d049f0, ActionDtoShape_ced0351403049665, ActionDtoShape_dc198d93fef7d89b, ActionDtoShape_ed4346207e509ab6, ActionDtoShape_f7b553881ba470ed } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0581a4e2c51c97c5, ActionDtoShape_078ca66ba7829626, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_9810e80b7b575e88, ActionDtoShape_b874adb8e223fb18, ActionDtoShape_bc50603e61d049f0, ActionDtoShape_ced0351403049665, ActionDtoShape_dc198d93fef7d89b, ActionDtoShape_ed4346207e509ab6, ActionDtoShape_f7b553881ba470ed } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type MessagingActionInputById = {
@@ -42,6 +42,7 @@ export type MessagingActionInputById = {
         };
     } | {
         kind: 'sessionSubagentCommand';
+        sessionId: SessionTargetV1<true>;
         command: {
             [x: string]: unknown;
             kind: 'agent_team_delete';
@@ -53,7 +54,6 @@ export type MessagingActionInputById = {
             memberId: string;
             memberLabel?: string | undefined;
         };
-        sessionId: SessionTargetV1<true>;
         idempotencyKey: string;
     } | {
         sessionId: SessionTargetV1<true>;
@@ -183,8 +183,8 @@ export type MessagingActionInputById = {
     };
 };
 export type MessagingActionResultById = {
-    readonly "session.message.send": ActionDtoShape_74b7f5e0848afc9b;
-    readonly "session.message.reply": ActionDtoShape_8d4fd76d411d6604;
+    readonly "session.message.send": ActionDtoShape_9810e80b7b575e88;
+    readonly "session.message.reply": ActionDtoShape_078ca66ba7829626;
     readonly "session.update.post": {
         sessionId: string;
         localId: string;
