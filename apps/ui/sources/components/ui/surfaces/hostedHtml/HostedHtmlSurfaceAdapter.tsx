@@ -29,6 +29,7 @@ import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost
 import { UiSurfaceRendererHost } from '@/components/ui/surfaces/UiSurfaceRendererHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useBodyHeightWithLine } from '@/components/ui/surfaces/useBodyHeightWithLine';
+import { resolveFrameDeviceReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 import { SessionWorkPageOwner } from '@/components/sessions/work/sessionWorkSources';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -545,7 +546,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
                 testID={`${props.testID}-unavailable`}
                 kind="unavailable"
                 title={t('sessionBoard.item.rendererUnavailable.title')}
-                reason={t('sessionBoard.item.rendererUnavailable.reason')}
+                reason={resolveFrameDeviceReason(frameUnavailable) ?? t('sessionBoard.item.rendererUnavailable.reason')}
                 diagnosticCode={frameUnavailable}
                 accessibilitySemantics="status"
             />

@@ -7,7 +7,7 @@ import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artif
 import { normalizeUiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveFrameDeviceReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 export type HtmlDocumentFrameState =
   | Readonly<{ phase: 'loading' | 'failed' }>
@@ -91,8 +91,7 @@ export function HtmlDocumentFrame(
                 onError={onError}
                 onUnexpectedNavigation={onError}
                 onNativeHostedHtmlUnavailable={code => {
-                  setDeviceReason(code === 'hosted_web_profile_isolation_unavailable'
-                    ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).message : null);
+                  setDeviceReason(resolveFrameDeviceReason(code));
                   onError();
                 }}
                 onLoad={onLoad}

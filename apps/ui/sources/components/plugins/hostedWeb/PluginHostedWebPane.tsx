@@ -334,6 +334,7 @@ function resolveHostedWebPaneUnavailableDiagnosticCode(input: Readonly<{
     hasDaemonEndpointFrame: boolean;
     hasSource: boolean;
     nativeArtifactAdapterUnavailable: boolean;
+    nativeInlineDocumentRefusal: HostedInlineDocumentFrameUnavailableCode | null;
     sandboxAvailable: boolean;
     securityAvailable: boolean;
     frameOriginAvailable: boolean;
@@ -351,8 +352,10 @@ function resolveHostedWebPaneUnavailableDiagnosticCode(input: Readonly<{
     if (!input.runtimeRenderable) {
         return input.upstreamDiagnosticCode ?? 'hosted_web_preview_unavailable';
     }
-    if (input.nativeArtifactAdapterUnavailable && !input.hasDaemonEndpointFrame) {
-        return input.upstreamDiagnosticCode ?? 'hosted_web_frame_adapter_unavailable';
+    if ((input.nativeArtifactAdapterUnavailable || input.nativeInlineDocumentRefusal !== null) && !input.hasDaemonEndpointFrame) {
+        return input.upstreamDiagnosticCode
+            ?? readPluginHostedWebUnavailableDiagnosticCode(input.nativeInlineDocumentRefusal)
+            ?? 'hosted_web_frame_adapter_unavailable';
     }
     if (!input.hasSource) {
         return input.upstreamDiagnosticCode ?? 'hosted_web_preview_unavailable';
@@ -688,7 +691,7 @@ export function PluginHostedWebPane(props: Readonly<{
     artifactCurrentnessRef.current = artifactCurrentness;
     const [artifactFrameEnabled, setArtifactFrameEnabled] = React.useState(false);
     const [nativeArtifactAdapterUnavailableHandle, setNativeArtifactAdapterUnavailableHandle] = React.useState<NativeArtifactFrameHandle | null>(null);
-    const [nativeInlineDocumentUnavailable, setNativeInlineDocumentUnavailable] = React.useState(false);
+    const [nativeInlineDocumentRefusal, setNativeInlineDocumentRefusal] = React.useState<HostedInlineDocumentFrameUnavailableCode | null>(null);
     const [nativeArtifactFrameLoadStateForHandle, setNativeArtifactFrameLoadStateForHandle] = React.useState<NativeArtifactFrameLoadStateForHandle>({
         handle: null,
         state: 'loading',
@@ -724,7 +727,7 @@ export function PluginHostedWebPane(props: Readonly<{
         ? resolveDesignImageOrigins(props.accountLifetime?.scope.serverId) : undefined;
     const frameDocument = inlineDocument ?? browserArtifactDocument;
     React.useLayoutEffect(() => {
-        setNativeInlineDocumentUnavailable(false);
+        setNativeInlineDocumentRefusal(null);
     }, [rendererDocumentKey]);
     const nativeArtifactFrameOrigin = nativeArtifactHandle
         && !nativeArtifactAdapterUnavailable
@@ -764,7 +767,7 @@ export function PluginHostedWebPane(props: Readonly<{
             handleFrameLoadError();
             return;
         }
-        setNativeInlineDocumentUnavailable(true);
+        setNativeInlineDocumentRefusal(code);
     }, [handleFrameLoadError]);
     const handleNativeArtifactLoadStart = React.useCallback(() => {
         const handle = nativeArtifactHandle;
@@ -1239,7 +1242,8 @@ export function PluginHostedWebPane(props: Readonly<{
         runtimeRenderable,
         hasDaemonEndpointFrame,
         hasSource: inlineDocument !== undefined || hasDaemonEndpointFrame || hasArtifactSource,
-        nativeArtifactAdapterUnavailable: nativeArtifactAdapterUnavailable || nativeInlineDocumentUnavailable,
+        nativeArtifactAdapterUnavailable,
+        nativeInlineDocumentRefusal,
         sandboxAvailable: sandbox !== null,
         securityAvailable: security !== null,
         frameOriginAvailable: Boolean(frameOrigin),

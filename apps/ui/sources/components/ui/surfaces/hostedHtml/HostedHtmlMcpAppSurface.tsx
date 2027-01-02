@@ -25,6 +25,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
+import { resolveFrameDeviceReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 
 import { createMcpAppChannel, type McpAppDisplayMode } from './mcpAppChannel';
@@ -206,7 +207,8 @@ function HostedMcpAppDocument({
                         ) : (
                             <View style={styles.failure}>
                                 <SurfaceStateCard testID={`${testID}-unavailable`} kind="error" size="pane"
-                                    title={t(reloadUnavailable ? 'browserShell.frame.errorTitle' : 'browserShell.frame.appStoppedTitle')} diagnosticCode={failure}
+                                    title={t(reloadUnavailable ? 'browserShell.frame.errorTitle' : 'browserShell.frame.appStoppedTitle')}
+                                    reason={resolveFrameDeviceReason(failure) ?? undefined} diagnosticCode={failure}
                                     action={reloadUnavailable ? undefined : { label: t('browserShell.toolbar.reload'), onPress: onReload }} />
                             </View>
                         )}

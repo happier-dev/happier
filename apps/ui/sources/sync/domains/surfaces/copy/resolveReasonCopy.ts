@@ -1409,6 +1409,13 @@ export function resolveReasonCopy(input: Readonly<{
     };
 }
 
+/** Why this device can't show any sandboxed page, when that is the cause; null for a fault of this one page. */
+export function resolveFrameDeviceReason(code: string | null | undefined): string | null {
+    return code === 'hosted_web_profile_isolation_unavailable'
+        ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).message
+        : null;
+}
+
 /**
  * A local-service action refused by a policy, permission or confirmation the person can go and change:
  * the one family of failures that needs them, drawn amber. Every other failure is rose.
