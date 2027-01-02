@@ -5,20 +5,25 @@ import { randomUUID } from 'node:crypto';
 
 import { readExternalSessionFollowPolicyV1, readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+  ExternalSessionOperationProgressV1Schema,
+  ExternalSessionTakeoverStartInputV1Schema,
+  readExternalHistoryImportV1FromMetadata,
+} from '@happier-dev/protocol/sessions';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createTestAccountMachineRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { fakeClaudeFixturePath, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
 import { fetchJson } from '../../src/testkit/http';
 import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const run = createRunDirs({ runLabel: 'core' });
 const daemonStartupTimeoutMs = 90_000;
@@ -29,10 +34,6 @@ function jsonlLine(value: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isDirectSessionRunnerActiveStatus(value: unknown): value is { ok: true; runnerActive: true } {
-  return isRecord(value) && value.ok === true && value.runnerActive === true;
 }
 
 describe('core e2e: direct Claude sessions browse/link/tail', () => {
@@ -557,7 +558,7 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
     const testDir = run.testDir('direct-sessions-claude-takeover-persist');
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const claudeConfigDir = resolve(join(testDir, '.claude'));
-    const workspaceDir = resolve('/tmp/direct-persist-project');
+    const workspaceDir = resolve(join(testDir, 'direct-persist-project'));
     await mkdir(workspaceDir, { recursive: true });
     const claudeProjectId = resolveClaudeProjectId(workspaceDir);
     const claudeSessionFile = resolve(join(claudeConfigDir, 'projects', claudeProjectId, 'sess-direct-persist.jsonl'));
@@ -592,13 +593,13 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
       },
     });
-    const auth = await createTestAuth(server.baseUrl);
+    const auth = await createTestAuth(server.baseUrl, { allowPlain: true });
 
     const seeded = await seedCliAuthForTestAccount({
       cliHome: daemonHomeDir,
       serverUrl: server.baseUrl,
       auth,
-      mode: 'dataKey',
+      mode: 'tokenOnly',
     });
 
     daemon = await startTestDaemon({
@@ -614,150 +615,153 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
         HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
         HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
-        HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${randomUUID()}`,
+        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       },
     });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
+    const machineRpc = createTestAccountMachineRpcClient({ token: seeded.token, serverUrl: server.baseUrl });
 
-    try {
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for direct takeover persist e2e' });
+    let candidatesResult: any = null;
+    await waitFor(
+      async () => {
+        const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST}`, {
+          machineId: seeded.machineId,
+          providerId: 'claude',
+          source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: claudeProjectId },
+          limit: 20,
+        });
+        if (!res.ok) return false;
+        candidatesResult = res.result;
+        return Array.isArray((candidatesResult as any)?.candidates)
+          && (candidatesResult as any).candidates.some((candidate: any) => candidate?.remoteSessionId === 'sess-direct-persist');
+      },
+      { timeoutMs: 30_000, context: 'direct Claude persist candidate available' },
+    );
 
-      const machineRpc = createMachineRpcClient(ui, { mode: 'plain' });
+    const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+      machineId: seeded.machineId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-persist',
+      titleHint: 'Direct persist fixture',
+      directoryHint: workspaceDir,
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: claudeProjectId },
+    });
+    const linkResult = unwrapDataKeyRpcResult(link, 'direct Claude persisted link');
+    expect(linkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: true,
+    }));
+    const sessionId = (linkResult as { sessionId: string }).sessionId;
 
-      let candidatesResult: any = null;
-      await waitFor(
-        async () => {
-          const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST}`, {
-            machineId: seeded.machineId,
-            providerId: 'claude',
-            source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: claudeProjectId },
-            limit: 20,
-          });
-          if (!res.ok) return false;
-          candidatesResult = res.result;
-          return Array.isArray((candidatesResult as any)?.candidates)
-            && (candidatesResult as any).candidates.some((candidate: any) => candidate?.remoteSessionId === 'sess-direct-persist');
-        },
-        { timeoutMs: 30_000, context: 'direct Claude persist candidate available' },
-      );
-
-      const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-        machineId: seeded.machineId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-persist',
-        titleHint: 'Direct persist fixture',
-        directoryHint: workspaceDir,
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: claudeProjectId },
-      });
-      const linkResult = unwrapDataKeyRpcResult(link, 'direct Claude persisted link');
-      expect(linkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: true,
-      }));
-      const sessionId = (linkResult as { sessionId: string }).sessionId;
-
-      const takeoverPersist = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER}`, {
-        machineId: seeded.machineId,
-        linkedSessionId: sessionId,
-        targetRuntimeMode: 'terminal',
-        storageMode: 'persisted',
-      }, 60_000);
-      const takeoverPersistResult = unwrapDataKeyRpcResult(takeoverPersist, 'direct Claude takeover persist');
-      expect(takeoverPersistResult).toEqual(expect.objectContaining({ ok: true, converted: true }));
-
-      await waitFor(
-        async () => {
-          const session = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-          const metadata = JSON.parse(session.metadata) as Record<string, unknown>;
-          return !('directSessionV1' in metadata) && typeof metadata.externalHistoryImportV1 === 'object' && metadata.path === workspaceDir;
-        },
-        { timeoutMs: 60_000, context: 'direct session metadata converted to persisted' },
-      );
-
-	      await waitFor(
-	        async () => {
-	          const status = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET}`, {
-	            machineId: seeded.machineId,
-	            sessionId,
-	            providerId: 'claude',
-	            remoteSessionId: 'sess-direct-persist',
-	            source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: claudeProjectId },
-	          });
-	          const statusResult = unwrapDataKeyRpcResult(status, 'direct Claude persisted takeover status');
-	          return isDirectSessionRunnerActiveStatus(statusResult);
-	        },
-	        { timeoutMs: 60_000, context: 'direct Claude persisted runner becomes active' },
-	      );
-
-      const sessionAfter = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
-      const metadataAfter = JSON.parse(sessionAfter.metadata) as Record<string, unknown>;
-      expect(metadataAfter.directSessionV1).toBeUndefined();
-      expect(metadataAfter.externalHistoryImportV1).toEqual(expect.objectContaining({
+    const readMetadata = () => fetchSessionMetadataV2({
+      baseUrl: server!.baseUrl,
+      token: auth.token,
+      sessionId,
+      accountEncryptionMode: 'plain',
+    });
+    const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(await readMetadata());
+    if (!linked?.qualifiedIdentity) throw new Error('Expected the linked Claude source identity');
+    const takeoverInput = ExternalSessionTakeoverStartInputV1Schema.parse({
+      request: {
         v: 1,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-persist',
-      }));
-      expect(metadataAfter.path).toBe(workspaceDir);
+        idempotencyKey: randomUUID(),
+        sessionId,
+        source: {
+          machineId: seeded.machineId,
+          remoteSessionId: 'sess-direct-persist',
+          qualifiedIdentity: linked.qualifiedIdentity,
+          linkGeneration: String(linked.linkedAtMs),
+        },
+        plan: 'takeover',
+        targetDirectory: workspaceDir,
+        targetRuntimeMode: 'terminal',
+        targetStorageMode: 'persisted',
+      },
+    });
+    const takeoverPersist = await machineRpc.call(
+      `${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START}`,
+      takeoverInput,
+      60_000,
+    );
+    const started = unwrapDataKeyRpcResult(takeoverPersist, 'direct Claude takeover persist');
+    expect(started).toMatchObject({ ok: true });
+    const startProgress = ExternalSessionOperationProgressV1Schema.parse(isRecord(started) ? started.progress : undefined);
+    expect(['running', 'completed']).toContain(startProgress.status);
 
-      const importedMessages = await fetchJson<any>(`${server.baseUrl}/v1/sessions/${sessionId}/messages?limit=20`, {
-        headers: { Authorization: `Bearer ${auth.token}` },
-        timeoutMs: 20_000,
-      });
-      expect(importedMessages.status).toBe(200);
-      expect(importedMessages.data?.messages).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          content: expect.objectContaining({
-            t: 'plain',
-            v: expect.objectContaining({
-              role: 'user',
-              content: expect.objectContaining({
-                text: 'direct import hello',
-              }),
+    await waitFor(
+      async () => {
+        const metadata = await readMetadata();
+        const operation = metadata.externalSessionOperationV1;
+        const progress = ExternalSessionOperationProgressV1Schema.safeParse(isRecord(operation) ? operation.progress : undefined);
+        if (!progress.success || progress.data.operationId !== startProgress.operationId) return false;
+        if (progress.data.status === 'failed') {
+          const code = progress.data.error?.runtimeIssueV1?.code ?? progress.data.error?.code;
+          throw new Error(`Persisted Claude takeover failed in ${progress.data.phase}: ${code}`);
+        }
+        return progress.data.status === 'completed' && progress.data.currentStorageState === 'hosted';
+      },
+      { timeoutMs: 60_000, failFast: true, context: 'direct session metadata converted to persisted' },
+    );
+
+    await waitFor(
+      async () => (await fetchSessionV2(server!.baseUrl, auth.token, sessionId)).active,
+      { timeoutMs: 60_000, context: 'direct Claude persisted runner becomes active' },
+    );
+
+    const metadataAfter = await readMetadata();
+    expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadataAfter)).toBeNull();
+    expect(readExternalHistoryImportV1FromMetadata(metadataAfter)).toMatchObject({
+      v: 1,
+      agentId: 'claude',
+      remoteSessionId: 'sess-direct-persist',
+    });
+    expect(metadataAfter.path).toBe(workspaceDir);
+
+    const importedMessages = await fetchJson<any>(`${server.baseUrl}/v1/sessions/${sessionId}/messages?limit=20`, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+      timeoutMs: 20_000,
+    });
+    expect(importedMessages.status).toBe(200);
+    expect(importedMessages.data?.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        content: expect.objectContaining({
+          t: 'plain',
+          v: expect.objectContaining({
+            role: 'user',
+            content: expect.objectContaining({
+              text: 'direct import hello',
             }),
           }),
         }),
-      ]));
+      }),
+    ]));
 
-      const localId = `persisted-post-${randomUUID()}`;
-      const postPersistPrompt = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/messages`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${auth.token}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': localId,
-        },
-        body: JSON.stringify({
-          localId,
-          content: {
-            t: 'plain',
-            v: {
-              role: 'user',
-              content: { type: 'text', text: 'persisted follow-up prompt' },
-              meta: { source: 'ui', sentFrom: 'e2e' },
-            },
-          },
-        }),
-        timeoutMs: 20_000,
-      });
-      expect(postPersistPrompt.status).toBe(200);
+    const prompt = 'persisted follow-up prompt';
+    const sent = await runCliJson({
+      testDir,
+      cliHomeDir: daemonHomeDir,
+      serverUrl: server.baseUrl,
+      webappUrl: server.baseUrl,
+      env: process.env,
+      label: 'send-to-taken-over-claude',
+      args: ['session', 'send', sessionId, prompt, '--json'],
+      launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+      acceptedExitCodes: [1],
+      timeoutMs: 60_000,
+    });
+    expect(sent.ok, isRecord(sent.error) && typeof sent.error.code === 'string' ? sent.error.code : sent.kind).toBe(true);
 
-      const persistedInvocation = await waitForFakeClaudeInvocation(
-        fakeClaudeLogPath,
-        (invocation) => invocation.argv.includes('--resume') && invocation.argv.includes('sess-direct-persist'),
-        { timeoutMs: 60_000, pollMs: 100 },
-      );
-      expect(persistedInvocation.mode).toBe('sdk');
-      const deliveredText = await waitForFakeClaudeUserText(
-        fakeClaudeLogPath,
-        (text) => text.includes('persisted follow-up prompt'),
-        { timeoutMs: 60_000, pollMs: 100 },
-      );
-      expect(deliveredText).toContain('persisted follow-up prompt');
-    } finally {
-      ui.close();
-    }
+    const persistedInvocation = await waitForFakeClaudeInvocation(
+      fakeClaudeLogPath,
+      (invocation) => invocation.argv.includes('--resume') && invocation.argv.includes('sess-direct-persist'),
+      { timeoutMs: 60_000, pollMs: 100 },
+    );
+    expect(persistedInvocation.mode).toBe('sdk');
+    await waitForFakeClaudeUserText(
+      fakeClaudeLogPath,
+      (text) => text.includes(prompt),
+      { invocationId: persistedInvocation.invocationId, timeoutMs: 60_000, pollMs: 100 },
+    );
   }, 360_000);
 });
